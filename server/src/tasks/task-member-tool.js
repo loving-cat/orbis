@@ -289,7 +289,8 @@ export function buildCheckpointApproveTool({ runner, store, roomId, botId, laneK
     description:
       '有一份分工的前置已经都交付了，但它设了「先由你放行」，现在停着等你把关。' +
       '看过前置产物觉得可以，就调用它放行（放行后立即自动开跑）；不够就改派或取消。' +
-      '不传 childTaskRunId 时放行当前所有等把关的分工。',
+      '不传 childTaskRunId 时放行当前所有等把关的分工。' +
+      '仅在受管任务轮次可用；普通群聊直接在回复正文里确认即可，无需调用本工具。',
     parameters: Type.Object({
       childTaskRunId: Type.Optional(Type.String({ description: '要放行的子任务 id（不填=全部待放行的）' })),
       reason: Type.Optional(Type.String({ description: '放行理由（一句话，会记在子任务上）' })),

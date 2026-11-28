@@ -275,7 +275,7 @@ try {
       assert.ok(found, `${name} 应该注册给负责人`);
       return found;
     };
-    for (const name of ['assign_member_task', 'task_plan', 'task_blackboard', 'task_report']) {
+    for (const name of ['assign_member_task', 'approve_subtask_checkpoint', 'task_plan', 'task_blackboard', 'task_report']) {
       assert.match(tool(name).description, /仅在受管任务轮次可用/, `${name} 的说明要写清普通群聊不用调`);
     }
     assert.match(tool('task_expert_review').description, /仅在受管验收轮次可用/, '验收工具要写清普通群聊不用调');

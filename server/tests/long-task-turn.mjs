@@ -36,6 +36,8 @@ const { runManagedAttempt } = await import(src('tasks/run-managed-attempt.js'));
 const { reduceTaskRun } = await import(src('tasks/task-reduce.js'));
 const { stallCleanupEntry } = await import(src('runner/task-bridge.js'));
 const { interruptRoundForUser } = await import(src('runner/group-orchestrator.js'));
+const { syncManagedTools, MANAGED_ONLY_TOOLS } = await import(src('runner/turn-slicing.js'));
+const { createTurnDraft, isToolUseAssistantMessage } = await import(src('runner/turn-draft.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -645,6 +647,214 @@ await test('★ P2 正向对照：用户主动插话打断且已有正文 → �
   assert.ok(String(msg?.text).includes('用户插话前已写出的结论'));
   assert.equal(events.some((ev) => ev.t === 'msg.error' && ev.msgId === res.messageId), false, '保留为 done 的打断气泡不该再发 msg.error');
   assert.equal(leadSession.aborted, true);
+});
+
+await test('★ v2.0.2 群聊想好了再说：工具前过程念白不进正文，干活期间不发 msg.delta', async () => {
+  const { runner, room, fe } = setupGroup([], {
+    memberScript: [
+      async ({ emit }) => {
+        begin(emit);
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '我先只读复核现有方案和目录…' } });
+        emit({
+          type: 'message_end',
+          message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: '我先只读复核现有方案和目录…' }, { type: 'toolCall', name: 'read' }] },
+        });
+        await work(emit, { name: 'read' });
+        begin(emit);
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'W5 复核完了，5 份全 failed，详见成员基金研究复核.md。' } });
+        await sleep(100);
+        emit({
+          type: 'message_end',
+          message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'W5 复核完了，5 份全 failed，详见成员基金研究复核.md。' }] },
+        });
+      },
+    ],
+  });
+  const events = [];
+  const onEvent = (ev) => events.push(ev);
+  runner.bus.on('event', onEvent);
+  const res = await runner.run(room.id, fe.id, '群聊复核', { groupTurn: true, meta: { text: '复核 W5' } });
+  runner.bus.off('event', onEvent);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(events.filter((ev) => ev.t === 'msg.delta').length, 0, '群聊过程与写完前绝不往聊天窗推 msg.delta');
+  assert.equal(events.some((ev) => ev.t === 'msg.steps'), true, '工具进度照常进底部状态栏');
+  assert.equal(res.text, 'W5 复核完了，5 份全 failed，详见成员基金研究复核.md。');
+  assert.equal(res.text.includes('我先只读复核'), false, '工具前过程念白必须剥离');
+  const msg = store.listMessages(room.id, { limit: 20 }).find((m) => m.id === res.messageId);
+  assert.equal(msg?.text, 'W5 复核完了，5 份全 failed，详见成员基金研究复核.md。');
+});
+
+await test('★ v2.0.2 并发群聊按想好发出的先后落位：慢想完的排在先发完的后面', async () => {
+  const { runner, room, lead, fe } = setupGroup(
+    [
+      async ({ emit }) => {
+        begin(emit);
+        await work(emit, { name: 'read', ms: 90 });
+        begin(emit);
+        reply(emit, '负责人慢想完后发');
+      },
+    ],
+    {
+      memberScript: [
+        async ({ emit }) => {
+          begin(emit);
+          await work(emit, { name: 'read', ms: 10 });
+          begin(emit);
+          reply(emit, '成员先想完先发');
+        },
+      ],
+    },
+  );
+  const pSlow = runner.run(room.id, lead.id, 'A', { groupTurn: true, meta: { text: '大家并行看下' } });
+  await sleep(15);
+  const pFast = runner.run(room.id, fe.id, 'B', { groupTurn: true, meta: { text: '大家并行看下' } });
+  const [rSlow, rFast] = await Promise.all([pSlow, pFast]);
+  assert.equal(rSlow.ok, true, rSlow.error);
+  assert.equal(rFast.ok, true, rFast.error);
+  const msgs = store.listMessages(room.id, { limit: 20 });
+  const idxFast = msgs.findIndex((m) => m.id === rFast.messageId);
+  const idxSlow = msgs.findIndex((m) => m.id === rSlow.messageId);
+  assert.ok(idxFast >= 0 && idxSlow > idxFast, `先想完发出的应排在前面（fast=${idxFast}, slow=${idxSlow}）`);
+});
+
+await test('★ v2.0.2 私聊保留流式，但同样剥离工具前的「我先读一下…」念白', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      begin(emit);
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '我先读一下配置文件…' } });
+      emit({
+        type: 'message_end',
+        message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: '我先读一下配置文件…' }, { type: 'toolCall', name: 'read' }] },
+      });
+      await work(emit, { name: 'read' });
+      begin(emit);
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '配置在 config.js 第 12 行。' } });
+      await sleep(100);
+      emit({
+        type: 'message_end',
+        message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '配置在 config.js 第 12 行。' }] },
+      });
+    },
+  ]);
+  const events = [];
+  const onEvent = (ev) => events.push(ev);
+  runner.bus.on('event', onEvent);
+  const res = await runner.run(room.id, bot.id, '配置在哪一行');
+  runner.bus.off('event', onEvent);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(events.some((ev) => ev.t === 'msg.delta'), true, '私聊最终回复必须照常流式');
+  assert.equal(lastBotText(room), '配置在 config.js 第 12 行。');
+  assert.equal(lastBotText(room).includes('我先读一下'), false);
+});
+
+await test('★ syncManagedTools：非受管摘掉 6 个受管工具且幂等，受管恢复并保留动态 MCP 工具', () => {
+  let active = ['read', 'bash', ...MANAGED_ONLY_TOOLS];
+  let setCalls = 0;
+  const session = {
+    getActiveToolNames: () => [...active],
+    setActiveToolsByName: (names) => { setCalls += 1; active = [...names]; },
+  };
+  const entry = {};
+  assert.equal(syncManagedTools(session, entry, { managed: false }), true);
+  assert.equal(setCalls, 1);
+  assert.deepEqual(active, ['read', 'bash']);
+  // 连续非受管轮次不重复触发 setActiveToolsByName（保提示词缓存）
+  assert.equal(syncManagedTools(session, entry, { managed: false }), false);
+  assert.equal(setCalls, 1);
+  // 期间动态挂载了 MCP 工具，切回受管时不能丢
+  active.push('mcp__fs__list');
+  assert.equal(syncManagedTools(session, entry, { managed: true }), true);
+  assert.equal(setCalls, 2);
+  assert.equal(active.includes('mcp__fs__list'), true);
+  for (const name of MANAGED_ONLY_TOOLS) assert.equal(active.includes(name), true);
+  assert.equal(syncManagedTools(session, entry, { managed: true }), false);
+  assert.equal(setCalls, 2);
+});
+
+await test('★ turn-draft：交付类工具前的正文保留，普通工具仍按过程念白清掉', () => {
+  // (1) 我先读一下 → read → 完整结论 A → task_report → 空后续
+  const d1 = createTurnDraft();
+  d1.onMessageStart();
+  d1.onTextDelta('我先读一下');
+  d1.onMessageEnd({
+    text: '我先读一下',
+    message: { stopReason: 'toolUse', content: [{ type: 'text', text: '我先读一下' }, { type: 'toolCall', name: 'read' }] },
+  });
+  d1.onToolStart('read');
+  d1.onMessageStart();
+  d1.onTextDelta('完整结论 A');
+  d1.onMessageEnd({
+    text: '完整结论 A',
+    message: { stopReason: 'toolUse', content: [{ type: 'text', text: '完整结论 A' }, { type: 'toolCall', name: 'task_report' }] },
+  });
+  d1.onToolStart('task_report');
+  assert.equal(d1.finalText(), '完整结论 A', '交卷前的完整结论必须留在最终正文里');
+  assert.equal(d1.fallbackText().includes('我先读一下'), true, '过程念白仍留在 fallback 里供排查');
+
+  // (2) 完整结论 A → task_report → 已同步：前面的完整结论不被后面一句短话覆盖
+  const d2 = createTurnDraft();
+  d2.onMessageStart();
+  d2.onTextDelta('完整结论 A');
+  d2.onMessageEnd({ text: '完整结论 A', message: { stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'task_report' }] } });
+  d2.onToolStart('task_report');
+  d2.onMessageStart();
+  d2.onTextDelta('已同步');
+  d2.onMessageEnd({ text: '已同步', message: { stopReason: 'stop', content: [{ type: 'text', text: '已同步' }] } });
+  assert.equal(d2.finalText(), '完整结论 A\n\n已同步');
+
+  // (3) 先试交 → task_report → read → 修正结论 B：后续普通工具仍会清掉前文
+  const d3 = createTurnDraft();
+  d3.onMessageStart();
+  d3.onTextDelta('先试交');
+  d3.onMessageEnd({ text: '先试交', message: { stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'task_report' }] } });
+  d3.onToolStart('task_report');
+  d3.onToolStart('read');
+  d3.onMessageStart();
+  d3.onTextDelta('修正结论 B');
+  d3.onMessageEnd({ text: '修正结论 B', message: { stopReason: 'stop', content: [{ type: 'text', text: '修正结论 B' }] } });
+  assert.equal(d3.finalText(), '修正结论 B', '后面又用普通工具干活，前面的结论按过程念白清掉');
+
+  // (4) 同一条消息混入普通工具（read + task_report）仍是中间回合；纯交付工具才算最终发言
+  assert.equal(isToolUseAssistantMessage({
+    content: [{ type: 'toolCall', name: 'read' }, { type: 'toolCall', name: 'task_report' }],
+  }), true, '[read, task_report] 混入普通工具 → 中间回合');
+  assert.equal(isToolUseAssistantMessage({ content: [{ type: 'tool_use', name: 'task_report' }] }), false);
+  assert.equal(isToolUseAssistantMessage({ stopReason: 'toolUse' }), true, '没有工具块时回退看 stopReason');
+
+  // (5) mock 先发 tool_execution_start 再发 message_end：buffer 收进正文且不会重复入账
+  const d4 = createTurnDraft();
+  d4.onMessageStart();
+  d4.onTextDelta('收到，已交卷');
+  d4.onToolStart('task_report');
+  d4.onMessageEnd({ text: '收到，已交卷', message: { stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'task_report' }] } });
+  assert.equal(d4.finalText(), '收到，已交卷');
+});
+
+await test('★ 受管轮次：先写完整结论再 task_report（无后续正文）→ 不进空回复兜底，气泡保留结论', async () => {
+  const conclusion = '完整结论 A：3 份材料都核对完了，差异只在第 2 节。';
+  let runnerRef = null;
+  const { runner, room, lead, leadSession } = setupGroup([
+    async ({ emit }) => {
+      begin(emit);
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: conclusion } });
+      emit({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'toolUse',
+          content: [{ type: 'text', text: conclusion }, { type: 'toolCall', name: 'task_report' }],
+        },
+      });
+      await work(emit, { name: 'task_report', args: { phase: 'apply_completion' } });
+      // 模拟 task_report 工具的 execute：把「申请完成」真的上报给本轮的收集器（否则续跑守卫会催）
+      runnerRef.collectReport(room.id, lead.id, { phase: 'apply_completion', done: ['结论已交'] });
+    },
+  ]);
+  runnerRef = runner;
+  const out = await runGroupManaged({ runner, room, lead, bot: lead, text: '把结论交一下' });
+  assert.equal(out.ok, true, out.text);
+  assert.equal(leadSession.calls.length, 1, '已有完整正文 → 不该再为空回复兜底叫第二次模型');
+  assert.equal(lastBotText(room), conclusion, '气泡里必须是完整结论（不能被清空或换成短话）');
 });
 
 for (const r of results) {

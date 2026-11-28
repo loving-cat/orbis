@@ -1364,34 +1364,25 @@ await test('★ 会话层：老大的提示词里有"验收标准"，成员的�
   assert.ok(!/验收标准/.test(matePrompt), '成员不需要派活规矩');
 });
 
-await test('★ 会话层：普通群聊禁止误调受管工具，受管轮次不加这条', () => {
+await test('★ 会话层：自然工作群对话规矩（不泄露内部机制词、不套填表/公文模板、不过程自言自语）', () => {
   const lead = { id: 'l_m', name: '头儿', role: 'lead' };
   const mate = { id: 'm_m', name: '小兵', role: 'member' };
   const room = { id: 'r_m', name: '测试部门', kind: 'group', botIds: [lead.id, mate.id], leadBotId: lead.id };
   const members = [lead, mate];
-  // 普通群聊：负责人工具栏里仍挂着 assign_member_task / task_plan / task_blackboard，
-  // 但没有受管上下文，一调就被拒。模型会本能先调它们，撞上「当前没有受管任务」
-  // 就以为系统挂了、自己包办全套活（Mac 实机老群 + 新群 100% 复现）。
-  const plain = composeGroupPrompt(room, lead, [], { isLead: true, members, leadId: lead.id, managed: false });
-  assert.match(plain, /不要调用 assign_member_task/, '普通群聊要事前禁止误调受管工具');
-  assert.match(plain, /approve_subtask_checkpoint/, '普通群聊也要禁止调放行检查点工具');
-  assert.match(plain, /@同事名字/, '要给出立刻可行的替代做法');
-  assert.match(plain, /task_report \/ task_expert_review/, '全部受管工具都要列进禁止句');
-  // 受管任务轮次：这三个工具真的能用，不许出现禁止句（否则负责人不敢派活）
-  const managed = composeGroupPrompt(room, lead, [], { isLead: true, members, leadId: lead.id, managed: true });
-  assert.equal(/不要调用 assign_member_task/.test(managed), false, '受管轮次不能禁止派活');
-  assert.equal(/普通群聊/.test(managed), false);
-  // 不传 managed 按普通群聊处理：漏传时宁可多说一句替代做法，也不要误调
-  const dflt = composeGroupPrompt(room, lead, [], { isLead: true, members, leadId: lead.id });
-  assert.match(dflt, /不要调用 assign_member_task/);
-  // 成员提示词里不该出现这条派活规矩
-  const memberPrompt = composeGroupPrompt(room, mate, [], { isLead: false, members, leadId: lead.id, managed: false });
-  assert.equal(/不要调用 assign_member_task/.test(memberPrompt), false);
-  // 成员拿不到派活工具，但 task_report / task_blackboard 挂着 → 普通群聊要明确说不用调
-  assert.match(memberPrompt, /无需调用 task_report \/ task_blackboard/);
-  assert.match(memberPrompt, /直接在群里回复执行结果即可/);
-  const memberManaged = composeGroupPrompt(room, mate, [], { isLead: false, members, leadId: lead.id, managed: true });
-  assert.equal(/无需调用 task_report/.test(memberManaged), false, '受管轮次成员要照常报告');
+  const lp = composeGroupPrompt(room, lead, [], { isLead: true, members, leadId: lead.id });
+  // 不得把工具栏内部名称/受管机制泄露进普通群聊提示词，避免模型念给用户听
+  assert.equal(/assign_member_task|approve_subtask_checkpoint|task_report|task_expert_review/.test(lp), false);
+  assert.equal(/受管任务|普通群聊|派发接口/.test(lp), false);
+  assert.match(lp, /验收标准/, '仍要讲清把要求和验收标准交代清楚');
+  assert.match(lp, /填表模板/, '显式禁止给每个人复制粘贴填表格式');
+  assert.match(lp, /过程自言自语/, '显式禁止把过程自言自语发进群里');
+
+  const mp = composeGroupPrompt(room, mate, [], { isLead: false, members, leadId: lead.id });
+  assert.equal(/assign_member_task|task_report|task_blackboard/.test(mp), false);
+  assert.equal(/受管任务|普通群聊/.test(mp), false);
+  assert.equal(/验收标准/.test(mp), false, '成员不需要派活规矩');
+  assert.match(mp, /公文式模板/, '成员提示词要求直接人话同步结论，拒绝公文模板');
+  assert.match(mp, /过程自言自语/);
 });
 await test('会话层：补给的记录带发言人，超长会截断', () => {
   const lead = { id: 'l2', name: '头儿' };
