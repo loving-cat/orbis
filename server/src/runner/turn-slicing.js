@@ -56,6 +56,47 @@ export function hasGroupHandOff({
   return true;
 }
 
+/** 仅受管任务轮次可用的内部协作工具：非受管轮次从会话激活列表里摘掉，不给模型看见。 */
+export const MANAGED_ONLY_TOOLS = new Set([
+  'assign_member_task',
+  'approve_subtask_checkpoint',
+  'task_plan',
+  'task_blackboard',
+  'task_report',
+  'task_expert_review',
+]);
+
+/**
+ * 按当前轮次是否受管同步工具激活列表（仅改动有变化时才调 setActiveToolsByName，保住提示词缓存）。
+ * 非受管轮次摘掉 6 个受管工具，受管轮次再恢复，且完整保留同会话后期动态挂载的 MCP 工具。
+ */
+export function syncManagedTools(session, entry = null, { managed = false } = {}) {
+  if (typeof session?.getActiveToolNames !== 'function' || typeof session?.setActiveToolsByName !== 'function') {
+    return false;
+  }
+  const current = session.getActiveToolNames();
+  if (!Array.isArray(current)) return false;
+  if (!Array.isArray(entry?.managedToolNames)) {
+    const found = current.filter((name) => MANAGED_ONLY_TOOLS.has(name));
+    if (entry) entry.managedToolNames = found;
+  }
+  const baseline = Array.isArray(entry?.managedToolNames)
+    ? entry.managedToolNames
+    : current.filter((name) => MANAGED_ONLY_TOOLS.has(name));
+  if (!baseline.length) return false;
+
+  if (!managed) {
+    const next = current.filter((name) => !MANAGED_ONLY_TOOLS.has(name));
+    if (next.length === current.length) return false;
+    session.setActiveToolsByName(next);
+    return true;
+  }
+  const missing = baseline.filter((name) => !current.includes(name));
+  if (!missing.length) return false;
+  session.setActiveToolsByName([...current, ...missing]);
+  return true;
+}
+
 /** 受管任务是不是「自主推进」：以根任务为准（子任务跟着整件事走） */
 export function managedIsAutonomous(runner, ctx) {
   try {

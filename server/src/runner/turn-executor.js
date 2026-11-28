@@ -34,8 +34,9 @@ import {
   CONTINUE_NOTE, extractContinuation, wantsAskFirst, wrapUpPrompt,
 } from '../turn-continuation.js';
 import {
-  STEP_CAP_GRACE, hasGroupHandOff, isBlockingAsk, managedIsAutonomous, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout,
+  STEP_CAP_GRACE, hasGroupHandOff, isBlockingAsk, managedIsAutonomous, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout, syncManagedTools,
 } from './turn-slicing.js';
+import { createTurnDraft } from './turn-draft.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
 import { settleRunningSteps, applyPendingReseat } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
@@ -354,8 +355,7 @@ async function runWithLease(
   beat();
   runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: true, lane: 'work', msgId: botMsg.id });
 
-  const committed = [];
-  let buffer = '';
+  const draft = createTurnDraft({ bufferUntilDone: groupTurn });
   let usage = null;
   const meter = new RunUsage();
   // 长任务埋点（SPEC-PERF-V1 §4.2 a）：TTFT / SDK 重试等待 / 失败分类。
@@ -365,24 +365,12 @@ async function runWithLease(
   let responseFailure = null;
   const steps = [];
 
-  const render = () => {
-    const parts = [...committed];
-    if (buffer) parts.push(buffer);
-    return parts.join('\n\n');
-  };
+  const render = () => draft.finalText();
   entry.liveSteps = steps;
-  entry.liveDraft = render;
+  entry.liveDraft = () => draft.interruptText();
   entry.turnAmends = [];
   /**
    * 插话换条（P0-2 情形 B），**只能在消息轮次边界调用**。
-   *
-   * 为什么不能放在 delta 里（D1）：`message_update` 是先 `buffer += delta` 再 push，
-   * 此时 render() 已经把**新回复的首段**算进去了 —— 在那里换条会把新内容封进旧气泡，
-   * 接着清空草稿，新气泡直接缺开头。
-   *
-   * 所以时机固定在两处：
-   * - `message_start`：新 turn 还没吐 delta，render() 里全是旧内容；
-   * - `message_end` 之后：旧正文已 committed 进旧气泡，再换条不会污染新气泡。
    *
    * @param {boolean} createNext 收尾兜底时传 false —— 只封口旧气泡，不凭空建一条空的
    */
@@ -400,8 +388,7 @@ async function runWithLease(
       log,
       createNext,
       resetDraft: () => {
-        committed.length = 0;
-        buffer = '';
+        draft.reset();
         steps.length = 0;
       },
     });
@@ -434,7 +421,10 @@ async function runWithLease(
 
   const pushDelta = throttle(() => {
     beat();
-    const text = render();
+    // ★ 群聊模式「想好了再说」：思考/查资料/写回复期间不往聊天窗推流式半成品，
+    //   只在收尾时一次性发出（工具进度由 pushSteps → 底部胶囊展示）。
+    if (groupTurn) return;
+    const text = draft.visibleDeltaText();
     if (text.trim()) claimOrder();
     // ★ 同步落库（静默）：duplex-lane 判「这一轮到底写出正文没有」读的就是
     //   store 里这条消息的 text。只 emit 不落库，那边永远看到空字符串，
@@ -534,10 +524,10 @@ async function runWithLease(
       }
       case 'message_start':
         if (event.message?.role === 'assistant') {
-          // ★ 换条的最佳时机（D1）：新 turn 还没吐任何 delta，render() 里全是旧内容。
+          // ★ 换条的最佳时机（D1）：新 turn 还没吐任何 delta，draft 里全是旧内容。
           //   在这里封口，旧的 steps 一并写进旧气泡，新气泡从空开始。
           reseatAtBoundary(true);
-          buffer = '';
+          draft.onMessageStart();
           turns++;
           // ★ 步数上限也按软截止处理：到上限先请它收尾，再多给几轮宽限，
           //   宽限也用完才硬收住。以前一到上限当场 abort，正在写的东西直接断掉。
@@ -557,7 +547,7 @@ async function runWithLease(
         // 首字（含思考增量）→ 记一条 TTFT 样本；之后同一轮的增量不再重复记
         timing.markProgress();
         if (event.assistantMessageEvent?.type === 'text_delta') {
-          buffer += event.assistantMessageEvent.delta;
+          draft.onTextDelta(event.assistantMessageEvent.delta);
           pushDelta();
         }
         break;
@@ -583,16 +573,16 @@ async function runWithLease(
             timing.countFail(failure.auth ? 'auth' : failure.quota ? 'quota'
               : failure.aborted ? 'aborted' : 'model');
             responseFailure = failure;
-            buffer = '';
+            draft.onFailure();
             pushDelta.flush();
             break;
           }
           responseFailure = null;
-          const finalText = textOf(event.message) || buffer;
+          const finalText = textOf(event.message) || draft.currentBuffer();
           lastAssistantText = finalText.trim();
           // ★ 记录结束原因/是否有正文/本次提示 token：上下文撑满时模型会以
-          //   `stopReason: 'length'` 只吐 1 个 thinking token 结束，而 committed 里
-          //   还留着工具前那句过渡话 —— 只看"有没有正文"会把半句话标成 done。
+          //   `stopReason: 'length'` 只吐 1 个 thinking token 结束，而草稿里
+          //   可能还留着工具前那句过渡话 —— 拆开后不会把半句话标成 done。
           lastStopReason = event.message?.stopReason ?? null;
           lastAssistantHadText = Boolean(finalText.trim());
           {
@@ -601,12 +591,13 @@ async function runWithLease(
             const cacheRead = Number(u?.cacheRead ?? 0) || 0;
             if (input + cacheRead > 0) lastPromptTokens = input + cacheRead;
           }
-          if (finalText.trim()) claimOrder();
-          if (finalText.trim()) committed.push(finalText.trim());
-          buffer = '';
-          pushDelta.flush();
-          // ★ 旧正文已经 committed 进**旧**气泡，此时再换条（D1 第 2 条）：
-          //   早一步换会让这条 message_end 把整段旧正文 push 进新气泡，两边内容重复。
+          const { isIntermediate } = draft.onMessageEnd({ text: finalText, message: event.message });
+          if (!groupTurn) {
+            if (!isIntermediate && finalText.trim()) claimOrder();
+            pushDelta.flush();
+          }
+          // ★ 旧正文已经落定进**旧**气泡，此时再换条（D1 第 2 条）：
+          //   早一步换会让这条 message_end 把整段旧正文重复放进新气泡。
           reseatAtBoundary(true);
         }
         break;
@@ -617,6 +608,8 @@ async function runWithLease(
         entry.toolsRunning = (Number(entry.toolsRunning) || 0) + 1;
         toolCalls += 1;
         if (isBlockingAsk(event.toolName, event.args)) askedUser = true;
+        const cleared = draft.onToolStart(event.toolName);
+        if (!groupTurn && cleared) pushDelta.flush();
         steps.push({
           tool: event.toolName,
           detail: summarizeArgs(event.args),
@@ -781,6 +774,7 @@ async function runWithLease(
       : { items: [], promptBlock: '' };
 
     const startTurn = async () => {
+      syncManagedTools(entry.session, entry, { managed: isManaged });
       const promptWithSide = consumedSide.promptBlock
         ? `${consumedSide.promptBlock}\n\n${prompt}`
         : prompt;
@@ -901,7 +895,7 @@ async function runWithLease(
       }),
     });
 
-    let finalText = render().trim();
+    let finalText = draft.finalText();
     let emptyRecovered = false;
     if (!finalText && !stepCapHit) {
       // ★ 已经撑爆过 / 逼近上限：先在会内压一次再 nudge，别贴着 125k 满会话再撞一次
@@ -926,7 +920,7 @@ async function runWithLease(
         nudge: () => entry.session.prompt(steps.length
           ? '请用一两句话说明刚才操作的结果，不要调用工具。'
           : '请直接用文字回答刚才的问题，不要调用工具。'),
-        readText: () => render(),
+        readText: () => draft.finalText(),
         readFailure: () => responseFailure,
         // ★ 只有真被长度上限截断过才优先挑更大窗口的模型，普通空回复保持原顺序
         models: lengthNotice
@@ -959,6 +953,10 @@ async function runWithLease(
       }
       finalText = recovery.text;
       emptyRecovered = recovery.recovered;
+      // 兜底重试也没有新结论、且不是 length 截断/报错时，退回本轮出现过的过渡正文免得白报错
+      if (!finalText && !stepCapHit && !lengthNotice && !responseFailure && draft.fallbackText()) {
+        finalText = draft.fallbackText();
+      }
     }
     // ★ 抢救没成功时也要让用户看见"这不是完整结论"，而不是静默当成正常收尾
     // ★ 但兜底已经补齐完整结论时不要再挂这条（否则用户以为结论不完整）
@@ -1053,6 +1051,7 @@ async function runWithLease(
     if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : 'time' };
 
     settleRunningSteps(steps, '本轮结束，这一步没有返回结果');
+    if (!hasEmittedVisibleText && finalText) claimOrder();
 
     const changed = changes();
     const msg = runner.store.updateMessage(
@@ -1101,13 +1100,15 @@ async function runWithLease(
     const message = failure.aborted && (current?.error === '已按你的要求终止' || (current?.status === 'error' && current?.error))
       ? current.error
       : withModelHint(failure.error, runner.store.getBot(botId)?.model || runner.modelLabel?.() || '');
-    const partial = render().trim();
+    const partial = draft.partialText();
+    const interruptPartial = draft.interruptText();
     const sysAbort = timedOut || failure.timedOut === true || idle.fired === true
       || entry.stallNotified === true || current?.status === 'error';
     // ★ 已保留正文（meta.interrupted）或用户取消时已有正文：绝不覆写回 aborted；硬超时/心跳断/报错必须保持 error
-    const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && partial !== ''));
+    const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && interruptPartial !== ''));
     const keepAborted = cancelled() && current?.status === 'aborted';
     if (stepCapHit) {
+      if (!hasEmittedVisibleText && partial) claimOrder();
       settleRunningSteps(steps, '步数到上限，这一步没有返回结果');
       // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
       const capContinue = !isManaged && autoContinueOn && !cancelled();
@@ -1159,7 +1160,7 @@ async function runWithLease(
       botMsg.id,
       {
         text: preserved
-          ? (partial || current?.text || '')
+          ? (interruptPartial || current?.text || partial || '')
           : recoverable ? (partial || '接口临时不稳定，正在重试…') : partial,
         status: preserved ? 'done' : keepAborted ? 'aborted' : (recoverable ? 'retrying' : 'error'),
         error: preserved || recoverable ? null : message,

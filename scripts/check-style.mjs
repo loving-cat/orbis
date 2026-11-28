@@ -68,6 +68,8 @@ const PURE_MODULES = [
   'tasks/task-worktree-policy.js',
   // 集群全景投影：时间线 / Token 与费用聚合 / C1–C4 徽章 / 黑板摘要
   'tasks/task-waterfall.js',
+  // 单轮回复草稿状态机：过程念白 / 最终正文拆分、群聊 bufferUntilDone、交付类工具保留正文
+  'runner/turn-draft.js',
 ];
 
 const TEST_OVERRIDES = new Map([
@@ -89,6 +91,8 @@ const TEST_OVERRIDES = new Map([
   ['tasks/task-worktree-policy.js', 'long-task-worktree.mjs'],
   // 全景投影与候选经验通知在同一个回归文件
   ['tasks/task-waterfall.js', 'long-task-waterfall-lessons.mjs'],
+  // 草稿状态机与「过程念白 / 想好了再说 / 交付保留正文」的端到端在同一个回归文件
+  ['runner/turn-draft.js', 'long-task-turn.mjs'],
 ]);
 
 const FORBIDDEN_IMPORT =

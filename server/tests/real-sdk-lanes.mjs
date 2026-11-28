@@ -95,6 +95,7 @@ const { createModelGroupStore } = await import('../src/model-groups.js');
 const { PiRunner } = await import('../src/pi-runner.js');
 const { executeTalkItem } = await import('../src/runner/duplex-lane.js');
 const { createCriticReviewer, executorModelOf } = await import('../src/tasks/task-critic-runner.js');
+const { syncManagedTools, MANAGED_ONLY_TOOLS } = await import('../src/runner/turn-slicing.js');
 
 const modelGroups = createModelGroupStore({ memory: true });
 const upserted = modelGroups.upsert({
@@ -205,6 +206,34 @@ await test('RS-6 复盘隔离会话：REFLECT_SYSTEM 真的送到模型（loader
   check(reqs.length >= 1, `复盘没有发出模型请求：${JSON.stringify(out)}`);
   check(reqs[0].sys.includes('只输出 JSON 的复盘工具'),
     `REFLECT_SYSTEM 被丢掉了，模型拿到的系统提示开头是：${JSON.stringify(reqs[0].sys.slice(0, 80))}`);
+});
+
+await test('RS-7 ★ 普通群聊经 setActiveToolsByName 真实摘掉 6 个受管工具，切回受管轮次可恢复', async (got) => {
+  const lead = store.createBot({ name: 'e2e-plain-lead', model: slug });
+  const member = store.createBot({ name: 'e2e-plain-member', model: slug });
+  const created = store.createGroup({ name: 'e2e-plain-dept', botIds: [lead.id, member.id], leadBotId: lead.id });
+  const room = created.room ?? created;
+  const res = await runner.run(room.id, lead.id, '帮我安排人看下页面', { groupTurn: true });
+  check(res.ok === true, `普通群聊运行失败：${res.error}`);
+  const entry = runner.sessions.get(`${room.id}:${lead.id}`);
+  check(Boolean(entry?.session), '应该缓存群聊会话');
+  try {
+    syncManagedTools(entry.session, entry, { managed: true });
+    await entry.session.prompt('现在切换成受管轮次');
+  } finally {
+    entry.busy = false;
+  }
+  const reqs = got();
+  check(reqs.length === 2, `期望收到 2 次模型请求（非受管 + 恢复受管），实际 ${reqs.length}`);
+  const plainTools = toolsOf(reqs[0]);
+  check(plainTools.includes('read'), `普通工具应保留：${plainTools.join(',')}`);
+  for (const name of MANAGED_ONLY_TOOLS) {
+    check(!plainTools.includes(name), `普通群聊请求里不应暴露受管工具 ${name}：${plainTools.join(',')}`);
+  }
+  const managedTools = toolsOf(reqs[1]);
+  for (const name of MANAGED_ONLY_TOOLS) {
+    check(managedTools.includes(name), `切回受管后应恢复工具 ${name}：${managedTools.join(',')}`);
+  }
 });
 
 const failed = results.filter((r) => !r.ok);
