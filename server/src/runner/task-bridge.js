@@ -264,10 +264,16 @@ export function notePolicyBlocked(runner, roomId, botId, approval, info = {}, la
 export function collectReport(runner, roomId, botId, input, laneKey = null) {
   const collector = runner.reportScopes.get(laneKey ?? (roomId + ':' + botId));
   if (!collector) {
-    return { ok: false, why: '这次执行没有报告通道（不是受管轮次，或已经结束）' };
+    return {
+      ok: false,
+      why: '这次执行没有报告通道（不是受管轮次，或已经结束）；'
+        + '普通对话/普通群聊无需调用 task_report，直接在回复正文里写清进度或结果即可。',
+    };
   }
 
-  const verdict = verifyReportWait(runner, roomId, botId, input);
+  // ★ 泳道键必须一起传：分身 / `#fb` 泳道上的阻塞记录挂在各自那份 collector 上，
+  //   按主泳道查不到 → need_approval 会被误判成「借来的等待」。
+  const verdict = verifyReportWait(runner, roomId, botId, input, laneKey);
   if (!verdict.ok) {
     return verdict;
   }
@@ -275,7 +281,7 @@ export function collectReport(runner, roomId, botId, input, laneKey = null) {
 }
 
 /** 核对一条报告里的等待对象是否真实、且属于这次执行 */
-export function verifyReportWait(runner, roomId, botId, input) {
+export function verifyReportWait(runner, roomId, botId, input, laneKey = null) {
   const phase = String(input?.phase ?? input?.kind ?? '').trim();
   if (!phase.startsWith('need_') && phase !== 'waiting_dependency') return { ok: true };
 
@@ -302,7 +308,7 @@ export function verifyReportWait(runner, roomId, botId, input) {
       return { ok: false, why: '审批 ' + id + ' 属于别的 Bot' };
     }
 
-    const collector = runner.reportScopes.get(roomId + ':' + botId);
+    const collector = runner.reportScopes.get(laneKey ?? (roomId + ':' + botId));
     if (!collector?.sawBlocked?.(id)) {
       return {
         ok: false,

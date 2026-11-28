@@ -34,6 +34,8 @@ const { CONTINUE_NOTE, NUDGE_NOTE, CONTINUE_MARKER } = await import(src('turn-co
 const { createTaskRun } = await import(src('tasks/task-run-factory.js'));
 const { runManagedAttempt } = await import(src('tasks/run-managed-attempt.js'));
 const { reduceTaskRun } = await import(src('tasks/task-reduce.js'));
+const { stallCleanupEntry } = await import(src('runner/task-bridge.js'));
+const { interruptRoundForUser } = await import(src('runner/group-orchestrator.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -399,6 +401,250 @@ await test('★ 受管任务：软截止后收住、没申请完成 → 账本�
   assert.equal(out.ok, true, out.text);
   const attempt = taskRuns.read(id).taskRun.attempts.find((a) => a.attemptId === attemptId);
   assert.equal(attempt.result.stop, 'yielded', `软截止后应记「让出」，实际 ${attempt.result.stop}`);
+});
+
+// ---------------------------------------------------------------------------
+// 5. P1/P2 回归：群聊 @ 交棒不误催 + 硬超时 / 看门狗心跳断绝不覆写成 done
+// ---------------------------------------------------------------------------
+
+function setupGroup(leadScript, { memberScript = null, configPatch = {} } = {}) {
+  seq += 1;
+  const lead = store.createBot({ name: `负责人${seq}`, persona: '拆解派活与验收' });
+  const fe = store.createBot({ name: `前端${seq}`, persona: '实现前端页面' });
+  const room = store.createGroup({ name: `研发部门${seq}`, botIds: [lead.id, fe.id], leadBotId: lead.id });
+  const runner = new PiRunner();
+  runner.__buildSession = async () => assert.fail('不该构造真实会话');
+  runner.model = model;
+  runner.modelRuntime = { completeSimple: async () => ({ role: 'assistant', content: [{ type: 'text', text: '' }] }) };
+  runner.config = { ...runner.config, runSlotWaitMs: 0, maxConcurrentRuns: 0, ...configPatch };
+  const leadSession = scriptedSession(leadScript);
+  runner.sessions.set(`${room.id}:${lead.id}`, { bot: lead, busy: false, session: leadSession });
+  let feSession = null;
+  if (memberScript) {
+    feSession = scriptedSession(memberScript);
+    runner.sessions.set(`${room.id}:${fe.id}`, { bot: fe, busy: false, session: feSession });
+  }
+  return { runner, lead, fe, room, leadSession, feSession };
+}
+
+async function runGroupManaged({ runner, room, lead, bot, text }) {
+  seq += 1;
+  const id = `tr_grp_${seq}`;
+  const reqId = `rq_grp_${seq}`;
+  const taskRuns = store.taskRuns;
+  const built = createTaskRun({
+    id, requestId: reqId, requesterId: 'local', at: Date.now(),
+    origin: { roomId: room.id },
+    owner: { leadBotId: lead.id, roomKind: 'group', departmentId: room.id },
+    budget: { maxRuns: null },
+    goal: { requirement: '协作完成页面', verification: [{ id: 'c1', kind: 'expert', description: '已交付' }] },
+    autonomous: true,
+  });
+  assert.equal(built.ok, true, built.text);
+  await taskRuns.acceptRequest({ requesterId: 'local', requestId: reqId, fingerprint: `fp_${seq}`, build: () => built.taskRun, at: Date.now() });
+  const settleEvent = async (event) => {
+    const out = await taskRuns.mutate(id, {
+      mutate: (cur) => {
+        const reduced = reduceTaskRun(cur, { ...event, sequence: cur.sequence + 1 });
+        return reduced.ok ? reduced.taskRun : { __reject: reduced };
+      },
+    });
+    return out.ok ? { ok: true, taskRun: out.taskRun } : { ok: false, code: out.code, text: out.text };
+  };
+  const attemptId = `a_${id}_${bot.id}_1`;
+  return runManagedAttempt({
+    taskRuns,
+    taskRun: taskRuns.read(id).taskRun,
+    taskRunId: id,
+    attemptId,
+    botId: bot.id,
+    revision: 1,
+    settleEvent,
+    execute: () => runner.run(room.id, bot.id, text, {
+      groupTurn: true,
+      managedContext: { taskRunId: id, revision: 1, attemptId, botId: bot.id },
+    }),
+  });
+}
+
+await test('★ P1 回归：普通群聊负责人 @ 同事交棒后（哪怕带「接下来我会…」/ 问句）绝不再催回去自己干', async () => {
+  for (const tail of [
+    '接下来我会等他交回后统一验收。',
+    '有问题随时找我？',
+  ]) {
+    const { runner, room, lead, fe, leadSession } = setupGroup([
+      async ({ emit }) => {
+        begin(emit);
+        await work(emit, { name: 'read' });
+        reply(emit, `@${fe.name} 请把登录页改成深色主题，改完发截图。${tail}`);
+      },
+    ]);
+    const res = await runner.run(room.id, lead.id, '群聊派活模板', {
+      groupTurn: true,
+      meta: { text: '帮我安排人把登录页改成深色主题' },
+    });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(leadSession.calls.length, 1, `已 @ 同事派活就不该再催（${tail}）`);
+  }
+
+  // 对比对照：没有 @ 任何同事、只写了「接下来我会…」→ 照常催
+  const { runner: r2, room: rm2, lead: ld2, leadSession: s2 } = setupGroup([
+    async ({ emit }) => { begin(emit); await work(emit, { name: 'read' }); reply(emit, '我看完了。接下来我会直接改登录页。'); },
+    async ({ emit }) => { begin(emit); await work(emit, { name: 'edit' }); reply(emit, '已改好登录页。'); },
+  ]);
+  await r2.run(rm2.id, ld2.id, '群聊派活模板', { groupTurn: true, meta: { text: '把登录页改一下' } });
+  assert.equal(s2.calls.length, 2, '没交棒给同事的普通群聊仍要催');
+});
+
+await test('★ P1 回归：普通群聊成员 @ 负责人问口径 → 不催「不要停下来问」', async () => {
+  const { runner, room, lead, fe, feSession } = setupGroup([], {
+    memberScript: [
+      async ({ emit }) => {
+        begin(emit);
+        await work(emit, { name: 'read' });
+        reply(emit, `@${lead.name} 登录页主色板用方案 A 还是方案 B？`);
+      },
+    ],
+  });
+  const res = await runner.run(room.id, fe.id, '成员群聊模板', {
+    groupTurn: true,
+    meta: { text: '你来看下登录页该用哪套配色' },
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(feSession.calls.length, 1, '普通群聊成员 @ 负责人确认口径不该被误催');
+});
+
+await test('★ P1 回归：受管负责人派活 / 放行检查点 / 正文 @ 同事均不触发 managed_unfinished；受管成员仍必须报 task_report', async () => {
+  // (a) 受管负责人调用 assign_member_task 成功 → 不误催 managed_unfinished
+  const { runner: rLeadTool, room: rm1, lead: ld1, leadSession: ls1 } = setupGroup([
+    async ({ emit }) => {
+      begin(emit);
+      await work(emit, { name: 'assign_member_task', args: {} });
+      reply(emit, '已派给前端实现，等交付。');
+    },
+  ]);
+  const o1 = await runGroupManaged({ runner: rLeadTool, room: rm1, lead: ld1, bot: ld1, text: '拆解派工' });
+  assert.equal(o1.ok, true, o1.text);
+  assert.equal(ls1.calls.length, 1, '成功调用 assign_member_task 后不再催');
+
+  // (a2) 受管负责人调用 approve_subtask_checkpoint 放行成功 → 成员立刻开跑，不再误催负责人
+  const { runner: rCkpt, room: rmCkpt, lead: ldCkpt, leadSession: lsCkpt } = setupGroup([
+    async ({ emit }) => {
+      begin(emit);
+      await work(emit, { name: 'approve_subtask_checkpoint', args: { childTaskRunId: 'tr_child1' } });
+      reply(emit, '已放行检查点，等子任务交回结果。');
+    },
+  ]);
+  const oCkpt = await runGroupManaged({ runner: rCkpt, room: rmCkpt, lead: ldCkpt, bot: ldCkpt, text: '子任务到检查点，请核查放行' });
+  assert.equal(oCkpt.ok, true, oCkpt.text);
+  assert.equal(lsCkpt.calls.length, 1, '放行检查点成功后不再误催 managed_unfinished');
+
+  // (a3) 反例：approve_subtask_checkpoint 返回 isError: true 且没 @ 任何人 → 不算交棒，仍要催
+  const { runner: rCkptErr, room: rmCkptErr, lead: ldCkptErr, leadSession: lsCkptErr } = setupGroup([
+    async ({ emit }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'approve_subtask_checkpoint', args: { childTaskRunId: 'tr_missing' } });
+      emit({ type: 'tool_execution_end', toolName: 'approve_subtask_checkpoint', isError: true });
+      reply(emit, '我看看还有什么问题。');
+    },
+    async ({ emit }) => { begin(emit); reply(emit, '重新核对并继续推进。'); },
+  ]);
+  const oCkptErr = await runGroupManaged({ runner: rCkptErr, room: rmCkptErr, lead: ldCkptErr, bot: ldCkptErr, text: '核查检查点' });
+  assert.equal(oCkptErr.ok, true, oCkptErr.text);
+  assert.equal(lsCkptErr.calls.length, 2, '放行工具失败（isError: true）不算交棒，仍要催');
+
+  // (b) 受管负责人仅用正文 @ 同事 → 不误催 managed_unfinished
+  const { runner: rLeadMention, room: rm2, lead: ld2, fe: fe2, leadSession: ls2 } = setupGroup([
+    async ({ emit }) => {
+      begin(emit);
+      reply(emit, `@${fe2.name} 请负责登录页改造并交回改动说明。`);
+    },
+  ]);
+  const o2 = await runGroupManaged({ runner: rLeadMention, room: rm2, lead: ld2, bot: ld2, text: '拆解派工' });
+  assert.equal(o2.ok, true, o2.text);
+  assert.equal(ls2.calls.length, 1, '受管负责人正文 @ 同事也算交棒，不再催');
+
+  // (c) 受管成员只正文 @ 负责人、未调 task_report → 仍必须催它交卷
+  const { runner: rMem, room: rm3, lead: ld3, fe: fe3, feSession: fs3 } = setupGroup([], {
+    memberScript: [
+      async ({ emit }) => { begin(emit); await work(emit); reply(emit, `@${ld3.name} 我改完啦。`); },
+      async ({ emit }) => { begin(emit); reply(emit, '已通过 task_report 提交。'); },
+    ],
+  });
+  const o3 = await runGroupManaged({ runner: rMem, room: rm3, lead: ld3, bot: fe3, text: '执行子任务' });
+  assert.equal(o3.ok, true, o3.text);
+  assert.equal(fs3.calls.length, 2, '受管成员不能靠 @ 负责人跳过 task_report 交付');
+});
+
+await test('★ P2(GA回归)：硬超时已有半截正文 → 保持 error，绝不覆写成 done', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '查到一半的内容' } });
+      while (!s.aborted) await sleep(10);
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    },
+  ], { runTimeoutMs: 60, turnGraceMs: 0 });
+  const res = await runner.run(room.id, bot.id, '慢请求');
+  assert.equal(res.ok, false);
+  const msg = store.listMessages(room.id, { limit: 50 }).find((m) => m.id === res.messageId);
+  assert.equal(msg?.status, 'error', '硬超时哪怕已有部分输出也必须标 error');
+  assert.match(String(msg?.error), /超时|中断/);
+  assert.equal(msg?.meta?.interrupted, undefined);
+  assert.ok(String(msg?.text).includes('查到一半的内容'), `应保留已输出正文：${msg?.text}`);
+});
+
+await test('★ P2(GA回归)：看门狗心跳断了且已有半截正文 → 保持 error 并保留心跳文案，不覆写成 done 或「已终止」', async () => {
+  let partialSent = false;
+  const { runner, room, bot, entry } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '断流前已输出内容' } });
+      partialSent = true;
+      while (!s.aborted) await sleep(10);
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    },
+  ]);
+  const runPromise = runner.run(room.id, bot.id, '无进展任务');
+  await waitFor(() => partialSent && Boolean(entry.liveMsgId), 2000);
+  entry.stallNotified = true;
+  stallCleanupEntry(runner, { roomId: room.id, botId: bot.id, entry, ageMs: 361_000 });
+  const res = await runPromise;
+  assert.equal(res.ok, false);
+  const msg = store.listMessages(room.id, { limit: 50 }).find((m) => m.id === res.messageId);
+  assert.equal(msg?.status, 'error', '看门狗中断后绝不能覆写成 done');
+  assert.match(String(msg?.error), /心跳断了：361 秒没动静/, `不能被覆写成「已终止」：${msg?.error}`);
+  assert.equal(msg?.meta?.interrupted, undefined);
+  assert.ok(String(msg?.text).includes('断流前已输出内容'), `半截正文也应保留：${msg?.text}`);
+});
+
+await test('★ P2 正向对照：用户主动插话打断且已有正文 → 仍保持 done + meta.interrupted', async () => {
+  let partialSent = false;
+  const { runner, room, lead, leadSession } = setupGroup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '用户插话前已写出的结论' } });
+      partialSent = true;
+      while (!s.aborted) await sleep(10);
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    },
+  ]);
+  const events = [];
+  const onEvent = (ev) => events.push(ev);
+  runner.bus.on('event', onEvent);
+  const entry = runner.sessions.get(`${room.id}:${lead.id}`);
+  const runPromise = runner.run(room.id, lead.id, '被打断的任务', { groupTurn: true, meta: { text: '先写方案' } });
+  await waitFor(() => partialSent && Boolean(entry.liveMsgId), 2000);
+  interruptRoundForUser(runner, room.id);
+  const res = await runPromise;
+  runner.bus.off('event', onEvent);
+  const msg = store.listMessages(room.id, { limit: 50 }).find((m) => m.id === res.messageId);
+  assert.equal(msg?.status, 'done');
+  assert.equal(msg?.error, null);
+  assert.equal(msg?.meta?.interrupted, true);
+  assert.ok(String(msg?.text).includes('用户插话前已写出的结论'));
+  assert.equal(events.some((ev) => ev.t === 'msg.error' && ev.msgId === res.messageId), false, '保留为 done 的打断气泡不该再发 msg.error');
+  assert.equal(leadSession.aborted, true);
 });
 
 for (const r of results) {

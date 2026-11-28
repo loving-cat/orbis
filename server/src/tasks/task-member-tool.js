@@ -43,7 +43,8 @@ export function buildMemberTaskTool({ runner, store, roomId, botId, laneKey = nu
       '把当前目标拆出一份可独立完成的小任务，派给部门里的某个成员去做。' +
       '每份小任务都要写清目标与验收条件；派出去之后成员会自己执行，结果回来你再继续。' +
       '如果两份活要改同一批文件，填 files 声明一下——撞车的会排队，不会两个人同时改坏同一份文件。' +
-      '不要替成员做它们自己的工作。',
+      '不要替成员做它们自己的工作。' +
+      '仅在受管任务轮次可用；普通群聊直接在回复正文里用「@成员名字」派活或写分工即可，无需调用本工具。',
     parameters: Type.Object({
       memberBotId: Type.String({ description: '指派给哪个成员（部门成员 id）' }),
       requirement: Type.String({ description: '这份小任务要达成什么' }),
@@ -128,7 +129,21 @@ export function buildMemberTaskTool({ runner, store, roomId, botId, laneKey = nu
         return error(`这次执行不能派活：${submission.text}`);
       }
       if (submission.kind !== SUBMISSION.managed) {
-        return error('当前没有受管任务，不能派活。');
+        // ★ 普通群聊轮次（本轮没有受管任务）：工具还在工具栏上，模型会本能先调它。
+        //   只回一句「不能派活」会让它以为任务系统挂了，转头自己包办全套活
+        //   （Mac 实机老群 + 新群 100% 复现）。要指名道姓给一条立刻可行的路。
+        const rawTarget = String(params?.memberBotId ?? '').trim();
+        const cleanTarget = rawTarget.replace(/^@+/, '').trim();
+        const deptBots = (store.getRoom?.(roomId)?.botIds ?? []).map((id) => store.getBot?.(id)).filter(Boolean);
+        const resolved = deptBots.find((b) => b.id === rawTarget)
+          ?? (cleanTarget ? deptBots.find((b) => String(b.name ?? '').trim() === cleanTarget) : null)
+          ?? store.getBot?.(rawTarget);
+        const targetName = String(resolved?.name ?? '').trim() || '成员名字';
+        return error(
+          '当前没有受管任务（本轮是普通群聊），无需调用 assign_member_task。'
+          + `请直接在你的回复正文里写「@${targetName}」并写清要做什么、交回什么和验收标准，`
+          + '系统会自动唤醒对方执行——这不是系统故障，不要因此替成员干活。',
+        );
       }
 
       // 2) 部门职责：必须是这个部门的负责人
@@ -282,7 +297,12 @@ export function buildCheckpointApproveTool({ runner, store, roomId, botId, laneK
     execute: async (_toolCallId, params) => {
       const submission = readManagedSubmission({ runner, taskRuns, roomId, botId, laneKey });
       if (submission.kind === SUBMISSION.invalid) return error(`这次执行不能放行：${submission.text}`);
-      if (submission.kind !== SUBMISSION.managed) return error('当前没有受管任务，不能放行。');
+      if (submission.kind !== SUBMISSION.managed) {
+        return error(
+          '当前没有受管任务（本轮是普通群聊），无需调用 approve_subtask_checkpoint。'
+          + '普通群聊里没有等你放行的 checkpoint，直接在回复正文里确认即可。',
+        );
+      }
 
       const room = store.getRoom(roomId);
       if (!room || room.kind !== 'group' || !isLeadOfRoom(room, botId)) {

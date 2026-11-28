@@ -44,6 +44,7 @@ const POOL = await import(src('tasks/task-worker-pool.js'));
 const TIER = await import(src('tasks/task-model-tier.js'));
 const LANES = await import(src('runner/session-lanes.js'));
 const BRIDGE = await import(src('runner/task-bridge.js'));
+const { createReportCollector } = await import(src('tasks/task-report.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -525,6 +526,34 @@ await test('14. ★ 五处按 key 存的状态全部绑泳道：报告/上下文
   assert.deepEqual(disposed, ['dispose:tr_kidA'], '必须 dispose');
 });
 
+await test('14b. ★ need_approval 核验按泳道查阻塞记录：分身 / #fb 泳道不能被误拒', async () => {
+  // 旧实现 verifyReportWait 一律按主泳道找 collector：分身 / #fb 泳道上的
+  // need_approval 明明是本轮真实撞过的审批，也会被判定成「借来的等待」。
+  const laneFb = LANES.sessionLaneKey({ roomId: room.id, botId: memberA.id, cloneId: 'tr_kidFb' });
+  const collector = createReportCollector();
+  const runner = { store, sessions: new Map(), reportScopes: new Map(), managedInflight: new Map() };
+  BRIDGE.activateReportScope(runner, laneFb, collector);
+  const approval = store.createApproval({
+    roomId: room.id, botId: memberA.id, tool: 'bash', summary: 'fixture lane', hash: 'fixture-need-approval-lane',
+  });
+  BRIDGE.notePolicyBlocked(runner, room.id, memberA.id, approval, { created: true }, laneFb);
+  const verdict = BRIDGE.collectReport(
+    runner, room.id, memberA.id,
+    { phase: 'need_approval', waitFor: { approvalId: approval.id } },
+    laneFb,
+  );
+  assert.equal(verdict.ok, true, `按泳道查阻塞记录：${verdict.why ?? '未知原因'}`);
+  assert.equal(verdict.report?.kind, 'need_approval');
+  // 主泳道也注册独立 collector：验证真按泳道隔离（而不是因为主泳道没有 collector 才拒）
+  const mainKey = `${room.id}:${memberA.id}`;
+  BRIDGE.activateReportScope(runner, mainKey, createReportCollector());
+  const mainLane = BRIDGE.collectReport(
+    runner, room.id, memberA.id,
+    { phase: 'need_approval', waitFor: { approvalId: approval.id } },
+  );
+  assert.equal(mainLane.ok, false, '主泳道有独立 collector 但未记录该阻塞，绝不能跨泳道借用');
+  assert.match(mainLane.why, /不是这次执行实际遇到的操作阻塞/);
+});
 // ---------------------------------------------------------------------------
 // 4. 端到端：分档（真 runtime.runOne）
 // ---------------------------------------------------------------------------

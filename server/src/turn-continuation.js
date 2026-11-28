@@ -196,6 +196,7 @@ export function claimsCompleted(text) {
  * @param {boolean} [p.completed] 已申请完成（受管 apply_completion）
  * @param {boolean} [p.waiting] 已登记合法等待（审批/输入/依赖/弹了询问卡片）
  * @param {boolean} [p.askFirst] 用户要求先确认
+ * @param {boolean} [p.handedOff] 这一轮已经把活交给同事处理（群聊 @ 同事 / 调 assign_member_task 或 approve_subtask_checkpoint 成功）
  * @param {number} [p.nudges] 这一轮已经催过几次
  * @param {number} [p.max] 最多催几次
  * @param {boolean} [p.actedSinceNudge] 上次催促后它有没有真的动手（调过工具）
@@ -203,12 +204,13 @@ export function claimsCompleted(text) {
  */
 export function shouldNudge({
   text = '', userPrompt = '', managed = false, workTurn = false, completed = false, waiting = false,
-  askFirst = false, nudges = 0, max = 2, actedSinceNudge = true,
+  askFirst = false, handedOff = false, nudges = 0, max = 2, actedSinceNudge = true,
 } = {}) {
   const no = (why, kind = 'none') => ({ nudge: false, kind, why });
   if (completed) return no('已申请完成');
   if (waiting) return no('在等合法的外部条件');
   if (askFirst) return no('用户要求先确认');
+  if (handedOff) return no('本轮已把活交给同事处理', 'handed_off');
   if (nudges >= Math.max(0, Number(max) || 0)) return no('催促次数已用完');
   if (nudges > 0 && !actedSinceNudge) return no('催了以后仍只回文字：它是真的需要用户');
   if (!managed && !workTurn) return no('纯聊天回合：提问原样留着');

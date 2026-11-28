@@ -18,7 +18,8 @@ export function buildExpertReviewTool({ runner, store, roomId, botId, laneKey = 
     label: '负责人专业验收',
     description:
       '负责人对当前受管任务的 expert 验收条件作专业判断（通过/不通过并说明理由）。' +
-      '这是判断记录，不是机械证明；机械条件仍由系统另行核对。',
+      '这是判断记录，不是机械证明；机械条件仍由系统另行核对。' +
+      '仅在受管验收轮次可用；普通群聊直接在回复正文里写验收结论即可，无需调用本工具。',
     parameters: Type.Object({
       conditionId: Type.String({ description: '目标里 expert 验收条件的 id' }),
       verdict: Type.Union([Type.Literal('passed'), Type.Literal('failed')]),
@@ -27,7 +28,14 @@ export function buildExpertReviewTool({ runner, store, roomId, botId, laneKey = 
     }),
     execute: async (_id, params) => {
       const submission = readManagedSubmission({ runner, taskRuns, roomId, botId, laneKey });
-      if (submission.kind !== SUBMISSION.managed) return error(submission.kind === SUBMISSION.invalid ? submission.text : '当前不是受管验收回合。');
+      if (submission.kind !== SUBMISSION.managed) {
+        // ★ 普通群聊轮次：只回「不是受管验收回合」会让负责人以为验收链路坏了，
+        //   要直接说清替代做法（正文里写结论），并保留原有前缀供既有断言匹配。
+        return error(submission.kind === SUBMISSION.invalid
+          ? submission.text
+          : '当前不是受管验收回合（本轮是普通群聊），无需调用 task_expert_review；'
+            + '请直接在回复正文里写出你的验收结论与理由即可。');
+      }
       const room = store.getRoom(roomId);
       if (!room || !isRoomLead(room, botId)) return error('只有本部门真实负责人可以作专业验收判断。');
       const conditionId = String(params?.conditionId ?? '').trim();

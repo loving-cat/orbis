@@ -89,8 +89,11 @@ export function interruptRoundForUser(runner, roomId) {
       );
       // ★ 已经吐出来的正文不许跟着气泡一起消失（真机：用户插话后整条回复当场不见）。
       //   从会话拿 liveDraft：pushDelta 有 80ms 节流，最后几个字可能还没落库。
-      const lane = [...runner.sessions].find(([key]) =>
-        key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId)?.[1] ?? null;
+      // ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的 liveDraft（缺 liveMsgId 且仅一条会话时才兜底兼容旧单测）。
+      const botLanes = [...runner.sessions].filter(([key]) =>
+        key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
+      const lane = botLanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
+        ?? (botLanes.length === 1 && !botLanes[0][1]?.liveMsgId ? botLanes[0][1] : null);
       const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
       const savedText = String(draft || msg.text || '').trim();
       runner.store.updateMessage(roomId, msg.id, savedText
@@ -307,6 +310,8 @@ async function runManagedOnce(runner, {
     reason: kickoff ? '部门刚成立，先由你安排' : openerBotId ? openerName + ' 叫了你' : '用户发了新消息',
     members: dept.members,
     leadId: dept.leadId,
+    // 受管执行：派活 / 计划 / 黑板都是真实可用的，提示词里不要加禁止提示
+    managed: true,
     order: { index: 1 },
   });
 
@@ -685,6 +690,10 @@ export async function executeGroupRound(
       reason: item.reason,
       members,
       leadId,
+      // 普通群聊轮次 → 提示词里明确禁止误调受管工具，改走「@同事名字」派活。
+      // 受管轮次在进入这一层之前已经 return，这里恒为 false —— 仍然显式传参，
+      // 将来把受管轮次并回同一循环时也不会静默退回错误口径。
+      managed: isManagedRound,
       order: { index: runs },
       // 用户直接发起的一轮（不是同事派活）：提示词里不许诱导它 [PASS]
       // 没有派活人 = 这条是用户自己发的（或在收首轮）；有人 fromId 才是同事 @

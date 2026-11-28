@@ -149,6 +149,29 @@ test('★ 插话打断流式气泡：已吐正文保留（含 liveDraft 未落�
   assert.equal(empty.status, 'aborted', '空壳照旧标 aborted（App 端隐藏）');
 });
 
+test('★ 分身并发插话：liveDraft 按 liveMsgId 精确匹配，绝不把分身 A 正文写进分身 B', () => {
+  const { runner, roomId, messages } = makeRunner({ busy: true });
+  runner.sessions.set(`${roomId}:b_clone#clone_a`, {
+    session: {}, busy: true, liveMsgId: 'm_a', turnController: { abort() {} }, liveDraft: () => '分身A正文',
+  });
+  runner.sessions.set(`${roomId}:b_clone#clone_b`, {
+    session: {}, busy: true, liveMsgId: 'm_b', turnController: { abort() {} }, liveDraft: () => '分身B正文',
+  });
+  const msgA = { id: 'm_a', roomId, authorType: 'bot', authorId: 'b_clone', authorName: '开发', text: '旧A', status: 'streaming', steps: [] };
+  const msgB = { id: 'm_b', roomId, authorType: 'bot', authorId: 'b_clone', authorName: '开发', text: '旧B', status: 'streaming', steps: [] };
+  const msgOther = { id: 'm_other', roomId, authorType: 'bot', authorId: 'b_clone', authorName: '开发', text: '第三条已落库正文', status: 'streaming', steps: [] };
+  messages.push(msgA, msgB, msgOther);
+
+  interruptRoundForUser(runner, roomId);
+
+  assert.equal(msgA.text, '分身A正文');
+  assert.equal(msgB.text, '分身B正文', '分身 B 必须取自己 liveMsgId 对应的草稿，不能串成 A');
+  assert.equal(msgOther.text, '第三条已落库正文', '找不到对应 liveMsgId 时绝不借用兄弟分身草稿，只退回自己已落库 text');
+  assert.equal(msgA.status, 'done');
+  assert.equal(msgB.status, 'done');
+  assert.equal(msgOther.status, 'done');
+});
+
 test('★ 打断保留正文：另外两条路径（abortReplace / 收尾 catch）也守住了', () => {
   const dl = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'duplex-lane.js'), 'utf8');
   assert.match(dl, /interrupted: true/, 'abortReplace 要把已吐正文保住并标 interrupted');

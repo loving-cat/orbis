@@ -159,6 +159,20 @@ test('shouldNudge：受管任务没申请完成就收手 → 催一次「做完�
   assert.match(nudgePrompt(v.kind, { managed: true }), /apply_completion/);
 });
 
+test('★ shouldNudge：handedOff=true（本轮已 @ 同事或派工成功）→ 普通群聊与受管负责人均不误催', () => {
+  const planTail = '@前端 请把登录页改成深色主题。接下来我会等他交回后统一验收。';
+  assert.equal(shouldNudge({ text: planTail, workTurn: true, handedOff: false }).nudge, true);
+  const v1 = shouldNudge({ text: planTail, workTurn: true, handedOff: true });
+  assert.equal(v1.nudge, false);
+  assert.equal(v1.kind, 'handed_off');
+  const v2 = shouldNudge({ text: '@负责人 这里口径用 A 还是 B？', workTurn: true, handedOff: true });
+  assert.equal(v2.nudge, false);
+  assert.equal(v2.kind, 'handed_off');
+  const v3 = shouldNudge({ text: '已派给前端处理。', managed: true, workTurn: true, handedOff: true });
+  assert.equal(v3.nudge, false);
+  assert.equal(v3.kind, 'handed_off');
+});
+
 test('先问我 / 先停：用户原话与插话都认', () => {
   assert.equal(wantsAskFirst('改之前先问我'), true);
   assert.equal(wantsAskFirst('先别动，等我确认'), true);

@@ -264,6 +264,66 @@ try {
       f.runner.sessions.delete(lane);
     }
   });
+  await test('★ 普通群聊误调受管工具：报错要按真实成员名指路，并说明不是系统故障', async () => {
+    // 现场：任意部门群（含新建群）直接对话 = 普通群聊轮次（managedContext 为 null）。
+    // 旧实现只回「当前没有受管任务，不能派活。」，负责人以为任务系统挂了，
+    // 转头自己包办全套活（Mac 实机老群 + 新群 100% 复现）。
+    const f = fixture(), { room, lead, member } = department();
+    const o = (await run(f, room, lead)).session.options;
+    const tool = (name) => {
+      const found = o.customTools.find((t) => t.name === name);
+      assert.ok(found, `${name} 应该注册给负责人`);
+      return found;
+    };
+    for (const name of ['assign_member_task', 'task_plan', 'task_blackboard', 'task_report']) {
+      assert.match(tool(name).description, /仅在受管任务轮次可用/, `${name} 的说明要写清普通群聊不用调`);
+    }
+    assert.match(tool('task_expert_review').description, /仅在受管验收轮次可用/, '验收工具要写清普通群聊不用调');
+    const assign = await tool('assign_member_task').execute('fixture-call', {
+      memberBotId: member.id, requirement: 'fixture', verification: [{ kind: 'expert', description: 'x' }],
+    });
+    assert.equal(assign.isError, true);
+    const assignText = assign.content[0].text;
+    assert.match(assignText, /当前没有受管任务/, '老测试契约：前缀必须保留');
+    assert.ok(assignText.includes(`@${member.name}`), `要按真实成员名指路（不是 id）：${assignText}`);
+    assert.match(assignText, /不要因此替成员干活/, '要明确说这不是系统故障、不许自己包办');
+    const plan = await tool('task_plan').execute('fixture-call', { steps: [{ member: member.id, task: 'fixture step' }] });
+    assert.equal(plan.isError, true);
+    assert.match(plan.content[0].text, /当前没有受管任务/);
+    assert.match(plan.content[0].text, /@成员名字/, '要给出普通群聊替代做法');
+    const board = await tool('task_blackboard').execute('fixture-call', { kind: 'fact', text: 'fixture' });
+    assert.equal(board.isError, true);
+    assert.match(board.content[0].text, /当前没有受管任务/);
+    assert.match(board.content[0].text, /群回复正文/, '黑板工具要指回群回复正文');
+    // task_report / task_expert_review 是同一类漏网：普通对话里一调就被拒
+    const report = await tool('task_report').execute('fixture-call', { phase: 'progress', note: 'fixture' });
+    assert.equal(report.isError, true);
+    assert.match(report.content[0].text, /普通对话\/普通群聊无需调用 task_report/);
+    assert.match(report.content[0].text, /回复正文/);
+    const expert = await tool('task_expert_review').execute('fixture-call', { conditionId: 'c1', verdict: 'passed', note: 'fixture' });
+    assert.equal(expert.isError, true);
+    const expertText = expert.content[0].text;
+    assert.match(expertText, /当前不是受管验收回合/, '#fb 用例的老契约：前缀要保留');
+    assert.match(expertText, /无需调用 task_expert_review/);
+    assert.match(expertText, /回复正文/);
+    // 传成员名字或带 @ 名字也能解析出真实成员名（普通群聊模型经常误把名字当 memberBotId 传）
+    const byName = await tool('assign_member_task').execute('fixture-call', {
+      memberBotId: member.name, requirement: 'fixture', verification: [{ kind: 'expert', description: 'x' }],
+    });
+    assert.equal(byName.isError, true);
+    assert.ok(byName.content[0].text.includes(`「@${member.name}」`), `按名字也能指路：${byName.content[0].text}`);
+    const byAtName = await tool('assign_member_task').execute('fixture-call', {
+      memberBotId: `@${member.name}`, requirement: 'fixture', verification: [{ kind: 'expert', description: 'x' }],
+    });
+    assert.equal(byAtName.isError, true);
+    assert.ok(byAtName.content[0].text.includes(`「@${member.name}」`), `带 @ 名字也能指路：${byAtName.content[0].text}`);
+    // 查不到的成员 id：回落「成员名字」，但仍是同一条指路文案（不能崩）
+    const unknown = await tool('assign_member_task').execute('fixture-call', {
+      memberBotId: 'b_missing', requirement: 'fixture', verification: [{ kind: 'expert', description: 'x' }],
+    });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /「@成员名字」/);
+  });
   await test('★ 成员增减不再改变执行能力（只改变提示词里的调度规矩）', async () => {
     // 老规则是“有同事就不能自己干”，于是同样一句话在单人部门和多人部门
     // 行为完全不同。现在两种房型都有手，差别只在提示词。

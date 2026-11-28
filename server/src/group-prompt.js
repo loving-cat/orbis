@@ -214,6 +214,12 @@ export function composeGroupPrompt(
     closing = false,
     // 这一轮是不是**用户直接点名**（不是同事派活）。用户点名时不许诱导它回 [PASS]。
     userAddressed = false,
+    // 这一轮是不是**受管任务轮次**（主控私聊派单 / 任务入口建的 TaskRun）。
+    // 普通群聊是 false：那时工具栏里虽然还挂着 assign_member_task / task_plan /
+    // task_blackboard / task_report / task_expert_review，但没有受管上下文，一调就被拒。模型会本能
+    // 优先调结构化工具，撞上「当前没有受管任务」就以为任务系统挂了，转头自己
+    // 包办全套活（Mac 实机老群 + 新群 100% 复现，2026-11-28）。
+    managed = false,
     // 记录被裁掉了几条：由 transcriptFor 给出；没传就看数组上挂的属性
     droppedCount = null,
   } = {},
@@ -320,6 +326,12 @@ export function composeGroupPrompt(
         '    不要默默接手后当成别人的交付汇报 —— 那会把掉链子的事故掩盖掉。',
         '  ★ **git 提交纪律**：除非用户明确要求提交，否则**不得擅自 `git commit`**（改动留在工作区等验收 / 确认后再提交）。',
         '',
+        // ★ 普通群聊轮次：这些受管工具还在工具栏上，但没有受管上下文，一调就被拒。
+        //   事前说清替代做法，模型才不会撞墙后以为系统故障、自己包办全套活。
+        isDelegatingLead(roleRoom, bot) && !managed
+          ? '★ 本轮是普通群聊（没有受管任务上下文），不要调用 assign_member_task / approve_subtask_checkpoint / task_plan / task_blackboard / task_report / task_expert_review ——'
+            + ' 直接在回复正文里用「@同事名字」写清要做什么、交回什么和验收标准，系统会立刻唤醒该成员执行。'
+          : '',
         '你的做法：',
         '1. 先把要求拆成几件具体的活，判断每一件该交给谁。',
         '2. **就在这个群里用 @同事名字 把活派出去**——被 @ 的人会接着在群里发言去干。',
@@ -342,6 +354,11 @@ export function composeGroupPrompt(
     : [
         `你是「${room.name}」的成员，不是老大——**只做别人派给你的事**。`,
         '',
+        // ★ 普通群聊没有受管上下文：报告 / 黑板这两个工具一调就被拒，
+        //   事前说清「直接群里回结果」比事后解释便宜得多。
+        ...(!managed
+          ? ['★ 本轮是普通群聊，无需调用 task_report / task_blackboard，直接在群里回复执行结果即可。', '']
+          : []),
         '你的做法：',
         '1. 老大或同事 @ 你，就是要你干这件事：把它做完，**在群里直接给结果**。',
         '2. 需要别人配合，就 @对方名字，把那部分交给它。',

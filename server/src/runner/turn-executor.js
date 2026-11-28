@@ -34,7 +34,7 @@ import {
   CONTINUE_NOTE, extractContinuation, wantsAskFirst, wrapUpPrompt,
 } from '../turn-continuation.js';
 import {
-  STEP_CAP_GRACE, isBlockingAsk, managedIsAutonomous, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout,
+  STEP_CAP_GRACE, hasGroupHandOff, isBlockingAsk, managedIsAutonomous, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout,
 } from './turn-slicing.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
 import { settleRunningSteps, applyPendingReseat } from './stream-bubbles.js';
@@ -455,7 +455,7 @@ async function runWithLease(
   /** 这一轮一共调过几次工具（换条会清空 steps，这个不清） */
   let toolCalls = 0;
   /** 这一轮弹过「要停下来等」的卡片（blocking 询问 / 接入确认）：续跑守卫不能催 */
-  let askedUser = false;
+  let askedUser = false, delegated = false;
   /** 最后一条回复的正文（续跑守卫看它判断是不是「半路停下来问」） */
   let lastAssistantText = '';
   // ★ 长度截断止血用的三个事实（见 context-budget.lengthTruncationOf 的注释）
@@ -641,6 +641,7 @@ async function runWithLease(
           step.status = event.isError ? 'error' : 'done';
           step.durationMs = event.durationMs ?? Date.now() - step.startedAt;
         }
+        if ((event.toolName === 'assign_member_task' || event.toolName === 'approve_subtask_checkpoint') && !event.isError) delegated = true;
         pushSteps();
         // 工具回来了 → 下一次请求马上发出，从这里重新开始算等模型。
         // ★ 只在**所有**工具都结束时才起表：并发工具还在跑时起表，
@@ -842,6 +843,8 @@ async function runWithLease(
           ),
           // 插话里说了「先别动 / 等我确认」也算
           askFirst: askFirstAtStart || wantsAskFirst(entry.turnAmends ?? []),
+          // 群聊里已经通过 @ 同事或成功 assign_member_task / approve_subtask_checkpoint 把活交出去 → 不再误催
+          handedOff: hasGroupHandOff({ store: runner.store, roomId, botId, text: render() || lastAssistantText, managed: isManaged, delegated }),
         }),
         onNudge: (verdict, n) => {
           // 只记日志：以前往正文拼「（自动继续：不用等确认）」，用户看到的是系统口吻的尾巴
@@ -1095,12 +1098,14 @@ async function runWithLease(
       : responseFailure ?? modelFailure(err);
     failure = resolveIdleFailure(idle, cancelled(), failure) ?? failure;
     const current = runner.store.getMessage(roomId, botMsg.id);
-    const message = failure.aborted && current?.error === '已按你的要求终止'
+    const message = failure.aborted && (current?.error === '已按你的要求终止' || (current?.status === 'error' && current?.error))
       ? current.error
       : withModelHint(failure.error, runner.store.getBot(botId)?.model || runner.modelLabel?.() || '');
     const partial = render().trim();
-    // ★ 已保留正文（meta.interrupted）或取消时已有正文：绝不覆写回 aborted/清空（否则气泡当场消失）
-    const preserved = current?.meta?.interrupted === true || (cancelled() && partial !== '');
+    const sysAbort = timedOut || failure.timedOut === true || idle.fired === true
+      || entry.stallNotified === true || current?.status === 'error';
+    // ★ 已保留正文（meta.interrupted）或用户取消时已有正文：绝不覆写回 aborted；硬超时/心跳断/报错必须保持 error
+    const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && partial !== ''));
     const keepAborted = cancelled() && current?.status === 'aborted';
     if (stepCapHit) {
       settleRunningSteps(steps, '步数到上限，这一步没有返回结果');
@@ -1171,7 +1176,7 @@ async function runWithLease(
       { silent: true },
     );
     runner.bus.emit('event', {
-      t: keepAborted || recoverable ? 'msg.updated' : 'msg.error',
+      t: preserved || keepAborted || recoverable ? 'msg.updated' : 'msg.error',
       roomId,
       msgId: botMsg.id,
       error: message,
@@ -1331,16 +1336,6 @@ async function runWithLease(
   }
 }
 
-/**
- * 把「这一轮的在途气泡」按插话位置重新安置（P0-2 情形 B 的落地实现）。
- *
- * 为什么单独抽出来：它要同时做四件事（封口旧条、清空草稿、新开一条、
- * 把新条挪到插话之后），而它只在**流式过程中**被触发 —— 端到端跑需要真模型。
- * 抽成函数后可以直接单测：给定一条已写正文的 bot 消息 + 一条 user 插话，
- * 断言旧条定稿、新条排在 user 之后、且新条从空开始（内容不重复）。
- *
- * @returns {object|null} 新建的那条消息；没有待换条任务时返回 null
- */
 /**
  * 气泡收尾/换条的具体实现抽到了 `runner/stream-bubbles.js`（给后续接线留行预算）。
  * 这里**原样 re-export**，外部 `import { settleRunningSteps } from './turn-executor.js'`
