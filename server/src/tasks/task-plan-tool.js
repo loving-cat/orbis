@@ -178,7 +178,8 @@ export function buildPlanTool({ runner, store, roomId, botId, laneKey = null }) 
     description:
       '在派活**之前**先写出这件事怎么做：每条写清交给谁、要做什么、交付什么。'
       + '写好之后再照它一个一个派出去；之后每一轮你都会读到这份计划，按它对齐。'
-      + '同一轮重复调用是修订计划（覆盖），不是追加。',
+      + '同一轮重复调用是修订计划（覆盖），不是追加。'
+      + '仅在受管任务轮次可用；普通群聊直接在回复正文里用「@成员名字」派活或写分工即可，无需调用本工具。',
     parameters: Type.Object({
       steps: Type.Array(
         Type.Object({
@@ -208,7 +209,13 @@ export function buildPlanTool({ runner, store, roomId, botId, laneKey = null }) 
     execute: async (_toolCallId, params) => {
       const submission = readManagedSubmission({ runner, taskRuns, roomId, botId, laneKey });
       if (submission.kind === SUBMISSION.invalid) return error('现在不能写计划：' + submission.text);
-      if (submission.kind !== SUBMISSION.managed) return error('当前没有受管任务，不能写计划。');
+      if (submission.kind !== SUBMISSION.managed) {
+        // 普通群聊没有受管任务：直接说清替代做法，别让负责人以为系统坏了。
+        return error(
+          '当前没有受管任务（本轮是普通群聊），无需调用 task_plan；'
+          + '请直接在回复正文里列出分工计划并用「@成员名字」派活。',
+        );
+      }
       // ★ 受管提交里没有 taskRun 对象，只有身份字段。
       //   原来读 submission.taskRun 恒为 undefined，这个工具一调用就崩
       //   （Cannot read properties of undefined），等于完全不可用。

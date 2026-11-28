@@ -16,6 +16,8 @@
  */
 import { log } from '../util.js';
 import { continuationPrompt, nudgePrompt, shouldNudge } from '../turn-continuation.js';
+import { parseMentions } from '../mentions.js';
+import { isLeadOfRoom } from '../role-tools.js';
 
 /** 步数到上限、发出收尾通知后，再宽限几轮回复才硬收住 */
 export const STEP_CAP_GRACE = 3;
@@ -29,6 +31,29 @@ export const STEP_CAP_GRACE = 3;
 export function isBlockingAsk(toolName, args = null) {
   if (toolName === 'confirm_site') return true;
   return toolName === 'ask_user' && args?.blocking === true;
+}
+
+/**
+ * 群聊收尾时是否「已经把活交给同事处理」：命中则续跑守卫不再误催。
+ *
+ * · 仅群聊有效（单聊没别人可交，原样由守卫判断）；
+ * · 非受管群聊：只要正文 @ 到了除自己外的群成员（或 @all 且群里有其他人）就豁免，
+ *   负责人正文 @ 派活、成员 @ 负责人问口径都不再被逼去自己干；
+ * · 受管群聊：负责人成功调用 assign_member_task / approve_subtask_checkpoint 或正文 @ 成员算交棒，
+ *   但受管子任务的普通成员必须靠 task_report 交付（不能仅靠 @ 负责人跳过交卷）。
+ */
+export function hasGroupHandOff({
+  store, roomId, botId, text = '', managed = false, delegated = false,
+} = {}) {
+  const room = store?.getRoom?.(roomId);
+  if (!room || room.kind !== 'group') return false;
+  if (managed && delegated) return true;
+  const members = (room.botIds ?? []).map((id) => store.getBot?.(id)).filter(Boolean);
+  if (!members.some((m) => m.id !== botId)) return false;
+  const { all, found } = parseMentions(text, members, { selfId: botId });
+  if (!found.length && !all) return false;
+  if (managed) return isLeadOfRoom(room, botId);
+  return true;
 }
 
 /** 受管任务是不是「自主推进」：以根任务为准（子任务跟着整件事走） */

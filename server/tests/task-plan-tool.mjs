@@ -17,7 +17,7 @@
  */
 import assert from 'node:assert/strict';
 
-const { normalizePlan, renderPlan, planMembersFor } = await import('../src/tasks/task-plan-tool.js');
+const { normalizePlan, renderPlan, planMembersFor, buildPlanTool } = await import('../src/tasks/task-plan-tool.js');
 
 let passed = 0;
 let failed = 0;
@@ -134,5 +134,10 @@ test('房间不存在 / store 缺方法时退化成花名册，不抛', () => {
   assert.deepEqual(planMembersFor(bare, 'r_main'), []);
 });
 
+test('★ 工具说明写清「仅受管任务轮次可用」，普通群聊直接正文 @ 成员', () => {
+  const tool = buildPlanTool({ runner: {}, store: { taskRuns: {} }, roomId: 'r_fixture', botId: 'b_fixture' });
+  assert.match(tool.description, /仅在受管任务轮次可用/);
+  assert.match(tool.description, /@成员名字/);
+});
 console.log(`\ntask-plan-tool：${passed}/${passed + failed} 通过`);
 process.exit(failed ? 1 : 0);
