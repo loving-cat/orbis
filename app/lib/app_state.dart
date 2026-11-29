@@ -1087,6 +1087,41 @@ class AppState extends ChangeNotifier {
       _notify();
       return;
     }
+    if (!localNeedsToken && _lastRefreshStatus == 401) {
+      // ★ 本机免密模式也会 401：服务端刚重启换了 local-token（我们手里是旧的），
+      //   或者端口上根本不是我们的实例。先强制重读磁盘 token 并重试一次。
+      refreshLocalTokenFromDisk();
+      await refresh();
+      if (_lastRefreshStatus == 401) {
+        // 仍然 401 → 说清原因并**停掉重连循环**（不能再 connect() 空转）。
+        String where = '';
+        try {
+          final body = await fetchHealthBody(serverUrl!);
+          final id = body == null ? null : HealthIdentity.fromHealth(body);
+          final want = serverDataDir.trim().isNotEmpty
+              ? serverDataDir.trim()
+              : (defaultLocalDataDir() ?? '');
+          if (id != null &&
+              id.dataDir.isNotEmpty &&
+              want.isNotEmpty &&
+              normalizeDataDir(id.dataDir) != normalizeDataDir(want)) {
+            where = '（端口上跑的是数据目录 ${id.dataDir} 的实例）';
+          }
+        } catch (_) {}
+        localToken = '';
+        await prefs.remove(_kLocalToken);
+        serverProblem =
+            '本机服务端拒绝访问（401）：目标端口上的服务令牌不匹配$where，'
+            '可能是另一个数据目录的 Orbis 实例占着这个端口。'
+            '点「重新启动服务端」会自动换端口恢复。';
+        link = LinkState.offline;
+        // ★ 同时暂停后台看门狗的自动重拉：否则 4 秒后又从头撞一遍 401，
+        //   用户看到的是「一直转圈」。点「重新启动服务端」会清掉这个标记。
+        serverRetryPaused = true;
+        _notify();
+        return;
+      }
+    }
     connect();
   }
 

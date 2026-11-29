@@ -17,6 +17,8 @@ fs.rmSync(HOME, { recursive: true, force: true });
 
 const { store } = await import('../src/store.js');
 const { createPolicyExtension } = await import('../src/policy-hook.js');
+const { checkSelfServiceCommand } = await import('../src/self-service-guard.js');
+const serverEntry = path.resolve(import.meta.dirname, '..', 'src', 'index.js');
 
 const results = [];
 async function test(name, fn) {
@@ -319,6 +321,94 @@ await test('★ C3：awayAfterMs 0 与「没传这个字段」是两个目标', 
     input: { op: 'update', requireProof: true },
   });
   assert.equal(other?.block, true, '批了 awayAfterMs:0 不等于批了别的策略改动');
+});
+
+// ---------------------------------------------------------------- 防自杀守卫（P0-1）
+await test('★★ 防自杀守卫：kill / taskkill / Stop-Process 杀当前服务端 PID → 拦截', () => {
+  const h = install();
+  for (const cmd of [
+    'kill -9 ' + process.pid,
+    'kill ' + process.pid,
+    'taskkill /PID ' + process.pid + ' /F',
+    'pwsh -Command "Stop-Process -Id ' + process.pid + ' -Force"',
+    'killall node',
+    'taskkill /IM node.exe /F',
+  ]) {
+    const r = call(h, 'bash', cmd);
+    assert.equal(r?.block, true, cmd + ' 必须被拦');
+    assert.match(String(r.reason), /热更新|禁止 Bot 自行/);
+  }
+});
+
+await test('★★ 防自杀守卫：只拦真实入口/全杀 node，不误杀用户项目', () => {
+  store.updatePolicy({ denyCommands: [], allowCommands: [] });
+  const h = install();
+  for (const cmd of [
+    'node "' + serverEntry + '" --port 9000',
+    'orbis-server',
+    'pkill node',
+    'pkill -x node',
+  ]) {
+    const r = call(h, 'bash', cmd);
+    assert.equal(r?.block, true, cmd + ' 必须被拦（会弄死/顶掉正牌服务端）');
+  }
+  // ★ 负例：用户项目里同样的相对路径绝不能被误杀（不按 cwd 推导）
+  for (const cmd of [
+    'node src/index.js',
+    'node ./src/index.js',
+    'node server/src/index.js',
+    'cd my-erp/server && node src/index.js',
+    'pkill -f "node my-app.js"',
+    'node ' + path.resolve('D:/projects/my-erp/src/index.js'),
+  ]) {
+    assert.equal(call(h, 'bash', cmd), undefined, cmd + ' 是用户自己的项目，不能拦');
+  }
+  // 即使 cwd 恰好是 Orbis 的 server 目录，相对路径也不该被当成真实入口
+  assert.equal(checkSelfServiceCommand('node src/index.js').block, false);
+});
+
+
+await test('★ 防自杀守卫：kill -9 里的信号值不能被当成 PID（pid=9 也不误杀）', () => {
+  // 直接喂纯函数：小 pid 场景在真实进程里造不出来
+  assert.equal(checkSelfServiceCommand('kill -9 99999', { pid: 9 }).block, false);
+  assert.equal(checkSelfServiceCommand('kill -15 99999', { pid: 15 }).block, false);
+  assert.equal(checkSelfServiceCommand('kill -9 9', { pid: 9 }).block, true);
+  // 真实入口覆盖参数也要生效
+  const otherEntry = path.resolve('other-app/src/index.js');
+  const anotherEntry = path.resolve('another-app/src/index.js');
+  assert.equal(
+    checkSelfServiceCommand('node "' + otherEntry + '"', { serverEntry: otherEntry }).block,
+    true,
+  );
+  assert.equal(
+    checkSelfServiceCommand('node "' + anotherEntry + '"', { serverEntry: otherEntry }).block,
+    false,
+  );
+});
+
+await test('防自杀守卫：正常项目命令照常放行（不误伤用户自己的服务）', () => {
+  store.updatePolicy({ denyCommands: [], allowCommands: [] });
+  const h = install();
+  for (const cmd of [
+    'npm test',
+    'npm run build',
+    'node scripts/dev.js',
+    'node server/tests/all.mjs',
+    'docker compose down',
+    'kill 999999',
+    'cd app && npm start',
+  ]) {
+    assert.equal(call(h, 'bash', cmd), undefined, cmd + ' 不该被拦');
+  }
+});
+
+await test('防自杀守卫：write_stdin 往后台 shell 灌同样的命令也拦', () => {
+  const h = install();
+  const r = h({
+    type: 'tool_call', toolName: 'write_stdin', toolCallId: 'w1',
+    input: { shell_id: 's1', chars: 'kill -9 ' + process.pid + '\n' },
+  });
+  assert.equal(r?.block, true);
 });
 
 const passed = results.filter((r) => r.ok).length;

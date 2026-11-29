@@ -12,6 +12,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent';
 import { projectForUser } from '../tasks/task-projection.js';
 import { remainingRuns } from '../tasks/task-budget.js';
 import { projectTaskRun } from '../tasks/task-transport.js';
+import { blockedDescendantsOf } from '../tasks/task-controls.js';
 
 const text = (s) => ({ content: [{ type: 'text', text: s }] });
 const error = (s) => ({ content: [{ type: 'text', text: s }], isError: true });
@@ -62,9 +63,17 @@ function summary(run, taskRuns) {
   ].join('\n');
 }
 
-function commandIdOf(scope) {
+/**
+ * 稳定操作身份：requestId 只说明「哪一次用户请求」，同一次请求里对多个任务
+ * （或父子任务）做控制时必须再带上**目标与状态**，否则会撞同一个 commandId，
+ * 被命令服务判成「同一命令 ID 的内容不一致」（409 COMMAND_CONFLICT）。
+ */
+export function commandIdOf(scope, { type = '', taskRunId = '', revision = null, sequence = null } = {}) {
   const hash = crypto.createHash('sha256')
-    .update(String(scope.requesterId) + '\u0000' + String(scope.requestId))
+    .update([
+      String(scope.requesterId), String(scope.requestId),
+      String(type), String(taskRunId ?? ''), String(revision ?? ''), String(sequence ?? ''),
+    ].join('\u0000'))
     .digest('hex');
   return ('rev_' + hash).slice(0, 54);
 }
@@ -129,7 +138,13 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
       if (!scope) return error('这次修改没有用户请求身份，不能安全地生成可重试操作。');
       const commands = runner.taskCommands;
       if (!commands?.handle) return error('任务命令服务未就绪，不能安全改版。');
-      const commandId = commandIdOf(scope);
+      const target = resolveTarget(taskRuns, roomId, params?.taskRunId?.trim() || null);
+      if (!target.ok) return error(target.text);
+      const task = target.taskRun;
+      // ★ 改版用「目标 + 请求」生成稳定 ID，**不含** revision/sequence：
+      //   改版成功本身就会让版本推进，若把 revision 放进 ID，"回执丢失后重试"
+      //   会被当成新命令 → 重复升版。这里必须走强回放。
+      const commandId = commandIdOf(scope, { type: 'revision', taskRunId: task.id });
       const requesterId = scope.requesterId;
       const runCommand = async (taskRunId, envelope) => commands.handle({
         taskRunId,
@@ -170,9 +185,6 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
       }
 
       // 首次：冻结目标任务、原版本与完整修改方案，之后交给命令服务持久
-      const target = resolveTarget(taskRuns, roomId, params?.taskRunId?.trim() || null);
-      if (!target.ok) return error(target.text);
-      const task = target.taskRun;
       if (task.state === 'completed' || task.state === 'cancelled') {
         return error(`任务 ${task.id} 已${task.state === 'completed' ? '完成' : '取消'}，不能直接改版。`);
       }
@@ -217,10 +229,14 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
       const target = resolveTarget(taskRuns, roomId, params?.taskRunId?.trim() || null);
       if (!target.ok) return error(target.text);
       const task = target.taskRun;
-      if (task.state !== 'blocked' && !task.flags?.blockedAt) {
+      // ★ 父任务没 blocked、但子任务困住时也要允许解除（级联解除在命令侧完成）。
+      if (task.state !== 'blocked' && !task.flags?.blockedAt
+          && !blockedDescendantsOf(taskRuns, task).length) {
         return text('任务当前没有受阻，不需要解除。');
       }
-      const commandId = commandIdOf(scope);
+      const commandId = commandIdOf(scope, {
+        type: 'unblock', taskRunId: task.id, revision: task.revision, sequence: task.sequence,
+      });
       const out = await commands.handle({
         taskRunId: task.id,
         body: {
@@ -269,7 +285,9 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
       if (task.state === 'completed' || task.state === 'cancelled') {
         return error('任务已结束，不能再追加额度。');
       }
-      const commandId = commandIdOf(scope);
+      const commandId = commandIdOf(scope, {
+        type: 'extend', taskRunId: task.id, revision: task.revision, sequence: task.sequence,
+      });
       const out = await commands.handle({
         taskRunId: task.id,
         body: {

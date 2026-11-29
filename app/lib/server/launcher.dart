@@ -114,6 +114,30 @@ class LocalServerLauncher {
   /// 本机地址（统一用回环地址，换端口只影响端口部分）。
   String _urlFor(int port) => 'http://127.0.0.1:$port';
 
+  /// 期望的数据目录：显式配置优先，其次继承来的 `ORBIS_HOME`，最后服务端默认位置。
+  ///
+  /// 端口上若有**另一数据目录**的 Orbis（野实例），绝不能复用 ——
+  /// 连上去就是「消息丢了」。这里和服务端 /health 的 dataDir 比对。
+  ///
+  /// ★ 两个必须与服务端对齐的点，不对齐就会出现「App 不认自己刚起的服务端」：
+  ///   1. **`ORBIS_HOME` 也算数**。启动器只把 `ORBIS_HOME` 传给子进程（设了才传），
+  ///      但子进程会继承本 App 的环境变量 —— 用户在终端里 export 了一个，
+  ///      服务端就真去用它了。这边如果不看，就会拿默认目录去比，永远不等。
+  ///   2. **相对路径要按服务端的 cwd 解析**。服务端做的是 `path.resolve(home)`，
+  ///      基准是自己的工作目录（启动器把 cwd 设成 `server/`）。
+  ///      用户写 `ORBIS_HOME=data` 时它实际用的是 `<server>/data`。
+  String get expectedDataDir {
+    final raw = _options.data.isNotEmpty
+        ? _options.data
+        : (Platform.environment['ORBIS_HOME'] ?? '');
+    if (raw.trim().isEmpty) return defaultLocalDataDir() ?? '';
+    // 基准 = 服务端实际的工作目录；还没定位到 entry 时（启动早期）
+    // 只能退回当前目录 —— 那种时候也没在比对，不影响。
+    final base = serverDir ?? Directory.current.path;
+    final resolved = resolveDataDirPath(raw, base: base);
+    return resolved.isEmpty ? raw.trim() : resolved;
+  }
+
   /// 一键迁移：用内置 node 跑 `server/src/index.js migrate --from … --to …`。
   ///
   /// ★ 为什么不能指望 `orbis migrate`：Windows 安装包与 macOS `.app` 都没把
@@ -178,13 +202,33 @@ class LocalServerLauncher {
 
   Future<void> stop() async {
     final baseUrl = _lastBaseUrl;
-    if (supervisor.readPid() == null &&
-        baseUrl != null &&
-        await serverAlive(baseUrl)) {
-      throw StateError('服务端由其它进程启动，无法自动停止；请先手动停止再重启');
+    final owned = supervisor.readPid() != null;
+    if (!owned && baseUrl != null && await serverAlive(baseUrl)) {
+      // ★ 同一数据目录、但不是我们起的：不能悄悄杀，如实告诉用户。
+      if (await serverAlive(baseUrl, expectedDataDir: expectedDataDir)) {
+        throw StateError('服务端由其它进程启动，无法自动停止；请先手动停止再重启');
+      }
+      // ★ 不同数据目录的野实例：不归我们管，也不该卡住重启 ——
+      //   直接返回，随后的 ensureRunning 会自动换端口启动正牌服务端。
+      return;
     }
     await supervisor.stop();
     _serverProcess = null;
+    // ★ 等旧端口真正释放（最多 3s）：否则重启瞬间新旧进程会互抢端口。
+    final port = baseUrl == null ? null : Uri.tryParse(baseUrl)?.port;
+    if (port == null) return;
+    final deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (DateTime.now().isBefore(deadline)) {
+      if (!await portOpen(
+        '127.0.0.1',
+        port,
+        timeout: const Duration(milliseconds: 150),
+      )) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    log.note('端口 $port 在 3s 内没有释放（可能是另一数据目录的 Orbis 占着）；接下来会自动换端口启动');
   }
 
   /// 确保本机服务端在运行；失败返回原因，不抛异常。
@@ -198,7 +242,8 @@ class LocalServerLauncher {
     void Function()? onProgress,
   }) async {
     _lastBaseUrl = baseUrl;
-    if (await serverAlive(baseUrl)) {
+    // ★ 只有「身份合法 + 数据目录一致」才算可复用；野实例当端口被占处理。
+    if (await serverAlive(baseUrl, expectedDataDir: expectedDataDir)) {
       return ServerLaunchResult(
         ok: true,
         alreadyRunning: true,
@@ -211,7 +256,7 @@ class LocalServerLauncher {
       final deadline = DateTime.now().add(waitFor);
       while (DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        if (await serverAlive(baseUrl)) {
+        if (await serverAlive(baseUrl, expectedDataDir: expectedDataDir)) {
           return const ServerLaunchResult(ok: true, alreadyRunning: false);
         }
         if (!_spawning) break;
@@ -227,7 +272,7 @@ class LocalServerLauncher {
     try {
       // 进程还在跑但端口还没通（正在初始化 / 装依赖）→ 别重复拉
       if (_serverProcess != null) {
-        if (await _waitHealthy(baseUrl, waitFor, onProgress)) {
+        if (await _waitHealthy(baseUrl, waitFor, onProgress, expectedDataDir: expectedDataDir)) {
           return const ServerLaunchResult(ok: true, alreadyRunning: false);
         }
         _serverProcess = null;
@@ -271,7 +316,7 @@ class LocalServerLauncher {
       // 最多试两次：第一次用选出来的端口，若启动瞬间被抢走再换下一个重试一次。
       // 两次合起来覆盖的端口仍落在「偏好端口 + 20」范围内（choosePort 自己保证）。
       late PortChoice choice;
-      choice = await choosePort(options.port);
+      choice = await choosePort(options.port, expectedDataDir: expectedDataDir);
       if (choice.problem != null) {
         return ServerLaunchResult(
           ok: false,
@@ -334,7 +379,7 @@ class LocalServerLauncher {
         onProgress?.call();
 
         final actualUrl = _urlFor(port);
-        if (await _waitHealthy(actualUrl, waitFor, onProgress, watchLog: true)) {
+        if (await _waitHealthy(actualUrl, waitFor, onProgress, watchLog: true, expectedDataDir: expectedDataDir)) {
           // ★ 记下**实际**端口的地址：stop() 用它判断「服务端是不是我们起的」。
           //   不更新的话，换端口启动的服务端会被当成「别人起的、无法自动停止」。
           _lastBaseUrl = actualUrl;
@@ -354,7 +399,7 @@ class LocalServerLauncher {
         log.note('端口 $port 在启动瞬间被抢走了，换下一个再试一次');
         if (attempt == 2) break;   // 只重试一次
 
-        final next = await choosePort(port);
+        final next = await choosePort(port, expectedDataDir: expectedDataDir);
         if (next.problem != null || next.reused) {
           // 重试也选不出可用端口：把原因带上
           return ServerLaunchResult(
@@ -537,6 +582,7 @@ class LocalServerLauncher {
     Duration waitFor,
     void Function()? onProgress, {
     bool watchLog = false,
+    String expectedDataDir = '',
   }) async {
     final deadline = DateTime.now().add(waitFor);
     var ticks = 0;
@@ -544,6 +590,7 @@ class LocalServerLauncher {
       if (await serverAlive(
         baseUrl,
         timeout: const Duration(milliseconds: 800),
+        expectedDataDir: expectedDataDir,
       )) {
         return true;
       }
@@ -568,9 +615,12 @@ class LocalServerLauncher {
 Future<bool> serverAlive(
   String baseUrl, {
   Duration timeout = const Duration(seconds: 2),
+  /// 期望的数据目录（空 = 不校验；旧版服务端没有 dataDir 时按兼容通过）。
+  String expectedDataDir = '',
 }) async {
   final body = await _healthBody(baseUrl, timeout);
-  return body != null && isOrbisHealthResponse(body);
+  if (body == null || !isOrbisHealthResponse(body)) return false;
+  return healthMatchesDataDir(body, expectedDataDir);
 }
 
 /// 读一次 `/health` 正文（给待迁移判定用）。

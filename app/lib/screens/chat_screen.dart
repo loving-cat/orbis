@@ -6,6 +6,7 @@ import '../widgets/diagnostics_sheet.dart';
 import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -15,6 +16,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../app_state.dart';
 import '../chat_input_action.dart';
+import '../chat_layout.dart';
 import '../l10n/l10n.dart';
 import '../chat_scroll_follow.dart';
 import '../clipboard_image.dart';
@@ -28,6 +30,7 @@ import '../markdown_inline.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
 import '../widgets/composer_palette.dart';
+import '../widgets/composer_paste_menu.dart';
 import '../widgets/message_anchor_rail.dart';
 import '../widgets/no_scrollbar.dart';
 import '../widgets/streaming_markdown_view.dart';
@@ -340,7 +343,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// 点了但没拖动？（拖是选字，不能打断）
   Offset? _tapDown;
-  DateTime _tapAt = DateTime.now();
+  Duration _tapAt = Duration.zero;
 
   /// 把**文本输入连接**重开一次。
   ///
@@ -374,25 +377,56 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// 拖不算（拖是选中文字，不能打断）；没聚焦时也不插手，
   /// 让正常的“点一下聚焦”自己走。
   Widget _tapToReattach(Widget child) {
-    return Listener(
-      // translucent：自己看得到事件，子控件（输入框、发送键）一样收得到
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (e) {
-        _tapDown = e.position;
-        _tapAt = DateTime.now();
+    // ★ 输入框与内容列对齐：宽屏时正文左右留白变大，输入框必须跟着缩，
+    //   否则看起来比消息宽一截（窄栏则保持最小边距，右 24 避开锚点轨）。
+    return LayoutBuilder(
+      builder: (ctx, box) {
+        final layout = chatLayoutFor(box.maxWidth);
+        final leftPad = widget.room.isGroup
+            ? math.max(12.0, layout.sidePad - 42)
+            : layout.sidePad;
+        return Listener(
+          // translucent：自己看得到事件，子控件（输入框、发送键）一样收得到
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (e) {
+            // ★ 只接鼠标左键（触屏也是 primary）。右键/中键是上下文菜单：
+            //   如果在这里记了"一次点击"，松手时下面的 _reattachInput() 会把
+            //   TextField 刚弹出的右键菜单当场 unfocus 掉（实机表现＝右键没反应）。
+            if (e.buttons != kPrimaryButton) {
+              _tapDown = null;
+              return;
+            }
+            // ★ macOS 的 Ctrl+左键等同右键菜单，同样不能当成普通点击。
+            if (defaultTargetPlatform == TargetPlatform.macOS &&
+                HardwareKeyboard.instance.isControlPressed) {
+              _tapDown = null;
+              return;
+            }
+            _tapDown = e.position;
+            // ★ 用事件自带的时间戳（而不是 DateTime.now）：测试里 pump 推进的是
+            //   假时钟，真实墙钟不会动；用事件时间才能被回归测试覆盖。
+            _tapAt = e.timeStamp;
+          },
+          onPointerUp: (e) {
+            final down = _tapDown;
+            _tapDown = null;
+            if (down == null) return;
+            if ((e.position - down).distance > 6) return;
+            // ★ 300ms 上限：触屏长按（>=500ms）会弹出粘贴菜单，松手时别把它关掉
+            if (e.timeStamp - _tapAt > const Duration(milliseconds: 300)) {
+              return;
+            }
+            // ★ 有选区（双击选词、准备右键复制）时不动焦点：
+            //   _reattachInput() 会 unfocus，选区与菜单都会丢。
+            if (!_input.selection.isCollapsed) return;
+            _reattachInput();
+          },
+          child: Padding(
+            padding: EdgeInsets.only(left: leftPad, right: layout.rightPad),
+            child: child,
+          ),
+        );
       },
-      onPointerUp: (e) {
-        final down = _tapDown;
-        _tapDown = null;
-        if (down == null) return;
-        if ((e.position - down).distance > 6) return;
-        if (DateTime.now().difference(_tapAt) >
-            const Duration(milliseconds: 600)) {
-          return;
-        }
-        _reattachInput();
-      },
-      child: child,
     );
   }
 
@@ -814,7 +848,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final cached = _measuredMsgHeights[msg.id];
     if (cached != null && cached > 0) return cached;
 
-    final bubbleW = math.max(180.0, math.min(colW - 64.0, kChatContentMax - 80.0));
+    final bubbleW = math.max(180.0, chatLayoutFor(colW).botBubbleMax);
     final charsPerLine = math.max(18, (bubbleW / 13.5).floor());
     var lines = 0;
     var lineLen = 0;
@@ -1530,21 +1564,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                       _measuredMsgHeights.clear();
                                     }
                                     _lastMeasureWidth = colW;
-                                    // 内容列最多 kChatContentMax；多出来的宽度两边均分
-                                    final extra = math.max(
-                                      0.0,
-                                      colW - kChatContentMax,
-                                    );
-                                    // 右侧留白必须比滑轮宽 —— 否则窄窗口时
-                                    // 滑轨（18px）会直接压在正文上。
-                                    final pad = math.max(
-                                      kChatSidePad,
-                                      extra / 2,
-                                    );
-                                    final rightPad = math.max(pad, 24.0);
+                                    // 统一布局：窄栏吃满、宽屏按比例扩展并居中；
+                                    // 右侧留白不小于 24 —— 否则滑轨（18px）会压在正文上。
+                                    final layout = chatLayoutFor(colW);
+                                    final rightPad = layout.rightPad;
                                     final leftPadForGroup = room.isGroup
-                                        ? math.max(12.0, pad - 42)
-                                        : pad;
+                                        ? math.max(12.0, layout.sidePad - 42)
+                                        : layout.sidePad;
                                     // ★ 只在这里关掉系统滚动条，并在拖拽右侧滑块期间锁死物理越界。
                                     return ScrollConfiguration(
                                       behavior: NoScrollbarBehavior(
@@ -1556,7 +1582,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                           leftPadForGroup,
                                           20,
                                           rightPad,
-                                          20,
+                                          46,
                                         ),
                                         childrenDelegate:
                                             _ChatSliverChildDelegate(
@@ -2347,7 +2373,8 @@ class _ComposerState extends State<_Composer> {
           if (pending.isNotEmpty || widget.uploading)
             Padding(
               key: const ValueKey('composer-pending'),
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              // ★ 左右留白交给外层 _tapToReattach（与内容列对齐），这里不要重复
+              padding: const EdgeInsets.fromLTRB(0, 0, 0, 6),
               child: SizedBox(
                 height: 56,
                 child: ListView(
@@ -2439,7 +2466,7 @@ class _ComposerState extends State<_Composer> {
           //   按钮跟着最后一行往下走，不会吊在中间。
           Padding(
             key: const ValueKey('composer-input-row'),
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
             child: AnimatedContainer(
               key: const ValueKey('composer-capsule'),
               duration: const Duration(milliseconds: 180),
@@ -2534,6 +2561,21 @@ class _ComposerState extends State<_Composer> {
                           child: TextField(
                             controller: controller,
                             focusNode: widget.focus,
+                            // ★ 右键 / 长按菜单里始终给「粘贴」：默认实现会在
+                            //   剪贴板是截图、或输入框为空时藏掉它，桌面端就粘不了图；
+                            //   有 paste 项时也换成自己的回调（有图就发图）。
+                            contextMenuBuilder: (context, editableTextState) {
+                              return AdaptiveTextSelectionToolbar.buttonItems(
+                                anchors: editableTextState.contextMenuAnchors,
+                                buttonItems: composerMenuItemsWithPaste(
+                                  editableTextState.contextMenuButtonItems,
+                                  () {
+                                    ContextMenuController.removeAny();
+                                    unawaited(_paste());
+                                  },
+                                ),
+                              );
+                            },
                             // ★ 进会话就聚焦输入框 —— 用户不用先点一下才能打字。
                             autofocus: true,
                             minLines: 1,
@@ -2860,6 +2902,29 @@ Widget _longPressWrapper(VoidCallback? onLongPress, Widget child) {
 ///
 /// 形态：居中的细胶囊（info 图标 + 来源标签 + 正文），正文可选中复制；
 /// 不画头像、不贴头衔、不参与「同一作者连续消息」的合并。
+/// 「密钥已自动脱敏隐藏」：服务端把明文 API Key 原地打码后留下的提示。
+///
+/// 不加这一行，用户会以为输入框/客户端把长密钥截断了（实机反馈：
+/// 「长密钥被压缩」）。小锁 + 极轻的灰字，只在被脱敏的消息下出现。
+class _SecretRedactedHint extends StatelessWidget {
+  const _SecretRedactedHint();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(LucideIcons.lock, size: 11, color: PB.textQuaternary),
+        const SizedBox(width: 3),
+        Text(
+          L10n.s(context).t('chat.secretRedacted'),
+          style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
+        ),
+      ],
+    );
+  }
+}
+
 class SystemNotice extends StatelessWidget {
   const SystemNotice({super.key, required this.msg});
 
@@ -3101,7 +3166,9 @@ class _MessageRow extends StatelessWidget {
     //   按窗口算会把气泡撑出聊天栏（用户看到的就是「中间像手机一样不拉伸」的反面：
     //   栏变窄了气泡却还那么大，直接把行撑爆）。
     final available = columnWidth ?? MediaQuery.sizeOf(context).width;
-    final maxBubble = math.min(available * 0.82, 760.0);
+    // 气泡宽度随内容列：Bot 85%（≤960）/ 用户 72%（≤720）
+    final layout = chatLayoutFor(available);
+    final maxBubble = layout.botBubbleMax;
 
     if (isUser) {
       return AnimatedContainer(
@@ -3131,7 +3198,7 @@ class _MessageRow extends StatelessWidget {
                         urlFor: (id) => AppScope.read(context).fileUrl(id),
                         onLongPress: onLongPress,
                         alignEnd: true,
-                        maxWidth: math.min(available * 0.74, 560),
+                        maxWidth: layout.userBubbleMax,
                       ),
                     ),
                   if (msg.text.trim().isNotEmpty)
@@ -3144,7 +3211,7 @@ class _MessageRow extends StatelessWidget {
                         onLongPress,
                         Container(
                           constraints: BoxConstraints(
-                            maxWidth: math.min(available * 0.74, 560),
+                            maxWidth: layout.userBubbleMax,
                           ),
                           padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
                           decoration: BoxDecoration(
@@ -3191,6 +3258,11 @@ class _MessageRow extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 3, right: 4),
                 child: _TimeLabel(createdAt: msg.createdAt, alignEnd: true),
               ),
+              if (msg.meta?['secretRedacted'] == true)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3, right: 4),
+                  child: _SecretRedactedHint(),
+                ),
               if (msg.wasSteer && _isLastSteer(context, msg))
                 Padding(
                   padding: const EdgeInsets.only(top: 4, right: 4),
@@ -3470,6 +3542,11 @@ class _MessageRow extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 3, left: 2),
                     child: _TimeLabel(createdAt: msg.createdAt),
                   ),
+                  if (msg.meta?['secretRedacted'] == true)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3, left: 2),
+                      child: _SecretRedactedHint(),
+                    ),
                 ],
               ),
             ),

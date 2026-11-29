@@ -2748,6 +2748,12 @@ export function createTaskSupervisor({
    * @returns {Promise<{action:'continue'}|{status:string, why:string}>}
    */
   async function handBackBlockedChildren({ parentNow, stuck, allKidsNow }) {
+    // ★ 2ms 回弹护栏：本轮手里的 stuck 可能是用户点「解除阻塞」之前的快照。
+    //   落盘前再看一眼当前子任务；已经全部恢复就不再把它打回 blocked。
+    const freshKids = childrenOf(taskRuns, read(parentNow.id) ?? parentNow);
+    if (!freshKids.some((kid) => !terminal(kid) && isStuckLike(kid, freshKids))) {
+      return { action: 'continue' };
+    }
     // ★ 交回负责人也没用的那些（鉴权/余额/中止/审批/显式 impossible）：
     //   换人、拆小、重排都还是同一个死因，直接如实阻塞父任务，别空转 2 轮
     const noHandBack = handBackBlockedBy(stuck.filter(permanentlyBlocked));

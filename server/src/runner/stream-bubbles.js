@@ -11,8 +11,13 @@
  * ## 各自的职责
  *
  * · `settleRunningSteps`：把残留的 `running` 步骤收敛成 `error`；
- * · `applyPendingReseat`：把「换条」请求执行掉（封口旧气泡、按需新建下一个）。
+ * · `applyPendingReseat`：把「换条」请求执行掉（封口旧气泡、按需新建下一个）；
+ * · `finishOrSilenceTurnBubble`：结算本轮气泡（自动续段时静默删掉占位，不刷「这一段用完了」）。
  */
+import { shouldSilenceContinuationBubble } from '../turn-continuation.js';
+import { mentionsPeerMember } from './turn-slicing.js';
+import { log } from '../util.js';
+
 /**
  * 把残留的 `running` 步骤收敛成 `error`（Mac 实机 UX-1）。
  *
@@ -98,4 +103,49 @@ export function applyPendingReseat({
   //   重复广播会让总线 / SDK 订阅者收到两条同样的新建事件。
   bus?.emit?.('event', { t: 'typing', roomId, botId: bot?.id ?? null, active: true, lane: 'work', msgId: next.id });
   return next;
+}
+
+/**
+ * 结算单轮结束时的气泡：正常落库并广播 `msg.done`；若这一段只是无结论的自动续跑
+ * 占位（`silent === true`），直接删掉占位消息并回滚游标，不在群里刷「这一段步数用完了」。
+ *
+ * @param {object} p
+ * @returns {{messageId:string, silentContinue:boolean, msg:object|null}}
+ */
+export function finishOrSilenceTurnBubble({ store, bus, roomId, msgId, silent = false, claimOrder = null, update = null }) {
+  if (silent) {
+    store.deleteMessage(roomId, msgId);
+    return { messageId: '', silentContinue: true, msg: null };
+  }
+  if (typeof claimOrder === 'function') claimOrder();
+  const msg = store.updateMessage(roomId, msgId, update, { silent: true });
+  bus.emit('event', { t: 'msg.done', msg });
+  return { messageId: msgId, silentContinue: false, msg };
+}
+
+/**
+ * 结算本轮气泡的**判定 + 执行**（自动续段时可能整条撤掉）。
+ *
+ * 判定放这里而不是执行器里：`shouldSilenceContinuationBubble` 只有拿到
+ * 「正文里有没有 @ 同事」才判得对（有 @ = 派活，绝不能当半成品删），
+ * 而算这个需要 store/roomId/botId —— 一并收在这儿，调用点只剩传参。
+ */
+export function settleTurnBubble({
+  store, bus, roomId, botId, msgId, groupTurn = false,
+  continuing = false, artifacts = 0, hasVisibleText = false, text = '',
+  claimOrder = null, update = null,
+}) {
+  const silent = Boolean(continuing) && artifacts === 0
+    && shouldSilenceContinuationBubble({
+      groupTurn,
+      continuing: true,
+      hasVisibleText,
+      mentionsPeer: mentionsPeerMember({ store, roomId, botId, text }),
+    });
+  // 群里不发中间态是对的（刷屏比丢一句进度更烦），但**必须留痕**：
+  // 出问题时得能从日志里查到"它这一段干到哪了、说的是什么"。
+  if (silent && hasVisibleText) {
+    log(`[${botId}] 续段中间态不进群（无 @ 同事），正文 ${String(text).length} 字：${String(text).slice(0, 200)}`);
+  }
+  return finishOrSilenceTurnBubble({ store, bus, roomId, msgId, silent, claimOrder, update });
 }

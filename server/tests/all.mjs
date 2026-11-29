@@ -9,6 +9,7 @@ import path from 'node:path';
 
 const TESTS = [
   'model-config',
+  'bot-rename-sync',
   'model-thinking',
   'version',
   'pi-args',
@@ -52,6 +53,7 @@ const TESTS = [
   'task-reduce',
   'run-managed-attempt',
   'task-controls',
+  'task-dept-visibility',
   'task-file-claims',
   'capabilities',
   'exec-mode',
@@ -86,6 +88,8 @@ const TESTS = [
   'shell-policy',
   'shell-bypass-regress',
   'policy-hook',
+  'provider-updates',
+  'http-health',
   'readonly-regress',
   'role-tools',
   'shells',
@@ -225,6 +229,7 @@ const TESTS = [
   'task-intake-assumptions',
   'ask-user-default',
   'group-continuation',
+  'continuation-baseline',
   // 上游故障不丢活：分钟级退避续派 / 可恢复阻塞 / 重启审计续跑
   'group-retry',
   'long-task-upstream',

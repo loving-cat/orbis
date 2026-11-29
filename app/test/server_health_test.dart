@@ -6,6 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/server/health.dart';
 import 'package:pi_bot/server/launcher.dart';
 
+/// 构造一条带 dataDir 的 /health 正文。
+String _healthWithDir(String dir) => '{"ok":true,"serverName":"Orbis","version":"2.0.0"'
+    ',"auth":"local","dataDir":"$dir","pid":1234}';
+
 const _healthy = '{"ok":true,"serverName":"Orbis","version":"1.1.0"}';
 
 void main() {
@@ -260,6 +264,32 @@ void main() {
         isFalse,
       );
       expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+  });
+
+  group('数据目录身份（拒绝复用野实例）', () {
+    test('normalizeDataDir：斜杠/末尾斜杠归一，Windows 不区分大小写', () {
+      final normalized = normalizeDataDir('D:\\Orbis\\data\\');
+      expect(normalized, Platform.isWindows ? 'd:/orbis/data' : 'D:/Orbis/data');
+      expect(normalizeDataDir('D:\\Orbis\\data\\'), normalizeDataDir('D:/Orbis/data'));
+      if (Platform.isWindows) {
+        expect(normalizeDataDir('D:/ORBIS/Data'), normalizeDataDir('d:/orbis/data'));
+      }
+    });
+
+    test('healthMatchesDataDir：不同目录 → false；相同/旧版无字段 → true', () {
+      expect(healthMatchesDataDir(_healthWithDir('D:/a/orbis/data'), 'D:/b/orbis/data'), isFalse);
+      expect(healthMatchesDataDir(_healthWithDir('D:/a/orbis/data'), 'D:/a/orbis/data/'), isTrue);
+      expect(healthMatchesDataDir('{"ok":true}', 'D:/a/orbis/data'), isTrue,
+          reason: '旧版服务端没有 dataDir 时必须兼容通过');
+      expect(healthMatchesDataDir(_healthWithDir('D:/a/orbis/data'), ''), isTrue);
+    });
+
+    test('HealthIdentity 解析出 dataDir / pid；坏正文返回 null', () {
+      final id = HealthIdentity.fromHealth(_healthWithDir('D:/a/orbis/data'));
+      expect(id?.dataDir, 'D:/a/orbis/data');
+      expect(id?.pid, 1234);
+      expect(HealthIdentity.fromHealth('not json'), isNull);
     });
   });
 }

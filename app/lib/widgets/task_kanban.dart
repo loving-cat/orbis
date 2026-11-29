@@ -102,7 +102,9 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
         ),
       ),
       body: ListenableBuilder(
-        listenable: widget.state.taskRuns,
+        // ★ Bot 改名只动 state.bots，不会让 taskRuns 变化；两个都要监听，
+        //   否则看板卡片和顶部成员筛选胶囊会一直挂着旧名字。
+        listenable: Listenable.merge([widget.state.taskRuns, widget.state]),
         builder: (context, _) {
           final allCards = buildKanbanCards(
             widget.state.taskRuns.tasks,
@@ -110,26 +112,30 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
             // bots 表补名字 —— 否则成员过滤条上显示的是 b_49b6aa… 这种 id。
             nameOf: (id) => widget.state.botById(id)?.name ?? '',
           );
+          final leads = <String>{
+            for (final c in allCards)
+              if (c.leadName.isNotEmpty) c.leadName,
+          }.toList()..sort();
+          // ★ 选中的成员被改名/删除后，_lead 会永远匹配不到任何卡；
+          //   按「未选中」处理，避免看板突然变空。
+          final selectedLead =
+              _lead != null && leads.contains(_lead) ? _lead : null;
           // 两个过滤是**合取**关系：只看等我的、按负责人，同时开也要一起生效。
           // 原来写成三元二选一，开了“只看等我的”再点成员胶囊就没反应了。
           final cards = allCards
               .where((c) =>
                   (!_onlyMine || c.needsYou) &&
-                  (_lead == null || c.leadName == _lead))
+                  (selectedLead == null || c.leadName == selectedLead))
               .toList();
           final columns = groupKanbanCards(cards);
           final stats = KanbanStats.of(groupKanbanCards(allCards));
-          final leads = <String>{
-            for (final c in allCards)
-              if (c.leadName.isNotEmpty) c.leadName,
-          }.toList()..sort();
           return Column(
             children: [
               _SummaryLine(stats: stats),
               if (leads.isNotEmpty)
                 _LeadFilter(
                   leads: leads,
-                  selected: _lead,
+                  selected: selectedLead,
                   onSelect: (lead) => setState(() => _lead = lead),
                 ),
               Expanded(

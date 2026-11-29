@@ -134,6 +134,9 @@ export function projectTaskRun(taskRun, {
   return {
     id: taskRun.id,
     roomId: taskRun.origin?.roomId ?? taskRun.request?.roomId ?? null,
+    // ★ 执行部门：任务可能在 mainbot 私聊里发起、由某个部门群执行。
+    //   客户端据此在部门群的任务栏里也看得到它（并在卡片上标出归属部门）。
+    departmentId: taskRun.owner?.departmentId ?? null,
     rootTaskId: taskRun.rootTaskId ?? taskRun.id,
     parentTaskId: taskRun.parentTaskId ?? null,
     revision: taskRun.revision,

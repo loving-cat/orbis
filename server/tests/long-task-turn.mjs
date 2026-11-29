@@ -286,8 +286,13 @@ await test('★ 软截止：到点先发收尾通知，它写了续段标记 →
   assert.match(session.steers[0], /系统·分段/, '到点先 steer 收尾通知，而不是直接砍断');
   assert.equal(res.continuation?.reason, 'time');
   const text = lastBotText(room);
-  assert.ok(text.includes(CONTINUE_NOTE), text);
+  assert.ok(text.includes('前三步做完了'), '模型自己的话要原样保留');
+  assert.ok(!text.includes(CONTINUE_NOTE), '正文里不能再拼「这一段时间用完了」的系统尾巴');
+  assert.ok(!text.includes('这一段时间用完了'), '自动续段不许往正文里塞硬拼尾巴');
   assert.ok(!text.includes(CONTINUE_MARKER), '续段标记不能露给用户');
+  const last = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot').pop();
+  assert.equal(last?.meta?.continuing, true, '续跑状态只走 meta.continuing');
+  assert.ok(!res.silentContinue, '私聊已经流出了正文 → 这一段的气泡要留着');
 
   // 自动续段：截住下一次 run（真正的续段在 250ms 后排出）
   const next = [];
@@ -318,6 +323,114 @@ await test('续段到上限就停下，留一句话告诉用户怎么接着做',
   assert.equal(notes.length, 1);
 });
 
+await test('★ 群聊：撞步数硬上限且还有续段 → 静默撤掉气泡，不弹「这一段步数用完了」', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      // maxSteps=1 + 宽限 3：第 4 次 message_start 触发硬收住
+      for (let i = 0; i < 4; i += 1) {
+        begin(emit);
+        await work(emit, { name: 'edit', args: {} });
+      }
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    },
+  ], { autoContinueMax: 5 });
+  store.updateGroupLimits({ maxSteps: 1 });
+  try {
+    const res = await runner.run(room.id, bot.id, '群里改代码', { groupTurn: true, meta: { text: '群里改代码' } });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.silentContinue, true);
+    assert.equal(res.continuation?.reason, 'steps');
+    assert.equal(res.messageId, '', '静默续段不给占位气泡留 id');
+    const bubbles = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot');
+    assert.equal(bubbles.length, 0, '中间态气泡必须静默撤掉，不能在群里刷「这一段步数用完了」');
+  } finally {
+    store.updateGroupLimits({ maxSteps: 30 });
+  }
+});
+
+await test('★ 群聊：软截止写【未完待续】→ 同样静默，群里不刷中间气泡', async () => {
+  const { runner, room, bot, session } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'edit', args: {} });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'edit' });
+      begin(emit);
+      reply(emit, `前两步改完了。\n${CONTINUE_MARKER}`);
+    },
+  ], { runTimeoutMs: 150, turnGraceMs: 3000, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '群里把这件事做完', { groupTurn: true, meta: { text: '群里把这件事做完' } });
+  assert.equal(res.ok, true, res.error);
+  assert.match(session.steers[0], /系统·分段/);
+  assert.equal(res.silentContinue, true);
+  assert.equal(res.continuation?.reason, 'time');
+  const bubbles = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot');
+  assert.equal(bubbles.length, 0, '静默续段不能在群里留中间态气泡');
+});
+
+await test('★ 群聊：续段关闭（autoContinueMax=0）→ 真停住，留一条可见气泡', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'edit', args: {} });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'edit' });
+      begin(emit);
+      reply(emit, '前两步改完了。');
+    },
+  ], { runTimeoutMs: 150, turnGraceMs: 3000, autoContinueMax: 0 });
+  const res = await runner.run(room.id, bot.id, '群里把这件事做完', { groupTurn: true, meta: { text: '群里把这件事做完' } });
+  assert.equal(res.ok, true, res.error);
+  assert.ok(!res.silentContinue, '不再续跑就该留一条可见收束');
+  assert.ok(!res.continuation, '关掉续段后不再排下一段');
+  const bubbles = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot');
+  assert.equal(bubbles.length, 1);
+  assert.ok(bubbles[0].text.trim().length > 0, '收束气泡必须有可见正文');
+});
+
+await test('★ 私聊：念白被工具清掉、软截止只回【未完待续】→ 气泡静默撤掉（不留兜底句）', async () => {
+  const { runner, room, bot, session } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      // 工具前的念白：draft 会在 onToolStart 时清掉（用户不该看到半句话）
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '我先查一下。' } });
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'ls' } });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'bash' });
+      begin(emit);
+      reply(emit, `${CONTINUE_MARKER}`); // 只有标记，没有一句正文
+    },
+  ], { runTimeoutMs: 100, turnGraceMs: 3000, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '做一个要很久的活');
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.silentContinue, true, '空壳续段必须静默（念白不算正文）');
+  assert.equal(res.messageId, '', '静默续段不留占位气泡');
+  assert.equal(res.continuation?.reason, 'time');
+  const bubbles = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot');
+  assert.equal(bubbles.length, 0, '连「（这一段先做到这里）」都不许留');
+  assert.equal(session.calls.length, 1);
+});
+
+await test('★ 群聊步数软截止（没撞硬上限）→ continuation.reason = steps，且静默撤气泡', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      begin(emit); // turns=1 → beginWrapUp('steps')
+      await work(emit, { name: 'edit' });
+      reply(emit, `还没完。\n${CONTINUE_MARKER}`);
+    },
+  ], { autoContinueMax: 5 });
+  store.updateGroupLimits({ maxSteps: 1 });
+  try {
+    const res = await runner.run(room.id, bot.id, '群里改代码', { groupTurn: true, meta: { text: '群里改代码' } });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.continuation?.reason, 'steps', '步数软截止不能误报 time');
+    assert.equal(res.silentContinue, true, '群聊中间态静默');
+    const bubbles = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot');
+    assert.equal(bubbles.length, 0);
+  } finally {
+    store.updateGroupLimits({ maxSteps: 30 });
+  }
+});
 await test('★ 模型不理收尾通知 → 宽限期满硬中断（不会无限跑）', async () => {
   const { runner, room, bot } = setup([
     async ({ session: s }) => {

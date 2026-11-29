@@ -147,6 +147,94 @@ export function criticResetFields(taskRun, now = Date.now()) {
 }
 
 /**
+ * 现在是不是「受阻」（非终态 + state=blocked 或带 blockedAt 事实）。
+ *
+ * 只有 state 不够：级联取消/受阻时 state 可能先退回 queued，事实仍在
+ * flags.blockedAt 上；两处都认才不会漏放行。
+ */
+export function isBlockedNow(run) {
+  if (!run) return false;
+  if (run.state === STATE.completed || run.state === STATE.cancelled) return false;
+  return run.state === STATE.blocked || Boolean(run.flags?.blockedAt);
+}
+
+/**
+ * 这棵任务树里所有非终态、当前受阻的后代。
+ *
+ * 先按 parentTaskId 递归（新数据），再用 rootTaskId 兜底（老数据可能只有
+ * parentTaskId）：父任务自己被判 blocked 时，真正要救的是这些子任务。
+ */
+export function blockedDescendantsOf(taskRuns, taskRun) {
+  const scan = taskRuns.listAll?.();
+  const all = scan?.taskRuns ?? scan ?? [];
+  const rootId = taskRun.rootTaskId ?? taskRun.id;
+  const byParent = new Map();
+  for (const run of all) {
+    const pid = run.parentTaskId;
+    if (!pid) continue;
+    const list = byParent.get(pid);
+    if (list) list.push(run); else byParent.set(pid, [run]);
+  }
+  const seen = new Set([taskRun.id]);
+  const out = [];
+  const walk = (id) => {
+    for (const kid of byParent.get(id) ?? []) {
+      if (seen.has(kid.id)) continue;
+      seen.add(kid.id);
+      out.push(kid);
+      walk(kid.id);
+    }
+  };
+  walk(taskRun.id);
+  // ★ 只有**根任务**才能按 rootTaskId 收整棵树。对非根子任务这么收，会把
+  //   父任务和兄弟任务一起捞进来 —— 对 childA 解除阻塞却顺手放行了 childB。
+  if (!taskRun.parentTaskId && taskRun.id === rootId) {
+    for (const run of all) {
+      if (seen.has(run.id) || run.id === taskRun.id) continue;
+      if ((run.rootTaskId ?? run.id) !== rootId) continue;
+      seen.add(run.id);
+      out.push(run);
+    }
+  }
+  return out.filter(isBlockedNow);
+}
+
+/**
+ * 级联解除阻塞：根（若受阻）+ 每个受阻后代都落 unblocked、清掉不可恢复标记，
+ * 最后把父任务的 childHandBacks / stall 清零（否则 2ms 后推进器会再打回 blocked）。
+ */
+async function releaseBlockedTree({
+  taskRuns, taskRun, control, settle, patch, notify, clock, reason,
+}) {
+  const targets = [taskRun, ...blockedDescendantsOf(taskRuns, taskRun)];
+  const releasedIds = [];
+  for (const target of targets) {
+    const fresh = taskRuns.read(target.id);
+    const current = fresh?.status === 'found' ? fresh.taskRun : null;
+    if (!isBlockedNow(current)) continue;
+    const released = await settle(current.id, {
+      type: EVENT.unblocked, revision: current.revision, at: clock(),
+      reason: reason ?? control.reason ?? '手动解除阻塞',
+    });
+    if (!released.ok) continue;
+    await patch(current.id, {
+      recoverableBlock: null, retryAt: null, retry: null, stall: null, nonRetriableBlock: null,
+      ...criticResetFields(current),
+    });
+    releasedIds.push(current.id);
+  }
+  await patch(taskRun.id, {
+    childHandBacks: 0,
+    stall: null,
+    ...criticResetFields(taskRun),
+  });
+  // 全部落盘后再唤醒：子任务回去排队，父任务重新判定下一步。
+  for (const id of releasedIds) notify(id);
+  notify(taskRun.id);
+  return releasedIds;
+}
+
+/**
  * 应用一条控制事实。
  *
  * @param {object} p
@@ -192,23 +280,19 @@ export async function applyControl({
     //   否则会形成一个死循环：任务受阻 → 用户点暂停 → 再点继续 →
     //   状态回到 blocked（阻塞事实还在），任务永远救不回来。
     //   用户的意图很清楚：我要它继续干活。
-    const afterPause = resumed.taskRun ?? (await (async () => null)());
-    const stillBlocked = Boolean(
-      (resumed.taskRun?.flags?.blockedAt) || resumed.taskRun?.state === STATE.blocked,
-    );
+    const afterPause = resumed.taskRun ?? taskRun;
+    // ★ 暂停前就受阻的（含子任务受阻）→ 复用级联解除：只解父任务会被
+    //   子任务的 blocked 事实立刻打回，用户点了「继续」却还在原地。
+    const stillBlocked = isBlockedNow(afterPause)
+      || blockedDescendantsOf(taskRuns, afterPause).length > 0;
     if (stillBlocked) {
-      await settle(taskRunId, {
-        type: EVENT.unblocked, revision: resumed.taskRun.revision, at: clock(),
+      await releaseBlockedTree({
+        taskRuns, taskRun: afterPause, control, settle, patch, notify, clock,
         reason: '用户继续任务，同时解除原有阻塞',
       });
-      // ★ 与手动 unblock 对称：暂停→继续也是「我处理过了」，旧的不可恢复标记
-      //   必须一起清掉，否则恢复后仍会被判死、连普通失败都走不了自主重试。
-      await patch(taskRunId, {
-        recoverableBlock: null, retryAt: null, retry: null, stall: null, nonRetriableBlock: null,
-        ...criticResetFields(taskRun),
-      });
+    } else {
+      notify(taskRunId);
     }
-    notify(taskRunId);
     return { ok: true, applied: true, alsoUnblocked: stillBlocked };
   }
   if (control.type === CONTROL.unblock) {
@@ -217,20 +301,15 @@ export async function applyControl({
     if (taskRun.state === STATE.completed || taskRun.state === STATE.cancelled) {
       return { ok: false, code: 'terminal', text: '任务已结束，不需要解除阻塞' };
     }
-    if (!taskRun.flags?.blockedAt && taskRun.state !== STATE.blocked) {
+    // ★ 父任务自己没 blocked、但子任务困住了同样要允许解除：
+    //   用户在任务面板点「解除阻塞」时，看到的往往就是「等在子任务上」。
+    if (!isBlockedNow(taskRun) && !blockedDescendantsOf(taskRuns, taskRun).length) {
       return { ok: false, code: 'not_blocked', text: '任务当前没有受阻' };
     }
-    const released = await settle(taskRunId, {
-      type: EVENT.unblocked, revision: taskRun.revision, at: clock(), reason: control.reason ?? '手动解除阻塞',
+    const releasedIds = await releaseBlockedTree({
+      taskRuns, taskRun, control, settle, patch, notify, clock,
     });
-    if (!released.ok) return released;
-    // ★ 手动恢复就等于「我处理过了」：连不可恢复标记一起清，否则永远被判死
-    await patch(taskRunId, {
-      recoverableBlock: null, retryAt: null, retry: null, stall: null, nonRetriableBlock: null,
-      ...criticResetFields(taskRun),
-    });
-    notify(taskRunId);
-    return { ok: true, applied: true, released: true };
+    return { ok: true, applied: true, released: true, releasedTaskIds: releasedIds };
   }
 
   if (control.type === CONTROL.escalated) {

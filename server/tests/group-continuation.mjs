@@ -54,10 +54,14 @@ async function test(name, fn) {
 }
 
 /** 造一个「负责人 + 一名组员」的部门，返回可打桩的 runner。 */
-function setup({ memberTurns = GROUP_LIMITS_DEFAULT.memberTurns } = {}) {
+function setup({
+  memberTurns = GROUP_LIMITS_DEFAULT.memberTurns,
+  maxRuns = GROUP_LIMITS_DEFAULT.maxRuns,
+} = {}) {
   store.updateGroupLimits({
     memberTurns,
     leadTurns: GROUP_LIMITS_DEFAULT.leadTurns,
+    maxRuns,
   });
   const lead = store.createBot({ name: '负责人', role: 'lead', persona: '测试' });
   const member = store.createBot({ name: '组员', role: 'member', persona: '测试' });
@@ -167,6 +171,98 @@ await test('第二段没说「还没做完」→ 不再无限续段', async () =
     2,
     '第二段正常收尾就该停，不能一直排队',
   );
+});
+
+await test('本轮次数到上限、队列里还压着续段 → 留一条「继续 / 调预算」的调度提示', async () => {
+  const { runner, room, member, calls } = setup({ maxRuns: 1 });
+  const openerText = mention(member.name);
+  const opener = say(room, openerText);
+  await executeGroupRound(runner, room.id, {
+    openerText,
+    openerBotId: null,
+    openerMessageId: opener.id,
+  });
+
+  assert.equal(calls.filter((c) => c.botId === member.id).length, 1, 'maxRuns=1 只够跑第一段');
+  const hint = (store.messages.get(room.id) ?? []).filter((m) => m?.meta?.via === 'round_cap_stop');
+  assert.equal(hint.length, 1, '被削掉的续段要告诉用户怎么接着做');
+  assert.match(hint[0].text, /本轮到上限 1 次/);
+  assert.match(hint[0].text, /继续/, '要告诉用户回一句「继续」能接着做');
+  assert.match(hint[0].text, /预算/, '要指向「部门预算」这个可调的地方');
+});
+
+await test('静默续段：没有 @ 的半成品正文不落群、不叫醒任何人，两段无缝跑完', async () => {
+  const { runner, room, lead, member, calls } = setup();
+  runner.run = async (roomId, botId, prompt) => {
+    calls.push({ botId, prompt });
+    const nth = calls.filter((c) => c.botId === botId).length;
+    if (botId === member.id && nth === 1) {
+      // ★ 没有 @ 任何人 → 纯过程念白，按「想好了再说」静默掉
+      return {
+        ok: true,
+        text: '先做了一半，剩下的一会儿接着做',
+        messageId: '',
+        silentContinue: true,
+        beforeFiles: { a: 1 },
+        continuation: { reason: 'time' },
+      };
+    }
+    const msg = botId === member.id ? store.appendMessage({
+      roomId, authorType: 'bot', authorId: botId, authorName: member.name,
+      text: '做完了', status: 'done',
+    }) : null;
+    return { ok: true, text: msg ? '做完了' : '收到', ms: 1, messageId: msg?.id ?? '' };
+  };
+  const openerText = mention(member.name);
+  const opener = say(room, openerText);
+  await executeGroupRound(runner, room.id, {
+    openerText,
+    openerBotId: null,
+    openerMessageId: opener.id,
+  });
+
+  assert.equal(calls.filter((c) => c.botId === member.id).length, 2, '静默续段要接着跑第二段');
+  assert.match(calls.filter((c) => c.botId === member.id)[1].prompt, /【系统·续段】/, '第二段要带续段提示词');
+  assert.equal(calls.filter((c) => c.botId === lead.id).length, 0, '没 @ 人的半成品正文不该叫醒任何人');
+  const bubbles = (store.messages.get(room.id) ?? []).filter((m) => m.authorType === 'bot');
+  assert.ok(!bubbles.some((m) => m.text.includes('先做了一半')), '中间态正文不能落群');
+  assert.ok(bubbles.some((m) => m.text.includes('做完了')), '第二段的最终结论要正常落群');
+});
+
+await test('★ P0 回归：续段正文里 @ 了同事 → 编排器不能跳过 @ 解析，必须叫醒它', async () => {
+  const { runner, room, lead, member, calls } = setup();
+  runner.run = async (roomId, botId, prompt) => {
+    calls.push({ botId, prompt });
+    const nth = calls.filter((c) => c.botId === botId).length;
+    if (botId === member.id && nth === 1) {
+      // 这一段撞到步数上限，但正文里明确派活给负责人
+      return {
+        ok: true,
+        text: `第 1 步做完了，@${lead.name} 你去把第 2 步也做一遍`,
+        messageId: '',
+        silentContinue: true,
+        continuation: { reason: 'steps' },
+      };
+    }
+    const text = botId === member.id ? '两段都做完了' : '第 2 步做完了';
+    const msg = store.appendMessage({
+      roomId, authorType: 'bot', authorId: botId,
+      authorName: botId === member.id ? member.name : lead.name, text, status: 'done',
+    });
+    return { ok: true, text, ms: 1, messageId: msg.id };
+  };
+  const openerText = mention(member.name);
+  const opener = say(room, openerText);
+  await executeGroupRound(runner, room.id, {
+    openerText,
+    openerBotId: null,
+    openerMessageId: opener.id,
+  });
+
+  // 气泡留不留是执行器那层的责任（turn-continuation 的单测 + 真链路实测都在守），
+  // 这里守编排器这一层：不能因为标记了 silentContinue 就把 @ 解析跳过。
+  assert.ok(calls.some((c) => c.botId === lead.id), '正文里的 @ 必须真的叫醒负责人');
+  assert.equal(calls.filter((c) => c.botId === member.id).length, 2, '它自己也要接着跑第二段');
 });
 
 console.log(`\n${pass}/${pass + fail} 通过`);

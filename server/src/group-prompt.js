@@ -266,8 +266,21 @@ export function composeGroupPrompt(
   const parts = [head.join('\n')];
 
   if (fresh?.length) {
+    // ★ 发言人名字按 authorId 现查最新花名册：Bot 刚改完名时，未读记录里的
+    //   authorName 还是旧快照 —— 不查的话同一轮里同事称呼前后不一致。
+    const nameById = new Map();
+    for (const member of members) {
+      const id = String(member?.id ?? '').trim();
+      const name = String(member?.name ?? '').trim();
+      if (id && name) nameById.set(id, name);
+    }
     const lines = fresh.map((m) => {
-      const who = m.authorType === 'user' ? '用户' : m.authorName;
+      const freshName = m.authorType === 'bot' && m.authorId
+        ? (nameById.get(String(m.authorId)) ?? '')
+        : '';
+      const who = m.authorType === 'user'
+        ? '用户'
+        : (freshName || m.authorName);
       const body = (m.text ?? '').trim();
       // 派给它的活、用户和上级的话原文照给（keepFull 由 transcriptFor 标记）；
       // 同事的长结论保头尾：结论和数字常在末尾，只留开头会砍掉最关键的

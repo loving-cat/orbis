@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -43,6 +44,14 @@ class StreamingMarkdownView extends StatefulWidget {
   @visibleForTesting
   static bool pacingEnabled = true;
 
+  /// 光标闪烁的“静默上限”：这么久没有新正文就到站。
+  ///
+  /// 现场有一条 `status=streaming`、正文 0 字、`updatedAt` 已经停了 4 分钟
+  /// 的消息，它仍然被当成“活的”渲染 —— `_cursorPulse.repeat()` 就永远转。
+  /// 实测：光那一个光标就是 1 个常驻 Ticker（60fps 的 ShaderMask 重绘）。
+  /// 没新数据在来的消息本就不该闪。
+  static const idleStopAfter = Duration(seconds: 5);
+
   @override
   State<StreamingMarkdownView> createState() => _StreamingMarkdownViewState();
 }
@@ -55,6 +64,8 @@ class _StreamingMarkdownViewState extends State<StreamingMarkdownView>
   int _shownChars = 0;
 
   AnimationController? _cursorPulse;
+
+  Timer? _idlePulse;
 
   bool get _shouldPace {
     if (!widget.streaming ||
@@ -95,6 +106,8 @@ class _StreamingMarkdownViewState extends State<StreamingMarkdownView>
       _carry = 0;
       _ticker?.stop();
       _cursorPulse?.stop();
+      _idlePulse?.cancel();
+      _idlePulse = null;
       return;
     }
 
@@ -105,6 +118,12 @@ class _StreamingMarkdownViewState extends State<StreamingMarkdownView>
     if (!_cursorPulse!.isAnimating) {
       _cursorPulse!.repeat(reverse: true);
     }
+    // 每次有新正文/新状态就重置静默计时；停久了就把光标脉冲停下来
+    _idlePulse?.cancel();
+    _idlePulse = Timer(StreamingMarkdownView.idleStopAfter, () {
+      if (!mounted) return;
+      _cursorPulse?.stop();
+    });
 
     if (initial && widget.text.isNotEmpty) {
       // 首次挂载且已有正文时平滑起跑几个字或追赶；forcePacing 下从首字符起跑
@@ -162,6 +181,7 @@ class _StreamingMarkdownViewState extends State<StreamingMarkdownView>
 
   @override
   void dispose() {
+    _idlePulse?.cancel();
     _ticker?.dispose();
     _cursorPulse?.dispose();
     super.dispose();

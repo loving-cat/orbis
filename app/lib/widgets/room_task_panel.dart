@@ -86,7 +86,12 @@ class RoomTaskPanel extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               for (final task in tasks.take(3))
-                _TaskRow(task: task, state: state, onTap: () => onOpen(task)),
+                _TaskRow(
+                  task: task,
+                  state: state,
+                  currentRoomId: roomId,
+                  onTap: () => onOpen(task),
+                ),
             ],
           ),
         );
@@ -94,16 +99,36 @@ class RoomTaskPanel extends StatelessWidget {
 }
 
 class _TaskRow extends StatelessWidget {
-  const _TaskRow({required this.task, required this.state, required this.onTap});
+  const _TaskRow({
+    required this.task,
+    required this.state,
+    required this.onTap,
+    this.currentRoomId = '',
+  });
 
   final TaskRun task;
   final AppState state;
   final VoidCallback onTap;
 
+  /// 当前看的是哪个房间：任务执行部门与它不同时，要标出来。
+  final String currentRoomId;
+
+  /// 任务实际执行部门（发起会话 ≠ 执行部门时才返回，空串=不用标）。
+  String get _departmentLabel {
+    final id = task.departmentId;
+    if (id == null || id.isEmpty || id == currentRoomId) return '';
+    for (final room in state.rooms) {
+      if (room.id == id) return '执行部门 ${room.name}';
+    }
+    return '执行部门 $id';
+  }
+
   @override
   Widget build(BuildContext context) {
     final children = task.childrenSummary;
     final subtitle = <String>[task.stateText];
+    final dept = _departmentLabel;
+    if (dept.isNotEmpty) subtitle.add(dept);
     if (children != null && !children.isEmpty) {
       subtitle.add(children.progressText);
       // 同 TaskRunCard：先按 id 解析成真名，再判空 —— 不能因为 name 为空就把人抹掉。

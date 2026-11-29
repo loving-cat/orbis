@@ -42,16 +42,28 @@ export function isBlockingAsk(toolName, args = null) {
  * · 受管群聊：负责人成功调用 assign_member_task / approve_subtask_checkpoint 或正文 @ 成员算交棒，
  *   但受管子任务的普通成员必须靠 task_report 交付（不能仅靠 @ 负责人跳过交卷）。
  */
+/**
+ * 这段正文里有没有 @ 到除自己以外的群成员（@all 也算）。
+ *
+ * 和 `hasGroupHandOff` 的区别：那条还带"受管轮次只有负责人算交棒"的语义，
+ * 这里只回答"**有没有点名叫同事**"这个事实 —— 静默续段要按它决定气泡能不能删。
+ */
+export function mentionsPeerMember({ store, roomId, botId, text = '' } = {}) {
+  const room = store?.getRoom?.(roomId);
+  if (!room || room.kind !== 'group') return false;
+  const members = (room.botIds ?? []).map((id) => store.getBot?.(id)).filter(Boolean);
+  if (!members.some((m) => m.id !== botId)) return false;
+  const { all, found } = parseMentions(text, members, { selfId: botId });
+  return Boolean(found.length || all);
+}
+
 export function hasGroupHandOff({
   store, roomId, botId, text = '', managed = false, delegated = false,
 } = {}) {
   const room = store?.getRoom?.(roomId);
   if (!room || room.kind !== 'group') return false;
   if (managed && delegated) return true;
-  const members = (room.botIds ?? []).map((id) => store.getBot?.(id)).filter(Boolean);
-  if (!members.some((m) => m.id !== botId)) return false;
-  const { all, found } = parseMentions(text, members, { selfId: botId });
-  if (!found.length && !all) return false;
+  if (!mentionsPeerMember({ store, roomId, botId, text })) return false;
   if (managed) return isLeadOfRoom(room, botId);
   return true;
 }
@@ -205,7 +217,9 @@ export async function runContinuationGuard({ max, isStopped, readInput, onNudge,
  *
  * @returns {boolean} 是否排上了续段
  */
-export function scheduleDmContinuation(runner, roomId, botId, { epoch = 0, n = 1, reason = 'time', delayMs = 250 } = {}) {
+export function scheduleDmContinuation(runner, roomId, botId, {
+  epoch = 0, n = 1, reason = 'time', delayMs = 250, beforeFilesSnapshot = null,
+} = {}) {
   const max = Math.max(0, Number(runner.config?.autoContinueMax ?? 12) || 0);
   if (max <= 0) return false;
   if (n > max) {
@@ -233,6 +247,7 @@ export function scheduleDmContinuation(runner, roomId, botId, { epoch = 0, n = 1
       void Promise.resolve(runner.run(roomId, botId, continuationPrompt({ n, max }), {
         skipUserMessage: true,
         meta: { continuation: n },
+        ...(beforeFilesSnapshot ? { beforeFilesSnapshot } : {}),
       })).catch((err) => log('自动续段失败：', err?.message || err));
     } catch (err) {
       log('自动续段失败：', err?.message || err);

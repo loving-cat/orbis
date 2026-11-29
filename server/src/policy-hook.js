@@ -12,6 +12,7 @@ import { config as defaultConfig } from './config.js';
 import { ACTION } from './grants.js';
 import { store as defaultStore } from './store.js';
 import { verdictForTool } from './shell-policy.js';
+import { checkSelfServiceCommand } from './self-service-guard.js';
 import { log } from './util.js';
 import { bus as defaultBus } from './bus.js';
 import { loadHooks, applyHooks } from './hooks.js';
@@ -349,6 +350,19 @@ export function createPolicyExtension({
           // 就地改写入参（SDK 约定：mutate event.input 即可生效）
           if (event?.input && typeof event.input === 'object') {
             Object.assign(event.input, hooked.input);
+          }
+        }
+
+        // ★ 防自杀守卫（P0-1）：模型不能用 shell 杀掉/重启正在服务它的 Orbis 进程。
+        //   配置与模型组都支持热更新 —— 这类命令一律拒绝，正常项目命令照常放行。
+        if (SHELL_LIKE.has(tool)) {
+          const suicideCmd = tool === 'write_stdin'
+            ? (event?.input?.chars ?? '')
+            : (event?.input?.command ?? event?.input?.cmd ?? '');
+          const suicide = checkSelfServiceCommand(suicideCmd);
+          if (suicide.block) {
+            log(`⛔ ${bot?.name ?? bot?.id ?? 'bot'} 试图杀停/重启 Orbis 服务端，已拦截`);
+            return { block: true, reason: suicide.reason };
           }
         }
 

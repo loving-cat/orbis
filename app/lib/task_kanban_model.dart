@@ -158,15 +158,24 @@ String _summaryOf(TaskRun run, int maxChars) {
   return truncateKanbanText(parts.first, maxChars);
 }
 
-/// 负责人名字：服务端带名字就用它；只有 id 时先问宿主（App 有 bots 表），
-/// 再退回 id —— 看板上宁可显示 `b_49b6aa…`，也不要显示空白。
+/// 负责人名字的权威顺序（与 `resolveTaskBotName` 一致）：
+///
+///   1. **最新花名册**：按 `leadBotId` 现查 —— Bot 改名后看板立刻跟着变；
+///   2. 服务端快照 `leadBotName`（老数据可能把 botId 存进了名字列：
+///      先用它当 id 查一次；查不到才用快照本身兜底已删 Bot）；
+///   3. 最后退回 id —— 看板上宁可显示 `b_49b6aa…`，也不要空白。
 String _leadNameOf(TaskRun run, String Function(String botId)? nameOf) {
-  final named = run.leadBotName.trim();
-  if (named.isNotEmpty) return named;
   final id = run.leadBotId.trim();
-  if (id.isEmpty) return '';
-  final resolved = nameOf?.call(id).trim() ?? '';
-  return resolved.isNotEmpty ? resolved : id;
+  if (id.isNotEmpty) {
+    final fresh = nameOf?.call(id).trim() ?? '';
+    if (fresh.isNotEmpty) return fresh;
+  }
+  final named = run.leadBotName.trim();
+  if (named.isNotEmpty) {
+    final resolved = nameOf?.call(named).trim() ?? '';
+    return resolved.isNotEmpty ? resolved : named;
+  }
+  return id;
 }
 
 /// 把一批 TaskRun 摊成卡片。

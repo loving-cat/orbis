@@ -129,7 +129,12 @@ class TaskRunMerge {
   ///   childrenSummary 展示「谁在跟、做到哪」。
   List<TaskRun> forRoom(String roomId, {bool includeDone = false}) {
     return all
-        .where((t) => t.roomId == roomId && t.isRoot && (includeDone || t.isActive))
+        // ★ 发起会话或执行部门都算「这个房间的任务」：
+        //   mainbot 派给部门群的活，用户在部门群右侧栏里也要看得到、能解除阻塞。
+        .where((t) =>
+            (t.roomId == roomId || t.departmentId == roomId) &&
+            t.isRoot &&
+            (includeDone || t.isActive))
         .toList(growable: false);
   }
 

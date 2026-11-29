@@ -81,6 +81,24 @@ class _RoomPanelState extends State<RoomPanel> {
   ///   都必须在 didUpdateWidget 里清掉（见下面 _openTaskId）。
   int get _tab => AppScope.read(context).panelTab;
 
+  /// 整个面板共用的滚动控制器。
+  ///
+  /// ★ 必须显式给它：Scrollbar 要常显拇指（thumbVisibility）就得有一个
+  ///   controller；顺带也让「切会话/切页签回顶部」有地方可调。
+  final ScrollController _panelScroll = ScrollController();
+
+  @override
+  void dispose() {
+    _panelScroll.dispose();
+    super.dispose();
+  }
+
+  /// 换会话 / 换页签时回到顶部：新内容不该停在上一屏的滚动位置。
+  void _jumpTop() {
+    if (!_panelScroll.hasClients || _panelScroll.offset <= 0) return;
+    _panelScroll.jumpTo(0);
+  }
+
   @override
   void didUpdateWidget(RoomPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -91,12 +109,14 @@ class _RoomPanelState extends State<RoomPanel> {
     //   那是 B 的任务。
     if (oldWidget.room.id != widget.room.id) {
       _openTaskId = null;
+      _jumpTop();
     }
   }
 
   void _selectTab(int i) {
     // 面板重挂载后要立刻用新 tab 渲染，所以这里同时 setState + 落盘
     setState(() {});
+    _jumpTop();
     AppScope.read(context).savePanelTab(i);
   }
 
@@ -127,70 +147,82 @@ class _RoomPanelState extends State<RoomPanel> {
             color: PB.bgPane,
             border: Border(left: BorderSide(color: PB.borderSecondary)),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _header(context, room),
-              // 任务区挂在面板顶部：一直可见、不随消息滚走。
-              if (_openTaskId != null)
-                // 详情占右栏，主对话不受影响（可继续滚动）
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-                  child: Row(
-                    children: [
-                      InkWell(
-                        onTap: () => setState(() => _openTaskId = null),
-                        borderRadius: BorderRadius.circular(4),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(LucideIcons.chevronLeft, size: 14, color: PB.textTertiary),
-                              const SizedBox(width: 2),
-                              Text('任务列表',
-                                  style: TextStyle(fontSize: PB.fsXxs, color: PB.textTertiary)),
-                            ],
+          child: _openTaskId == null
+              // ★ 整块面板统一滚动：窗口矮的时候，头像区 + 任务区不会再把
+              //   四个页签挤没，记忆摘要也能一路滚到最后一张卡；顺带常显滑动条。
+              ? Scrollbar(
+                  controller: _panelScroll,
+                  thumbVisibility: true,
+                  interactive: true,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('room-panel-scroll'),
+                    controller: _panelScroll,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _header(context, room),
+                        RoomTaskPanel(
+                          roomId: room.id,
+                          onOpen: (task) => setState(() => _openTaskId = task.id),
+                          onOpenHistory: () => showTaskRunHistorySheet(
+                            context, AppScope.read(context), room.id,
                           ),
                         ),
-                      ),
-                    ],
+                        _tabs(context, isGroup, tab),
+                        Container(height: 1, color: PB.borderTertiary),
+                        switch (tab) {
+                          0 => _detail(context, room, ctxInfo),
+                          // ★ 这两个子组件按会话加 key。
+                          //   它们都在 State 里缓存了「这是哪个 bot」并只在 initState
+                          //   读一次，切会话时 State 复用就会继续显示上一个会话的内容。
+                          //   加 key 让它们跟着会话重建。
+                          //
+                          //   不给整个 RoomPanel 加 ValueKey(room.id)：会和 S1 的
+                          //   GlobalKey 打架，也会让 header 的头像等无谓重建。
+                          1 => _Library(key: ValueKey(room.id), room: room),
+                          2 when isGroup => _members(context, room),
+                          _ => _MemoryTab(key: ValueKey(room.id), room: room),
+                        },
+                      ],
+                    ),
                   ),
                 )
-              else
-                RoomTaskPanel(
-                  roomId: room.id,
-                  onOpen: (task) => setState(() => _openTaskId = task.id),
-                  onOpenHistory: () => showTaskRunHistorySheet(
-                    context, AppScope.read(context), room.id,
-                  ),
-                ),
-              if (_openTaskId == null) ...[
-              _tabs(context, isGroup, tab),
-              Container(height: 1, color: PB.borderTertiary),
-              ],
-              Expanded(
-                child: _openTaskId != null
-                    ? TaskRunDetailInline(
+              // 看单个任务：顶部返回条固定，详情自己带可见滚动条。
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _header(context, room),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: Row(
+                        children: [
+                          InkWell(
+                            onTap: () => setState(() => _openTaskId = null),
+                            borderRadius: BorderRadius.circular(4),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(LucideIcons.chevronLeft, size: 14, color: PB.textTertiary),
+                                  const SizedBox(width: 2),
+                                  Text('任务列表',
+                                      style: TextStyle(fontSize: PB.fsXxs, color: PB.textTertiary)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: TaskRunDetailInline(
                         state: AppScope.read(context),
                         taskRunId: _openTaskId!,
-                      )
-                    : switch (tab) {
-                  0 => _detail(context, room, ctxInfo),
-                  // ★ 这两个子组件按会话加 key。
-                  //   它们都在 State 里缓存了「这是哪个 bot」并只在 initState
-                  //   读一次，切会话时 State 复用就会继续显示上一个会话的内容。
-                  //   加 key 让它们跟着会话重建。
-                  //
-                  //   不给整个 RoomPanel 加 ValueKey(room.id)：会和 S1 的
-                  //   GlobalKey 打架，也会让 header 的头像等无谓重建。
-                  1 => _Library(key: ValueKey(room.id), room: room),
-                  2 when isGroup => _members(context, room),
-                  _ => _MemoryTab(key: ValueKey(room.id), room: room),
-                },
-              ),
-            ],
-          ),
+                      ),
+                    ),
+                  ],
+                ),
         ),
       ),
     );
@@ -338,7 +370,8 @@ class _RoomPanelState extends State<RoomPanel> {
   Widget _detail(BuildContext context, Room room, ContextInfo? ctx) {
     final s = L10n.s(context);
     String k(int n) => n >= 1000 ? '${(n / 1000).round()}k' : '$n';
-    return SingleChildScrollView(
+    // 外层已经是统一滚动容器：这里只负责内容，别再套一层滚动。
+    return Padding(
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -428,9 +461,12 @@ class _RoomPanelState extends State<RoomPanel> {
     final outsiders = state.bots
         .where((b) => !room.botIds.contains(b.id))
         .toList();
-    return ListView(
+    // 外层统一滚动：名单直接铺开，别再嵌套一个 ListView。
+    return Padding(
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
-      children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
         // 说明模型为什么不在这个页面调：它属于人，不属于群。
         // 不写这一句，用户会去详情页找"群的模型"—— 那里现在没有了。
         if (room.isGroup)
@@ -464,7 +500,8 @@ class _RoomPanelState extends State<RoomPanel> {
                   : () => _addMembers(context, room, outsiders),
             ),
           ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -962,12 +999,15 @@ class _LibraryState extends State<_Library> {
     }
 
     final allCount = fromUser.length + fromBot.length;
+    // 外层统一滚动：工具条 + 列表一起铺开（列表不再自己滚）。
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         if (allCount > 1) _toolbar(context, s, allCount),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (fromUser.isNotEmpty) ...[
                 _groupTitle(s.t('room.fromUser'), fromUser.length),

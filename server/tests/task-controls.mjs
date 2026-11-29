@@ -292,6 +292,157 @@ await test('descendants 不会因为环而死循环', () => {
   assert.ok(out.length <= 2, `不该无限增长，实际 ${out.length}`);
 });
 
+// ---------------------------------------------------------------- 级联解除阻塞（P0-2）
+/**
+ * 根 blocked + 两个带 nonRetriableBlock 的受阻子任务 + 一个下游 queued。
+ * 用户点一次「解除阻塞」：根和两个子任务都要恢复，且父任务的 childHandBacks 清零，
+ * 否则推进器 2ms 后又会把父任务打回 blocked（实测的死锁）。
+ */
+await test('★★ 级联解除：根 + 2 个受阻子任务全部恢复，childHandBacks 清零', async () => {
+  const env = makeCascadeStore([
+    {
+      id: 'tr_root', revision: 3, state: STATE.blocked, childHandBacks: 2, stall: { at: T },
+      flags: { blockedAt: T }, nonRetriableBlock: 'auth',
+      pendingDispatch: [], openGates: [],
+    },
+    {
+      id: 'tr_a', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1,
+      state: STATE.blocked, flags: { blockedAt: T }, nonRetriableBlock: 'auth',
+      pendingDispatch: [], openGates: [],
+    },
+    {
+      id: 'tr_b', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1,
+      state: STATE.blocked, flags: { blockedAt: T }, nonRetriableBlock: 'balance',
+      pendingDispatch: [], openGates: [],
+    },
+    {
+      id: 'tr_c', parentTaskId: 'tr_a', rootTaskId: 'tr_root', revision: 1,
+      state: STATE.queued, pendingDispatch: [], openGates: [],
+    },
+    {
+      id: 'tr_other', revision: 1, state: STATE.running, pendingDispatch: [], openGates: [],
+    },
+  ]);
+  const notified = [];
+  const r = await C.applyControl({
+    taskRuns: env.store,
+    taskRunId: 'tr_root',
+    control: { type: CONTROL.unblock, reason: '用户解除' },
+    settle: env.settle,
+    patch: env.patch,
+    notify: (id) => notified.push(id),
+    block: async () => ({}),
+    clock: env.clock,
+  });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(env.settled.map((s) => s.id).sort(), ['tr_a', 'tr_b', 'tr_root']);
+  assert.ok(env.settled.every((s) => s.event.type === 'unblocked'));
+  for (const id of ['tr_a', 'tr_b', 'tr_root']) {
+    const p = env.patched.find((x) => x.id === id);
+    assert.ok(p, id + ' 要清不可恢复标记');
+    assert.equal(p.patch.nonRetriableBlock, null, id + ' nonRetriableBlock 必须清');
+    assert.equal(p.patch.recoverableBlock, null);
+    assert.equal(p.patch.retryAt, null);
+  }
+  const rootPatch = env.patched.filter((x) => x.id === 'tr_root').at(-1);
+  assert.equal(rootPatch.patch.childHandBacks, 0, '不清零 → 2ms 后又被打回 blocked');
+  assert.equal(rootPatch.patch.stall, null);
+  // queued 的下游不落 unblocked（它本来就没受阻）；别的树不连坐
+  assert.equal(env.settled.some((s) => s.id === 'tr_c'), false);
+  assert.equal(env.settled.some((s) => s.id === 'tr_other'), false);
+  // 全部落盘后才唤醒；子任务和父任务都要醒
+  assert.ok(notified.includes('tr_a') && notified.includes('tr_b') && notified.includes('tr_root'));
+});
+
+await test('★ 父任务自己没 blocked、但子任务受阻 → unblock 不是 not_blocked（照样级联解除）', async () => {
+  const env = makeCascadeStore([
+    {
+      id: 'tr_root', revision: 2, state: STATE.queued, flags: {}, childHandBacks: 1,
+      pendingDispatch: [], openGates: [],
+    },
+    {
+      id: 'tr_kid', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1,
+      state: STATE.blocked, flags: { blockedAt: T }, nonRetriableBlock: 'auth',
+      pendingDispatch: [], openGates: [],
+    },
+  ]);
+  const r = await C.applyControl({
+    taskRuns: env.store,
+    taskRunId: 'tr_root',
+    control: { type: CONTROL.unblock },
+    settle: env.settle,
+    patch: env.patch,
+    notify: () => {},
+    block: async () => ({}),
+    clock: env.clock,
+  });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(env.settled.map((s) => s.id), ['tr_kid'], '父任务没 blocked 就只解子任务');
+  const rootPatch = env.patched.filter((x) => x.id === 'tr_root').at(-1);
+  assert.equal(rootPatch.patch.childHandBacks, 0);
+});
+
+await test('父任务和子任务都没受阻 → 仍然明确返回 not_blocked', async () => {
+  const env = makeCascadeStore([
+    { id: 'tr_root', revision: 1, state: STATE.queued, flags: {}, pendingDispatch: [], openGates: [] },
+    { id: 'tr_kid', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1, state: STATE.running, flags: {}, pendingDispatch: [], openGates: [] },
+  ]);
+  const r = await C.applyControl({
+    taskRuns: env.store,
+    taskRunId: 'tr_root',
+    control: { type: CONTROL.unblock },
+    settle: env.settle,
+    patch: env.patch,
+    notify: () => {},
+    block: async () => ({}),
+    clock: env.clock,
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'not_blocked');
+});
+
+await test('★ 对非根子任务解除阻塞：绝不连带兄弟，未受阻的子任务仍是 not_blocked', async () => {
+  /** root → childA(blocked) / childB(blocked) / childC(running) */
+  function tree() {
+    return makeCascadeStore([
+      { id: 'tr_root', revision: 1, state: STATE.blocked, flags: { blockedAt: T }, pendingDispatch: [], openGates: [] },
+      { id: 'childA', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1, state: STATE.blocked, flags: { blockedAt: T }, nonRetriableBlock: 'auth', pendingDispatch: [], openGates: [] },
+      { id: 'childB', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1, state: STATE.blocked, flags: { blockedAt: T }, nonRetriableBlock: 'auth', pendingDispatch: [], openGates: [] },
+      { id: 'childC', parentTaskId: 'tr_root', rootTaskId: 'tr_root', revision: 1, state: STATE.running, flags: {}, pendingDispatch: [], openGates: [] },
+    ]);
+  }
+  const env = tree();
+  const r1 = await C.applyControl({
+    taskRuns: env.store,
+    taskRunId: 'childA',
+    control: { type: CONTROL.unblock },
+    settle: env.settle,
+    patch: env.patch,
+    notify: () => {},
+    block: async () => ({}),
+    clock: env.clock,
+  });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.deepEqual(env.settled.map((s) => s.id), ['childA'], '只解 childA，兄弟 childB 不能被连坐');
+  assert.equal(env.patched.some((p) => p.id === 'childB'), false, 'childB 的阻塞事实必须原样保留');
+
+  // childC 自己没受阻；兄弟受阻不等于它可以被解除
+  const env2 = tree();
+  const r2 = await C.applyControl({
+    taskRuns: env2.store,
+    taskRunId: 'childC',
+    control: { type: CONTROL.unblock },
+    settle: env2.settle,
+    patch: env2.patch,
+    notify: () => {},
+    block: async () => ({}),
+    clock: env2.clock,
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.code, 'not_blocked');
+  assert.deepEqual(env2.settled, []);
+});
+
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);

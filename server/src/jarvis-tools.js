@@ -506,7 +506,9 @@ export function buildJarvisTools({
       label: '管 API 模型组与路由',
       description:
         '管理模型组（baseUrl + apiKey + models）、测试模型组连通性、切换全局默认模型，或配置快速决策路由（Jev）。\n' +
-        '★ 安全约束：API Key 落盘时自动加密，本工具绝不返回明文 Key，且会自动对聊天框中刚出现的明文 Key 原地打码。',
+        '★ 安全约束：API Key 落盘时自动加密，本工具绝不返回明文 Key，且会自动对聊天框中刚出现的明文 Key 原地打码。\n' +
+        '★ 热更新：模型组配置会自动热生效，无需也严禁通过 shell/bash 停止、杀死或重启 Orbis 服务端进程（server/src/index.js），'
+        + '也不要手工修改 model-groups.json / local-token。',
       parameters: Type.Object({
         op: Type.Union([
           Type.Literal('list'),
@@ -574,14 +576,14 @@ export function buildJarvisTools({
           const r = await services.models.removeGroup(id, { awaitRefresh: true });
           if (!r.ok) return fail(`删不了 ${id}（不存在，或属于内置保护组）`);
           recordAudit('secret.use', `删除模型组 ${id}`, `/model-groups/${id}`, 'defense');
-          return ok(`已删除模型组 ${id}。`, { deleted: true, id });
+          return ok(`已删除模型组 ${id}（配置热生效，无需重启服务端）。`, { deleted: true, id });
         }
 
         if (params.op === 'set_default_model') {
           const r = await services.models.setDefaultModel(params.model ?? '');
           if (!r.ok) return fail(r.error);
           recordAudit('policy.change', `切换全局默认模型：${r.model ?? '(默认)'}`, '/models/default', 'defense');
-          return ok(`已把全局默认模型切换为：${r.model ?? '(自动回退默认)'}。`, r);
+          return ok(`已把全局默认模型切换为：${r.model ?? '(自动回退默认)'}（热生效，无需重启服务端）。`, r);
         }
 
         if (params.op === 'set_decision_router') {
@@ -606,7 +608,7 @@ export function buildJarvisTools({
         recordAudit('secret.use', `${params.id ? '更新' : '新建'}模型组：${pub.name}`, `/model-groups/${pub.id}`, 'defense');
         return ok(
           `已保存模型组「${pub.name}」（id=${pub.id}，key=${pub.keyMasked || '无'}，模型 ${pub.models.length} 个` +
-            `${res.total !== null ? `，当前总可用模型 ${res.total} 个` : ''}）。`,
+            `${res.total !== null ? `，当前总可用模型 ${res.total} 个` : ''}）。配置热生效，无需重启服务端。`,
           { group: pub, total: res.total },
         );
       },

@@ -48,8 +48,13 @@ const String _windowsReadScript =
     r'Write-Output $p'
     "}";
 
+/// 可替换的读取实现：widget 测试里换掉它，避免真的去读系统剪贴板 / 起 PowerShell。
+Future<ClipboardImage?> Function() clipboardImageReader = _readClipboardImage;
+
 /// 读剪贴板图片；没有图片返回 null。
-Future<ClipboardImage?> readClipboardImage() async {
+Future<ClipboardImage?> readClipboardImage() => clipboardImageReader();
+
+Future<ClipboardImage?> _readClipboardImage() async {
   if (Platform.isMacOS) {
     final bytes = await readMacOSClipboardPng();
     if (bytes == null) return null;

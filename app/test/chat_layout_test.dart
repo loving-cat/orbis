@@ -1,0 +1,164 @@
+// 聊天栏布局参数（纯函数）+ 输入框与内容列对齐。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/chat_layout.dart';
+import 'package:pi_bot/l10n/l10n.dart';
+import 'package:pi_bot/models.dart';
+import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/screens/chat_screen.dart';
+import 'package:pi_bot/theme.dart';
+
+final room = Room(id: 'fx-room', name: '验证会话', kind: 'dm', botIds: const []);
+
+class _State extends AppState {
+  _State() {
+    rooms = [room];
+    bots = [Bot(id: 'b1', name: '数据工程师', persona: '')];
+  }
+
+  @override
+  Future<void> loadMessages(String roomId, {bool force = false}) async {}
+}
+
+Future<void> pumpChat(WidgetTester tester, AppState state, double width) async {
+  // 测试画布默认只有 800 宽；不放大 view 的话 SizedBox(1400) 会被裁到 800，
+  // 宽屏分支根本走不到。
+  tester.view.physicalSize = Size(width, 800);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  await tester.pumpWidget(
+    AppScope(
+      state: state,
+      child: L10n(
+        controller: LocaleController(),
+        child: MaterialApp(
+          home: Scaffold(
+            body: SizedBox(width: width, height: 700, child: ChatScreen(room: room)),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+void main() {
+  group('chatLayoutFor：窄栏', () {
+    test('窄栏吃满：左 12、右 24（避开锚点轨）', () {
+      final layout = chatLayoutFor(500);
+      expect(layout.sidePad, kChatSidePad);
+      expect(layout.rightPad, kChatRightRailPad);
+      expect(layout.contentW, 500 - kChatSidePad - kChatRightRailPad);
+    });
+
+    test('920 是窄栏上限：仍走最小边距', () {
+      final layout = chatLayoutFor(kChatWideBreakpoint);
+      expect(layout.sidePad, kChatSidePad);
+      expect(layout.rightPad, kChatRightRailPad);
+      expect(layout.contentW, 920 - kChatSidePad - kChatRightRailPad);
+    });
+  });
+
+  group('chatLayoutFor：宽屏', () {
+    test('刚过 920：内容列最小舒适宽 880，左右均分', () {
+      final layout = chatLayoutFor(1000);
+      expect(layout.contentW, kChatWideContentMin);
+      expect(layout.sidePad, 60);
+      expect(layout.rightPad, 60);
+    });
+
+    test('超宽：内容列封顶 kChatContentMax，左右继续均分', () {
+      final layout = chatLayoutFor(1600);
+      expect(layout.contentW, kChatContentMax);
+      expect(layout.sidePad, (1600 - kChatContentMax) / 2);
+      expect(layout.rightPad, layout.sidePad);
+    });
+
+    test('不变量：内容列 + 左右留白 = 栏宽；内容不超上限、单调不减', () {
+      var lastContent = 0.0;
+      for (var w = 300.0; w <= 2400; w += 10) {
+        final layout = chatLayoutFor(w);
+        expect(
+          layout.contentW + layout.sidePad + layout.rightPad,
+          closeTo(w, 0.01),
+          reason: 'w=$w',
+        );
+        expect(layout.contentW, lessThanOrEqualTo(kChatContentMax));
+        // 920→928 跨分支时内容列会从「吃满」切到「最小舒适宽 880」，
+        // 允许这一个台阶；同一分支内必须单调不减。
+        if (w > kChatWideBreakpoint + 10) {
+          expect(layout.contentW, greaterThanOrEqualTo(lastContent - 0.01));
+        }
+        expect(layout.rightPad, greaterThanOrEqualTo(kChatRightRailPad));
+        lastContent = layout.contentW;
+      }
+    });
+  });
+
+  group('气泡宽度随内容列', () {
+    test('★ 宽屏 1920：Bot 封顶 960、用户封顶 720', () {
+      final layout = chatLayoutFor(1920);
+      expect(layout.contentW, kChatContentMax);
+      expect(layout.botBubbleMax, 960.0);
+      expect(layout.userBubbleMax, 720.0);
+    });
+
+    test('★ 窄屏 600：按比例收缩且不溢出内容列', () {
+      final layout = chatLayoutFor(600);
+      expect(layout.botBubbleMax, closeTo(layout.contentW * 0.85, 0.01));
+      expect(layout.userBubbleMax, closeTo(layout.contentW * 0.72, 0.01));
+      expect(layout.botBubbleMax, lessThanOrEqualTo(layout.contentW));
+      expect(layout.userBubbleMax, lessThan(layout.botBubbleMax));
+    });
+  });
+
+  group('输入框与内容列对齐', () {
+    testWidgets('宽屏下输入框跟着内容列内缩（不再比正文宽一截）', (tester) async {
+      final state = _State();
+      addTearDown(state.dispose);
+      await pumpChat(tester, state, 1400);
+
+      final capsule = tester.getRect(
+        find.byKey(const ValueKey('composer-capsule')),
+      );
+      final layout = chatLayoutFor(1400);
+      expect(
+        capsule.left,
+        greaterThanOrEqualTo(layout.sidePad - 1),
+        reason: '输入框左边缘应对齐内容列（留白 ${layout.sidePad}）',
+      );
+      expect(
+        capsule.right,
+        lessThanOrEqualTo(1400 - layout.rightPad + 1),
+        reason: '右侧也要让出与内容列相同的留白',
+      );
+    });
+
+    testWidgets('★ 1400x940 的真机尺寸下，输入框确实贴在窗口底部', (tester) async {
+      final state = _State();
+      addTearDown(state.dispose);
+      await pumpChat(tester, state, 1400);
+
+      final rect = tester.getRect(
+        find.byKey(const ValueKey('composer-capsule')),
+      );
+      expect(rect.bottom, lessThanOrEqualTo(800 + 1),
+          reason: '输入框底边必须在 800 高的可视区内（pumpChat 用的是 800 高）');
+      expect(rect.top, greaterThan(600), reason: '输入框应在窗口底部区域');
+    });
+
+    testWidgets('窄栏仍保持最小边距（不被宽屏规则误伤）', (tester) async {
+      final state = _State();
+      addTearDown(state.dispose);
+      await pumpChat(tester, state, 700);
+
+      final capsule = tester.getRect(
+        find.byKey(const ValueKey('composer-capsule')),
+      );
+      expect(capsule.left, lessThan(40), reason: '窄栏不该出现大留白');
+    });
+  });
+}

@@ -35,6 +35,35 @@ export const CONTINUE_MARKER = '【未完待续】';
 /** 自动续段时追加在气泡里的说明（给用户看：不是卡住了，是接着做）。 */
 export const CONTINUE_NOTE = '_（这一段时间用完了，接着做下一段…）_';
 
+/** 步数到上限、系统自动续段时的说明（与时间片区分，不把「步数」说成「时间」）。 */
+export const CONTINUE_STEPS_NOTE = '_（这一段步数用完了，接着做下一段…）_';
+
+/** 按断点原因挑选对应的续段提示。 */
+export function continueNote(reason = 'time') {
+  return reason === 'steps' ? CONTINUE_STEPS_NOTE : CONTINUE_NOTE;
+}
+
+/**
+ * 这一段结束后自动续下一段时，要不要把当前占位气泡静默撤掉、等真正做完再发最终结论：
+ *   · 群聊遵循「想好了再说」：未完的中间续段静默续跑，不在群里反复刷
+ *     「（这一段步数用完了）/ 接着做下一段…」；
+ *   · 私聊只有已经流式写出可见正文时才保留这段进展，没写出正文（空转/纯调工具）同样静默。
+ *
+ * ★ 例外：这一段正文里 **@ 了同事** → 必须落成正常气泡，绝不能删。
+ *   那段文字不是「过程念白」，是派活：删掉它等于把活丢了。实测：负责人在续段里写
+ *   「@同事 你去把第 N 步做一遍」，气泡被静默删掉后，编排器又在解析 @ 之前 return，
+ *   同事既没看到这条、也没被叫醒。判据由调用方用 `mentionsPeerMember` 算好传进来。
+ *
+ * @param {{groupTurn?:boolean, continuing?:boolean, hasVisibleText?:boolean, mentionsPeer?:boolean}} p
+ */
+export function shouldSilenceContinuationBubble({
+  groupTurn = false, continuing = false, hasVisibleText = false, mentionsPeer = false,
+} = {}) {
+  if (!continuing) return false;
+  if (mentionsPeer) return false;
+  return Boolean(groupTurn) || !hasVisibleText;
+}
+
 /** 续跑守卫催促时追加在气泡里的说明。 */
 export const NUDGE_NOTE = '_（自动继续：不用等确认）_';
 
@@ -287,13 +316,13 @@ export function wrapUpPrompt({ managed = false, reason = 'time', canContinue = t
     ].join('\n');
   }
   if (!canContinue) {
-    return head + '请把手上正在做的这一步收个尾（不要再开新的大步骤），'
-      + '然后用几句话写清：已经完成了什么、还剩什么没做。';
+    return head + '把手上这一步收个尾（别再开新的大步骤），然后用你自己的话简单说一句做到哪了、还剩什么。';
   }
   return [
-    head + '请把手上正在做的这一步收个尾（不要再开新的大步骤），然后用几句话写清：已经完成了什么、下一段从哪继续。',
-    `如果整件事还没做完，最后单独一行写「${CONTINUE_MARKER}」—— 系统会自动让你接着做下一段，不需要问用户。`,
+    head + '把手上这一步收个尾（别再开新的大步骤），然后用你自己的话简单说一句做到哪了、接下来从哪继续 —— 不用套格式。',
+    `只有「还要接着干、只是这一段的时间/步数用完了」才在最后单独一行写「${CONTINUE_MARKER}」，系统会自动让你接着做下一段，不用问用户。`,
     '如果已经全部做完，就直接给最终结果，不要写这个标记。',
+    '如果你现在卡在等用户提供东西或拍板（比如要用户粘贴密钥、账号密码，或者让用户选方案），就直接说明并停下来等用户，不要写这个标记 —— 写了系统会以为你还要继续，立刻再跑一段。',
   ].join('\n');
 }
 

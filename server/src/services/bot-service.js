@@ -242,7 +242,10 @@ export function createBotService({
       if (resetOnModelChange && (nextPatch.model !== undefined || nextPatch.thinking !== undefined)) {
         runner?.resetSessionForBot?.(bot.id);
       } else if (
-        ['model', 'thinking', 'contextWindow', 'maxTokens', 'reserveTokens', 'keepRecentTokens', 'mcpServers']
+        // ★ 改名 / 改人设 / 改技能也要热重载：只重建内存会话套新 systemPrompt，
+        //   绝不 reset 清空历史（历史在 session 文件里，reload 不会动它）。
+        ['model', 'thinking', 'contextWindow', 'maxTokens', 'reserveTokens', 'keepRecentTokens', 'mcpServers',
+          'name', 'persona', 'tagline', 'skills']
           .some((k) => nextPatch[k] !== undefined)
       ) {
         runner?.reloadSessionForBot?.(bot.id);

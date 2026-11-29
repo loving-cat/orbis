@@ -114,6 +114,7 @@ export class PiRunner {
       sessions: this.sessions,
       providerForBot: (id) => this.providerForBot(id),
       onError: (_id, error) => log('模型通路更新失败：', modelFailure(error).error),
+      onRelease: () => this.flushProviderUpdates(),
     });
     this.dispatching = new Set();
     this.roundQueue = new Map();

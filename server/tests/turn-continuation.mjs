@@ -12,7 +12,8 @@ import { pathToFileURL } from 'node:url';
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
   classifyTurnEnding, shouldNudge, wantsAskFirst, claimsCompleted, extractContinuation,
-  nudgePrompt, wrapUpPrompt, continuationPrompt, CONTINUE_MARKER, isPureQuestion,
+  nudgePrompt, wrapUpPrompt, continuationPrompt, CONTINUE_MARKER, CONTINUE_NOTE,
+  CONTINUE_STEPS_NOTE, continueNote, shouldSilenceContinuationBubble, isPureQuestion,
 } = await import(src('turn-continuation.js'));
 
 const results = [];
@@ -219,6 +220,47 @@ test('续段标记：取出并从正文里去掉；没有标记原样返回', ()
   assert.equal(out.text, '做到第三步。');
   assert.deepEqual(extractContinuation('全部完成。'), { wanted: false, text: '全部完成。' });
   assert.match(continuationPrompt({ n: 2, max: 12 }), /续段 2\/12/);
+});
+
+test('续段提示按断点原因分开：时间片说时间、步数到顶说步数', () => {
+  assert.equal(continueNote(), CONTINUE_NOTE);
+  assert.equal(continueNote('time'), CONTINUE_NOTE);
+  assert.equal(continueNote('steps'), CONTINUE_STEPS_NOTE);
+  assert.ok(!CONTINUE_STEPS_NOTE.includes('时间'), '步数到顶不能写成「时间用完了」');
+  assert.match(CONTINUE_STEPS_NOTE, /步数/);
+});
+
+test('自动续段的占位气泡：群聊一律静默，私聊只在没写出正文时静默', () => {
+  assert.equal(shouldSilenceContinuationBubble({ groupTurn: true, continuing: true }), true);
+  assert.equal(shouldSilenceContinuationBubble({ groupTurn: true, continuing: true, hasVisibleText: true }), true);
+  assert.equal(shouldSilenceContinuationBubble({ continuing: true, hasVisibleText: false }), true);
+  assert.equal(shouldSilenceContinuationBubble({ continuing: true, hasVisibleText: true }), false);
+  assert.equal(shouldSilenceContinuationBubble({ continuing: false }), false);
+  assert.equal(shouldSilenceContinuationBubble({ groupTurn: true, continuing: false }), false);
+  assert.equal(shouldSilenceContinuationBubble(), false);
+});
+
+// ★ P0 回归：续段正文里 @ 了同事 = 派活，不能当半成品删掉。
+//   以前只按 groupTurn 判，那段派活在群里既看不见、也不会被编排器读到 → 同事叫不醒。
+test('★ 续段正文里 @ 了同事 → 无论如何都不静默（派活不能当半成品删掉）', () => {
+  assert.equal(shouldSilenceContinuationBubble({
+    groupTurn: true, continuing: true, hasVisibleText: true, mentionsPeer: true,
+  }), false);
+  assert.equal(shouldSilenceContinuationBubble({
+    groupTurn: true, continuing: true, hasVisibleText: false, mentionsPeer: true,
+  }), false);
+  assert.equal(shouldSilenceContinuationBubble({ continuing: true, mentionsPeer: true }), false);
+  // mentionsPeer 不能反过来把「没在续段」也变成静默
+  assert.equal(shouldSilenceContinuationBubble({ groupTurn: true, continuing: false, mentionsPeer: true }), false);
+});
+
+test('收尾通知：等用户提供信息/拍板时直接停下，不许写续段标记', () => {
+  const text = wrapUpPrompt({ managed: false });
+  assert.match(text, /等用户提供/, '要明确说：卡在等用户时停下来');
+  assert.match(text, /密钥/, '举例要贴近真实场景（粘贴密钥）');
+  assert.match(text, /不要写这个标记/, '等用户时写标记会立刻白跑一段');
+  assert.ok(!/这一段进展说明|已完成[:：]|卡在哪[:：]/.test(text), '不要逼模型套八股格式');
+  assert.match(wrapUpPrompt({ managed: false, canContinue: false }), /你自己的话/);
 });
 
 for (const r of results) {

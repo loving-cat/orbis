@@ -31,14 +31,14 @@ import { createReportCollector } from '../tasks/task-report.js';
 import { STOP } from '../tasks/task-contract.js';
 import { autonomyByDefault } from '../tasks/task-autonomy.js';
 import {
-  CONTINUE_NOTE, extractContinuation, wantsAskFirst, wrapUpPrompt,
+  extractContinuation, wantsAskFirst, wrapUpPrompt,
 } from '../turn-continuation.js';
 import {
   STEP_CAP_GRACE, hasGroupHandOff, isBlockingAsk, managedIsAutonomous, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout, syncManagedTools,
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
-import { settleRunningSteps, applyPendingReseat } from './stream-bubbles.js';
+import { settleRunningSteps, applyPendingReseat, settleTurnBubble } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { LENGTH_NOTICE, readContext } from '../context-budget.js';
 import { recoverFromLengthTruncation } from './turn-length-recovery.js';
@@ -71,7 +71,7 @@ async function runWithLease(
   {
     timeoutMs = runner.config.runTimeoutMs,
     modelIdleMs = undefined, modelOverride = null, cloneId = null, // 阈值 / 临时模型（§4.2 d）/ 分身槽位
-    workDir = null, // C4：worktree 子任务的工作目录（null = config.workspace）
+    workDir = null, beforeFilesSnapshot = null, // C4：worktree 子任务的工作目录（null = config.workspace）
     meta = null,
     skipUserMessage = false,
     attachments = [],
@@ -206,6 +206,7 @@ async function runWithLease(
     : 0;
   /** 已经发过收尾通知（时间到或步数到） */
   let sliceEnding = false;
+  let sliceReason = 'time';
   /** 非受管会话能不能自动续段（`autoContinueMax` = 0 时关闭，SDK 默认关） */
   const autoContinueOn = Math.max(0, Number(runner.config.autoContinueMax ?? 12) || 0) > 0
     && !noContinueGuard && !isSummaryTurn;
@@ -426,9 +427,8 @@ async function runWithLease(
     if (groupTurn) return;
     const text = draft.visibleDeltaText();
     if (text.trim()) claimOrder();
-    // ★ 同步落库（静默）：duplex-lane 判「这一轮到底写出正文没有」读的就是
-    //   store 里这条消息的 text。只 emit 不落库，那边永远看到空字符串，
-    //   于是“已写半截”会被误判成“空占位”，FD-0 直接破。
+    // ★ 同步落库（静默）：duplex-lane 靠 store 里这条消息的 text 判断「写出正文没有」；
+    //   只 emit 不落库 → 永远读到空串，「已写半截」会被误判成空占位，FD-0 直接破。
     runner.store.updateMessage(roomId, botMsg.id, { text }, { silent: true });
     runner.bus.emit('event', { t: 'msg.delta', roomId, msgId: botMsg.id, text });
   }, 80);
@@ -460,6 +460,7 @@ async function runWithLease(
   const beginWrapUp = (reason) => {
     if (sliceEnding || runFinished) return false;
     sliceEnding = true;
+    sliceReason = reason === 'steps' ? 'steps' : 'time';
     try {
       if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') {
         const text = wrapUpPrompt({ managed: isManaged, reason, canContinue: autoContinueOn });
@@ -621,7 +622,6 @@ async function runWithLease(
       }
       case 'tool_execution_update':
         // ★ 工具还在跑、并且在出输出（bash 的 stdout/stderr 流）：这就是"活着"。
-        //
         //   以前不处理这个事件：一条持续打印日志的构建跑过 6 分钟，
         //   在看门狗眼里就是"6 分钟没动静"，被判心跳断了、整轮中断。
         //   只刷新进展时间，不推界面（输出可能非常频繁）。
@@ -660,10 +660,12 @@ async function runWithLease(
   entry.unsubscribe = unsubscribe;
 
   let beforeFiles = null;
+  let afterFiles = null; // 这一段结束时 = 续段基线（滚动，不重复记账；changes() 本来就要拍一次）
   const changes = () => {
     if (!beforeFiles) return null;
     try {
-      const diff = diffSnapshots(beforeFiles, snapshotWorkspace(runner.config.workspace));
+      afterFiles = snapshotWorkspace(runner.config.workspace);
+      const diff = diffSnapshots(beforeFiles, afterFiles);
       return diff.total ? summarizeChanges(diff) : null;
     } catch {
       return null;
@@ -673,6 +675,8 @@ async function runWithLease(
   let timeoutHandle = null;
   /** 这一轮收尾后要不要自动接着跑下一段（非受管私聊在 finally 里排续段） */
   let continuationPlan = null;
+  /** 下一段沿用的文件基线（私聊续段用；静默回开跑前，可见滚到这一段结束） */
+  let nextBeforeFiles = null;
   // 用户终止会让这个代数 +1：续段排出去之前再核对一次，终止过就不续
   const deliveryEpochAtStart = runner.directDeliveryEpochs?.get?.(roomId) ?? 0;
   try {
@@ -690,7 +694,9 @@ async function runWithLease(
     }
     const beforeImages = runner.config.autoAttachImages ? snapshotImages(runner.config.workspace) : null;
     const watchChanges = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
-    beforeFiles = watchChanges ? snapshotWorkspace(runner.config.workspace) : null;
+    // ★ 续段沿用上一段开跑前的快照（执行器回传 beforeFiles）：每段从零算，
+    //   「改了 0 个文件」会被推进器当成卡住。
+    beforeFiles = beforeFilesSnapshot ?? (watchChanges ? snapshotWorkspace(runner.config.workspace) : null);
     checkCancelled();
 
     const remainingMs = deadline ? Math.max(1, deadline - Date.now()) : 0;
@@ -1035,56 +1041,53 @@ async function runWithLease(
       }, { empty: true, usage: usage ?? null });
     }
 
+    const rawFinalText = finalText; // 兜底句之前：这一段到底有没有真实正文
     if (!finalText) finalText = '（在群里动手步数到上限，先收住）';
     if (emptyRecovered) log(`[${bot.name}] 首次空回复已由兜底重试补齐（不写进正文：那句尾巴会污染后续上下文）`);
 
-    // ★ 这一段是「让出待续」还是「做完了」：
-    //   · 受管：软截止后自己收住、又没申请完成 → 让出（推进器排下一段，不是失败）；
-    //   · 非受管：收尾通知后它写了续段标记、或者硬撞了步数上限 → 自动接着跑下一段。
+    // ★ 这一段是「让出待续」还是「做完了」：受管软截止后收住 = 让出；
+    //   非受管写了续段标记、或硬撞步数上限 = 自动接着跑下一段。
     const completedNow = reports?.appliedCompletion?.() === true;
     const sliceYield = isManaged && sliceEnding && !stepCapHit && !completedNow;
     const marked = extractContinuation(finalText);
+    const hasVisibleText = Boolean(marked.wanted ? marked.text : rawFinalText);
     if (marked.wanted) finalText = marked.text || '（这一段先做到这里）';
     const continueWanted = !isManaged && autoContinueOn
       && ((sliceEnding && marked.wanted) || stepCapHit);
     const continuing = continueWanted || sliceYield || (isManaged && stepCapHit);
-    if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : 'time' };
+    if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : sliceReason };
 
     settleRunningSteps(steps, '本轮结束，这一步没有返回结果');
-    if (!hasEmittedVisibleText && finalText) claimOrder();
-
     const changed = changes();
-    const msg = runner.store.updateMessage(
-      roomId,
-      botMsg.id,
-      {
-        text: continuing
-          ? `${finalText}\n\n${CONTINUE_NOTE}`
-          : stepCapHit
-            ? `${finalText}\n\n_（部门里一次最多来回 ${turnCap} 轮，已收住；要它继续做完就在私聊里派活）_`
-            : finalText,
+    const bubble = settleTurnBubble({
+      store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
+      continuing, artifacts: produced.length, hasVisibleText, text: finalText,
+      claimOrder: finalText ? claimOrder : null,
+      update: {
+        text: continuing || !stepCapHit ? finalText
+          : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
         status: 'done',
         steps,
         usage,
         attachments: produced,
-        meta: { ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}) },
+        meta: {
+          ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}),
+        },
       },
-      { silent: true },
-    );
-    runner.bus.emit('event', { t: 'msg.done', msg });
+    });
+    nextBeforeFiles = bubble.silentContinue ? beforeFiles : (afterFiles ?? beforeFiles);
     runner.recordRun({
       roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
-      taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride,
-      ...(sliceEnding ? { kind: 'slice' } : {}),
+      taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride, ...(sliceEnding ? { kind: 'slice' } : {}),
     });
     turnSucceeded = true;
     return withAttempt({
       ok: true,
       text: finalText,
       ms: Date.now() - started,
-      messageId: botMsg.id,
-      // 这一段真实改动了几个文件：推进器据此区分「在干活」和「卡住了」
-      work: { files: Number(changed?.total ?? 0) },
+      messageId: bubble.messageId,
+      work: { files: Number(changed?.total ?? 0) }, // 改动数：推进器据此区分干活与卡住
+      ...(bubble.silentContinue || continuationPlan ? { ...(bubble.silentContinue ? { silentContinue: true } : {}), beforeFiles: nextBeforeFiles } : {}),
       ...(continuationPlan ? { continuation: continuationPlan } : {}),
     }, {
       usage: meter.snapshot(),
@@ -1108,28 +1111,28 @@ async function runWithLease(
     const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && interruptPartial !== ''));
     const keepAborted = cancelled() && current?.status === 'aborted';
     if (stepCapHit) {
-      if (!hasEmittedVisibleText && partial) claimOrder();
       settleRunningSteps(steps, '步数到上限，这一步没有返回结果');
       // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
       const capContinue = !isManaged && autoContinueOn && !cancelled();
       if (capContinue) continuationPlan = { reason: 'steps' };
       const capChanged = changes();
       const capPartial = extractContinuation(partial).text;
-      const msg = runner.store.updateMessage(
-        roomId,
-        botMsg.id,
-        {
+      const capBubble = settleTurnBubble({
+        store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
+        continuing: isManaged || capContinue, artifacts: collectedArtifacts.length,
+        hasVisibleText: Boolean(capPartial), text: capPartial,
+        claimOrder: capPartial ? claimOrder : null,
+        update: {
           text: (isManaged || capContinue)
-            ? `${capPartial || '（这一段步数用完了）'}\n\n${CONTINUE_NOTE}`
-            : `${capPartial || '（在群里来回轮数到上限，先收住）'}\n\n_（部门里一次最多来回 ${turnCap} 轮，已收住）_`,
+            ? capPartial
+            : `${capPartial || '（这一轮先收住）'}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
           status: 'done',
           steps,
           usage,
           meta: { ...(botMsg.meta ?? {}), ...(capChanged ? { changed: capChanged } : {}) },
         },
-        { silent: true },
-      );
-      runner.bus.emit('event', { t: 'msg.done', msg });
+      });
+      nextBeforeFiles = capBubble.silentContinue ? beforeFiles : (afterFiles ?? beforeFiles);
       runner.recordRun({
         roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
         taskRunId, attemptIndex, sdkRetries: meter.retries, kind: 'step-cap', timing, modelOverride,
@@ -1140,8 +1143,9 @@ async function runWithLease(
         ok: true,
         text: capPartial,
         ms: Date.now() - started,
-        messageId: botMsg.id,
+        messageId: capBubble.messageId,
         work: { files: Number(capChanged?.total ?? 0) },
+        ...(capBubble.silentContinue || continuationPlan ? { ...(capBubble.silentContinue ? { silentContinue: true } : {}), beforeFiles: nextBeforeFiles } : {}),
         ...(continuationPlan ? { continuation: continuationPlan } : {}),
       }, {
         usage: meter.snapshot(),
@@ -1278,13 +1282,13 @@ async function runWithLease(
       }
     }
     setTimeout(() => { void runner.drainRequestQueue(roomId, botId); }, 0);
-    // ★ 非受管私聊：这一段到点让出、还没做完 → 自动接着跑下一段（有上限）。
-    //   群聊由编排器把它重新排进队列；受管任务由推进器按「让出」续跑。
+    // ★ 非受管私聊到点让出 → 自动续段（群聊由编排器排队、受管由推进器按「让出」续跑）
     if (continuationPlan && !groupTurn && !isManaged) {
       scheduleDmContinuation(runner, roomId, botId, {
         epoch: deliveryEpochAtStart,
         n: Number(meta?.continuation ?? 0) + 1,
         reason: continuationPlan.reason,
+        beforeFilesSnapshot: nextBeforeFiles,
       });
     }
     // 这一轮结束后，把排队等发送的主控汇总消费掉（汇总轮自己不再触发，防递归）

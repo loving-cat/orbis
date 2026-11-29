@@ -443,7 +443,12 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           // （2.0 不再自动读旧目录；绝不能静默建空库让人以为聊天记录丢了）
           needsMigration: Boolean(config.legacyDataDir),
           ...(config.trustLocal
-            ? { stats: store.stats(), model: runner.modelLabel(), note: runner.initNote }
+            ? {
+              stats: store.stats(), model: runner.modelLabel(), note: runner.initNote,
+              // ★ dataDir / pid 只给**回环来源**：客户端据此拒绝复用另一个数据目录的野实例；
+              //   局域网里的其它机器不该拿到本机路径与进程号。
+              ...(isLoopback(req, config) ? { dataDir: config.dataDir, pid: process.pid } : {}),
+            }
             : {}),
         });
       }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 /// 健康响应正文的原始字节上限。
@@ -42,6 +43,148 @@ bool healthRequiresToken(String body) {
   } on FormatException {
     return false;
   }
+}
+
+/// `/health` 里的本机身份（只有本机信任模式才会返回）。
+///
+/// 用途：端口上可能跑着**另一个数据目录**的 Orbis（野实例）。桌面端必须能
+/// 分辨「这是我该复用的那个」还是「别人的实例」——否则会连到错的库，
+/// 用户看到的是「消息丢了」。公网/服务器模式服务端不会返回这两项。
+class HealthIdentity {
+  const HealthIdentity({this.dataDir = '', this.pid = 0});
+
+  final String dataDir;
+  final int pid;
+
+  static HealthIdentity? fromHealth(String body) {
+    try {
+      final value = jsonDecode(body);
+      if (value is! Map<String, dynamic>) return null;
+      final dir = value['dataDir'];
+      final pid = value['pid'];
+      return HealthIdentity(
+        dataDir: dir is String ? dir : '',
+        pid: pid is num ? pid.toInt() : 0,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+/// 规范化数据目录，供跨平台比对：统一成 `/`、去末尾斜杠、
+/// Windows 不区分大小写（盘符根保留 `C:/`）。
+String normalizeDataDir(String path) {
+  var p = path.trim().replaceAll('\\', '/');
+  while (p.length > 1 && p.endsWith('/')) {
+    p = p.substring(0, p.length - 1);
+  }
+  if (p.length == 2 && p.endsWith(':')) p = '$p/';
+  if (Platform.isWindows) p = p.toLowerCase();
+  return p;
+}
+
+/// 把「可能是相对路径」的数据目录解析成绝对路径。
+///
+/// 为什么要这一步：服务端读 `ORBIS_HOME` 时是 `path.resolve(...)`，而它的
+/// `path.resolve` 是拿**自己的工作目录**当基准的（启动器把 cwd 设成 `server/`）。
+/// 所以用户写 `ORBIS_HOME=data` 时，服务端实际用的是 `<server 目录>/data`；
+/// App 这边如果只 `trim()` 一下就拿去比对，永远对不上 —— 于是把自己的服务端
+/// 当成「别人的野实例」，连抢两个端口后报启动失败。
+///
+/// 不引 `package:path`（它只是传递依赖，直接 import 会触发
+/// `depend_on_referenced_packages`），手写这点归一已经够：斜杠统一、
+/// 绝对路径原样、相对路径拼到 [base] 上、再消掉 `.` / `..`。
+String resolveDataDirPath(String raw, {String base = ''}) {
+  final path = raw.trim().replaceAll('\\', '/');
+  if (path.isEmpty) return '';
+  if (_isAbsolutePath(path)) return _collapsePath(path);
+  final root = base.trim().replaceAll('\\', '/');
+  if (root.isEmpty) return _collapsePath(path);
+  return _collapsePath(root.endsWith('/') ? '$root$path' : '$root/$path');
+}
+
+bool _isAbsolutePath(String p) {
+  if (Platform.isWindows) {
+    return RegExp(r'^[A-Za-z]:/').hasMatch(p) || p.startsWith('//');
+  }
+  return p.startsWith('/');
+}
+
+/// 消掉 `.` / `..` / 重复斜杠，**保住根**（`/` 或 `C:/`）。
+String _collapsePath(String p) {
+  var rest = p;
+  var root = '';
+  final drive = RegExp(r'^[A-Za-z]:').firstMatch(rest);
+  if (Platform.isWindows && drive != null) {
+    root = drive.group(0)!;
+    rest = rest.substring(root.length);
+  } else if (rest.startsWith('//')) {
+    root = '//';
+    rest = rest.substring(2);
+  } else if (rest.startsWith('/')) {
+    root = '/';
+    rest = rest.substring(1);
+  }
+  final out = <String>[];
+  for (final seg in rest.split('/')) {
+    if (seg.isEmpty || seg == '.') continue;
+    if (seg == '..') {
+      if (out.isNotEmpty && out.last != '..') {
+        out.removeLast();
+      } else if (root.isEmpty) {
+        out.add('..');
+      }
+      continue;
+    }
+    out.add(seg);
+  }
+  final joined = out.join('/');
+  if (root.isEmpty) return joined;
+  if (joined.isEmpty) return root.endsWith('/') ? root : root;
+  return root.endsWith('/') ? '$root$joined' : '$root/$joined';
+}
+
+/// 端口上的 Orbis 是不是**期望的数据目录**。
+///
+/// 旧版服务端没有 `dataDir` 字段 → 兼容通过（不能因为认不出就拒绝复用，
+/// 否则用户从旧版升级后每次启动都要换端口）。
+bool healthMatchesDataDir(String body, String expectedDataDir) {
+  final expected = expectedDataDir.trim();
+  if (expected.isEmpty) return true;
+  final identity = HealthIdentity.fromHealth(body);
+  if (identity == null) return false;
+  final actual = identity.dataDir.trim();
+  if (actual.isEmpty) return true;
+  return normalizeDataDir(actual) == normalizeDataDir(expected);
+}
+
+/// 服务端没显式配数据目录时的默认位置（与 server/src/config.js 的
+/// `resolveHomeDir` 逐字对齐）。
+///
+/// 桌面端用自己的设置判断「端口上是不是我的实例」时要拿它比对。
+String? defaultLocalDataDir() {
+  final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+  if (home == null || home.isEmpty) return null;
+  String pick(String base) => '$base/orbis/data';
+  return switch (Platform.operatingSystem) {
+    'macos' => pick('$home/Library/Application Support'),
+    'windows' => () {
+        final localAppData = Platform.environment['LOCALAPPDATA'];
+        final appData = Platform.environment['APPDATA'] ?? '$home/AppData/Roaming';
+        final base = (localAppData != null && localAppData.trim().isNotEmpty)
+            ? localAppData.trim()
+            : appData;
+        return pick(base);
+      }(),
+    _ => () {
+        final xdg = Platform.environment['XDG_DATA_HOME'];
+        final base = (xdg != null && xdg.trim().isNotEmpty)
+            ? xdg.trim()
+            : '$home/.local/share';
+        return pick(base);
+      }(),
+  };
 }
 
 /// 服务端的「待迁移」状态（`/health` 的 `needsMigration` / 两个目录）。

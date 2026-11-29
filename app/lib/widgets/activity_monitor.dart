@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -35,11 +36,12 @@ class ActivityMonitor extends StatefulWidget {
   State<ActivityMonitor> createState() => _ActivityMonitorState();
 }
 
-/// 胶囊整体最大宽度（含转圈、名字、+N）。
+/// 胶囊宽度随聊天栏自适应（含转圈、名字、+N）。
 ///
-/// 280 是经验值：够放一个七八字的中文名字 + 转圈 + 「+N」，
-/// 又远小于聊天区宽度 —— 不会再出现「整条通栏」的观感。
-const double _maxCapsuleWidth = 280;
+/// 下限 220：窄栏也要放得下一个名字 + 转圈，不至于只剩「…」；
+/// 上限 420：宽屏多显示几个正在干活的同事，但绝不变成通栏。
+const double _capsuleMinWidth = 220;
+const double _capsuleMaxWidth = 420;
 
 /// 胶囊里 bot 形象的尺寸。
 ///
@@ -47,8 +49,6 @@ const double _maxCapsuleWidth = 280;
 /// 13px 是「看得出是谁」和「不撑高胶囊」的平衡点。
 const double _avatarSize = 13;
 
-/// 名字那一段的最大宽度（扣掉图标、间距、+N 之后剩下的量）。
-const double _maxLabelWidth = 200;
 
 /// 胶囊里那句话的措辞。
 ///
@@ -301,122 +301,133 @@ class _ActivityMonitorState extends State<ActivityMonitor> {
     //
     //   正确做法：让**外层完全不参与命中**（IgnorePointer 包空盒子），
     //   胶囊作为**兄弟节点**叠在上面，自己负责命中。
-    return Stack(
-      children: [
-        // 占位：撑出正确的高度与对齐，本身零命中
-        Positioned.fill(
-          child: IgnorePointer(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              heightFactor: 1,
-              child: OverflowBox(
-                alignment: Alignment.bottomLeft,
-                maxHeight: double.infinity,
-                child: SizedBox(
-                  height: 0,
-                  width: _maxCapsuleWidth,
+    // ★ 胶囊宽度随聊天栏宽度自适应：宽屏多显示名字，窄屏不溢出。
+    return LayoutBuilder(
+      builder: (context, box) {
+        final capsuleMax = math.min(
+          _capsuleMaxWidth,
+          math.max(_capsuleMinWidth, box.maxWidth - 48),
+        );
+        // 名字段：扣掉头像、间距、+N 之后剩下的量
+        final labelMax = math.max(100.0, capsuleMax - 88.0);
+        return Stack(
+          children: [
+            // 占位：撑出正确的高度与对齐，本身零命中
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Align(
+                  // ★ 居中：和顶部会话胶囊上下呼应，不再压住左下角的 Bot 头像
+                  alignment: Alignment.bottomCenter,
+                  heightFactor: 1,
+                  child: OverflowBox(
+                    alignment: Alignment.bottomCenter,
+                    maxHeight: double.infinity,
+                    child: SizedBox(
+                      height: 0,
+                      width: capsuleMax,
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-        // 胶囊本体：真实可命中（悬停弹 Tooltip、点击被吃掉）
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 4, top: 2, bottom: 8),
-            child: GestureDetector(
-              onTap: () {}, // 吃掉落在胶囊上的点击
-              child: MouseRegion(
-                cursor: SystemMouseCursors.help,
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: _maxCapsuleWidth),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    // 必须不透明实底：透明胶囊会让下面正文透出来，文字叠文字。
-                    color: PB.bgElevated,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: PB.borderTertiary),
-                    boxShadow: PB.shadow(y: 2, blur: 10, alpha: 0.35),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // ★ 用 BlobAvatar —— 和左侧会话列表、消息作者头像是同一个。
-                      //
-                      //   不能用 bot.emoji：emoji 是**名字前的标签**（比如 π、🧭），
-                      //   用户给 bot 创造的那个 3D 形象是由 avatarColor + avatarShape
-                      //   经 BlobAvatar 自绘出来的，两者是不同的东西。
-                      //
-                      //   animate: false —— 胶囊上不跑动画，避免反复建动画控制器。
-                      BlobAvatar(
-                        seed: bot.id,
-                        color: PB.colorFor(bot.id),
-                        size: _avatarSize,
-                        animate: false,
-                        mood: shown.any((e) => e.verb == '正在回复')
-                            ? AvatarMood.speaking
-                            : AvatarMood.busy,
+            // 胶囊本体：真实可命中（悬停弹 Tooltip、点击被吃掉）
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                // 左右对称：胶囊居中后两侧留白一致，空白点击继续透传给下面消息
+                padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                child: GestureDetector(
+                  onTap: () {}, // 吃掉落在胶囊上的点击
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.help,
+                    child: Container(
+                      constraints: BoxConstraints(maxWidth: capsuleMax),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
                       ),
-                      const SizedBox(width: 7),
-                      // 胶囊里只写「名字 正在处理」；任务描述进 Tooltip。
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 260),
-                        switchInCurve: const Cubic(0.22, 1, 0.36, 1),
-                        transitionBuilder: (child, anim) => FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween(
-                              begin: const Offset(0, 0.25),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: child,
+                      decoration: BoxDecoration(
+                        // 必须不透明实底：透明胶囊会让下面正文透出来，文字叠文字。
+                        color: PB.bgElevated,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: PB.borderTertiary),
+                        boxShadow: PB.shadow(y: 2, blur: 10, alpha: 0.35),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // ★ 用 BlobAvatar —— 和左侧会话列表、消息作者头像是同一个。
+                          //
+                          //   不能用 bot.emoji：emoji 是**名字前的标签**（比如 π、🧭），
+                          //   用户给 bot 创造的那个 3D 形象是由 avatarColor + avatarShape
+                          //   经 BlobAvatar 自绘出来的，两者是不同的东西。
+                          //
+                          //   animate: false —— 胶囊上不跑动画，避免反复建动画控制器。
+                          BlobAvatar(
+                            seed: bot.id,
+                            color: PB.colorFor(bot.id),
+                            size: _avatarSize,
+                            animate: false,
+                            mood: shown.any((e) => e.verb == '正在回复')
+                                ? AvatarMood.speaking
+                                : AvatarMood.busy,
                           ),
-                        ),
-                        child: _maybeTooltip(
-                          tooltip,
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: _maxLabelWidth,
+                          const SizedBox(width: 7),
+                          // 胶囊里只写「名字 正在处理」；任务描述进 Tooltip。
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 260),
+                            switchInCurve: const Cubic(0.22, 1, 0.36, 1),
+                            transitionBuilder: (child, anim) => FadeTransition(
+                              opacity: anim,
+                              child: SlideTransition(
+                                position: Tween(
+                                  begin: const Offset(0, 0.25),
+                                  end: Offset.zero,
+                                ).animate(anim),
+                                child: child,
+                              ),
                             ),
-                            child: ThinkingShimmer(
-                              key: ValueKey(shown.first.id),
-                              baseColor: PB.textTertiary,
-                              highlightColor: PB.textPrimary,
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: PB.fsXs,
-                                  color: PB.textTertiary,
+                            child: _maybeTooltip(
+                              tooltip,
+                              ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: labelMax),
+                                child: ThinkingShimmer(
+                                  key: ValueKey(shown.first.id),
+                                  baseColor: PB.textTertiary,
+                                  highlightColor: PB.textPrimary,
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: PB.fsXs,
+                                      color: PB.textTertiary,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
+                          if (hidden > 0) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '+$hidden',
+                              style: TextStyle(
+                                fontSize: PB.fsXs,
+                                color: PB.textTertiary,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                      if (hidden > 0) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          '+$hidden',
-                          style: TextStyle(
-                            fontSize: PB.fsXs,
-                            color: PB.textTertiary,
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }

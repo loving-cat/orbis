@@ -13,6 +13,7 @@ Map<String, dynamic> _task({
   String state = 'running',
   String phase = 'active',
   String roomId = 'r_1',
+  String? departmentId,
   String blockedReason = '',
   Map<String, dynamic>? childrenSummary,
   String leadBotName = '',
@@ -27,6 +28,7 @@ Map<String, dynamic> _task({
       'state': state,
       'phase': phase,
       'roomId': roomId,
+      if (departmentId != null) 'departmentId': departmentId,
       'goal': {'requirement': 'x', 'verification': []},
       'progress': {'evidence': [], 'unmet': []},
       'flags': {},
@@ -101,6 +103,28 @@ void main() {
       m.applySnapshot({'tasks': [_task(id: 'tr_done', state: 'completed', storeVersion: 1)]});
       expect(m.forRoom('r_1').length, 0);
       expect(m.forRoom('r_1', includeDone: true).length, 1);
+    });
+  });
+
+  group('D 块：执行部门可见性', () {
+    test('★ 执行部门也能在它自己的房间列表里看到任务（mainbot 派活 → 部门群可见）', () {
+      final m = TaskRunMerge();
+      m.applySnapshot({
+        'tasks': [
+          _task(id: 'tr_main', roomId: 'r_main', departmentId: 'r_dept', storeVersion: 1),
+          _task(id: 'tr_other', roomId: 'r_other', storeVersion: 1),
+        ],
+      });
+      expect(m.forRoom('r_dept').map((t) => t.id), ['tr_main'],
+          reason: '用户在部门群右侧栏要能直接解除这个任务的阻塞');
+      expect(m.forRoom('r_main').map((t) => t.id), ['tr_main'],
+          reason: '发起会话仍要能看到');
+      expect(m.forRoom('r_other').map((t) => t.id), ['tr_other']);
+    });
+
+    test('TaskRun 解析 departmentId（没有则 null）', () {
+      expect(TaskRun.fromJson(_task(id: 'a', departmentId: 'r_dept')).departmentId, 'r_dept');
+      expect(TaskRun.fromJson(_task(id: 'b')).departmentId, isNull);
     });
   });
 

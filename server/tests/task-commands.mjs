@@ -48,6 +48,7 @@ globalThis.fetch = () => { throw new Error('测试期间不允许联网'); };
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const { createTaskCommands } = await import(src('tasks/task-commands.js'));
+const { commandIdOf } = await import(src('coordination/task-insight-tool.js'));
 const { config } = await import(src('config.js'));
 
 const results = [];
@@ -122,6 +123,25 @@ function makeHarness({ state = 'running', revision = 1, sequence = 0 } = {}) {
           sequence: (c.sequence ?? 0) + 1,
           openGates: (c.openGates ?? []).filter((g) => !(g.kind === 'input' && g.ref === inputKey)),
         }),
+      });
+      return { ok: true, applied: true };
+    },
+    async onRevision({ taskRunId, goal }) {
+      effects.push('revision');
+      await taskRuns.mutate(taskRunId, {
+        mutate: (c) => ({
+          ...c,
+          revision: (c.revision ?? 1) + 1,
+          sequence: (c.sequence ?? 0) + 1,
+          goal: goal ?? c.goal,
+        }),
+      });
+      return { ok: true, applied: true };
+    },
+    async onUnblock({ taskRunId }) {
+      effects.push('unblock');
+      await taskRuns.mutate(taskRunId, {
+        mutate: (c) => ({ ...c, state: 'queued', flags: {}, sequence: (c.sequence ?? 0) + 1 }),
       });
       return { ok: true, applied: true };
     },
@@ -404,6 +424,72 @@ await test('自主推进开关：决定不明确 → 400，且不产生任何副
   assert.equal(res.status, 400);
   assert.equal(res.body.code, 'BAD_DECISION');
   assert.deepEqual(h.effects, []);
+});
+
+await test('★★ 同一用户请求里对两个任务调 task_unblock：commandId 必须各自独立（不再 409）', async () => {
+  const h = makeHarness({ state: 'blocked' });
+  // 第二个任务：同一棵房间里的另一单
+  h.runs.set('tr_cmd_other', {
+    ...h.seed, id: 'tr_cmd_other', state: 'blocked', flags: { blockedAt: Date.now() },
+    appliedCommands: [],
+  });
+  const scope = { requesterId: 'dev_a', requestId: 'req_same_message' };
+  const idFor = (taskRunId, sequence = 0) => commandIdOf(scope, {
+    type: 'unblock', taskRunId, revision: 1, sequence,
+  });
+  assert.notEqual(idFor('tr_cmd_test'), idFor('tr_cmd_other'), '不同任务不能撞同一个 ID');
+  assert.notEqual(idFor('tr_cmd_test', 0), idFor('tr_cmd_test', 1), '状态推进后是另一条命令');
+  assert.equal(idFor('tr_cmd_test'), idFor('tr_cmd_test'), '同一状态必须稳定（重试可回放）');
+
+  const send = (taskRunId) => h.commands.handle({
+    taskRunId,
+    body: { commandId: idFor(taskRunId), type: 'unblock', expectedRevision: 1, reason: '用户在面板解除' },
+    device: { id: 'dev_a' },
+    findRun: (id) => h.runs.get(id) ?? null,
+    snapshotOf: (run) => (run ? { id: run.id, state: run.state, revision: run.revision } : null),
+  });
+  const first = await send('tr_cmd_test');
+  const second = await send('tr_cmd_other');
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.notEqual(second.body.code, 'COMMAND_CONFLICT', '★ 旧实现这里会 409，第二条解除永远失败');
+  assert.equal(h.effects.filter((e) => e === 'unblock').length, 2, '两条命令都要真的执行');
+});
+
+await test('★★ task_revise：同一 requestId 重试走强回放，不重复升版；不同任务互不冲突', async () => {
+  const h = makeHarness();
+  h.runs.set('tr_cmd_other', {
+    ...h.seed, id: 'tr_cmd_other', revision: 1, sequence: 0, appliedCommands: [],
+  });
+  const scope = { requesterId: 'dev_a', requestId: 'req_revise_once' };
+  // 与 task-insight-tool 一致：只按 type + taskRunId 生成
+  const idFor = (taskRunId) => commandIdOf(scope, { type: 'revision', taskRunId });
+  const send = (taskRunId, commandId) => h.commands.handle({
+    taskRunId,
+    body: {
+      commandId, type: 'revision', expectedRevision: 1,
+      goal: { requirement: '新目标' }, reason: '用户改要求',
+    },
+    device: { id: 'dev_a' },
+    findRun: (id) => h.runs.get(id) ?? null,
+    snapshotOf: (run) => (run ? { id: run.id, revision: run.revision, sequence: run.sequence } : null),
+  });
+
+  const first = await send('tr_cmd_test', idFor('tr_cmd_test'));
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(h.runs.get('tr_cmd_test').revision, 2, '第一次要真的升版');
+  // 同一 requestId 的重试：命令 ID 不变 → 回放
+  const retry = await send('tr_cmd_test', idFor('tr_cmd_test'));
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.replayed, true, '★ 回执丢失后的重试必须回放');
+  assert.equal(h.runs.get('tr_cmd_test').revision, 2, '★ 绝不重复升版');
+  assert.equal(h.effects.filter((e) => e === 'revision').length, 1);
+
+  // 同一请求里改另一个任务：ID 不同，各自成功
+  const other = await send('tr_cmd_other', idFor('tr_cmd_other'));
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+  assert.notEqual(other.body.code, 'COMMAND_CONFLICT');
+  assert.equal(h.runs.get('tr_cmd_other').revision, 2);
 });
 
 const failed = results.filter((r) => !r.ok);

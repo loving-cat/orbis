@@ -178,6 +178,7 @@ class TaskRun {
   const TaskRun({
     required this.id,
     required this.roomId,
+    this.departmentId,
     required this.rootTaskId,
     required this.parentTaskId,
     required this.revision,
@@ -211,6 +212,9 @@ class TaskRun {
 
   final String id;
   final String? roomId;
+
+  /// 实际执行这个任务的部门群（可能和发起会话不同：mainbot 私聊派活 → 部门群执行）。
+  final String? departmentId;
   final String rootTaskId;
   final String? parentTaskId;
   final int revision;
@@ -314,6 +318,8 @@ class TaskRun {
     return TaskRun(
       id: _asString(json['id']),
       roomId: json['roomId'] == null ? null : _asString(json['roomId']),
+      departmentId:
+          json['departmentId'] == null ? null : _asString(json['departmentId']),
       rootTaskId: _asString(json['rootTaskId'], _asString(json['id'])),
       parentTaskId: json['parentTaskId'] == null ? null : _asString(json['parentTaskId']),
       revision: _asInt(json['revision'], 1),

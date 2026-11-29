@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/models.dart';
 import 'package:pi_bot/l10n/l10n.dart';
 import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/widgets/blob_avatar.dart';
@@ -34,6 +35,11 @@ Map<String, dynamic> taskJson({
       'leadBotName': leadBotName,
       'phase': 'active',
     };
+
+/// 可以在用例里手动改 bots 并通知的 state（Bot 改名走的就是这条路）。
+class _RenameableState extends AppState {
+  void triggerNotify() => notifyListeners();
+}
 
 void main() {
   setUp(() {
@@ -70,6 +76,47 @@ void main() {
     await tester.pump();
     return state;
   }
+
+  testWidgets('★ Bot 改名后：顶部成员胶囊与卡片负责人立即联动', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final state = _RenameableState();
+    state.bots = [Bot(id: 'b1', name: 'Arill', persona: '')];
+    state.taskRuns.applyHello({
+      'taskRuns': [
+        taskJson(
+          id: 'a',
+          state: 'running',
+          title: '改名联动',
+          leadBotName: 'Arill',
+          leadBotId: 'b1',
+        ),
+      ],
+    });
+    addTearDown(state.dispose);
+
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: L10n(
+          controller: LocaleController(),
+          child: MaterialApp(home: TaskKanbanPage(state: state)),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Arill'), findsWidgets, reason: '初始应显示旧名字');
+
+    // 用户给 Bot 改名：只改 bots 并通知，taskRuns 完全不变
+    state.bots = [Bot(id: 'b1', name: '新主控', persona: '')];
+    state.triggerNotify();
+    await tester.pump();
+
+    expect(find.text('新主控'), findsWidgets, reason: '成员胶囊与卡片都要换成新名字');
+    expect(find.text('Arill'), findsNothing, reason: '旧名字不能残留在看板上');
+  });
 
   testWidgets('四列都在，卡片按状态落列，统计与列内数量一致', (tester) async {
     await pumpBoard(tester, [

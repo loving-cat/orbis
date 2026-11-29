@@ -10,11 +10,12 @@ export function providerLeaseScope(...models) {
 
 /** 等待依赖目标模型组的请求结束，再同步地址、凭据与会话。 */
 export class ProviderUpdates {
-  constructor({ sessions, providerForBot, otherBusy = () => false, onError = () => {} }) {
+  constructor({ sessions, providerForBot, otherBusy = () => false, onError = () => {}, onRelease = null }) {
     this.sessions = sessions;
     this.providerForBot = providerForBot;
     this.otherBusy = otherBusy;
     this.onError = onError;
+    this.onRelease = onRelease;
     this.pending = new Map();
     this.readers = 0;
     this.leases = new Set();
@@ -37,6 +38,13 @@ export class ProviderUpdates {
       released = true;
       this.leases.delete(lease);
       this.readers--;
+      // ★ 主控可能在自己回合里改了自己正在用的模型组：租约一还就立刻落盘，
+      //   别把更新滞留在 pending 里拖累下一条消息（P0-1）。
+      if (typeof this.onRelease === 'function' && this.pending.size > 0) {
+        queueMicrotask(() => {
+          try { this.onRelease(); } catch (error) { this.onError(null, error); }
+        });
+      }
     };
     release.restrictTo = (ids) => {
       if (released) return;

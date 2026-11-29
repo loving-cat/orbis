@@ -214,8 +214,25 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     }
     _syncAmbient();
     _settleTimer?.cancel();
-    if (widget.mood.isActiveWork) return;
-    _settleTimer = Timer(AvatarLife.settleAfter, _sleep);
+    // ★ 忙/说话也要挂一个上限。
+    //
+    //   原来这里是 `if (widget.mood.isActiveWork) return;`——
+    //   意思是“忙就永远动”，于是 `_wobble.repeat()` 永不停止：
+    //   一个忙头像 2 个 Ticker × 60fps，永远在要帧；界面上一旦有 bot
+    //   在干活（或有一条卡死的 streaming 消息把界面顶成 busy），
+    //   客户端就一直在烧光栅——实测空闲 130% 单核，最小化也停不下来。
+    //
+    //   现在改成“忙也等一个（更长的）静默窗口”：
+    //     · 任何真实事件（新 token / 新工具行 / 悬停 / 点击）都会再调 _wake()
+    //       把计时器重置 —— 所以正常流水线的手感一点不变；
+    //     · 只有“真的卡住不动了”才会落进低频（_sleep 停 wobble，
+    //       ambient 仍然跑，眼睛还会慢慢漂，看起来是安静而不是死了）。
+    _settleTimer = Timer(
+      widget.mood.isActiveWork
+          ? AvatarLife.activeWorkSettleAfter
+          : AvatarLife.settleAfter,
+      _sleep,
+    );
   }
 
   void _sleep() {

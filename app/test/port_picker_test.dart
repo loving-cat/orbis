@@ -1,5 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/server/port_picker.dart';
+
+/// 起一个只回 /health 的本机服务端（真 HTTP，端口 0）。
+Future<HttpServer> serveHealth(Map<String, dynamic> body) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((req) async {
+    req.response.headers.contentType = ContentType.json;
+    req.response.write(jsonEncode(body));
+    await req.response.close();
+  });
+  return server;
+}
 
 /// 用假的探测函数驱动 choosePort：不碰真网络，纯逻辑可测。
 void main() {
@@ -73,6 +87,50 @@ void main() {
       );
       expect(r.port, 8788);
       expect(r.notice, contains('没有权限'));
+    });
+  });
+
+  group('数据目录身份（野实例不复用）', () {
+    test('★ 偏好端口上是别的数据目录的 Orbis → 不复用，顺延空闲端口并说清原因', () async {
+      final r = await choosePort(
+        8787,
+        expectedDataDir: 'D:/orbis/data',
+        probe: (p) async => switch (p) {
+          8787 => PortProbeKind.foreignOrbis,
+          8788 => PortProbeKind.free,
+          _ => PortProbeKind.occupied,
+        },
+      );
+      expect(r.port, 8788);
+      expect(r.reused, false, reason: '绝不能复用别的数据目录实例');
+      expect(r.notice, contains('另一数据目录'));
+      expect(r.notice, contains('8788'));
+    });
+
+    test('★ probePort：dataDir 不同 → foreignOrbis；相同 → orbis；旧版无字段 → orbis', () async {
+      final server = await serveHealth({
+        'ok': true, 'serverName': 'Orbis', 'version': '2.0.0', 'auth': 'local',
+        'dataDir': 'D:/mine/orbis/data', 'pid': 1,
+      });
+      addTearDown(server.close);
+      expect(
+        await probePort(server.port, expectedDataDir: 'D:/other/orbis/data'),
+        PortProbeKind.foreignOrbis,
+      );
+      expect(
+        await probePort(server.port, expectedDataDir: 'D:/mine/orbis/data/'),
+        PortProbeKind.orbis,
+      );
+      expect(await probePort(server.port), PortProbeKind.orbis,
+          reason: '不传期望目录时按旧行为复用');
+
+      final old = await serveHealth({'ok': true, 'serverName': 'Orbis', 'version': '2.0.0'});
+      addTearDown(old.close);
+      expect(
+        await probePort(old.port, expectedDataDir: 'D:/whatever'),
+        PortProbeKind.orbis,
+        reason: '旧版服务端没有 dataDir，不能因此拒连',
+      );
     });
   });
 

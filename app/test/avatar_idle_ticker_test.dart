@@ -3,16 +3,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/widgets/avatar_life.dart';
 import 'package:pi_bot/widgets/blob_avatar.dart';
 
-/// 空闲空转的**机制**回归：`transientCallbackCount` 就是"当前有几个 Ticker
-/// 在逐帧要帧"，比 CPU 百分比精确（CPU 会被光栅线程和核心数稀释）。
+/// 空闲空转的**不变量**：一个头像只要“静下来够久”，就必须一个 Ticker 都不剩。
 ///
-/// 已知边界（本测试只钉住 idle 这一侧）：
-///   · `AvatarMood.idle` 的头像空闲 6s 后 `_sleep()` → 0 个 Ticker ✅
-///   · `AvatarMood.busy / speaking`（`isActiveWork`）**永不休眠** ——
-///     `_wake()` 里 `if (widget.mood.isActiveWork) return;` 直接跳过了挂
-///     `_settleTimer`，`_wobble` 的 `repeat()` 就一直转到这个 widget 被拆掉。
-///     实测 6 个 busy 头像 = **12 个常驻 Ticker**。这是有意记下的现状，
-///     修掉时把下面那条 `busyTickers` 的注释和这个说明一起改。
+/// 背景（实测，本地实例 orbis.exe）：可见且不操作时稳定吃 129~143% 单核，
+/// 最小化后仍 108% —— 说明有 Ticker 在持续 requestFrame，不是“可见才画”。
+/// 用 `transientCallbackCount`（= 当前有几个 Ticker 在逐帧要帧）量出来是：
+///   · 6 个 idle 头像 → 0 个 Ticker  ✅ `_sleep()` 会把它停掉
+///   · 6 个 busy 头像 → 12 个 Ticker ❌ `_wake()` 里
+///       `if (widget.mood.isActiveWork) return;` 直接跳过了挂 settle 计时器，
+///       于是 `_wobble.repeat()` 永不停止。
+///
+/// 现在忙/说话也有静默上限（`AvatarLife.activeWorkSettleAfter`），
+/// 这条测试钉住"上限确实生效"。
 void main() {
   setUp(() {
     BlobAvatar.animationsEnabled = true;
@@ -23,9 +25,11 @@ void main() {
     BlobAvatar.animationsEnabled = true;
   });
 
-  Future<int> tickersAfterIdle(
+  /// 建 count 个头像，跑够 settle 时间，返回还在跑的 Ticker 数。
+  Future<int> tickersAfter(
     WidgetTester tester,
-    AvatarMood mood, {
+    AvatarMood mood,
+    Duration idle, {
     int count = 6,
   }) async {
     await tester.pumpWidget(
@@ -41,19 +45,50 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 16));
-    // 空闲 10 秒（AvatarLife.settleAfter = 6s，该睡的早睡了）
-    for (var i = 0; i < 30; i++) {
+    final steps = (idle.inMilliseconds / 320).ceil();
+    for (var i = 0; i < steps; i++) {
       await tester.pump(const Duration(milliseconds: 320));
     }
     return tester.binding.transientCallbackCount;
   }
 
-  testWidgets('空闲头像静下来之后一个 Ticker 都不留', (tester) async {
-    final idle = await tickersAfterIdle(tester, AvatarMood.idle);
-    expect(idle, 0, reason: 'idle 头像 6s 无交互后必须停表，否则桌面端会一直烧帧');
+  testWidgets('idle 头像静下来（6s）后一个 Ticker 都不留', (tester) async {
+    final n = await tickersAfter(tester, AvatarMood.idle, const Duration(seconds: 10));
+    expect(n, 0, reason: 'idle 头像超过 settleAfter 后必须停表，否则桌面端一直烧帧');
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('busy 头像静默超过上限后不再持续要帧（原来永不停）', (tester) async {
+    const n = 3;
+    // 上限前：还在动（这是设计意图，忙就该有反应）
+    final before = await tickersAfter(
+      tester,
+      AvatarMood.busy,
+      const Duration(seconds: 10),
+      count: n,
+    );
+    expect(before, greaterThan(0), reason: '忙的头像刚醒时应该在动');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    // 上限后：持续要帧的 wobble 必须停掉，只剩环境视线的那一下。
+    // （`isActiveWork` 仍会被 `_ambientAllowed` 放行，所以每 1.4~3s 会有
+    //   一次约 180ms 的视线小动画 —— 那是“安静但还在看”，不是 60fps 常驻。）
+    final after = await tickersAfter(
+      tester,
+      AvatarMood.busy,
+      AvatarLife.activeWorkSettleAfter + const Duration(seconds: 12),
+      count: n,
+    );
+    expect(
+      after,
+      lessThanOrEqualTo(n),
+      reason: '忙的头像静默 ${AvatarLife.activeWorkSettleAfter.inSeconds}s 后，'
+          '$n 个头像最多只能剩下环境视线的零星帧（实测 $before → $after）',
+    );
   });
 }

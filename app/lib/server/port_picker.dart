@@ -20,6 +20,7 @@ library;
 
 import 'dart:io';
 
+import 'health.dart';
 import 'launcher.dart';
 import 'locate.dart';
 
@@ -64,8 +65,13 @@ enum PortProbeKind {
   /// 空着，可以起服务端。
   free,
 
-  /// 已经是健康的本机 Orbis，可以复用。
+  /// 已经是健康的本机 Orbis，且数据目录与期望一致，可以复用。
   orbis,
+
+  /// 是 Orbis，但跑的是**另一个数据目录**（野实例）。
+  ///
+  /// 绝不能复用：连上去用户会看到「消息丢了」（数据在别的库里）。
+  foreignOrbis,
 
   /// 能连上，但不是 Orbis（别的程序）。
   occupied,
@@ -90,15 +96,22 @@ enum PortProbeKind {
 Future<PortProbeKind> probePort(
   int port, {
   Duration timeout = const Duration(milliseconds: 700),
+  /// 期望的数据目录（空 = 不校验/旧版服务端）。
+  String expectedDataDir = '',
 }) async {
   final open = await portOpen('127.0.0.1', port, timeout: timeout);
   if (open) {
-    // 有人听着：是不是我们自己的服务端？
-    final alive = await serverAlive(
-      'http://127.0.0.1:$port',
-      timeout: timeout,
-    );
-    return alive ? PortProbeKind.orbis : PortProbeKind.occupied;
+    // 有人听着：是不是我们自己的服务端？数据目录对不对？
+    final base = 'http://127.0.0.1:$port';
+    final body = await fetchHealthBody(base, timeout: timeout);
+    if (body == null || !isOrbisHealthResponse(body)) {
+      return PortProbeKind.occupied;
+    }
+    if (expectedDataDir.trim().isNotEmpty &&
+        !healthMatchesDataDir(body, expectedDataDir)) {
+      return PortProbeKind.foreignOrbis;
+    }
+    return PortProbeKind.orbis;
   }
 
   // 连不上：再确认一次是真的空着，还是没权限绑。
@@ -138,8 +151,9 @@ Future<int?> chooseFreePort(
   int preferred, {
   int maxAttempts = kMaxPortProbeAttempts,
   Future<PortProbeKind> Function(int port)? probe,
+  String expectedDataDir = '',
 }) async {
-  final check = probe ?? probePort;
+  final check = probe ?? (port) => probePort(port, expectedDataDir: expectedDataDir);
   for (var i = 0; i <= maxAttempts; i++) {
     final candidate = preferred + i;
     if (candidate > 65535) break;
@@ -153,8 +167,10 @@ Future<PortChoice> choosePort(
   int preferred, {
   int maxAttempts = kMaxPortProbeAttempts,
   Future<PortProbeKind> Function(int port)? probe,
+  /// 期望的数据目录：只有匹配的 Orbis 才复用；别的数据目录的实例当占用处理。
+  String expectedDataDir = '',
 }) async {
-  final check = probe ?? probePort;
+  final check = probe ?? (port) => probePort(port, expectedDataDir: expectedDataDir);
 
   final first = await check(preferred);
   if (first == PortProbeKind.orbis) {
@@ -167,7 +183,11 @@ Future<PortChoice> choosePort(
 
   // 走到这里说明偏好端口不可用（被占 / 无权限），记下原因用于提示
   final tried = <String>[];
-  final firstWhy = first == PortProbeKind.blocked ? '没有权限' : '被别的程序占用';
+  final firstWhy = switch (first) {
+    PortProbeKind.blocked => '没有权限',
+    PortProbeKind.foreignOrbis => '被另一数据目录的 Orbis 实例占用',
+    _ => '被别的程序占用',
+  };
   tried.add('$preferred（$firstWhy）');
 
   for (var i = 1; i <= maxAttempts; i++) {
@@ -185,6 +205,8 @@ Future<PortChoice> choosePort(
     // 邻口上的 Orbis 也不复用（见文件头第 3 条），当作占用记下
     if (kind == PortProbeKind.orbis) {
       tried.add('$candidate（也是另一个 Orbis 实例）');
+    } else if (kind == PortProbeKind.foreignOrbis) {
+      tried.add('$candidate（另一数据目录的 Orbis）');
     } else if (kind == PortProbeKind.occupied) {
       tried.add('$candidate（被占用）');
     } else {

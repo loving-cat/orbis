@@ -30,6 +30,7 @@ import {
   BREAKER_STATE,
 } from '../circuit-breaker.js';
 import { parseMentions } from '../mentions.js';
+import { mentionsPeerMember } from './turn-slicing.js';
 import { decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev } from '../decision-router.js';
 import { planItem, shouldStopRound, leftBehind, planClosing, isUserInitiatedRound } from '../group-round.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
@@ -446,6 +447,36 @@ export async function executeGroupRound(
     sourceMessageId: openerMessageId,
   }));
 
+  /**
+   * 续段入队（静默续段与「到点让出」共用）：段号 +1，沿用原派活人。
+   *
+   * ★ 文件基线必须取 `res.beforeFiles`（= 执行器在这一段**结束时**拍的那份），
+   *   不能取 `item.beforeFiles`（= 这段开跑前的）。基线不往前滚的话，
+   *   第二段上报的改动会包含第一段已经报过的那批：实测第一段 1 个文件，
+   *   第二段报 2 个 —— 用户看到"这段又改了两个"，其实只改了一个。
+   *   整轮只拍一次的省成本设计保留（执行器本来就要拍一次「现在」）。
+   */
+  const pushContinuation = (item, res, botName) => {
+    if (!res?.continuation || stale() || runner.aborting.has(roomId)) return false;
+    if (queue.some((q) => q.botId === item.botId)) return false;
+    const segment = Number(item.continuation ?? 0) + 1;
+    queue.push({
+      botId: item.botId,
+      reason: '接着做上一段没做完的',
+      fromId: item.fromId ?? null,
+      fromName: item.fromName,
+      fromText: item.fromText,
+      sourceMessageId: item.sourceMessageId ?? null,
+      // 优先用执行器回传的"这一段结束时"快照；没有才退回原基线
+      // ★ 只有续段才带基线：用执行器回传的「这一段结束时」快照，避免重复报已报过的文件。
+      //   开场 / 正文 @ 派活不传 —— 每个成员在自己开跑时各自拍快照。
+      beforeFiles: res.beforeFiles ?? item.beforeFiles ?? null,
+      continuation: segment,
+    });
+    log(`【${room.name}】${botName} 这一段到点了、还没做完 → 排下一段（续段 ${segment}）`);
+    return true;
+  };
+
   log(
     `【${room.name}】${openerBotId ? `${openerName} 发言` : '用户发言'} → 首发：${opening
       .map((id) => runner.store.getBot(id)?.name ?? id)
@@ -472,12 +503,14 @@ export async function executeGroupRound(
     if (stop.stop) {
       const voided = stop.why === '已终止' || stop.why === '用户插话';
       if (queue.length) {
-        log(
-          voided
-            ? `【${room.name}】⏹ ${stop.why}，剩下的 ${queue.length} 个人不再派`
-            : `【${room.name}】⚠️ ${stop.why}，还有 ${queue.length} 个人没轮到：` +
-                leftBehind(queue, (id) => runner.store.getBot(id)?.name ?? id).join('、'),
-        );
+        const left = leftBehind(queue, (id) => runner.store.getBot(id)?.name ?? id).join('、');
+        log(voided ? `【${room.name}】⏹ ${stop.why}，剩下的 ${queue.length} 个人不再派` : `【${room.name}】⚠️ ${stop.why}，还有 ${queue.length} 个人没轮到：${left}`);
+        if (!voided && queue.some((q) => Number(q.continuation) > 0)) {
+          runner.store.appendMessage({
+            roomId, authorType: 'system', authorName: '调度提示', status: 'done', meta: { via: 'round_cap_stop' },
+            text: `${stop.why}，${left} 还没完全收尾。回一句「继续」可接着做，或在「部门预算」里调高单次消息运行上限。`,
+          });
+        }
       }
       if (voided) queue.length = 0;
       break;
@@ -766,6 +799,7 @@ export async function executeGroupRound(
             res = overrideModel ? await runner.run(roomId, bot.id, prompt, {
               groupTurn: true, retryManaged: true, taskRunId, attemptIndex: 1,
               attachments, managedContext: itemManaged, modelOverride: overrideModel,
+              ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
               meta: { text: item.fromText || openerText },
             }) : {
               ok: false,
@@ -785,6 +819,7 @@ export async function executeGroupRound(
               taskRunId, attemptIndex: 1,
               attachments,
               managedContext: itemManaged,
+              ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
               human: !item.fromId && isUserInitiatedRound({ openerBotId }),
               meta: { text: item.fromText || openerText },
             });
@@ -847,6 +882,7 @@ export async function executeGroupRound(
                     taskRunId, attemptIndex: attempt,
                     attachments,
                     managedContext: itemManaged,
+                    ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
                     ...(overrideModel ? { modelOverride: overrideModel } : {}),
                     meta: { text: item.fromText || openerText },
                   });
@@ -935,6 +971,7 @@ export async function executeGroupRound(
               taskRunId, attemptIndex: attempt,
               attachments,
               managedContext: itemManaged,
+              ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
               ...(overrideModel ? { modelOverride: overrideModel } : {}),
               meta: { text: item.fromText || openerText },
             });
@@ -995,7 +1032,7 @@ export async function executeGroupRound(
           }
           const passText = (res.text ?? '').trim();
           const isPass = res.ok && /^\[?PASS\]?$/i.test(passText);
-          if (mirror && !isPass) {
+          if (mirror && !isPass && !res.silentContinue) {
             mirrorGroupProgress(runner, {
               room,
               bot,
@@ -1114,6 +1151,17 @@ export async function executeGroupRound(
           // 这一段真的跑通了 → 这个房间的上游退避累计清零（下次抽风从第一档排起）
           resetGroupRetryBackoff(runner, roomId, '本轮跑通');
 
+          // ★ 静默续段（气泡已被执行器撤掉）：跳过 PASS / 汇总 / @ 解析。
+          //   但正文里真 @ 了同事 = 派活，不能跳（第二道锁：执行器已先判一次）。
+          if (res.silentContinue && res.continuation) {
+            const peersNamed = mentionsPeerMember({ store: runner.store, roomId, botId: bot.id, text: String(res.text ?? '') });
+            if (!peersNamed) {
+              pushContinuation(item, res, bot.name);
+              return;
+            }
+            log(`【${room.name}】${bot.name} 的续段正文里 @ 了同事 → 不静默，按正常派活处理`);
+          }
+
           const text = res.text.trim();
           if (isPass) {
             // ★ 用户直接点名它、它却回了 [PASS]：**不能静默删掉气泡**。
@@ -1173,20 +1221,7 @@ export async function executeGroupRound(
           //   活停在半路，等用户自己去私聊里再派一遍。
           //   续段占它自己的发言预算（leadTurns / memberTurns）和本轮总次数（maxRuns），
           //   所以有界；派活人沿用原来那条（权限与「用户点名」语义不变）。
-          if (res.continuation && !stale() && !runner.aborting.has(roomId)
-              && !queue.some((q) => q.botId === bot.id)) {
-            const segment = Number(item.continuation ?? 0) + 1;
-            queue.push({
-              botId: bot.id,
-              reason: '接着做上一段没做完的',
-              fromId: item.fromId ?? null,
-              fromName: item.fromName,
-              fromText: item.fromText,
-              sourceMessageId: item.sourceMessageId ?? null,
-              continuation: segment,
-            });
-            log(`【${room.name}】${bot.name} 这一段到点了、还没做完 → 排下一段（续段 ${segment}）`);
-          }
+          pushContinuation(item, res, bot.name);
         } finally {
           runner.dispatching.delete(dispatchKey);
         }

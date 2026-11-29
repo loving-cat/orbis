@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const { settleRunningSteps } = await import(src('runner/turn-executor.js'));
+const { finishOrSilenceTurnBubble } = await import(src('runner/stream-bubbles.js'));
 
 const results = [];
 let tests = Promise.resolve();
@@ -59,6 +60,45 @@ test('多个 running 一起收敛（并发工具 / 上一个没回来又起了�
   assert.ok(steps[0].error && steps[2].error);
 });
 
+test('★ settleTurnBubble：续段正文 @ 了同事 → 保留气泡不删', async () => {
+  const { settleTurnBubble } = await import(src('runner/stream-bubbles.js'));
+  const room = {
+    id: 'r_x', kind: 'group',
+    botIds: ['b1', 'b2'],
+  };
+  const store = {
+    getRoom: () => room,
+    getBot: (id) => ({ id, name: id }),
+    deleteMessage: () => { throw new Error('不该删：正文里 @ 了同事'); },
+    updateMessage: (rid, mid, patch) => ({ id: mid, ...patch }),
+  };
+  const bus = { emit() {} };
+  const out = settleTurnBubble({
+    store, bus, roomId: 'r_x', botId: 'b1', msgId: 'm1', groupTurn: true,
+    continuing: true, hasVisibleText: true, text: '@b2 你去把第 2 步做一遍', update: { text: 'x' },
+  });
+  assert.equal(out.silentContinue, false);
+  assert.equal(out.messageId, 'm1');
+});
+
+test('★ settleTurnBubble：没 @ 人的续段中间态 → 静默删掉，不刷群', async () => {
+  const { settleTurnBubble } = await import(src('runner/stream-bubbles.js'));
+  const deleted = [];
+  const room = { id: 'r_x', kind: 'group', botIds: ['b1', 'b2'] };
+  const store = {
+    getRoom: () => room,
+    getBot: (id) => ({ id, name: id }),
+    deleteMessage: (rid, mid) => { deleted.push(mid); return true; },
+    updateMessage: (rid, mid, patch) => ({ id: mid, ...patch }),
+  };
+  const out = settleTurnBubble({
+    store, bus: { emit() {} }, roomId: 'r_x', botId: 'b1', msgId: 'm1', groupTurn: true,
+    continuing: true, hasVisibleText: true, text: '先做了一半，剩下的一会儿接着做', update: { text: 'x' },
+  });
+  assert.equal(out.silentContinue, true);
+  assert.deepEqual(deleted, ['m1']);
+});
+
 test('空 / 非数组不炸（落库路径会在各种奇怪状态下调用它）', () => {
   assert.equal(settleRunningSteps(null), null);
   assert.equal(settleRunningSteps(undefined), undefined);
@@ -77,6 +117,39 @@ test('★ 四个落库出口 + 封口都调了 settleRunningSteps（源码守卫
   for (const marker of ['模型没有返回内容', '本轮结束，这一步没有返回结果', '步数到上限', '本轮要在重试', '这条气泡已封口']) {
     assert.ok(srcText.includes(marker), `缺一处收口：${marker}`);
   }
+});
+
+test('静默续段：无结论的占位气泡直接删掉，既不落库也不广播', () => {
+  const deleted = [];
+  const store = {
+    deleteMessage: (roomId, id) => { deleted.push([roomId, id]); return true; },
+    updateMessage: () => { throw new Error('静默续段不该落库'); },
+  };
+  const bus = { emit: () => { throw new Error('静默续段不该广播 msg.done'); } };
+  const out = finishOrSilenceTurnBubble({ store, bus, roomId: 'r1', msgId: 'm1', silent: true });
+  assert.deepEqual(deleted, [['r1', 'm1']]);
+  assert.deepEqual(out, { messageId: '', silentContinue: true, msg: null });
+});
+
+test('正常收尾：先落位、再静默落库、最后广播 msg.done', () => {
+  const calls = [];
+  const store = {
+    updateMessage: (roomId, id, update, opts) => {
+      calls.push(['update', roomId, id, update, opts]);
+      return { id, ...update };
+    },
+  };
+  const bus = { emit: (name, ev) => calls.push(['emit', ev.t, ev.msg?.id]) };
+  const out = finishOrSilenceTurnBubble({
+    store, bus, roomId: 'r1', msgId: 'm1', claimOrder: () => calls.push(['claim']),
+    update: { text: '做完了', status: 'done' },
+  });
+  assert.deepEqual(calls.map((c) => c[0]), ['claim', 'update', 'emit']);
+  assert.deepEqual(calls[1][4], { silent: true });
+  assert.deepEqual(calls[2], ['emit', 'msg.done', 'm1']);
+  assert.equal(out.messageId, 'm1');
+  assert.equal(out.silentContinue, false);
+  assert.equal(out.msg.text, '做完了');
 });
 
 await tests;

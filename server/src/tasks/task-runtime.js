@@ -50,6 +50,44 @@ import { fallbackModeFrom } from '../runner/model-fallback.js';
  * @param {()=>number} [p.clock]
  * @returns {(p2:{taskRun:object, attemptId:string}) => Promise<object>}
  */
+/**
+ * 部门任务受阻时，在执行部门群里留一条简短提示（幂等）。
+ *
+ * 为什么需要：mainbot 私聊发起的任务由某个部门群执行，用户在部门群里干活时
+ * 右侧任务栏能直接看到它，但「为什么停在受阻」只有 mainbot 的汇总账本里才有。
+ * 这里按 taskRunId + blockedAt/revision 去重，绝不反复刷屏。
+ *
+ * @returns {boolean} 是否真的写了一条
+ */
+export function noteBlockedTaskInDepartment({ store, run }) {
+  const deptId = run?.owner?.departmentId;
+  const fromRoom = run?.origin?.roomId ?? run?.request?.roomId ?? null;
+  if (!run || run.state !== 'blocked' || !deptId || deptId === fromRoom) return false;
+  if (typeof store?.getRoom !== 'function' || !store.getRoom(deptId)) return false;
+  const stamp = String(run.flags?.blockedAt ?? run.revision ?? '');
+  const dup = (store.listMessages?.(deptId, { limit: 50 }) ?? []).some((m) =>
+    m?.meta?.via === 'task_blocked_dept'
+      && m?.meta?.taskRunId === run.id
+      && String(m?.meta?.blockedAt ?? m?.meta?.revision ?? '') === stamp);
+  if (dup) return false;
+  store.appendMessage({
+    roomId: deptId,
+    authorType: 'system',
+    authorName: '任务状态',
+    text: '任务「' + String(run.goal?.requirement ?? run.id).slice(0, 60) + '」受阻：'
+      + String(run.flags?.blockedReason ?? '未说明').slice(0, 200)
+      + '\n可在右侧任务面板点「解除阻塞」继续推进。',
+    status: 'done',
+    meta: {
+      via: 'task_blocked_dept',
+      taskRunId: run.id,
+      revision: run.revision,
+      blockedAt: run.flags?.blockedAt ?? null,
+    },
+  });
+  return true;
+}
+
 export function createOutcomeInspector({ taskRuns, runner, routeOf = null, clock = () => Date.now() }) {
   return async function inspectOutcome({ taskRun, attemptId }) {
     try {
@@ -306,6 +344,9 @@ export function createTaskRuntime({
       const main = store.mainBot();
       const mainDmId = main ? store.ensureDm(main.id).id : '';
       if (deptId && mainDmId && roomId === mainDmId) {
+        // ★ 执行部门群里也要留一条：用户往往就在部门群里干活，切回 mainbot
+        //   才知道任务受阻太绕。按 taskRunId + blockedAt/revision 幂等去重。
+        noteBlockedTaskInDepartment({ store, run });
         const rootId = run.rootTaskId ?? run.id;
         const turnKey = `task:${rootId}`;
         const deptRoom = store.getRoom(deptId);

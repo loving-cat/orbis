@@ -11,6 +11,7 @@ import '../task_bot_name.dart';
 import '../task_run_models.dart';
 import '../theme.dart';
 import 'task_run_card.dart';
+import 'toast.dart';
 import 'task_waterfall_section.dart';
 
 /// 任务详情改成**屏幕中央的悬浮面板**。
@@ -37,13 +38,15 @@ class TaskRunSheet extends StatelessWidget {
   final AppState state;
   final String taskRunId;
 
-  Future<void> _run(BuildContext context, Future<TaskRun?> Function(TaskRun) action, TaskRun task) async {
+  Future<bool> _run(BuildContext context, Future<TaskRun?> Function(TaskRun) action, TaskRun task) async {
     try {
       await action(task);
+      return true;
     } catch (err) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$err')));
       }
+      return false;
     }
   }
 
@@ -117,12 +120,69 @@ String _planStepText(AppState state, TaskRunPlanStep step) {
 }
 
 /// 详情主体：任务卡 + 范围/缺项/结果 + 控制按钮。
-class _TaskRunSheetBody extends StatelessWidget {
+class _TaskRunSheetBody extends StatefulWidget {
   const _TaskRunSheetBody({required this.state, required this.task, required this.onRun});
 
   final AppState state;
   final TaskRun task;
-  final Future<void> Function(BuildContext, Future<TaskRun?> Function(TaskRun), TaskRun) onRun;
+  final Future<bool> Function(BuildContext, Future<TaskRun?> Function(TaskRun), TaskRun) onRun;
+
+  @override
+  State<_TaskRunSheetBody> createState() => _TaskRunSheetBodyState();
+}
+
+class _TaskRunSheetBodyState extends State<_TaskRunSheetBody> {
+  /// 控制按钮执行中：禁用，防止连点发两条命令。
+  bool _busy = false;
+
+  AppState get state => widget.state;
+  TaskRun get task => widget.task;
+
+  /// 这棵树里有没有受阻的后代（父任务自己可能只是「等在子任务上」）。
+  bool get _hasBlockedChild {
+    final kids = state.taskRuns.merge.childrenOf(task.rootTaskId);
+    if (kids.any((kid) => kid.state == 'blocked')) return true;
+    final items = task.waterfall?.items ?? [];
+    return items.any((item) => item.id != task.id && item.state == 'blocked');
+  }
+
+  String _departmentName(String id) {
+    for (final room in state.rooms) {
+      if (room.id == id) return room.name;
+    }
+    return id;
+  }
+
+  Future<void> _control(
+    BuildContext context,
+    String type, {
+    String? ref,
+    String? decision,
+    String? reason,
+    String? okText,
+  }) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final ok = await widget.onRun(
+        context,
+        (t) => state.taskRuns.control(
+          t,
+          type: type,
+          ref: ref,
+          decision: decision,
+          reason: reason,
+        ),
+        task,
+      );
+      if (!ok || !context.mounted) return;
+      if (okText != null) toast(context, okText, kind: ToastKind.success);
+      // ★ 强制刷新详情快照：瀑布流上的子任务状态要立刻更新，而不是等下一次轮询。
+      unawaited(state.taskRuns.fetchDetail(task.id).catchError((Object _) => null));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -137,6 +197,15 @@ class _TaskRunSheetBody extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         TaskRunCard(task: task, onOpen: null),
+        if (task.departmentId != null &&
+            task.departmentId!.isNotEmpty &&
+            task.departmentId != task.roomId) ...[
+          const SizedBox(height: 6),
+          Text(
+            '执行部门：${_departmentName(task.departmentId!)}',
+            style: TextStyle(fontSize: 12, color: PB.textTertiary),
+          ),
+        ],
         // 谁在带这件事、谁在跟：用户要能一眼分辨任务归属。
         if (leadName.isNotEmpty || task.childrenSummary != null) ...[
           const SizedBox(height: 8),
@@ -173,7 +242,7 @@ class _TaskRunSheetBody extends StatelessWidget {
         const SizedBox(height: 10),
         TaskWaterfallSection(
           task: task,
-          onApproveCheckpoint: (childTaskRunId) => onRun(
+          onApproveCheckpoint: (childTaskRunId) => widget.onRun(
             context,
             (t) => state.taskRuns.approveCheckpoint(t, childTaskRunId),
             task,
@@ -218,7 +287,7 @@ class _TaskRunSheetBody extends StatelessWidget {
         ],
         const SizedBox(height: 14),
         // 自主推进开关：默认自主是这一版的行为基线，用户要能一眼看到并改回来。
-        _AutonomyRow(state: state, task: task, onRun: onRun),
+        _AutonomyRow(state: state, task: task, onRun: widget.onRun),
         const SizedBox(height: 14),
         Wrap(
           spacing: 8,
@@ -231,29 +300,29 @@ class _TaskRunSheetBody extends StatelessWidget {
               ),
             if (task.needsUser && task.waiting?.kind == 'approval')
               FilledButton(
-                onPressed: () => onRun(context, (t) => state.taskRuns.control(t, type: 'approval', ref: t.waiting?.ref, decision: 'approved'), task),
+                onPressed: _busy ? null : () => _control(context, 'approval', ref: task.waiting?.ref, decision: 'approved'),
                 child: const Text('批准'),
               ),
             if (task.needsUser && task.waiting?.kind == 'approval')
               OutlinedButton(
-                onPressed: () => onRun(context, (t) => state.taskRuns.control(t, type: 'approval', ref: t.waiting?.ref, decision: 'rejected'), task),
+                onPressed: _busy ? null : () => _control(context, 'approval', ref: task.waiting?.ref, decision: 'rejected'),
                 child: const Text('拒绝'),
               ),
             if (task.canPause)
               OutlinedButton(
-                onPressed: () => onRun(context, (t) => state.taskRuns.control(t, type: 'pause'), task),
+                onPressed: _busy ? null : () => _control(context, 'pause'),
                 child: const Text('暂停'),
               ),
             if (task.canResume)
               FilledButton(
-                onPressed: () => onRun(context, (t) => state.taskRuns.control(t, type: 'resume'), task),
+                onPressed: _busy ? null : () => _control(context, 'resume'),
                 child: const Text('继续'),
               ),
-            // 受阻不是终态：外部原因消失或已确认可继续时，允许直接放行。
+            // 受阻不是终态：外部原因消失、或只是子任务困住，都允许直接放行。
             // 只清阻塞事实，不改目标、不绕过验收。
-            if (task.state == 'blocked')
+            if (task.state == 'blocked' || _hasBlockedChild)
               FilledButton(
-                onPressed: () => onRun(context, (t) => state.taskRuns.control(t, type: 'unblock', reason: '用户在任务详情里解除阻塞'), task),
+                onPressed: _busy ? null : () => _control(context, 'unblock', reason: '用户在任务详情里解除阻塞', okText: '已解除阻塞，正在继续推进'),
                 child: const Text('解除阻塞'),
               ),
             // 只有用户显式设了上限、且真用完了，才提供追加。默认不限额时不会有这个按钮。
@@ -271,7 +340,7 @@ class _TaskRunSheetBody extends StatelessWidget {
               ),
             if (task.isActive)
               TextButton(
-                onPressed: () => onRun(context, (t) => state.taskRuns.control(t, type: 'cancel', reason: '用户取消'), task),
+                onPressed: () => widget.onRun(context, (t) => state.taskRuns.control(t, type: 'cancel', reason: '用户取消'), task),
                 child: const Text('取消任务'),
               ),
           ],
@@ -347,7 +416,7 @@ class _TaskRunSheetBody extends StatelessWidget {
     final tokens = (result.tokens ?? 0) > 0 ? result.tokens : null;
     if (runs == null && tokens == null) return;
     if (!context.mounted) return;
-    await onRun(
+    await widget.onRun(
       context,
       (t) => state.taskRuns.control(
         t,
@@ -392,7 +461,7 @@ class _TaskRunSheetBody extends StatelessWidget {
     );
     if (text == null || text.isEmpty) return;
     if (!context.mounted) return;
-    await onRun(context, (t) => state.taskRuns.control(t, type: 'input', ref: t.waiting?.ref, text: text), task);
+    await widget.onRun(context, (t) => state.taskRuns.control(t, type: 'input', ref: t.waiting?.ref, text: text), task);
   }
 }
 
@@ -446,23 +515,41 @@ Future<void> showTaskRunHistorySheet(BuildContext context, AppState state, Strin
 ///
 /// ★ 与弹出式 TaskRunSheet 的区别：它不占模态屏障，
 ///   用户看详情时主对话仍然能正常上下滚动。
-class TaskRunDetailInline extends StatelessWidget {
+class TaskRunDetailInline extends StatefulWidget {
   const TaskRunDetailInline({super.key, required this.state, required this.taskRunId});
 
   final AppState state;
   final String taskRunId;
 
-  Future<void> _run(
+  @override
+  State<TaskRunDetailInline> createState() => _TaskRunDetailInlineState();
+}
+
+class _TaskRunDetailInlineState extends State<TaskRunDetailInline> {
+  /// 详情自己的滚动条：内嵌在右栏里，也必须让人看得出「下面还有」。
+  final ScrollController _scroll = ScrollController();
+
+  AppState get state => widget.state;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _run(
     BuildContext context,
     Future<TaskRun?> Function(TaskRun) action,
     TaskRun task,
   ) async {
     try {
       await action(task);
+      return true;
     } catch (err) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$err')));
       }
+      return false;
     }
   }
 
@@ -471,15 +558,21 @@ class TaskRunDetailInline extends StatelessWidget {
     return ListenableBuilder(
       listenable: state.taskRuns,
       builder: (context, _) {
-        final task = state.taskRuns.merge.byId(taskRunId);
+        final task = state.taskRuns.merge.byId(widget.taskRunId);
         if (task == null) {
           return Center(
             child: Text('任务不存在', style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary)),
           );
         }
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
-          child: _TaskRunSheetBody(state: state, task: task, onRun: _run),
+        return Scrollbar(
+          controller: _scroll,
+          thumbVisibility: true,
+          interactive: true,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
+            child: _TaskRunSheetBody(state: state, task: task, onRun: _run),
+          ),
         );
       },
     );
@@ -495,7 +588,7 @@ class _AutonomyRow extends StatelessWidget {
 
   final AppState state;
   final TaskRun task;
-  final Future<void> Function(BuildContext, Future<TaskRun?> Function(TaskRun), TaskRun) onRun;
+  final Future<bool> Function(BuildContext, Future<TaskRun?> Function(TaskRun), TaskRun) onRun;
 
   @override
   Widget build(BuildContext context) {

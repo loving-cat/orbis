@@ -222,6 +222,30 @@ void main() {
       expect(card.leadName, 'b_x');
     });
 
+    test('★ Bot 改名后：花名册里的新名字优先于任务里的旧快照', () {
+      final card = buildKanbanCards(
+        [run(leadBotName: 'Arill', leadBotId: 'b1')],
+        nameOf: (id) => id == 'b1' ? '新主控' : '',
+      ).single;
+      expect(card.leadName, '新主控', reason: '改名必须立刻生效，不能挂着旧快照');
+    });
+
+    test('Bot 已删除（nameOf 为空）才回落到旧快照', () {
+      final card = buildKanbanCards(
+        [run(leadBotName: 'Arill', leadBotId: 'b1')],
+        nameOf: (_) => '',
+      ).single;
+      expect(card.leadName, 'Arill');
+    });
+
+    test('老数据把 botId 存进名字列：仍能按 id 解析出新名字', () {
+      final card = buildKanbanCards(
+        [run(leadBotName: 'b1', leadBotId: '')],
+        nameOf: (id) => id == 'b1' ? '新主控' : '',
+      ).single;
+      expect(card.leadName, '新主控');
+    });
+
   });
 
   group('子任务不单独出卡', () {
