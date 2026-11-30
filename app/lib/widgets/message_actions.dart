@@ -7,6 +7,8 @@ import '../theme.dart';
 
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'reaction_bar.dart';
+
 /// 长按消息 → 底部操作面板
 Future<void> showMessageActions(
   BuildContext context,
@@ -14,6 +16,7 @@ Future<void> showMessageActions(
   VoidCallback? onReply,
   VoidCallback? onMention,
   String? mentionLabel,
+  ValueChanged<String>? onReact,
 }) async {
   final strings = L10n.s(context);
   await showModalBottomSheet<void>(
@@ -36,6 +39,21 @@ Future<void> showMessageActions(
             ),
           ),
           const SizedBox(height: 6),
+          if (onReact != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ReactionPickerRow(
+                  compact: true,
+                  expandedByDefault: true,
+                  onPick: (emoji) {
+                    Navigator.pop(ctx);
+                    onReact(emoji);
+                  },
+                ),
+              ),
+            ),
           if (onReply != null && msg.text.trim().isNotEmpty)
             ListTile(
               leading: const Icon(LucideIcons.reply, size: 20),

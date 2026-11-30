@@ -161,6 +161,18 @@ class Api {
     return _decode(res);
   }
 
+  /// 给一条消息加/撤一个表态（服务端把 actorId 固定成 'user'）。
+  Future<Map<String, dynamic>> toggleReaction(
+    String roomId,
+    String msgId,
+    String emoji, {
+    String mode = 'toggle',
+  }) {
+    return post('/api/rooms/$roomId/messages/$msgId/reactions', {
+      'emoji': emoji,
+      'mode': mode,
+    });
+  }
   Future<Map<String, dynamic>> post(
     String path, [
     Map<String, dynamic>? body,

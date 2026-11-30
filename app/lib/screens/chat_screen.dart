@@ -54,6 +54,7 @@ import '../widgets/context_chip.dart';
 import '../widgets/floating_menu.dart';
 import '../widgets/md_text.dart';
 import '../widgets/progress_notice.dart';
+import '../widgets/reaction_bar.dart';
 import '../widgets/msg_quote_strip.dart';
 import '../widgets/msg_ref_chip.dart';
 import '../widgets/changed_files.dart';
@@ -922,6 +923,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       hash = 0x1fffffff & (hash * 31 + msg.steps.length);
       hash = 0x1fffffff & (hash * 31 + (msg.isCompact ? 1 : 0));
       hash = 0x1fffffff & (hash * 31 + (msg.isProgress ? 1 : 0));
+      // ★ 表态也要进签名：否则点完表情被列表记忆化挡住，界面不刷新
+      hash = 0x1fffffff & (hash * 31 + msg.reactions.length);
+      for (final entry in msg.reactions.entries) {
+        hash = 0x1fffffff & (hash * 31 + entry.key.hashCode);
+        hash = 0x1fffffff & (hash * 31 + entry.value.length);
+      }
     }
     return hash;
   }
@@ -1963,6 +1970,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                                                       onReplyMsg,
                                                                   onMention:
                                                                       onMentionMsg,
+                                                                  onReact: (emoji) =>
+                                                                      AppScope.read(
+                                                                        context,
+                                                                      ).toggleReaction(
+                                                                        msg.roomId,
+                                                                        msg.id,
+                                                                        emoji,
+                                                                      ),
                                                                   mentionLabel:
                                                                       authorBot !=
                                                                           null
@@ -3488,6 +3503,9 @@ class _MessageRow extends StatelessWidget {
                       textToCopy: msg.text,
                       onReply: onReply,
                       onMention: onMention,
+                      onReact: (emoji) => AppScope.read(
+                        context,
+                      ).toggleReaction(msg.roomId, msg.id, emoji),
                       child: _longPressWrapper(
                         onLongPress,
                         Container(
@@ -3533,6 +3551,17 @@ class _MessageRow extends StatelessWidget {
                     ),
                 ],
               ),
+              if (msg.reactions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5, right: 4),
+                  child: ReactionPills(
+                    reactions: msg.reactions,
+                    alignEnd: true,
+                    onToggle: (emoji) => AppScope.read(
+                      context,
+                    ).toggleReaction(msg.roomId, msg.id, emoji),
+                  ),
+                ),
               // ★ 每条消息都带时间戳：插话/重排之后，顺序光靠位置看不出来，
               //   时间是唯一可信的"这条是什么时候说的"。
               Padding(
@@ -3728,6 +3757,9 @@ class _MessageRow extends StatelessWidget {
                       textToCopy: msg.text,
                       onReply: onReply,
                       onMention: onMention,
+                      onReact: (emoji) => AppScope.read(
+                        context,
+                      ).toggleReaction(msg.roomId, msg.id, emoji),
                       child: _longPressWrapper(
                         onLongPress,
                         Container(
@@ -3826,6 +3858,16 @@ class _MessageRow extends StatelessWidget {
                               ),
                             ),
                         ],
+                      ),
+                    ),
+                  if (msg.reactions.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5, left: 2),
+                      child: ReactionPills(
+                        reactions: msg.reactions,
+                        onToggle: (emoji) => AppScope.read(
+                          context,
+                        ).toggleReaction(msg.roomId, msg.id, emoji),
                       ),
                     ),
                   // ★ 每条消息都带时间戳（同用户侧：重排后时间是唯一可信的顺序）
@@ -4066,6 +4108,7 @@ class _BubbleQuickActions extends StatefulWidget {
     required this.child,
     this.onReply,
     this.onMention,
+    this.onReact,
   });
 
   final bool isUser;
@@ -4073,6 +4116,9 @@ class _BubbleQuickActions extends StatefulWidget {
   final Widget child;
   final VoidCallback? onReply;
   final VoidCallback? onMention;
+
+  /// 选了一个表情（点已有的胶囊 / 快捷行）。不触发新一轮执行。
+  final ValueChanged<String>? onReact;
 
   @override
   State<_BubbleQuickActions> createState() => _BubbleQuickActionsState();
@@ -4097,9 +4143,13 @@ class _BubbleQuickActionsState extends State<_BubbleQuickActions> {
   bool _barHovered = false;
   double _dragX = 0;
 
+  /// 操作条切换成表情选择行（同一块 Material，不再另起浮层）。
+  bool _picking = false;
+
   bool get _hasActions =>
       widget.onReply != null ||
       widget.onMention != null ||
+      widget.onReact != null ||
       widget.textToCopy.trim().isNotEmpty;
 
   @override
@@ -4143,6 +4193,7 @@ class _BubbleQuickActionsState extends State<_BubbleQuickActions> {
   void _removeBar() {
     _bar?.remove();
     _bar = null;
+    _picking = false;
   }
 
   void _insertBar() {
@@ -4181,39 +4232,64 @@ class _BubbleQuickActionsState extends State<_BubbleQuickActions> {
   }
 
   Widget _barContent(BuildContext ctx) {
+    // 展开表情时用大圆角 + 限宽：24 个表情按 260px 自动折 3 行，不会撑出屏幕。
+    final picking = _picking && widget.onReact != null;
+    final radius = BorderRadius.circular(picking ? PB.rXl : PB.rFull);
     return Material(
       color: PB.bgElevated.withValues(alpha: 0.96),
-      borderRadius: BorderRadius.circular(PB.rFull),
+      borderRadius: radius,
       elevation: 6,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(PB.rFull),
+          borderRadius: radius,
           border: Border.all(color: PB.borderSecondary),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (widget.onReply != null)
-              _QuickBtn(
-                icon: LucideIcons.reply,
-                tooltip: L10n.s(ctx).t('msg.reply'),
-                onTap: widget.onReply!,
+        child: picking
+            ? ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: ReactionPickerRow(
+                  compact: true,
+                  onPick: (emoji) {
+                    setState(() => _picking = false);
+                    _removeBar();
+                    widget.onReact!(emoji);
+                  },
+                ),
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.onReact != null)
+                    _QuickBtn(
+                      icon: LucideIcons.smilePlus,
+                      tooltip: L10n.s(ctx).t('msg.react'),
+                      onTap: () {
+                        setState(() => _picking = !_picking);
+                        // ★ OverlayEntry 不会随宿主 setState 自动重建，必须显式标脏。
+                        _bar?.markNeedsBuild();
+                      },
+                    ),
+                  if (widget.onReply != null)
+                    _QuickBtn(
+                      icon: LucideIcons.reply,
+                      tooltip: L10n.s(ctx).t('msg.reply'),
+                      onTap: widget.onReply!,
+                    ),
+                  if (widget.onMention != null)
+                    _QuickBtn(
+                      icon: LucideIcons.atSign,
+                      tooltip: L10n.s(ctx).t('msg.mentionBot'),
+                      onTap: widget.onMention!,
+                    ),
+                  if (widget.textToCopy.trim().isNotEmpty)
+                    _QuickBtn(
+                      icon: LucideIcons.copy,
+                      tooltip: L10n.s(ctx).t('msg.copyContent'),
+                      onTap: () => _copy(ctx),
+                    ),
+                ],
               ),
-            if (widget.onMention != null)
-              _QuickBtn(
-                icon: LucideIcons.atSign,
-                tooltip: L10n.s(ctx).t('msg.mentionBot'),
-                onTap: widget.onMention!,
-              ),
-            if (widget.textToCopy.trim().isNotEmpty)
-              _QuickBtn(
-                icon: LucideIcons.copy,
-                tooltip: L10n.s(ctx).t('msg.copyContent'),
-                onTap: () => _copy(ctx),
-              ),
-          ],
-        ),
       ),
     );
   }

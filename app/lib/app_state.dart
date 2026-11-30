@@ -13,6 +13,7 @@ import 'ws_frame.dart';
 import 'attachment_preview_request.dart';
 import 'browser_pane_state.dart';
 import 'models.dart';
+import 'reaction_palette.dart';
 import 'pair_request.dart';
 import 'pinned_http.dart';
 import 'reconnect_sweep.dart';
@@ -192,6 +193,10 @@ class AppState extends ChangeNotifier {
   /// 否则会在有模型的情况下先闪一下"去配置模型"引导页。
   bool modelGroupsLoaded = false;
   final Map<String, List<Msg>> messages = {};
+
+
+  /// 最后一条表态事件（头像微表情等跨功能联动的统一信号源）。
+  final ValueNotifier<ReactionEvent?> lastReactionEvent = ValueNotifier(null);
 
   /// 每个会话未发送的草稿。切换 bot/会话时输入框会被重建，草稿必须放在
   /// 会话之外，切回来才能恢复；发送成功或清空时移除。
@@ -2326,6 +2331,61 @@ class AppState extends ChangeNotifier {
 
   String? fileUrl(String id) => api?.fileUrl(id);
 
+
+  /// 用户点气泡下方的表情胶囊：先乐观更新（零延迟），失败回滚。
+  ///
+  /// ★ 不走编排器、不触发新一轮执行 —— 只是一条独立的表态事件。
+  Future<void> toggleReaction(
+    String roomId,
+    String msgId,
+    String emoji,
+  ) async {
+    final msg = _find(roomId, msgId);
+    if (msg == null) return;
+    final before = <String, List<String>>{
+      for (final entry in msg.reactions.entries)
+        entry.key: [...entry.value],
+    };
+    final actors = [...(msg.reactions[emoji] ?? const <String>[])];
+    final had = actors.contains('user');
+    if (had) {
+      actors.remove('user');
+    } else {
+      actors.add('user');
+    }
+    final next = <String, List<String>>{...msg.reactions};
+    if (actors.isEmpty) {
+      next.remove(emoji);
+    } else {
+      next[emoji] = actors;
+    }
+    msg.reactions = next;
+    lastReactionEvent.value = ReactionEvent(
+      roomId: roomId,
+      msgId: msgId,
+      actorId: 'user',
+      emoji: emoji,
+      added: !had,
+      at: DateTime.now(),
+    );
+    _notify();
+    final client = api;
+    if (client == null) return;
+    try {
+      final json = await client.toggleReaction(roomId, msgId, emoji);
+      final authoritative = json['reactions'];
+      if (authoritative is Map) {
+        msg.reactions = parseReactions(authoritative);
+        _notify();
+      }
+    } catch (_) {
+      // 回滚：服务端没接受，界面不能停在假状态上
+      msg.reactions = before;
+      lastError = '表态失败，请重试';
+      _notify();
+    }
+  }
+
   /// 发消息。busy 时用 steer（插话引导）或 followUp（排队），不报错。
   /// 发一条消息。
   ///
@@ -2996,6 +3056,14 @@ class AppState extends ChangeNotifier {
     // 直连文本帧与 relay 的二进制 UTF-8 JSON 走同一解码；坏帧忽略。
     final ev = decodeWebSocketFrame(raw);
     if (ev == null) return;
+    _dispatchServerEvent(ev);
+  }
+
+  /// 测试注入用：走与真实 WS 完全相同的分派路径。
+  @visibleForTesting
+  void applyServerEvent(Map<String, dynamic> ev) => _dispatchServerEvent(ev);
+
+  void _dispatchServerEvent(Map<String, dynamic> ev) {
     switch (ev['t'] as String?) {
       case 'hello':
         connectionsRevision++;
@@ -3322,6 +3390,45 @@ class AppState extends ChangeNotifier {
           _clearRetrying('$errRoom:${msg!.authorId}');
         }
         break;
+
+      case 'msg.reactions':
+        {
+          final roomId = ev['roomId'] as String?;
+          final msgId = ev['msgId'] as String?;
+          final raw = ev['reactions'];
+          final msg = (roomId != null && msgId != null)
+              ? _find(roomId, msgId)
+              : null;
+          if (msg != null && raw is Map) {
+            msg.reactions = parseReactions(raw);
+            final actorId = '${ev['actorId'] ?? 'user'}';
+            final emoji = '${ev['emoji'] ?? ''}';
+            final added = ev['added'] == true;
+            // ★ 乐观更新后服务端会回推同一件事：2 秒内同内容不再发事件，
+            //   否则 Phase 2 的头像会把一次点击播成两次。
+            final last = lastReactionEvent.value;
+            final echo = last != null &&
+                last.roomId == roomId &&
+                last.msgId == msgId &&
+                last.actorId == actorId &&
+                last.emoji == emoji &&
+                last.added == added &&
+                DateTime.now().difference(last.at) <
+                    const Duration(seconds: 2);
+            if (!echo) {
+              lastReactionEvent.value = ReactionEvent(
+                roomId: roomId!,
+                msgId: msgId!,
+                actorId: actorId,
+                emoji: emoji,
+                added: added,
+                at: DateTime.now(),
+              );
+            }
+            _notify();
+          }
+          break;
+        }
 
       case 'msg.deleted':
         final roomId = ev['roomId'] as String?;
@@ -3724,6 +3831,14 @@ class AppState extends ChangeNotifier {
 
   void _replace(Map<String, dynamic> json) {
     final msg = _visibleMessage(json);
+    // ★ 有些服务端回包（续段/打断）不带 reactions：保留本地已有的，
+    //   别让一次正文更新把用户刚点的表情抹掉。
+    if (!json.containsKey('reactions')) {
+      final previous = _find(msg.roomId, msg.id);
+      if (previous != null && previous.reactions.isNotEmpty) {
+        msg.reactions = previous.reactions;
+      }
+    }
     if (msg.isInternal) {
       // 被标成 internal（执行结束、交付物已搬走）→ 从列表里撤掉
       final hit = messages[msg.roomId];
@@ -3804,6 +3919,7 @@ class AppState extends ChangeNotifier {
     taskRuns.dispose();
     browser.dispose();
     streamTick.dispose();
+    lastReactionEvent.dispose();
     _disposeIdleStreamTicks();
     super.dispose();
   }

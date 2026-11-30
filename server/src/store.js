@@ -18,6 +18,7 @@ import { config as defaultConfig } from './config.js';
 import { bus as defaultBus } from './bus.js';
 import { DEFAULT_MAIN_BOT_EMOJI, DEFAULT_MAIN_BOT_NAME } from './brand.js';
 import { newId, now, readJson, writeJsonAtomic, insertionPoint, log } from './util.js';
+import { normalizeReactionsMap, applyReactionToggle, isUserActor } from './reactions.js';
 import { isTaskWorthy, normalizeTaskTitle } from './task-title.js';
 import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.js';
 import { normalizeRules } from './shell-policy.js';
@@ -473,6 +474,13 @@ export class Store {
     this.stateDirty = true;
     /** 有变更的房间 id —— 落盘时只写这些，不要全量重写 */
     this.dirtyRooms = new Set();
+    /**
+     * 待消费的「用户表态」提示：`roomId:botId` → emoji[]。
+     *
+     * 只在私聊里记（群聊的表态直接进历史上下文，不需要单独补一句）。
+     * 下一轮取走即清空，不重复刷。
+     */
+    this.reactionNotes = new Map();
     if (opts.secretsKey) this.useSecretsKey(opts.secretsKey);
     if (migratedDevices > 0) {
       log(`🔐 已把 ${migratedDevices} 个设备 token 迁移为散列（手机不用重新配对）`);
@@ -3348,6 +3356,10 @@ export class Store {
       createdAt: partial.createdAt ?? now(),
       updatedAt: now(),
     };
+    // ★ 表态是**顶层独立字段**：meta 会被多处整块覆写（续段、审批、汇总…），
+    //   放进去迟早被冲掉。空对象不落，保持老消息体积紧凑。
+    const reactions = normalizeReactionsMap(partial.reactions);
+    if (Object.keys(reactions).length) msg.reactions = reactions;
     const list = this.messages.get(roomId);
     // 插队：落在"正在写的那条"之前；没有正在写的就按普通追加
     const at = beforeStreaming ? insertionPoint(list) : list.length;
@@ -3578,6 +3590,79 @@ export class Store {
   }
 
   /** 删除一条消息（用于 [PASS] 这种占位） */
+  /**
+   * 给一条消息加/撤一个表态（用户点、Bot 工具、群聊单表情回复共用）。
+   *
+   * ★ 纯逻辑在 reactions.js（applyReactionToggle），这里只负责找消息、落盘、
+   *   记 DM 提示。`reactions` 是消息顶层字段，绝不写进 meta。
+   *
+   * @param {string} roomId
+   * @param {string} msgId
+   * @param {{emoji?:string, actorId?:string, mode?:'toggle'|'add'|'remove'}} change
+   * @returns {{ok:boolean, error?:string, changed?:boolean, added?:boolean, msg?:object, reactions?:object}}
+   */
+  toggleReaction(roomId, msgId, { emoji, actorId, mode = 'toggle' } = {}) {
+    const list = this.messages.get(roomId);
+    if (!list) return { ok: false, error: 'ROOM_NOT_FOUND' };
+    const msg = list.find((m) => m.id === msgId);
+    if (!msg) return { ok: false, error: 'MESSAGE_NOT_FOUND' };
+    const result = applyReactionToggle(msg.reactions, { emoji, actorId, mode });
+    // 规范化后的表情：广播/回执都用它，别把用户输入的原样再传出去
+    const cleanEmoji = Object.keys(
+      normalizeReactionsMap({ [String(emoji ?? '').trim()]: [actorId] }),
+    )[0] ?? null;
+    if (!result.changed) {
+      // 非法 emoji 和「本来就没有/已经有了」要能区分：前者报错，后者静默成功
+      if (!cleanEmoji) return { ok: false, error: 'BAD_EMOJI' };
+      return {
+        ok: true, changed: false, added: false, emoji: cleanEmoji, msg,
+        reactions: msg.reactions ?? {},
+      };
+    }
+    if (Object.keys(result.reactions).length) msg.reactions = result.reactions;
+    else delete msg.reactions;
+    msg.updatedAt = now();
+    this.dirtyRooms.add(roomId);
+    this.scheduleSave();
+    // DM：用户对 Bot 的回复点了 add → 下一轮提示里自然带一句（一次即清）；
+    //     点了又取消 → 把待提示也撤回，别让 Bot 以为用户还点着赞。
+    const room = this.state.rooms[roomId];
+    if (
+      room?.kind === 'dm' &&
+      isUserActor(actorId) &&
+      msg.authorType === 'bot' &&
+      msg.authorId
+    ) {
+      const key = `${roomId}:${msg.authorId}`;
+      const notes = this.reactionNotes.get(key) ?? [];
+      if (result.added) {
+        if (cleanEmoji && !notes.includes(cleanEmoji)) notes.push(cleanEmoji);
+        if (notes.length) this.reactionNotes.set(key, notes.slice(-3));
+      } else if (cleanEmoji) {
+        const next = notes.filter((item) => item !== cleanEmoji);
+        if (next.length) this.reactionNotes.set(key, next);
+        else this.reactionNotes.delete(key);
+      }
+    }
+    return {
+      ok: true,
+      changed: true,
+      added: result.added,
+      emoji: cleanEmoji,
+      msg,
+      reactions: msg.reactions ?? {},
+    };
+  }
+
+  /** 取走（并清空）用户对某个 bot 的待提示表态；没有返回空数组。 */
+  takeReactionNotes(roomId, botId) {
+    const key = `${roomId}:${botId}`;
+    const notes = this.reactionNotes.get(key);
+    if (!notes?.length) return [];
+    this.reactionNotes.delete(key);
+    return [...notes];
+  }
+
   deleteMessage(roomId, messageId) {
     const list = this.messages.get(roomId);
     if (!list) return false;

@@ -1898,6 +1898,55 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         return send(res, 200, { messages: store.listMessages(roomId, { limit }).map(withoutDeletedAttachments) });
       }
 
+      // 表态：用户点气泡下方的小胶囊（toggle / add / remove）。
+      // ★ 不改消息正文、不触发新一轮执行 —— 只落 reactions 并广播。
+      const reactionMatch = pathname.match(
+        /^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/reactions$/,
+      );
+      if (reactionMatch && req.method === 'POST') {
+        const roomId = reactionMatch[1];
+        const msgId = decodeURIComponent(reactionMatch[2]);
+        if (!store.getRoom(roomId)) {
+          return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
+        }
+        const body = await readBody(req);
+        const mode = body?.mode === 'add' || body?.mode === 'remove'
+          ? body.mode
+          : 'toggle';
+        const result = store.toggleReaction(roomId, msgId, {
+          emoji: body?.emoji,
+          actorId: 'user',
+          mode,
+        });
+        if (!result.ok) {
+          if (result.error === 'MESSAGE_NOT_FOUND') {
+            return fail(res, 404, result.error, '消息不存在');
+          }
+          if (result.error === 'ROOM_NOT_FOUND') {
+            return fail(res, 404, result.error, '会话不存在');
+          }
+          return fail(res, 400, 'BAD_EMOJI', '表情不合法');
+        }
+        if (result.changed) {
+          bus.emit('event', {
+            t: 'msg.reactions',
+            roomId,
+            msgId: result.msg.id,
+            reactions: result.reactions,
+            actorId: 'user',
+            emoji: result.emoji,
+            added: result.added,
+          });
+        }
+        return send(res, 200, {
+          ok: true,
+          roomId,
+          msgId: result.msg.id,
+          reactions: result.reactions,
+          added: result.added,
+        });
+      }
+
       // 记忆摘要（私聊右侧「记忆」页）：GET 返回缓存 + 是否过期；POST 重新生成
       const memoryMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/memory$/);
       if (memoryMatch && req.method === 'GET') {

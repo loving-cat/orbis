@@ -45,6 +45,8 @@ import {
   openingSpeakers,
   transcriptFor,
 } from '../group-prompt.js';
+import { parseSingleEmojiReaction } from '../reactions.js';
+import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
 import { sessionLaneKey, baseBotIdOfKey } from './session-lanes.js';
 
@@ -1032,6 +1034,14 @@ export async function executeGroupRound(
           }
           const passText = (res.text ?? '').trim();
           const isPass = res.ok && /^\[?PASS\]?$/i.test(passText);
+          // ★ 整条回复只有一个表情 = 表态（不落废气泡、也不触发下一跳 @）
+          const solo = !isPass && res.ok && !res.silentContinue && !managedContext
+            && !(res.artifacts?.length) ? parseSingleEmojiReaction(passText) : null;
+          if (solo && reactToTriggerMessage({ store: runner.store, bus: runner.bus, roomId, botId: bot.id, emoji: solo, item })) {
+            if (res.messageId) runner.store.deleteMessage(roomId, res.messageId);
+            log(`【${room.name}】${bot.name} 只回了 ${solo} → 记为表态`);
+            return;
+          }
           if (mirror && !isPass && !res.silentContinue) {
             mirrorGroupProgress(runner, {
               room,

@@ -20,6 +20,8 @@ const SERVER_SRC = path.join(ROOT, 'server', 'src');
 const SERVER_TESTS = path.join(ROOT, 'server', 'tests');
 
 const PURE_MODULES = [
+  // 表态：表情规范化 / 情绪分类 / 增删判定 / 上下文格式化，全纯函数
+  'reactions.js',
   'grants.js',
   'capabilities.js',
   'policy-version.js',

@@ -32,6 +32,7 @@ import { describePlan, MAX_CLICKS } from './desktop-input.js';
 import { buildIslandTools } from './desktop-island-tools.js';
 import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
+import { buildReactionTools } from './reaction-tool.js';
 import { mirrorDelegatedResult } from './delegated-delivery.js';
 import { verdictForTool, commitStdin, resetStdin } from './shell-policy.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, isLeadOfRoom } from './role-tools.js';
@@ -318,6 +319,9 @@ export function buildCommonTools({
   }
 
   return [
+    // 表态是「零成本回应」：群聊/私聊都有，不触发新一轮执行。
+    ...buildReactionTools({ runner, roomId, botId, store, bus }),
+
     // ★ 主控（mainbot）不给询问卡片。
     //
     //   卡片是给"被派活的人卡住了、要用户拍个板"设计的：

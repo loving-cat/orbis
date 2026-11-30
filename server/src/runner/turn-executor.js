@@ -10,6 +10,7 @@
  */
 import { log, newId } from '../util.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
+import { formatReactionNote } from '../reactions.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
 import { readForModel, saveFromPath } from '../attachments.js';
@@ -48,8 +49,12 @@ import { releaseTurnLane, sessionLaneKey } from './session-lanes.js';
 /** 执行一次 bot 会话回合（带 provider 配置更新租约与受管报告通道作用域） */
 export async function executeTurn(runner, roomId, botId, prompt, options = {}) {
   runner.flushProviderUpdates();
+  // 私聊：用户刚给这个 Bot 上一条回复点过表态 → 下一轮自然带一句背景（取走即清）。
+  const notes = options.groupTurn ? [] : (runner.store.takeReactionNotes?.(roomId, botId) ?? []);
+  const note = formatReactionNote(notes);
+  const text = note ? `${prompt}\n\n${note}` : prompt;
   return runner.providerUpdates.withLease((lease) =>
-    runInScope(runner, roomId, botId, prompt, { ...options, lease }),
+    runInScope(runner, roomId, botId, text, { ...options, lease }),
   );
 }
 

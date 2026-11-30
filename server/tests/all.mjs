@@ -92,6 +92,7 @@ const TESTS = [
   'http-health',
   'readonly-regress',
   'role-tools',
+  'reactions',
   'shells',
   'child-env-typed',
   'local-nonce',

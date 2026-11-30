@@ -218,6 +218,7 @@ class Msg {
     this.authorEmoji,
     this.steps = const [],
     this.attachments = const [],
+    this.reactions = const {},
     this.kind = 'text',
     this.refs = const [],
     this.error,
@@ -236,6 +237,11 @@ class Msg {
   final int createdAt;
   List<ToolStep> steps;
   List<Attachment> attachments;
+
+  /// 表态：`{ emoji: [actorId] }`，actorId 是 `'user'` / `'bot:<id>'`。
+  ///
+  /// ★ **顶层独立字段**，不要塞进 meta：meta 会被续段/审批/汇总整块覆写。
+  Map<String, List<String>> reactions;
 
   /// 'text' = 普通消息；'ref' = 不画气泡，只渲染"已发送给 XX"的小浮动条
   final String kind;
@@ -382,6 +388,7 @@ class Msg {
     error: json['error'] as String?,
     usage: json['usage'] as Map<String, dynamic>?,
     meta: json['meta'] as Map<String, dynamic>?,
+    reactions: parseReactions(json['reactions']),
   );
 }
 
@@ -1373,3 +1380,39 @@ class ServerInfo {
 }
 
 enum LinkState { offline, connecting, online }
+
+/// 解析 `{ emoji: [actorId] }`；缺省/脏数据一律当空表态（老消息平滑兼容）。
+Map<String, List<String>> parseReactions(Object? raw) {
+  if (raw is! Map) return const {};
+  final out = <String, List<String>>{};
+  for (final entry in raw.entries) {
+    final emoji = '${entry.key}'.trim();
+    if (!_looksLikeReactionEmoji(emoji)) continue;
+    final value = entry.value;
+    if (value is! List) continue;
+    final actors = <String>[];
+    for (final item in value) {
+      final actor = '$item'.trim();
+      if (actor.isEmpty || actors.contains(actor)) continue;
+      actors.add(actor);
+    }
+    if (actors.isNotEmpty) out[emoji] = actors;
+  }
+  return out;
+}
+
+/// 和服务端 `normalizeEmoji` 同口径：必须有表情字符、不能是 ASCII 字母数字/标签。
+bool _looksLikeReactionEmoji(String value) {
+  if (value.isEmpty) return false;
+  if (RegExp(r'[A-Za-z0-9<>{}]').hasMatch(value)) return false;
+  // 不依赖 \p{...}（Dart 的 RegExp 解析器对属性转义支持不一致）：
+  // 常见表情码点区段任一拍上就算表情。
+  return value.runes.any(
+    (r) =>
+        (r >= 0x1F000 && r <= 0x1FAFF) ||
+        (r >= 0x2600 && r <= 0x27BF) ||
+        (r >= 0x2B00 && r <= 0x2BFF) ||
+        (r >= 0x2190 && r <= 0x21FF) ||
+        (r >= 0xFE00 && r <= 0xFE0F),
+  );
+}

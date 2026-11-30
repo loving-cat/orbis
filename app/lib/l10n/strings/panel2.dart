@@ -444,6 +444,12 @@ const areaPanel2 = StringArea(
 
     // ---- 消息操作 ----
     'msg.copyContent': '复制内容',
+    // ---- 表态 ----
+    'msg.react': '表情表态',
+    'msg.reactMore': '更多表情',
+    'msg.reactLess': '收起',
+    'msg.reactMe': '我',
+    'msg.reactNamesSep': '、',
     'msg.copyId': '复制消息 id',
     'msg.reply': '引用回复',
     'msg.mentionBot': '@TA 追问',
@@ -908,6 +914,12 @@ const areaPanel2 = StringArea(
 
     // ---- message actions ----
     'msg.copyContent': 'Copy text',
+    // ---- reactions ----
+    'msg.react': 'React',
+    'msg.reactMore': 'More reactions',
+    'msg.reactLess': 'Show less',
+    'msg.reactMe': 'Me',
+    'msg.reactNamesSep': ', ',
     'msg.copyId': 'Copy message ID',
     'msg.reply': 'Reply',
     'msg.mentionBot': 'Mention',

@@ -14,6 +14,7 @@ import { store as defaultStore } from './store.js';
 import { parseMentions, rosterLine } from './mentions.js';
 import { clipMessage, trimTranscript } from './transcript-budget.js';
 import { isLeadOfRoom, isDelegatingLead } from './role-tools.js';
+import { formatReactionsForContext } from './reactions.js';
 
 /** 部门成员（含老大）+ 老大 id。老大的 id 不在名单里时退回第一个 */
 export function departmentOf(room, store = defaultStore) {
@@ -289,7 +290,14 @@ export function composeGroupPrompt(
       // ★ 自己经备用模型回的那条要**标明**：那不是「同事说的」，是「你上次说的」。
       //   不标的话下一轮模型会把它当成别人的输出，重复回答或者否定自己。
       const fallbackNote = m.selfFallback === true ? ' [你上次经备用模型已回复]' : '';
-      return `${gap}${who}${fallbackNote}: ${shown}`;
+      // 表态：按稳定 ID 现查当前名字（Bot 改名后这里立刻同步）
+      const reactionNote = formatReactionsForContext(m.reactions, (actorId) => {
+        if (actorId === 'user') return '用户';
+        const id = String(actorId).replace(/^bot:/, '');
+        // 本部门成员优先（含刚改名的最新花名册），再兜底 store
+        return nameById.get(id) || defaultStore.getBot?.(id)?.name || '';
+      });
+      return `${gap}${who}${fallbackNote}: ${shown}${reactionNote ? ` ${reactionNote}` : ''}`;
     });
     const dropped = Number(droppedCount ?? fresh?.droppedCount ?? 0);
     parts.push(
