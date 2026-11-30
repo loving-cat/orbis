@@ -80,6 +80,10 @@ ChatLinkResolution _resolve(
     history: history,
     workspace: _workspace,
     isDesktop: true,
+    // ★ 这些用例全是 Windows 路径语义：显式钉死 isWindows，才能在
+    //   macOS/Linux runner 上也真实验证 Windows 解析（否则分隔符跟着主机变，
+    //   连 file:///D:/… 都会被 toFilePath(windows:false) 解析成 /D:/…）。
+    isWindows: true,
     fileExists: (path) => _existing.contains(path),
     fileSize: (path) => 1234,
   );
@@ -139,10 +143,52 @@ void main() {
         '中文报告.html',
         workspace: _workspace,
         isDesktop: true,
+        isWindows: true,
         fileExists: (path) => path.endsWith(r'\中文报告.html'),
         fileSize: (_) => 9,
       );
       expect(chinese, isA<ChatLinkLocalPreview>());
+    });
+
+    test('★ macOS/POSIX 语义（isWindows: false）：分隔符与前导斜杠都对', () {
+      // 用放行名单里的样例用户名（check-secrets 会把 /Users/<别人的名字> 当泄漏）
+      final ws = '/Users/example/workspace';
+      // 与 Windows 用例完全对称的一套断言：证明同一个解析器在两个平台
+      // 都按该平台的路径规则工作（这正是 macOS runner 上曾经红掉的地方）。
+      ChatLinkResolution posix(String raw, {bool Function(String)? exists}) =>
+          resolveChatLink(
+            raw,
+            workspace: ws,
+            isDesktop: true,
+            isWindows: false,
+            fileExists: exists ?? (p) => true,
+            fileSize: (_) => 1234,
+          );
+
+      final relative = posix('./docs/plan.md#L12');
+      expect(relative, isA<ChatLinkLocalPreview>());
+      expect((relative as ChatLinkLocalPreview).path, '$ws/docs/plan.md');
+      expect(relative.name, 'plan.md');
+
+      expect(
+        posix('README.md'),
+        isA<ChatLinkLocalPreview>().having((r) => r.path, 'path', '$ws/README.md'),
+      );
+
+      // 中文文件名：POSIX 上同样用正斜杠拼接
+      expect(
+        posix('中文报告.html'),
+        isA<ChatLinkLocalPreview>().having(
+          (r) => r.path,
+          'path',
+          '$ws/中文报告.html',
+        ),
+      );
+
+      // file:///tmp/demo.html：POSIX 下 toFilePath(windows: false) 就是 /tmp/demo.html
+      final abs = posix('file:///tmp/demo.html');
+      expect(abs, isA<ChatLinkLocalPreview>());
+      expect((abs as ChatLinkLocalPreview).path, '/tmp/demo.html');
     });
 
     test('Windows 反斜杠 / 正斜杠 / 编码过的 file:// URI', () {

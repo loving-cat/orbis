@@ -202,6 +202,15 @@ jobs:
         working-directory: app
         timeout-minutes: 20
         run: flutter build windows --release --no-pub
+      # ★ macOS 原生编译（对称补上）：Runner 工程是 CODE_SIGN_IDENTITY = "-"
+      #   的 ad-hoc 签名，不需要 Apple 证书，所以能在 CI 里真编一次
+      #   MainFlutterWindow.swift —— 那段（Dock 角标）在这之前门禁里
+      #   根本没被编译过，只有 Mac 上手工打包时才会发现问题。
+      - name: Build macOS desktop client
+        if: runner.os == 'macOS'
+        working-directory: app
+        timeout-minutes: 25
+        run: flutter build macos --release --no-pub
 
   android:
     name: android apk build

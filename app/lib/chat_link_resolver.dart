@@ -545,6 +545,11 @@ ChatLinkResolution resolveChatLink(
   bool? isDesktop,
   bool Function(String path)? fileExists,
   int Function(String path)? fileSize,
+  // ★ 路径分隔符与 file:// 解析按哪个平台来（默认按当前主机）。
+  //   显式传 true/false 让单测在任意主机上都能确定性地验证两个平台的行为：
+  //   否则「Windows 路径」用例只能在 Windows runner 上绿，macOS/Linux 上
+  //   拼出来的分隔符不同（甚至 file:///D:/… 会变成 /D:/…）必然红。
+  bool? isWindows,
 }) {
   final text = _unwrap(raw);
   if (text.isEmpty) return const ChatLinkRejected();
@@ -613,7 +618,7 @@ ChatLinkResolution resolveChatLink(
       final path = _toLocalPath(
         _stripLocationSuffix(text),
         workspace,
-        isWindows: _isWindowsHost,
+        isWindows: isWindows ?? _isWindowsHost,
       );
       if (path != null) {
         final exists = fileExists ?? _fileExists;
