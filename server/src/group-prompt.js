@@ -11,6 +11,7 @@
  * 没有 session，也不写任何东西。
  */
 import { store as defaultStore } from './store.js';
+import { resolveOpeningDispatch } from './group-mode.js';
 import { parseMentions, rosterLine } from './mentions.js';
 import { clipMessage, trimTranscript } from './transcript-budget.js';
 import { isLeadOfRoom, isDelegatingLead } from './role-tools.js';
@@ -33,18 +34,46 @@ export function departmentOf(room, store = defaultStore) {
  *   · 否则**部门老大先接**（老大负责把活拆开分下去）
  *   · 部门刚成立（kickoff）→ 直接交给老大安排
  */
-export function openingSpeakers(room, { text = '', openerBotId = null, kickoff = false, store = defaultStore } = {}) {
+function openingPlanOf(room, { text = '', openerBotId = null, kickoff = false, store = defaultStore } = {}) {
   const { members, leadId } = departmentOf(room, store);
-  const others = members.filter((m) => m.id !== openerBotId);
-  if (!others.length) return [];
-  if (kickoff) return leadId ? [leadId] : [others[0].id];
+  const mentionResult = parseMentions(text, members, { selfId: openerBotId });
+  return resolveOpeningDispatch({
+    chatMode: room?.chatMode,
+    members,
+    leadId,
+    text,
+    openerBotId,
+    kickoff,
+    mentionResult,
+  });
+}
 
-  const { all, found } = parseMentions(text, members, { selfId: openerBotId });
-  if (all) return others.map((m) => m.id);
-  const named = found.filter((id) => id !== openerBotId);
-  if (named.length) return named;
-  if (leadId) return [leadId];
-  return [others[0].id];
+/**
+ * 这一波谁开口（对外形状仍是 `string[]`，完全兼容既有调用方与单测）。
+ *
+ * 真正的决策在 `planOpeningWave`（那里还带 broadcast / directMention）。
+ */
+export function openingSpeakers(
+  room,
+  { text = '', openerBotId = null, kickoff = false, store = defaultStore } = {},
+) {
+  return openingPlanOf(room, { text, openerBotId, kickoff, store }).speakers;
+}
+
+/**
+ * 首波派发计划：说话的人 + 这是不是「全员广播」+ 是不是用户直接点名。
+ *
+ * 编排器要用后两个标记决定：
+ *   · 广播里成员 PASS 就**干净删掉**气泡（不然一群人都留"我不参与"的说明 = 刷屏）；
+ *   · 广播首波没人被派活时，不要把负责人再拉进波次复盘 / 收尾总结。
+ *
+ * @returns {{speakers:string[], broadcast:boolean, directMention:boolean, why:string}}
+ */
+export function planOpeningWave(
+  room,
+  { text = '', openerBotId = null, kickoff = false, store = defaultStore } = {},
+) {
+  return openingPlanOf(room, { text, openerBotId, kickoff, store });
 }
 
 /** 同事之间的长结论只留这么多字（保头尾）。派给它的活、用户和上级的话不受这个限制 */
@@ -215,6 +244,9 @@ export function composeGroupPrompt(
     closing = false,
     // 这一轮是不是**用户直接点名**（不是同事派活）。用户点名时不许诱导它回 [PASS]。
     userAddressed = false,
+    // 这一轮是**全员广播**（open 模式 / @all / 用户自然呼唤全员）：
+    // 所有人都同时看到了用户这句话，不需要谁再转述或组织。
+    broadcast = false,
     // 记录被裁掉了几条：由 transcriptFor 给出；没传就看数组上挂的属性
     droppedCount = null,
   } = {},
@@ -362,7 +394,15 @@ export function composeGroupPrompt(
         '4. 大家交完结果后，用几句自然的话给用户一个结论（别再复述他们的原文）。',
         '5. 如果这条消息只是闲聊、确认、或者根本不用动手，就直接回答，不要派活。',
         '6. 不需要你接就只输出 [PASS]。',
-      ]
+        broadcast
+          // ★ 全员广播时负责人**不是主持人**：它不该替大家组织发言，
+          //   更不该为了"让大家都说一句"把全员再 @ 一遍（那就是刷屏）。
+          ? '★ 全员已经同时看到这条消息了：如果是闲聊、表态或开放讨论，'
+            + '像普通群成员一样直接自然回应或点个表情就行；'
+            + '不要为了"让大家都说一句 / 点个赞"把全员再 @ 一遍；'
+            + '只有确实需要拆解工程分工、跟进交付时，才 @ 具体成员派活。'
+          : '',
+      ].filter(Boolean)
     : [
         `你是「${room.name}」的成员，不是老大——**只做别人派给你的事**。`,
         '',
@@ -370,12 +410,18 @@ export function composeGroupPrompt(
         '1. 负责人或同事 @ 你，就把事干完再在群里直接同步结果。',
         '2. 像真人在工作群里跟同事碰头一样说话：先用一两句人话直说核心结论或发现，再按需附上文件路径或关键数字；不要套「交付文件：/ 结论：/ 主要证据：/ 校验通过 sha256 为…」这类公文式模板报告，不复述别人的话、不客套、不总结全场。',
         '3. 需要别人配合、发现前提矛盾或结论会影响其他同事时，直接 @ 对方在群里聊。',
-        userAddressed
-          // ★ 用户直接点名时不能诱导它 [PASS]：那份回复会被静默删掉，
-          //   用户看到的是"我 @ 了它，它原地消失"（Mac 实机 UX-3 根因 3）。
-          ? '4. 这条是**用户直接点名**你的：必须给出可见回应（哪怕只有一句话）。'
-            + '只有当你确实不该介入（例如用户 @ 了两个人、这件活明确是另一个人的）才输出 [PASS]。'
-          : '4. 不需要你出手就只输出 [PASS]，不要输出其他任何字。',
+        broadcast
+          // ★ 全员广播：每个人都能看到用户的话，能不能自然接一句由它自己判断。
+          //   「和你无关就别插话」写清楚，避免全员抢话；同时给出表态这条安静的出口。
+          ? '4. 这是**全员群聊**消息，所有人都直接看得到用户的话：'
+            + "按你的专长自然回一两句人话，或者直接用 react_message(target='user') 给用户那条点个表情，然后安静结束"
+            + '（输出 [PASS] 或不再发文字）。和你无关就不必插话，只输出 [PASS]；不要复读别人的话、不要抢话。'
+          : userAddressed
+            // ★ 用户直接点名时不能诱导它 [PASS]：那份回复会被静默删掉，
+            //   用户看到的是"我 @ 了它，它原地消失"（Mac 实机 UX-3 根因 3）。
+            ? '4. 这条是**用户直接点名**你的：必须给出可见回应（哪怕只有一句话）。'
+              + '只有当你确实不该介入（例如用户 @ 了两个人、这件活明确是另一个人的）才输出 [PASS]。'
+            : '4. 不需要你出手就只输出 [PASS]，不要输出其他任何字。',
       ];
 
   parts.push(

@@ -1870,6 +1870,8 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           botIds: body.botIds,
           leadBotId: body.leadBotId,
           createdBy: device.id,
+          // 缺省仍是 'lead'：程序建部门（department 工具等）不需要改一行
+          chatMode: body.chatMode,
         });
         return send(res, 200, { room: store.roomSummary(room) });
       }

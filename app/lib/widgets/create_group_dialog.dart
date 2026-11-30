@@ -5,6 +5,7 @@ import '../l10n/l10n.dart';
 import '../models.dart';
 import '../theme.dart';
 import 'blob_avatar.dart';
+import 'chat_mode_switch.dart';
 
 /// 「新建群」对话框。
 ///
@@ -32,6 +33,10 @@ class CreateGroupDialogState extends State<CreateGroupDialog> {
   final _search = TextEditingController();
   final _selected = <String>{};
 
+  /// 群聊模式：新建群默认「全员群聊」（新群天然该有活人群聊感；
+  /// 老群保持 'lead' 不变，随时可以一键切）。
+  String _chatMode = 'open';
+
   @override
   void dispose() {
     _name.dispose();
@@ -58,6 +63,9 @@ class CreateGroupDialogState extends State<CreateGroupDialog> {
   String get name => _name.text.trim();
   String get topic => _topic.text.trim();
   List<String> get botIds => _selected.toList();
+
+  /// 'open' = 全员群聊（默认）；'lead' = 负责人统筹
+  String get chatMode => _chatMode;
 
   @override
   Widget build(BuildContext context) {
@@ -125,6 +133,27 @@ class CreateGroupDialogState extends State<CreateGroupDialog> {
                       controller: _topic,
                       hint: s.t('rooms.groupTopic'),
                       icon: LucideIcons.alignLeft,
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        _Label(text: s.t('room.chatMode.title')),
+                        const SizedBox(width: 8),
+                        ChatModeSwitch(
+                          mode: _chatMode,
+                          onChanged: (m) => setState(() => _chatMode = m),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _chatMode == 'open'
+                          ? s.t('room.chatMode.openHint')
+                          : s.t('room.chatMode.leadHint'),
+                      style: TextStyle(
+                        fontSize: PB.fsXxs,
+                        color: PB.textQuaternary,
+                      ),
                     ),
                     const SizedBox(height: 20),
                     if (picked.isNotEmpty) ...[

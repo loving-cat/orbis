@@ -5,12 +5,14 @@ import '../model_display.dart';
 import '../models.dart';
 import '../scope.dart';
 import '../text_utils.dart';
+import '../library_dedup.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
 import 'toast.dart';
 import 'attachment_view.dart';
 import 'blob_avatar.dart';
+import 'chat_mode_switch.dart';
 import 'bot_run_section.dart';
 import 'md_text.dart';
 import 'bot_appearance_section.dart';
@@ -367,6 +369,51 @@ class _RoomPanelState extends State<RoomPanel> {
     );
   }
 
+  /// 群聊模式切换：open（全员群聊）/ lead（负责人统筹）。
+  ///
+  /// 点一下立刻 PATCH 到服务端 —— 这是「怎么接话」的行为开关，
+  /// 不该藏在设置页里让人找。
+  Widget _chatModeRow(BuildContext context, Room room) {
+    final s = L10n.s(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 72,
+            child: Text(
+              s.t('room.chatMode.title'),
+              style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ChatModeSwitch(
+                    mode: room.chatMode,
+                    onChanged: (mode) =>
+                        AppScope.read(context).updateRoom(room.id, {'chatMode': mode}),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  room.isOpenChat
+                      ? s.t('room.chatMode.openHint')
+                      : s.t('room.chatMode.leadHint'),
+                  style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _detail(BuildContext context, Room room, ContextInfo? ctx) {
     final s = L10n.s(context);
     String k(int n) => n >= 1000 ? '${(n / 1000).round()}k' : '$n';
@@ -383,6 +430,8 @@ class _RoomPanelState extends State<RoomPanel> {
               s.tf('room.members', {'n': room.botIds.length}),
             ),
             _row(s.t('room.field.lead'), room.leadName ?? '—'),
+            const SizedBox(height: 6),
+            _chatModeRow(context, room),
           ] else
             _row(s.t('room.field.kind'), s.t('room.kind.dm')),
           if (room.lastMessageAt > 0)
@@ -870,22 +919,17 @@ class _LibraryState extends State<_Library> {
     });
   }
 
-  void _toggle(String id) {
-    setState(() {
-      if (!_selected.remove(id)) _selected.add(id);
-    });
-  }
-
-  Future<void> _deleteOne(BuildContext context, Attachment a) async {
+  Future<void> _deleteOne(BuildContext context, LibraryEntry entry) async {
     final s = L10n.s(context);
     final state = AppScope.of(context);
     final ok = await _confirm(
       context,
       title: s.t('room.deleteFileTitle'),
-      body: s.tf('room.deleteFileBody', {'name': a.name}),
+      body: s.tf('room.deleteFileBody', {'name': entry.latest.name}),
     );
     if (!ok) return;
-    final n = await state.deleteAttachments([a.id]);
+    // ★ 连带删掉同一逻辑文件的所有副本：只删一条的话，剩下 21 份旧副本立刻冒出来
+    final n = await state.deleteAttachments(entry.allIds);
     if (context.mounted) {
       _toast(
         context,
@@ -900,10 +944,15 @@ class _LibraryState extends State<_Library> {
     final s = L10n.s(context);
     final state = AppScope.of(context);
     final ids = _selected.toList();
+    // 弹窗说「几条文件」要按逻辑条目数：勾了 1 条 22 份副本不该显示 22
+    final entries = deduplicateLibraryAttachments([
+      for (final m in (state.messages[widget.room.id] ?? const <Msg>[]).reversed)
+        ...m.attachments,
+    ]).where((e) => e.allIds.any(_selected.contains)).length;
     final ok = await _confirm(
       context,
       title: s.t('room.deleteFilesTitle'),
-      body: s.tf('room.deleteFilesBody', {'n': '${ids.length}'}),
+      body: s.tf('room.deleteFilesBody', {'n': '$entries'}),
     );
     if (!ok) return;
     final n = await state.deleteAttachments(ids);
@@ -980,8 +1029,12 @@ class _LibraryState extends State<_Library> {
       if (m.attachments.isEmpty) continue;
       (m.isUser ? fromUser : fromBot).addAll(m.attachments);
     }
+    // ★ 按逻辑文件收敛：历史上同一个文件可能被重复挂了二十几份（每轮收尾都挂一次）。
+    //   这里每组只显示最新那份，旧副本收进 allIds，删除时一起清干净。
+    final userEntries = deduplicateLibraryAttachments(fromUser);
+    final botEntries = deduplicateLibraryAttachments(fromBot);
 
-    if (fromUser.isEmpty && fromBot.isEmpty) {
+    if (userEntries.isEmpty && botEntries.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -998,25 +1051,26 @@ class _LibraryState extends State<_Library> {
       );
     }
 
-    final allCount = fromUser.length + fromBot.length;
+    final allEntries = [...userEntries, ...botEntries];
+    final allCount = allEntries.length;
     // 外层统一滚动：工具条 + 列表一起铺开（列表不再自己滚）。
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (allCount > 1) _toolbar(context, s, allCount),
+        if (allCount > 1) _toolbar(context, s, allEntries),
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (fromUser.isNotEmpty) ...[
-                _groupTitle(s.t('room.fromUser'), fromUser.length),
-                for (final a in fromUser) _item(context, a),
+              if (userEntries.isNotEmpty) ...[
+                _groupTitle(s.t('room.fromUser'), userEntries.length),
+                for (final e in userEntries) _item(context, e),
                 const SizedBox(height: 16),
               ],
-              if (fromBot.isNotEmpty) ...[
-                _groupTitle(s.t('room.fromBot'), fromBot.length),
-                for (final a in fromBot) _item(context, a),
+              if (botEntries.isNotEmpty) ...[
+                _groupTitle(s.t('room.fromBot'), botEntries.length),
+                for (final e in botEntries) _item(context, e),
               ],
             ],
           ),
@@ -1025,7 +1079,7 @@ class _LibraryState extends State<_Library> {
     );
   }
 
-  Widget _toolbar(BuildContext context, AppStrings s, int total) {
+  Widget _toolbar(BuildContext context, AppStrings s, List<LibraryEntry> entries) {
     if (!_selecting) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(14, 8, 8, 0),
@@ -1050,7 +1104,12 @@ class _LibraryState extends State<_Library> {
       );
     }
 
-    final allSelected = _selected.length == total;
+    // ★ 按**逻辑条目**算，不能按 id 数：一条逻辑文件可能带着 22 份历史副本，
+    //   用 id 数去比会永远"没全选"，计数也会显示成 22 而不是 1。
+    final allSelected = entries.isNotEmpty &&
+        entries.every((e) => e.allIds.every(_selected.contains));
+    final selectedEntries =
+        entries.where((e) => e.allIds.any(_selected.contains)).length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       child: Row(
@@ -1061,7 +1120,7 @@ class _LibraryState extends State<_Library> {
               if (allSelected) {
                 _selected.clear();
               } else {
-                _selected.addAll(_allIds());
+                _selected.addAll([for (final e in entries) ...e.allIds]);
               }
             }),
             style: TextButton.styleFrom(
@@ -1074,7 +1133,7 @@ class _LibraryState extends State<_Library> {
             ),
           ),
           Text(
-            s.tf('room.selectedCount', {'n': '${_selected.length}'}),
+            s.tf('room.selectedCount', {'n': '$selectedEntries'}),
             style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
           ),
           const Spacer(),
@@ -1102,17 +1161,17 @@ class _LibraryState extends State<_Library> {
     );
   }
 
-  List<String> _allIds() {
-    final state = AppScope.of(context);
-    final msgs = state.messages[widget.room.id] ?? const <Msg>[];
-    final ids = <String>[];
-    for (final m in msgs) {
-      for (final a in m.attachments) {
-        ids.add(a.id);
+  /// 勾选/取消一个**逻辑文件**（连带它的所有历史副本）。
+  void _toggleEntry(LibraryEntry entry) {
+    setState(() {
+      if (entry.allIds.every(_selected.contains)) {
+        _selected.removeAll(entry.allIds);
+      } else {
+        _selected.addAll(entry.allIds);
       }
-    }
-    return ids;
+    });
   }
+
 
   Widget _groupTitle(String text, int n) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
@@ -1126,17 +1185,19 @@ class _LibraryState extends State<_Library> {
     ),
   );
 
-  Widget _item(BuildContext context, Attachment a) {
+  Widget _item(BuildContext context, LibraryEntry entry) {
+    final a = entry.latest;
     final s = L10n.s(context);
     final state = AppScope.of(context);
     final url = state.fileUrl(a.id);
-    final picked = _selected.contains(a.id);
+    final picked = entry.allIds.any(_selected.contains);
 
     // 选择模式下点整行 = 勾选，不再打开文件 ——
     // 否则用户想勾选却每次都跳去预览，很容易误操作。
     void onTap() {
       if (_selecting) {
-        _toggle(a.id);
+        // 勾的是这个逻辑文件：它的所有历史副本一起算
+        _toggleEntry(entry);
         return;
       }
       if (url == null) return;
@@ -1156,7 +1217,7 @@ class _LibraryState extends State<_Library> {
             ? null
             : () => setState(() {
                 _selecting = true;
-                _selected.add(a.id);
+                _selected.addAll(entry.allIds);
               }),
         child: Container(
           padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
@@ -1201,9 +1262,14 @@ class _LibraryState extends State<_Library> {
                         color: PB.textPrimary,
                       ),
                     ),
-                    if (a.sizeText.isNotEmpty)
+                    if (a.sizeText.isNotEmpty || entry.hasVersions)
                       Text(
-                        a.sizeText,
+                        [
+                          if (a.sizeText.isNotEmpty) a.sizeText,
+                          // 收敛掉了几份重复副本：让用户知道"删的是这一组"
+                          if (entry.hasVersions)
+                            s.tf('room.libraryVersions', {'n': '${entry.versionCount}'}),
+                        ].join(' · '),
                         style: TextStyle(
                           fontSize: PB.fsXxs,
                           color: PB.textQuaternary,
@@ -1229,7 +1295,7 @@ class _LibraryState extends State<_Library> {
                   key: ValueKey('library-delete-${a.id}'),
                   tooltip: s.t('common.delete'),
                   visualDensity: VisualDensity.compact,
-                  onPressed: () => _deleteOne(context, a),
+                  onPressed: () => _deleteOne(context, entry),
                   icon: Icon(
                     LucideIcons.trash2,
                     size: 15,
@@ -1265,6 +1331,9 @@ class _MemoryTabState extends State<_MemoryTab> {
   bool _saving = false;
   final TextEditingController _editor = TextEditingController();
 
+  /// 编辑框焦点：外框的高亮由它驱动（唯一一层边框，内层 TextField 无边框）
+  final FocusNode _editorFocus = FocusNode();
+
   /// 与服务端 MAX_MANUAL_SUMMARY 保持一致
   static const int _maxLength = 12000;
 
@@ -1275,11 +1344,14 @@ class _MemoryTabState extends State<_MemoryTab> {
   void initState() {
     super.initState();
     _botId = _defaultBotId();
+    // 焦点进出时要重画外框（accentBright ↔ borderSecondary）
+    _editorFocus.addListener(_onEditorFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
   }
 
   @override
   void dispose() {
+    _editorFocus.dispose();
     _editor.dispose();
     super.dispose();
   }
@@ -1368,6 +1440,10 @@ class _MemoryTabState extends State<_MemoryTab> {
     _bootstrap();
   }
 
+  void _onEditorFocus() {
+    if (mounted) setState(() {});
+  }
+
   void _startEdit() {
     setState(() {
       _editor.text = _data?.summary ?? '';
@@ -1376,10 +1452,15 @@ class _MemoryTabState extends State<_MemoryTab> {
       );
       _editing = true;
     });
+    // 进编辑态直接把光标放进去：多一次点击是纯浪费
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _editing) _editorFocus.requestFocus();
+    });
   }
 
   void _cancelEdit() {
     if (_saving) return;
+    _editorFocus.unfocus();
     setState(() => _editing = false);
   }
 
@@ -1510,14 +1591,22 @@ class _MemoryTabState extends State<_MemoryTab> {
   Widget _buildEditor(AppStrings s) {
     final length = _editor.text.trim().length;
     final tooLong = length > _maxLength;
+    // ★ 外框是**唯一**一层边框：内层 TextField 显式关掉 filled/border，
+    //   否则全局 inputDecorationTheme 会再描一圈（双层框压住光标与占位符）。
+    final focusColor = PB.colors(context).accentBright;
     return Container(
       key: const ValueKey('memory-editor'),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
         color: PB.bgActive,
         borderRadius: BorderRadius.circular(PB.rXl),
         border: Border.all(
-          color: tooLong ? PB.danger : PB.borderSecondary,
+          color: tooLong
+              ? PB.danger
+              : _editorFocus.hasFocus
+              ? focusColor
+              : PB.borderSecondary,
+          width: tooLong || _editorFocus.hasFocus ? 1.4 : 1,
         ),
       ),
       child: Column(
@@ -1528,6 +1617,7 @@ class _MemoryTabState extends State<_MemoryTab> {
             child: TextField(
               key: const ValueKey('memory-editor-field'),
               controller: _editor,
+              focusNode: _editorFocus,
               maxLines: null,
               expands: true,
               textAlignVertical: TextAlignVertical.top,
@@ -1544,7 +1634,12 @@ class _MemoryTabState extends State<_MemoryTab> {
                   fontSize: PB.fsSm,
                   color: PB.textQuaternary,
                 ),
+                // 全局主题会补 filled + 四态边框：这里逐个显式清掉
+                filled: false,
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
                 isDense: true,
                 contentPadding: EdgeInsets.zero,
               ),
@@ -1862,7 +1957,7 @@ class _MemoryTabState extends State<_MemoryTab> {
                 ),
               ),
             ),
-          if (m?.error != null && m!.error!.isNotEmpty) ...[
+          if (!_editing && m?.error != null && m!.error!.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
               m.error!,

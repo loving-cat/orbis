@@ -14,6 +14,7 @@
 import { planClosing, leftBehind } from '../group-round.js';
 import { parseMentions } from '../mentions.js';
 import { departmentOf, isStrictlyAfter, lastDoneIdOf } from '../group-prompt.js';
+import { shouldRunLeadFollowUp } from '../group-mode.js';
 import { mirrorProgress, MIRROR_SKIPPED_NO_DM } from '../dm.js';
 import { log } from '../util.js';
 
@@ -49,21 +50,22 @@ export function planWaveLeadReentry({
  */
 export function queueWaveReviewItem({
   runner, roomId, queue, leadId, runs, limits, used, roundStartMsgId, participants,
+  broadcastOpening = false,
+  leadDelegated = false,
 }) {
   const leadDone = lastDoneIdOf(roomId, [leadId], runner.store);
+  const leadSpokeThisRound = isStrictlyAfter(roomId, roundStartMsgId, leadDone, runner.store);
+  const memberSpokeAfterLead = isStrictlyAfter(
+    roomId, leadDone, lastDoneIdOf(roomId, participants, runner.store), runner.store,
+  );
+  // ★ 全员广播首波、负责人又没派活 → 不需要它出来做"波次复盘"（闲聊不该变汇报）
+  if (!shouldRunLeadFollowUp({ broadcastOpening, leadDelegated, leadSpokeThisRound, memberSpokeAfterLead }).needed) {
+    return false;
+  }
   const ok = planWaveLeadReentry({
-    leadId,
-    runs,
-    maxRuns: limits.maxRuns,
-    leadUsed: used.get(leadId) ?? 0,
-    leadTurns: limits.leadTurns,
-    leadSpokeThisRound: isStrictlyAfter(roomId, roundStartMsgId, leadDone, runner.store),
-    memberSpokeAfterLead: isStrictlyAfter(
-      roomId,
-      leadDone,
-      lastDoneIdOf(roomId, participants, runner.store),
-      runner.store,
-    ),
+    leadId, runs, maxRuns: limits.maxRuns,
+    leadUsed: used.get(leadId) ?? 0, leadTurns: limits.leadTurns,
+    leadSpokeThisRound, memberSpokeAfterLead,
   });
   if (!ok) return false;
   queue.push({

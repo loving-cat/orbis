@@ -525,6 +525,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
       form.name,
       topic: form.topic,
       botIds: form.botIds,
+      // 弹窗里选的模式（默认 open = 全员群聊）
+      chatMode: form.chatMode,
     );
     if (room != null && mounted) {
       _openRoom(room);

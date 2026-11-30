@@ -37,6 +37,9 @@ class Attachment {
     this.mime = '',
     this.kind = 'file',
     this.size = 0,
+    this.relPath,
+    this.sha256,
+    this.supersedes,
   });
 
   final String id;
@@ -44,6 +47,15 @@ class Attachment {
   final String mime;
   final String kind; // image | video | file
   final int size;
+
+  /// 工作目录里的相对路径（bot 产出的文件才有）—— 资料库去重的逻辑键
+  final String? relPath;
+
+  /// 内容指纹：判断「这份和已挂的那份是不是同一版」
+  final String? sha256;
+
+  /// 这一份覆盖了哪个旧附件（改了就用新的替换旧的）
+  final String? supersedes;
 
   bool get isImage => kind == 'image';
 
@@ -60,6 +72,16 @@ class Attachment {
     mime: json['mime'] as String? ?? '',
     kind: json['kind'] as String? ?? 'file',
     size: _asInt(json['size']),
+    // 老数据没有这几个字段（老 uploads.json / 老消息）—— 一律按缺失处理
+    relPath: (json['relPath'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (json['relPath'] as String).trim(),
+    sha256: (json['sha256'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (json['sha256'] as String).trim(),
+    supersedes: (json['supersedes'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (json['supersedes'] as String).trim(),
   );
 }
 
@@ -411,6 +433,7 @@ class Room {
     this.unread = false,
     this.unreadCount = 0,
     this.lastReadAt,
+    this.chatMode = 'lead',
   });
 
   final String id;
@@ -443,7 +466,13 @@ class Room {
   /// 已读位（未读数由「比它新的可计数消息」推导；老会话为 null）
   int? lastReadAt;
 
+  /// 群聊模式：'lead' = 负责人统筹；'open' = 全员群聊（谁都能自然接一句）
+  final String chatMode;
+
   bool get isGroup => kind == 'group';
+
+  /// 这个群是不是「全员群聊」模式（私聊永远不是）
+  bool get isOpenChat => isGroup && chatMode == 'open';
 
   /// 会话列表数字胶囊用的未读数：服务端条数优先，手动标未读至少 1。
   int get effectiveUnreadCount =>
@@ -477,6 +506,7 @@ class Room {
     lastReadAt: json['lastReadAt'] == null
         ? null
         : _asInt(json['lastReadAt']),
+    chatMode: json['chatMode'] == 'open' ? 'open' : 'lead',
   );
 }
 

@@ -106,7 +106,10 @@ function normalizeMime(name, mime) {
 }
 
 /** 存一段二进制 */
-export function saveBuffer(buffer, { name = 'file', mime = null } = {}) {
+export function saveBuffer(
+  buffer,
+  { name = 'file', mime = null, relPath = null, supersedes = null } = {},
+) {
   ensureDir();
   const type = normalizeMime(name, mime);
   const id = crypto.randomBytes(9).toString('hex');
@@ -121,7 +124,14 @@ export function saveBuffer(buffer, { name = 'file', mime = null } = {}) {
     size: buffer.length,
     ext,
     createdAt: Date.now(),
+    // ★ 指纹：群产物去重要靠它判断"内容到底变没变"。
+    //   老 uploads.json 里没有这个字段，读的时候按"没有指纹"处理（兼容）。
+    sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
   };
+  // 工作目录里的相对路径：同一个逻辑文件的稳定标识（同名的两个文件靠它区分）
+  if (relPath) meta.relPath = String(relPath).replace(/\\/g, '/').slice(0, 400);
+  // 这一份覆盖了哪个旧附件（改了就用新的替换旧的，而不是并排再挂一份）
+  if (supersedes) meta.supersedes = String(supersedes);
   index[id] = meta;
   persist();
   return meta;
@@ -164,7 +174,10 @@ export function saveMovedFile(sourcePath, { name = 'file', mime = null } = {}) {
 }
 
 /** 把工作目录里的文件收进来（bot 发图用） */
-export function saveFromPath(filePath, { name = null, mime = null } = {}) {
+export function saveFromPath(
+  filePath,
+  { name = null, mime = null, relPath = null, supersedes = null } = {},
+) {
   ensureDir();
   if (!fs.existsSync(filePath)) throw new Error(`文件不存在：${filePath}`);
   const buffer = fs.readFileSync(filePath);
@@ -172,6 +185,8 @@ export function saveFromPath(filePath, { name = null, mime = null } = {}) {
   return saveBuffer(buffer, {
     name: base,
     mime: mime ?? MIME_BY_EXT[path.extname(filePath).toLowerCase()] ?? null,
+    relPath,
+    supersedes,
   });
 }
 

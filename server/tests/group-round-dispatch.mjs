@@ -203,7 +203,9 @@ test('★ 用户直接点名的 [PASS] 不静默删消息（源码守卫）', ()
   const at = text.indexOf('if (isPass) {');
   assert.ok(at > 0, 'PASS 分支还在');
   const block = text.slice(at, at + 2000);
-  assert.match(block, /const userAddressed = !item\.fromId;/, '要先判是不是用户点名');
+  // 首波宽 = 全员广播（open 模式 / @all / 自然群呼）。广播里成员 PASS 是正常的，
+  // 留说明就是刷屏 → 用 item.directMention（= 用户单独点名）来区分，不是 fromId。
+  assert.match(block, /const userAddressed = Boolean\(item\.directMention\);/, '要先判是不是用户点名');
   assert.match(block, /不删消息/, '用户点名时要留可见说明');
   // deleteMessage 只能在"不是用户点名"的那一侧
   const del = block.indexOf('deleteMessage');

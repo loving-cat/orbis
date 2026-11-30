@@ -34,13 +34,13 @@ const write = (rel, content = 'x') => {
 };
 
 test('只认交付物：表格/文档/PDF 收，源码和输入不收', () => {
-  write('out/report.xlsx', 'x'.repeat(64));
+  write('reports/report.xlsx', 'x'.repeat(64));
   write('notes.md', '# 说明');
   write('script.py', 'print(1)');
   write('_inbox/input.csv', 'a,b');
 
   const got = collectArtifacts(root, new Map()).map((a) => a.rel).sort();
-  assert.deepEqual(got, ['notes.md', 'out/report.xlsx']);
+  assert.deepEqual(got, ['notes.md', 'reports/report.xlsx']);
 });
 
 test('只认这一轮新增或改过的（早就存在的文件不端上来）', () => {
@@ -75,17 +75,17 @@ try {
 }
 
 test('★ excludePaths：这一轮已经 send_image 发过的文件不再自动带（防重复）', () => {
-  const file = write('out/dup.xlsx', 'x'.repeat(64));
+  const file = write('reports/dup.xlsx', 'x'.repeat(64));
   const all = collectArtifacts(root, new Map()).map((a) => a.rel);
-  assert.ok(all.includes('out/dup.xlsx'), '不排除时应该收得到');
+  assert.ok(all.includes('reports/dup.xlsx'), '不排除时应该收得到');
   const excluded = collectArtifacts(root, new Map(), { excludePaths: new Set([normalizeAttachmentPath(file)]) })
     .map((a) => a.rel);
-  assert.ok(!excluded.includes('out/dup.xlsx'), '★ 手动发过的不能再自动带一遍');
-  write('out/fresh.pdf', 'x'.repeat(64));
+  assert.ok(!excluded.includes('reports/dup.xlsx'), '★ 手动发过的不能再自动带一遍');
+  write('reports/fresh.pdf', 'x'.repeat(64));
   const got = collectArtifacts(root, new Map(), { excludePaths: new Set([normalizeAttachmentPath(file)]) })
     .map((a) => a.rel);
-  assert.ok(got.includes('out/fresh.pdf'), '没手动发的仍要自动带');
-  assert.ok(!got.includes('out/dup.xlsx'));
+  assert.ok(got.includes('reports/fresh.pdf'), '没手动发的仍要自动带');
+  assert.ok(!got.includes('reports/dup.xlsx'));
 });
 
 console.log(`\n${pass} 通过，${fail} 失败`);

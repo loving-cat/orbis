@@ -122,6 +122,24 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
+/// 「@所有人」在候选列表里的合成条目。
+///
+/// 它不是一个真 bot：id 用固定前缀，服务端 `parseMentions` 认 `@所有人` / `@all`
+/// 为「叫上除自己外的全部成员」。名字与说明按当前语言取（英文界面插入 `@all`）。
+Bot mentionAllBot(AppStrings s) => Bot(
+  id: '__all__',
+  name: s.t('chat.mentionAll'),
+  emoji: '📣',
+  tagline: s.t('chat.mentionAllHint'),
+);
+
+/// `@` 后面的查询是不是在找「所有人」
+bool _matchesAllAlias(String q) {
+  if (q.isEmpty) return true;
+  const aliases = ['all', '所有', '全体', '大家', '全员', '所有人'];
+  return aliases.any((a) => a.contains(q) || q.contains(a));
+}
+
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// 任务按钮的锚点：任务浮层要贴着它弹出。
   final _taskAnchor = GlobalKey();
@@ -724,7 +742,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ? null
         : detectSlashTrigger(_input.text, _cursorOffset);
     final mentions = mention != null
-        ? _mentionCandidates(state, room, mention.query)
+        ? _mentionCandidates(state, room, mention.query, s)
         : const <ComposerMentionItem>[];
     final commands = slash != null
         ? _slashCommands(context, state, room, s, slash)
@@ -794,6 +812,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     AppState state,
     Room room,
     String query,
+    AppStrings s,
   ) {
     final activeIds = state.typingBotIds(room.id).toSet();
     final ordered = <Bot>[];
@@ -821,6 +840,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     final q = query.trim().toLowerCase();
     return [
+      // 群聊（多人）才有 @所有人：空查询放在首位，一眼能看到
+      if (room.isGroup && room.botIds.length > 1 && _matchesAllAlias(q))
+        ComposerMentionItem(bot: mentionAllBot(s), busy: false, isLead: false),
       for (final b in ordered)
         if (q.isEmpty ||
             b.name.toLowerCase().contains(q) ||
@@ -1644,6 +1666,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           fontWeight: FontWeight.w500,
                         ),
                       ),
+                      // 全员群聊：一个轻巧小标签，让用户一眼知道"这条谁都会看到"
+                      if (room.isOpenChat) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          key: const ValueKey('room-open-chat-badge'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: PB.bgElevated,
+                            borderRadius: BorderRadius.circular(PB.rFull),
+                            border: Border.all(color: PB.borderTertiary),
+                          ),
+                          child: Text(
+                            L10n.s(context).t('room.openChatBadge'),
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: PB.textTertiary,
+                            ),
+                          ),
+                        ),
+                      ],
                       // 状态只在"正在干活"时露出来 —— 平时不占地方。
                       //
                       // ★ 压缩状态不在这里画：右边的 ContextChip 已经会显示

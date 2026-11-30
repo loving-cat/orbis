@@ -148,7 +148,17 @@ export function classifyBusyInputSync({
  * （宁可多开一轮，也不能把真正的新需求当成小补充吃掉）。
  */
 const SUPPLEMENT_HINT_RE =
-  /(顺便|补一句|补充|再加|加上|记得|注意|只(?:看|要|算|保留|用)|收窄|限制|范围|口径|格式|先别|先按)/;
+  /(顺便|顺带|补一句|补充|再加|加上|加一条|记得|别忘了|注意|只(?:看|要|算|保留|用)|收窄|限制|范围|口径|格式|先别|先按|对了|另外|还有|忘说了|提醒|背景|账号|参数)/;
+
+/**
+ * 「换题」信号：出现就**不是**补充，而是新需求 / 推翻重来。
+ *
+ * 为什么必须单独列：补充词表里有「另外」「还有」这类口语连接词，
+ * 一旦有人用「另外，改个需求」「第二轮需求…」开头，只看补充词就会
+ * 把一次整轮重做当成小补充吃掉 —— 那比多开一轮贵得多。
+ */
+const REQUEST_RESET_RE =
+  /(?:第[二三四五六七八九十\d]+轮需求|改个需求|换个需求|新需求|重新开始|推翻|重做整个|全部重来)/;
 
 /**
  * 这条在途消息是否已经写出**用户看得见的正文**（只有思考/工具过程不算）。
@@ -170,7 +180,11 @@ export function hasVisibleBody(msg) {
 export function looksLikeSupplement(text) {
   const clean = String(text ?? '').trim();
   if (!clean) return false;
-  if (clean.length > 60) return false;
+  // ★ 上限从 60 放宽到 300：真机上"忙的时候补一句"经常是带背景、账号、
+  //   口径的一整段话（100+ 字），按 60 字判会把它们全当成新需求另起一轮，
+  //   结果同一件事被做了两遍。300 字以内且是补充语气，就按补充处理。
+  if (clean.length > 300) return false;
+  if (REQUEST_RESET_RE.test(clean)) return false;
   return SUPPLEMENT_HINT_RE.test(clean);
 }
 

@@ -25,6 +25,9 @@ export const SKIP_DIRS = new Set([
   '.next',
   '.nuxt',
   'target',
+  '.orbis',
+  'out',
+  '.vs',
   'coverage',
   '.idea',
   '.cache',
@@ -41,7 +44,10 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
     if (depth > maxDepth || out.size >= maxFiles) return;
     let entries;
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      // ★ 排序：撞到 maxFiles 上限时，截断必须**确定性** ——
+      //   否则同一份工作目录两次快照的首批文件顺序不同，diff 会抖出一堆假增删。
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     } catch {
       return; // 不存在 / 没权限：当作空目录
     }

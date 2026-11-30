@@ -96,6 +96,8 @@ const TESTS = [
   'group-delegation',
   'unread',
   'memory-edit',
+  'group-mode',
+  'artifact-dedup',
   'shells',
   'child-env-typed',
   'local-nonce',

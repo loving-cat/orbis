@@ -42,6 +42,7 @@ const {
   formatReactionNote,
   MAX_REACTION_ACTORS,
   MAX_REACTION_KINDS,
+  isReactionOnlySteps,
 } = await import(src('reactions.js'));
 const { store } = await import(src('store.js'));
 const { createHttpServer } = await import(src('http.js'));
@@ -281,6 +282,65 @@ await test('react_message：选目标（不指向自己）并广播', async () =
     reactToTriggerMessage({ store, roomId: room.id, botId: chief.id, emoji: '👍', messageId: own.id }),
     null,
   );
+});
+
+await test("★ target='user'：表情点给用户那条，而不是房间里最新的同事消息", async () => {
+  const events = [];
+  const bus = { emit: (kind, payload) => events.push(payload) };
+  const lead2 = store.createBot({ name: '表态负责人', persona: 't' });
+  const room = store.createGroup({ name: '指向测试组', botIds: [lead2.id], leadBotId: lead2.id });
+  const userMsg = store.appendMessage({
+    roomId: room.id, authorType: 'user', authorName: '我', text: '这版我觉得挺好',
+  });
+  // 之后同事又说了一句：默认 target 会点给同事
+  const peerMsg = store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorId: lead2.id, authorName: lead2.name, text: '我也觉得',
+  });
+  const mine = store.createBot({ name: '旁观成员', persona: 't' });
+
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id }).id,
+    peerMsg.id,
+    '默认取房间最新一条"别人发的"（这里恰好是同事那条）',
+  );
+  // 让最新一条变成别人（另一个 bot）的，默认就会指向它，而 'user' 仍指向用户
+  const other = store.createBot({ name: '另一个同事', persona: 't' });
+  const otherMsg = store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorId: other.id, authorName: other.name, text: '我这边也 ok',
+  });
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id }).id !== userMsg.id,
+    true,
+    '默认目标已经变成同事那条',
+  );
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id, target: 'user' }).id,
+    userMsg.id,
+    '★ target=user 必须精准命中用户那条',
+  );
+
+  const tools = buildReactionTools({ runner: {}, roomId: room.id, botId: mine.id, store, bus });
+  const tool = tools.find((t) => t.name === 'react_message');
+  const res = await tool.execute('call-user', { emoji: '👍', target: 'user' });
+  assert.equal(res.isError, undefined);
+  assert.match(res.content[0].text, /用户那条消息/);
+  assert.deepEqual(store.getMessage(room.id, userMsg.id).reactions, { '👍': [`bot:${mine.id}`] });
+  assert.equal(store.getMessage(room.id, otherMsg.id).reactions, undefined, '不能点到同事身上');
+});
+
+await test('isReactionOnlySteps：只有成功的 react_message 才算纯表态', () => {
+  assert.equal(isReactionOnlySteps([{ tool: 'react_message', status: 'done' }]), true);
+  assert.equal(isReactionOnlySteps([
+    { tool: 'react_message', status: 'done' },
+    { tool: 'react_message', status: 'done' },
+  ]), true);
+  assert.equal(isReactionOnlySteps([]), false, '什么都没做不是纯表态');
+  assert.equal(isReactionOnlySteps(null), false);
+  assert.equal(isReactionOnlySteps([{ tool: 'react_message', status: 'failed' }]), false, '失败不算');
+  assert.equal(isReactionOnlySteps([
+    { tool: 'react_message', status: 'done' },
+    { tool: 'read', status: 'done' },
+  ]), false, '中间读了文件就不是纯表态');
 });
 
 await test('群聊单表情回复：命中就转表态并删占位气泡（源码接线）', () => {

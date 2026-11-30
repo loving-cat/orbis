@@ -31,11 +31,27 @@ import {
  * @param {{store:object, roomId:string, botId:string, messageId?:string|null, item?:object|null}} p
  * @returns {object|null}
  */
-export function resolveReactionTarget({ store, roomId, botId, messageId = null, item = null }) {
+export function resolveReactionTarget({
+  store, roomId, botId, messageId = null, item = null, target = null,
+}) {
   const mine = (msg) => msg && (msg.authorId === botId || msg.authorType === 'system');
   if (messageId) {
     const hit = store.getMessage(roomId, messageId);
     if (hit && !mine(hit)) return hit;
+    return null;
+  }
+  // ★ target='user'：只给**用户**最新那条有内容的消息点。
+  //   为什么需要：群里用户说了句话，成员想表示「收到」时，房间最新一条
+  //   往往是别的同事的答复 —— 默认逻辑会把表情点到同事身上，
+  //   用户看到的是"我说话没人理，他们互相点赞"。
+  if (target === 'user') {
+    const list = store.listMessages(roomId, { limit: 50 });
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const msg = list[i];
+      if (msg?.authorType !== 'user') continue;
+      if (!(msg.text ?? '').trim() && !(msg.attachments?.length)) continue;
+      return msg;
+    }
     return null;
   }
   const preferred = item?.sourceMessageId;
@@ -73,10 +89,11 @@ export function reactToTriggerMessage({
   emoji,
   messageId = null,
   item = null,
+  targetKind = null,
 }) {
   const clean = normalizeEmoji(emoji);
   if (!clean) return null;
-  const target = resolveReactionTarget({ store, roomId, botId, messageId, item });
+  const target = resolveReactionTarget({ store, roomId, botId, messageId, item, target: targetKind });
   if (!target) return null;
   const actorId = botActorId(botId);
   const result = store.toggleReaction(roomId, target.id, {
@@ -120,7 +137,14 @@ export function buildReactionTools({ roomId, botId, store, bus }) {
         messageId: Type.Optional(
           Type.String({
             description:
-              '目标消息 id；不填 = 本房间最新一条别人发的有内容的消息',
+              '目标消息 id；不填则用 target 决定',
+          }),
+        ),
+        target: Type.Optional(
+          Type.Union([Type.Literal('latest'), Type.Literal('user')], {
+            description:
+              "目标：'user' = 给**用户**最新那条消息点（用户刚发了话、你只想表示收到/赞同就用它）；"
+              + "'latest'（默认）= 给房间最新一条别人发的消息点",
           }),
         ),
       }),
@@ -132,6 +156,7 @@ export function buildReactionTools({ roomId, botId, store, bus }) {
             content: [{ type: 'text', text: '这个表情不合法，只传一个表情字符。' }],
           };
         }
+        const targetKind = params?.target === 'user' ? 'user' : null;
         const targetId = reactToTriggerMessage({
           store,
           bus,
@@ -139,6 +164,7 @@ export function buildReactionTools({ roomId, botId, store, bus }) {
           botId,
           emoji,
           messageId: params?.messageId ?? null,
+          targetKind,
         });
         if (!targetId) {
           return {
@@ -146,8 +172,11 @@ export function buildReactionTools({ roomId, botId, store, bus }) {
             content: [{ type: 'text', text: '没找到可以表态的消息。' }],
           };
         }
+        const where = targetKind === 'user'
+          ? '已对用户那条消息点了'
+          : `已对 ${store.getMessage(roomId, targetId)?.authorName || '那条消息'} 的消息点了`;
         return {
-          content: [{ type: 'text', text: `已对那条消息点了 ${emoji}。` }],
+          content: [{ type: 'text', text: `${where} ${emoji}。` }],
         };
       },
     }),

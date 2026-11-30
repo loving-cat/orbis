@@ -106,6 +106,19 @@ await test('★ 新任务不当补充，加一句约束才当补充', () => {
   assert.equal(looksLikeSupplement('把范围收窄到 A 股，只看最近一个月'), true);
   assert.equal(looksLikeSupplement('第二轮需求'), false);
   assert.equal(looksLikeSupplement('改个需求'), false);
+  // 换题信号优先于补充词：「另外 / 还有」是口语连接词，不能把整轮重做吃掉
+  assert.equal(looksLikeSupplement('换个需求，重新做一套'), false);
+  assert.equal(looksLikeSupplement('另外，新需求是做一个完全不同的站'), false);
+  assert.equal(looksLikeSupplement('全部重来'), false);
+  // 上限放宽到 300：带背景/账号/口径的长补充仍是补充
+  const longSupplement = '对了，补充一下背景：这个账号 test@example.com 之前跑过一版，'
+    + '口径要按上季度财报的算法，参数记得用我们自己的，另外再加上一行汇总，'
+    + '顺便把格式改成两列，注意别忘了保留原始明细，最后参数表也一起带上。';
+  assert.ok(longSupplement.length > 100, '夹具要真的超过 100 字');
+  assert.equal(looksLikeSupplement(longSupplement), true);
+  assert.equal(looksLikeSupplement('另外把结果按时间倒序排'), true);
+  // 超过 300 字：太长就不再当"补一句"，宁可另起一轮
+  assert.equal(looksLikeSupplement('补充一下：' + '很长的背景说明'.repeat(60)), false);
 });
 
 let failed = 0;

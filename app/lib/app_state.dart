@@ -2710,6 +2710,8 @@ class AppState extends ChangeNotifier {
     String? topic,
     List<String>? botIds,
     String? leadBotId,
+    /// 'open' = 全员群聊（新建群默认）；'lead' = 负责人统筹
+    String? chatMode,
   }) async {
     try {
       final res = await api?.post('/api/rooms', {
@@ -2717,6 +2719,7 @@ class AppState extends ChangeNotifier {
         if (topic != null) 'topic': topic,
         if (botIds != null) 'botIds': botIds,
         if (leadBotId != null) 'leadBotId': leadBotId,
+        if (chatMode != null) 'chatMode': chatMode,
       });
       final room = Room.fromJson((res?['room'] as Map).cast<String, dynamic>());
       final idx = rooms.indexWhere((r) => r.id == room.id);

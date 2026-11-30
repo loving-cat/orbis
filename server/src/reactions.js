@@ -233,6 +233,27 @@ export function isUserActor(actorId) {
 }
 
 /** botId → 稳定 actorId。 */
+/**
+ * 这一轮是不是「纯表态」：只成功点了表情，一句话都没说。
+ *
+ * ★ 为什么需要一个独立判定
+ *
+ *   群里有人只是在说笑、或者只是通报一声，成员想表达「收到 / 好笑」
+ *   —— 正确做法就是点个表情、不发言。可是「不发言」在这条链路上等于
+ *   `finalText` 为空，会被当成**空回复故障**：追问模型「请用一句话说明」
+ *   、标 error、弹恢复提示 —— 一个很自然的动作被系统当成事故。
+ *
+ *   判定条件刻意很窄：每一步都得是**成功**的 `react_message`。中途有别的
+ *   工具、或表态失败了，就还是正常的空回复处理。
+ *
+ * @param {Array<{tool?:string, status?:string}>} steps
+ * @returns {boolean}
+ */
+export function isReactionOnlySteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return false;
+  return steps.every((step) => step?.tool === 'react_message' && step?.status === 'done');
+}
+
 export function botActorId(botId) {
   return `bot:${String(botId ?? '')}`;
 }

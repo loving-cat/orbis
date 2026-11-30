@@ -10,7 +10,7 @@
  */
 import { log, newId } from '../util.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
-import { formatReactionNote } from '../reactions.js';
+import { formatReactionNote, isReactionOnlySteps } from '../reactions.js';
 import { shouldContinueAfterSlice } from '../turn-continuation.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
@@ -25,7 +25,7 @@ import { claimOrderTarget } from './stream-order.js';
 import { isRecoverableFailure } from '../retry-policy.js';
 import { collectNewImages, snapshotImages } from '../image-watch.js';
 import { snapshotWorkspace, diffSnapshots, summarizeChanges } from '../change-watch.js';
-import { collectArtifacts } from '../artifact-watch.js';
+import { collectDedupedArtifacts } from '../artifact-watch.js';
 import { selectSkillsFor, skillFingerprint, skillsPromptLines, skillsToInject } from '../skills.js';
 import { selectLessonsFor, lessonsPromptLines, resolveModelFamilyForModel } from '../lessons.js';
 import { resolveManagedContext, planAttemptEvent, adaptRunOutcome, MANAGED } from '../tasks/task-progress.js';
@@ -918,6 +918,17 @@ async function runWithLease(
 
     let finalText = draft.finalText();
     let emptyRecovered = false;
+    // ★ 纯表态完成（只成功点了表情、没说一句话）：不是空回复故障。
+    //   追问模型只会换来废话，标 error 会给用户一条红色失败气泡。安静收尾。
+    if (!finalText && !stepCapHit && isReactionOnlySteps(steps)) {
+      try { runner.store.deleteMessage(roomId, botMsg.id); } catch (err) { log(`[${bot.name}] 撤气泡失败：`, err?.message || err); }
+      runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
+        taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride, kind: 'reaction' });
+      turnSucceeded = true;
+      log(`[${bot.name}] 纯表态完成（只点了表情，不发言）`);
+      return withAttempt({ ok: true, text: '', reactionOnly: true, messageId: botMsg.id, ms: Date.now() - started },
+        { usage: meter.snapshot() });
+    }
     if (!finalText && !stepCapHit) {
       // ★ 已经撑爆过 / 逼近上限：先在会内压一次再 nudge，别贴着 125k 满会话再撞一次
       const beforeNudge = readContext(entry?.session)?.percent ?? null;
@@ -995,17 +1006,13 @@ async function runWithLease(
       : [];
 
     if (runner.config.autoAttachArtifacts !== false && beforeFiles) {
+      // ★ 去重与覆盖：内容没变就不再挂第二份，改了用新的覆盖旧的
+      //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
       try {
-        for (const item of collectArtifacts(runner.config.workspace, beforeFiles, { excludePaths: sentFiles })) {
-          try {
-            produced.push(saveFromPath(item.file));
-          } catch (err) {
-            log(`自动带产物失败（${item.rel}）：`, err?.message || err);
-          }
-        }
-      } catch (err) {
-        log('自动带产物失败：', err?.message || err);
-      }
+        produced.push(...collectDedupedArtifacts({ root: runner.config.workspace, before: beforeFiles,
+          excludePaths: sentFiles, roomMessages: runner.store.listMessages(roomId, { limit: 200 }),
+          save: saveFromPath, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
+      } catch (err) { log('自动带产物失败：', err?.message || err); }
     }
 
     // 交付记录（任务回执 / SDK artifacts）要包含手动 send_image 的那几张：

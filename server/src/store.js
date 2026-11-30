@@ -25,6 +25,7 @@ import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.
 import { normalizeRules } from './shell-policy.js';
 import * as preferencesDomain from './preferences.js';
 import { sanitizeMemoryText } from './memory-sanitize.js';
+import { normalizeGroupChatMode } from './group-mode.js';
 import { redactChatSecrets } from './chat-redact.js';
 import { TaskRunStore } from './tasks/task-run-store.js';
 import { channelSuffices, channelSufficesFor } from './confirm.js';
@@ -2493,8 +2494,11 @@ export class Store {
       leadBotId: botId,
       createdAt: now(),
       lastMessageAt: now(),
-      // 已读位：新建会话从「现在」起算，不存在历史未读
-      lastReadAt: now(),
+      // 已读位：新建会话从「现在」起算，不存在历史未读。
+      // ★ 少 1ms 是刻意的：同毫秒创建 + 首条消息会让 appendMessage 的
+      //   「同毫秒碰撞抬 +1」生效，把这条消息推到比别处更新的位置，
+      //   跨房间的先后关系（例如进展回执的来源校验）就会被它颠倒。
+      lastReadAt: now() - 1,
       cursors: {},
     };
     this.state.rooms[room.id] = room;
@@ -2505,7 +2509,7 @@ export class Store {
     return room;
   }
 
-  createGroup({ name, topic = '', botIds = [], leadBotId = null, createdBy = null }) {
+  createGroup({ name, topic = '', botIds = [], leadBotId = null, createdBy = null, chatMode = 'lead' }) {
     const main = this.mainBot();
     const members = [...new Set(botIds.filter((id) => this.state.bots[id]))];
     // 部门就是部门：只有没人时才把主控放进来兜底（主控是总经理，不是部门成员）
@@ -2524,9 +2528,12 @@ export class Store {
       topic: String(topic || '').slice(0, 500),
       botIds: members,
       leadBotId: lead,
+      // 群聊模式：'lead' = 负责人统筹（老行为）；'open' = 全员群聊（谁都能自然接一句）
+      chatMode: normalizeGroupChatMode(chatMode),
       createdAt: now(),
       lastMessageAt: now(),
-      lastReadAt: now(),
+      // 同上：-1ms 保证首条消息天然「比已读位新」，不必靠抬时间戳
+      lastReadAt: now() - 1,
       createdBy,
       cursors: {},
     };
@@ -2553,6 +2560,10 @@ export class Store {
         const list = this.messages.get(id) ?? [];
         room.lastReadAt = Math.max(Number(room.lastReadAt) || 0, latestCreatedAt(list), now());
       }
+    }
+    // 群聊模式切换（只有群有意义；私聊没有"全员"这回事）
+    if (patch.chatMode !== undefined && room.kind === 'group') {
+      room.chatMode = normalizeGroupChatMode(patch.chatMode);
     }
     if (patch.botIds !== undefined) {
       room.botIds = [...new Set(patch.botIds.filter((b) => this.state.bots[b]))];
@@ -3657,6 +3668,8 @@ export class Store {
     const lead = this.state.bots[room.leadBotId];
     return {
       ...room,
+      // 私聊没有群聊模式（返回 null，App 就不会当它可切换）
+      chatMode: room.kind === 'group' ? normalizeGroupChatMode(room.chatMode) : null,
       leadName: lead?.name ?? null,
       leadEmoji: lead?.emoji ?? null,
       botNames: room.botIds.map((id) => this.state.bots[id]?.name).filter(Boolean),

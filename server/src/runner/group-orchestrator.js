@@ -32,7 +32,8 @@ import {
 import { parseMentions } from '../mentions.js';
 import { mentionsPeerMember } from './turn-slicing.js';
 import { decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev } from '../decision-router.js';
-import { planItem, shouldStopRound, planClosing, isUserInitiatedRound } from '../group-round.js';
+import { planItem, shouldStopRound, isUserInitiatedRound } from '../group-round.js';
+import { shouldRunLeadFollowUp } from '../group-mode.js';
 
 import {
   queueWaveReviewItem,
@@ -53,7 +54,7 @@ import {
   lastDoneIdOf,
   lastDoneIndexAll,
   lastMessageId,
-  openingSpeakers,
+  planOpeningWave,
   transcriptFor,
 } from '../group-prompt.js';
 import { parseSingleEmojiReaction } from '../reactions.js';
@@ -169,9 +170,7 @@ export async function dispatchGroupRound(
       //   只 `setTimeout(0)` 不够 —— 旧轮可能还在收尾，新轮会和它抢同一个 entry
       //   （被当成"插话"steer 进去，用户看到新消息没被单独回）。
       const deadline = Date.now() + 1500;
-      while (runner.isRoomBusy(roomId) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
+      while (runner.isRoomBusy(roomId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
     }
     handedOff = true;
     await drainGroupRounds(runner, roomId, { text, files });
@@ -415,7 +414,8 @@ export async function executeGroupRound(
   const epoch = roundEpoch(runner, roomId);
   const stale = () => roundEpoch(runner, roomId) !== epoch;
 
-  const opening = openingSpeakers(room, { text: openerText, openerBotId, kickoff, store: runner.store });
+  const openingPlan = planOpeningWave(room, { text: openerText, openerBotId, kickoff, store: runner.store });
+  const opening = openingPlan.speakers;
   const openingSet = new Set(opening);
   if (!opening.length) return;
 
@@ -426,11 +426,17 @@ export async function executeGroupRound(
   const chiefId = runner.store.mainBot()?.id ?? null;
   const queue = opening.map((botId) => ({
     botId,
-    reason: kickoff ? '部门刚成立，先由你安排' : openerBotId ? `${openerName} 叫了你` : '用户发了新消息',
+    reason: kickoff
+      ? '部门刚成立，先由你安排'
+      : openingPlan.broadcast ? '全员群聊，大家都看到了'
+      : openerBotId ? `${openerName} 叫了你` : '用户发了新消息',
     fromId: openerBotId ?? null,
     fromName: openerName,
     fromText: openerText,
     sourceMessageId: openerMessageId,
+    // 全员广播 / 用户直接点名：决定成员 PASS 时要不要留可见说明、提示词怎么写
+    broadcast: openingPlan.broadcast,
+    directMention: openingPlan.directMention,
   }));
 
   /**
@@ -474,6 +480,7 @@ export async function executeGroupRound(
   const participants = [leadId, ...members.map((m) => m.id)].filter(Boolean);
 
   let runs = 0;
+  let leadDelegated = false; // 负责人这一轮真的派了活 → 广播首波才需要它复盘/收尾
   const pending = [];
   // 本轮成功产出（主控汇总回传的兜底：没有独立收尾轮时用它）
   const roundSuccesses = [];
@@ -481,7 +488,8 @@ export async function executeGroupRound(
     // ★ 多波次接力：这一波都交完了、还没到收尾 → 先给负责人一次「还能不能派下一波」；
     //   不 @ 任何人时 memberSpokeAfterLead 为 false，下一圈自然结束（不反复触发）。
     if (!queue.length && !pending.length && !stale() && !runner.aborting.has(roomId)
-      && queueWaveReviewItem({ runner, roomId, queue, leadId, runs, limits, used, roundStartMsgId, participants })) {
+      && queueWaveReviewItem({ runner, roomId, queue, leadId, runs, limits, used, roundStartMsgId, participants,
+        broadcastOpening: openingPlan.broadcast, leadDelegated })) {
       continue;
     }
     const stop = shouldStopRound({
@@ -688,9 +696,7 @@ export async function executeGroupRound(
         }
       }
       const deadline = Date.now() + runner.config.groupBusyWaitMs;
-      while (runner.isBusy(roomId, bot.id) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2000));
-      }
+      while (runner.isBusy(roomId, bot.id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2000));
       if (runner.isBusy(roomId, bot.id)) {
         log(`【${room.name}】${bot.name} 一直忙，这一单没派出去 → 上报`);
         runner.escalate({
@@ -719,7 +725,7 @@ export async function executeGroupRound(
       order: { index: runs },
       // 用户直接发起的一轮（不是同事派活）：提示词里不许诱导它 [PASS]
       // 没有派活人 = 这条是用户自己发的（或在收首轮）；有人 fromId 才是同事 @
-      userAddressed: !item.fromId,
+      userAddressed: Boolean(item.directMention), broadcast: Boolean(item.broadcast),
     });
     if (attachmentContext) prompt = `${attachmentContext}\n\n${prompt}`;
     // 续段：告诉它从断点接着做，不要把整件事从头再来
@@ -1009,18 +1015,15 @@ export async function executeGroupRound(
             ? { succeeded: true }
             : { error: lastError, aborted: runner.aborting.has(roomId) });
           if (taskId && !itemManaged) {
-            runner.store.finishTask(taskId, {
-              ok: res.ok,
-              text: res.ok ? res.text : `失败 ${attempt} 次：${lastError}`,
-            });
+            runner.store.finishTask(taskId, { ok: res.ok, text: res.ok ? res.text : `失败 ${attempt} 次：${lastError}` });
           }
-          if (res.messageId && progressSource.sourceMessageId) {
+          // 纯表态时占位气泡已被执行器删掉：不要再去 update 一条不存在的消息
+          if (!res.reactionOnly && res.messageId && progressSource.sourceMessageId) {
             try {
               runner.store.updateMessage(roomId, res.messageId, {
                 meta: {
                   ...(runner.store.getMessage(roomId, res.messageId)?.meta ?? {}),
-                  re: progressSource.sourceMessageId,
-                  reFrom: progressSource.fromId ?? null,
+                  re: progressSource.sourceMessageId, reFrom: progressSource.fromId ?? null,
                 },
               });
             } catch {}
@@ -1035,7 +1038,8 @@ export async function executeGroupRound(
             log(`【${room.name}】${bot.name} 只回了 ${solo} → 记为表态`);
             return;
           }
-          if (mirror && !isPass && !res.silentContinue) {
+          // 纯表态不写私聊进度回执：那会变成一条「已完成。」的假消息
+          if (mirror && !isPass && !res.silentContinue && !res.reactionOnly) {
             mirrorGroupProgress(runner, {
               room,
               bot,
@@ -1165,6 +1169,8 @@ export async function executeGroupRound(
             log(`【${room.name}】${bot.name} 的续段正文里 @ 了同事 → 不静默，按正常派活处理`);
           }
 
+          // ★ 纯表态完成：不进 PASS 提示 / 不镜像 / 不入 roundSuccesses（执行器已撤气泡）
+          if (res.reactionOnly === true) return log(`【${room.name}】${bot.name} 只点了表情，安静收口`);
           const text = res.text.trim();
           if (isPass) {
             // ★ 用户直接点名它、它却回了 [PASS]：**不能静默删掉气泡**。
@@ -1172,7 +1178,8 @@ export async function executeGroupRound(
             //   以前这里无条件把气泡删掉，用户看到的是"我 @ 了它，它原地消失"
             //   （Mac 实机 UX-3 根因 3：直接断开思考且无气泡）。
             //   现在留一条可见说明，并把"该怎么说清"教给他。
-            const userAddressed = !item.fromId;
+            // 全员广播里 PASS 是正常的：留说明就是刷屏，直接删气泡
+            const userAddressed = Boolean(item.directMention);
             if (userAddressed) {
               const note = '这一轮是你在群里直接点名的，但它判断这条不需要它出手（[PASS]）。'
                 + '想把活交给谁，就在消息里 @ 它并说清「做什么 / 交回什么 / 怎么算完成」。';
@@ -1186,9 +1193,7 @@ export async function executeGroupRound(
                   },
                 }, { silent: false });
                 runner.bus.emit('event', { t: 'msg.updated', roomId, msgId: res.messageId, msg });
-              } catch (err) {
-                log('PASS 占位更新失败：', err?.message || err);
-              }
+              } catch (err) { log('PASS 占位更新失败：', err?.message || err); }
               log(`${bot.name} PASS（用户直接点名 → 保留可见说明，不删消息）`);
               return;
             }
@@ -1226,6 +1231,7 @@ export async function executeGroupRound(
           //   所以有界；派活人沿用原来那条（权限与「用户点名」语义不变）。
           // ★ 负责人这一条已经 @ 出了下一波成员：它自己的续段不能并行排进同一波
           //   （会和成员的活抢上下文，也让「这一波」的边界变得含糊）。
+          if (bot.id === leadId && next.length > 0) leadDelegated = true;
           if (!(bot.id === leadId && next.length > 0)) {
             pushContinuation(item, res, bot.name);
           }
@@ -1247,15 +1253,13 @@ export async function executeGroupRound(
 
   if (!runner.aborting.has(roomId) && leadId) {
     const lead = runner.store.getBot(leadId);
+    // ★ 全员广播首波没人被派活 → 不强迫负责人再讲一轮（闲聊不该变成汇报会）
     const closing = lead
-      ? planClosing({
+      ? shouldRunLeadFollowUp({
+          broadcastOpening: openingPlan.broadcast, leadDelegated,
           leadSpokeThisRound: isStrictlyAfter(roomId, roundStartMsgId, lastDoneIdOf(roomId, [leadId], runner.store), runner.store),
-          memberSpokeAfterLead: isStrictlyAfter(
-            roomId,
-            lastDoneIdOf(roomId, [leadId], runner.store),
-            lastDoneIdOf(roomId, participants, runner.store),
-            runner.store,
-          ),
+          memberSpokeAfterLead: isStrictlyAfter(roomId, lastDoneIdOf(roomId, [leadId], runner.store),
+            lastDoneIdOf(roomId, participants, runner.store), runner.store),
         })
       : { needed: false, why: '找不到老大' };
 
