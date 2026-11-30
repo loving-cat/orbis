@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -14,6 +15,10 @@ import 'attachment_preview_request.dart';
 import 'browser_pane_state.dart';
 import 'models.dart';
 import 'reaction_palette.dart';
+import 'badge_summary.dart';
+import 'mobile_alert.dart';
+import 'task_kanban_model.dart';
+import 'taskbar_badge.dart';
 import 'pair_request.dart';
 import 'pinned_http.dart';
 import 'reconnect_sweep.dart';
@@ -194,6 +199,55 @@ class AppState extends ChangeNotifier {
   bool modelGroupsLoaded = false;
   final Map<String, List<Msg>> messages = {};
 
+
+  /// 已计入未读的消息 id（防 `msg.updated` + `msg.done` 重复累加）。
+  final Set<String> _countedUnreadMsgIds = <String>{};
+
+  /// 手机端前台强提醒（只读给提醒卡片订阅）。
+  final ValueNotifier<MobileAlert?> activeMobileAlert = ValueNotifier(null);
+
+  /// 上一次下发给任务栏/Dock 的角标（用来去重）。
+  /// null = 还没下发过（首次一定要发一次，否则从「有未读」清到 0 时
+  /// 会和初始值相等而不下发）。
+  BadgeSummary? _lastBadge;
+
+  /// 当前角标汇总（单一真源：房间未读 + 审批 + 任务板 needs_you）。
+  BadgeSummary get badgeSummary => computeBadgeSummary(
+    rooms: rooms,
+    pendingApprovals: _pendingApprovalCount(),
+    pendingAttentionTasks: buildKanbanCards(
+      taskRuns.tasks,
+      onlyNeedsYou: true,
+    ).length,
+  );
+
+  /// 服务端权威的待审批 id 清单（null = 连着老服务端，回退到消息扫描）。
+  ///
+  /// 只靠消息扫描会漏：没打开过的房间根本不在 messages 里，角标就会少算。
+  Set<String>? _pendingApprovalIds;
+
+  /// 还没点的审批卡：有权威清单就用它，否则回退到本地消息扫描。
+  int _pendingApprovalCount() {
+    final authoritative = _pendingApprovalIds;
+    if (authoritative != null) return authoritative.length;
+    var count = 0;
+    for (final list in messages.values) {
+      for (final msg in list) {
+        if (!msg.isApproval) continue;
+        final decision = msg.meta?['decision'];
+        if (decision == null || decision == 'pending') count += 1;
+      }
+    }
+    return count;
+  }
+
+  /// 同步桌面角标（只在 total/urgent 变化时真正下发）。
+  void _syncBadge() {
+    final next = badgeSummary;
+    if (next == _lastBadge) return;
+    _lastBadge = next;
+    unawaited(TaskbarBadge.update(count: next.total, urgent: next.hasUrgent));
+  }
 
   /// 最后一条表态事件（头像微表情等跨功能联动的统一信号源）。
   final ValueNotifier<ReactionEvent?> lastReactionEvent = ValueNotifier(null);
@@ -2119,6 +2173,11 @@ class AppState extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(TaskItem.fromJson)
           .toList();
+      // 服务端发的权威待审批清单（老服务端没这个字段 → 保持 null 走回退）
+      final approvalIds = res['pendingApprovalIds'];
+      if (approvalIds is List) {
+        _pendingApprovalIds = approvalIds.map((e) => '$e').toSet();
+      }
       final ctx = (res['context'] as Map?)?.cast<String, dynamic>() ?? const {};
       contexts
         ..clear()
@@ -2322,6 +2381,33 @@ class AppState extends ChangeNotifier {
 
   void openRoom(String? roomId) {
     _openRoomId = roomId;
+    // ★ 打开有未读的房间 = 已读：服务端是单一真源，这里乐观清零并上报。
+    if (roomId == null) return;
+    final room = rooms.where((r) => r.id == roomId).firstOrNull;
+    if (room != null && room.hasUnread) unawaited(markRoomRead(roomId));
+  }
+
+  /// 标已读：乐观清零（点击零延迟）→ 上报服务端 → 失败下次进入再补。
+  Future<void> markRoomRead(String roomId) async {
+    final idx = rooms.indexWhere((r) => r.id == roomId);
+    if (idx < 0) return;
+    final room = rooms[idx];
+    // ★ 不把自己的墙钟写进 lastReadAt：手机时间比服务器快时，这个未来
+    //   时间戳一旦被服务端采信，后面真正的新消息（createdAt 还小于它）
+    //   就会被当成「已读」永久漏计。乐观推进只到「已知的最后一条消息」，
+    //   权威游标由服务端的 room.read 事件回灌。
+    final nextReadAt = math.max(room.lastReadAt ?? 0, room.lastMessageAt);
+    if (room.unreadCount != 0 || room.unread || room.lastReadAt != nextReadAt) {
+      room.unreadCount = 0;
+      room.unread = false;
+      room.lastReadAt = nextReadAt;
+      _notify();
+    }
+    try {
+      await api?.markRoomRead(roomId);
+    } catch (_) {
+      // 离线/失败：下次打开房间会再报一次；不把错误抛给界面
+    }
   }
 
   /// 当前正在看哪个房间（null = 没在聊天页）。
@@ -3283,6 +3369,12 @@ class AppState extends ChangeNotifier {
           }
         }
         _touchRoom(msg.roomId, msg);
+        // 审批 / 询问 / 确认卡是服务端建好的终态消息，直接以 msg.new 到达
+        // （没有 msg.delta → msg.done 的过程），未读与强提醒要在这里补一次。
+        if (msg.status == 'done') {
+          _onDoneForUnread(msg);
+          _maybeNotify(msg);
+        }
         break;
 
       case 'msg.moved':
@@ -3390,7 +3482,13 @@ class AppState extends ChangeNotifier {
             }
           }
           _replace((ev['msg'] as Map).cast<String, dynamic>());
-          _maybeNotify(msg);
+          // 只有真正的「一条回复完成」才计入未读/弹窗：msg.updated 是对
+          // 已存在消息的修订（补正文、改状态），重复走一遍会多加未读、
+          // 长任务里还会同一句话弹两次。
+          if (ev['t'] == 'msg.done') {
+            _onDoneForUnread(msg);
+            _maybeNotify(msg);
+          }
           break;
         }
 
@@ -3632,6 +3730,25 @@ class AppState extends ChangeNotifier {
         rooms = [...rooms]..sort(_roomOrder);
         break;
 
+      // ★ 放在 room.updated 之后：room.created 要 fall-through 到 updated
+      //   才能把新房间加进列表，中间插一个带 break 的分支会把它截断。
+      case 'room.read':
+        {
+          final roomId = ev['roomId'] as String?;
+          final at = (ev['lastReadAt'] as num?)?.toInt() ?? 0;
+          final idx = roomId == null
+              ? -1
+              : rooms.indexWhere((r) => r.id == roomId);
+          if (idx >= 0) {
+            final room = rooms[idx];
+            room.lastReadAt = math.max(room.lastReadAt ?? 0, at);
+            room.unreadCount = 0;
+            room.unread = false;
+            _notify();
+          }
+          break;
+        }
+
       case 'room.deleted':
         final roomId = ev['roomId'] as String?;
         if (roomId != null) {
@@ -3677,6 +3794,24 @@ class AppState extends ChangeNotifier {
       case 'request.result':
         _applyRequestResult(ev);
         return;
+      // 审批清单的权威增减：角标要覆盖「从来没打开过的房间」，
+      // 本地消息扫描做不到（那些房间的 messages 是空的）。
+      case 'approval.created':
+      case 'approval.decided':
+        {
+          final approval = (ev['approval'] as Map?)?.cast<String, dynamic>();
+          final id = approval?['id'] as String?;
+          final ids = _pendingApprovalIds;
+          if (id != null && ids != null) {
+            if (ev['t'] == 'approval.created') {
+              ids.add(id);
+            } else {
+              ids.remove(id);
+            }
+          }
+          break;
+        }
+
       case 'room.reset':
         return;
     }
@@ -3684,6 +3819,48 @@ class AppState extends ChangeNotifier {
   }
 
   /// 不在前台、或不是当前打开的房间 → 弹本地通知
+  /// 收到一条「说完的 Bot 消息」：算未读 + 决定要不要弹前台强提醒。
+  ///
+  /// 判据与 blob 头像/角标共用同一套口径（正文非空或带附件、非 [PASS]）。
+  void _onDoneForUnread(Msg msg) {
+    if (msg.authorType != 'bot' || msg.status != 'done') return;
+    final text = msg.text.trim();
+    final countable = (text.isNotEmpty && !_isPassText(text)) ||
+        msg.attachments.isNotEmpty;
+    if (!countable) return;
+    final idx = rooms.indexWhere((r) => r.id == msg.roomId);
+    if (idx < 0) return;
+    final room = rooms[idx];
+    final activeHere = foreground && _openRoomId == msg.roomId;
+    if (activeHere) {
+      unawaited(markRoomRead(msg.roomId));
+    } else if (_countedUnreadMsgIds.add(msg.id) &&
+        msg.createdAt > (room.lastReadAt ?? 0)) {
+      room.unreadCount += 1;
+      // 防泄漏：只保留最近 500 个 id（老房间不会无限涨）
+      while (_countedUnreadMsgIds.length > 500) {
+        _countedUnreadMsgIds.remove(_countedUnreadMsgIds.first);
+      }
+    }
+
+    final urgent = msg.isApproval || msg.isAsk || msg.isConfirmation;
+    // 前台强提醒（手机）：紧急拍板，或别的房间来了有效回复
+    if (foreground && (urgent || !activeHere)) {
+      activeMobileAlert.value = MobileAlert(
+        id: msg.id,
+        roomId: msg.roomId,
+        title: urgent
+            ? '需要你拍板'
+            : room.isGroup
+            ? '${room.name} · ${botById(msg.authorId)?.name ?? msg.authorName}'
+            : (botById(msg.authorId)?.name ?? msg.authorName),
+        body: preview(text, 120),
+        urgent: urgent,
+        at: DateTime.now(),
+      );
+    }
+  }
+
   void _maybeNotify(Msg msg) {
     if (msg.authorType != 'bot') return;
     final text = msg.text.trim();
@@ -3703,6 +3880,8 @@ class AppState extends ChangeNotifier {
           : (botById(msg.authorId)?.name ?? msg.authorName),
       body: preview(text, 120),
       roomId: msg.roomId,
+      // 审批 / 询问卡片走高优通道（后台也要响铃振动）
+      urgent: msg.isApproval || msg.isAsk || msg.isConfirmation,
     );
   }
 
@@ -3749,6 +3928,11 @@ class AppState extends ChangeNotifier {
   /// App 回到前台时做一次 WS 活体探针，防止 macOS App Nap 唤醒后半开连接长期无响应。
   void onAppResumed() {
     foreground = true;
+    final open = _openRoomId;
+    if (open != null) {
+      final room = rooms.where((r) => r.id == open).firstOrNull;
+      if (room != null && room.hasUnread) unawaited(markRoomRead(open));
+    }
     if (_disposed || !paired || _isTestBinding()) return;
     if (link == LinkState.offline || _channel == null) {
       if (!serverStarting) {
@@ -3929,7 +4113,9 @@ class AppState extends ChangeNotifier {
   }
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    notifyListeners();
+    _syncBadge();
   }
 
   @override
@@ -3945,6 +4131,7 @@ class AppState extends ChangeNotifier {
     browser.dispose();
     streamTick.dispose();
     lastReactionEvent.dispose();
+    activeMobileAlert.dispose();
     for (final tick in _roomActivityTicks.values) {
       tick.dispose();
     }

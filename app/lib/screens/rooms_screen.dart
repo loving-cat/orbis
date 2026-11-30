@@ -9,6 +9,7 @@ import '../model_display.dart';
 import '../models.dart';
 import '../platform.dart';
 import '../scope.dart';
+import '../badge_summary.dart';
 import '../text_utils.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
@@ -70,9 +71,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
 
   void _openRoom(Room room) {
     final state = AppScope.read(context);
-    if (room.unread && state.api != null) {
-      unawaited(state.updateRoom(room.id, {'unread': false}));
-    }
+    // ★ 打开有未读的房间 = 已读（服务端是未读单一真源，这里只上报）
+    if (room.hasUnread) unawaited(state.markRoomRead(room.id));
     if (widget.onSelect != null) {
       widget.onSelect!(room);
     } else {
@@ -1075,15 +1075,32 @@ class _RoomRowState extends State<_RoomRow> {
                                       ),
                                     ),
                                   ),
-                                  if (room.unread) ...[
+                                  if (room.hasUnread) ...[
                                     const SizedBox(width: 8),
                                     Container(
                                       key: ValueKey('unread-${room.id}'),
-                                      width: 7,
-                                      height: 7,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 18,
+                                        minHeight: 18,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                      ),
+                                      alignment: Alignment.center,
                                       decoration: BoxDecoration(
                                         color: PB.colors(context).accent,
-                                        shape: BoxShape.circle,
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                      child: Text(
+                                        formatBadgeCount(
+                                          room.effectiveUnreadCount,
+                                        ),
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          height: 1.0,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white,
+                                        ),
                                       ),
                                     ),
                                   ],

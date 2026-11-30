@@ -409,6 +409,8 @@ class Room {
     this.pinned = false,
     this.hidden = false,
     this.unread = false,
+    this.unreadCount = 0,
+    this.lastReadAt,
   });
 
   final String id;
@@ -433,9 +435,21 @@ class Room {
   final bool hidden;
 
   /// 「标为未读」—— 纯手动标记，只是提醒自己回头看
-  final bool unread;
+  bool unread;
+
+  /// 服务端算好的未读条数（单一真源；前端只读不自己数）
+  int unreadCount;
+
+  /// 已读位（未读数由「比它新的可计数消息」推导；老会话为 null）
+  int? lastReadAt;
 
   bool get isGroup => kind == 'group';
+
+  /// 会话列表数字胶囊用的未读数：服务端条数优先，手动标未读至少 1。
+  int get effectiveUnreadCount =>
+      unreadCount > 0 ? unreadCount : (unread ? 1 : 0);
+
+  bool get hasUnread => effectiveUnreadCount > 0;
 
   factory Room.fromJson(Map<String, dynamic> json) => Room(
     id: json['id'] as String,
@@ -459,6 +473,10 @@ class Room {
     pinned: json['pinned'] as bool? ?? false,
     hidden: json['hidden'] as bool? ?? false,
     unread: json['unread'] as bool? ?? false,
+    unreadCount: _asInt(json['unreadCount']),
+    lastReadAt: json['lastReadAt'] == null
+        ? null
+        : _asInt(json['lastReadAt']),
   );
 }
 

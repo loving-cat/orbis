@@ -19,6 +19,7 @@ import { bus as defaultBus } from './bus.js';
 import { DEFAULT_MAIN_BOT_EMOJI, DEFAULT_MAIN_BOT_NAME } from './brand.js';
 import { newId, now, readJson, writeJsonAtomic, insertionPoint, log } from './util.js';
 import { normalizeReactionsMap, applyReactionToggle, isUserActor } from './reactions.js';
+import { isCountableUnreadMessage, computeRoomUnread } from './unread.js';
 import { isTaskWorthy, normalizeTaskTitle } from './task-title.js';
 import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.js';
 import { normalizeRules } from './shell-policy.js';
@@ -387,6 +388,13 @@ function normalizeBotMcpNames(list) {
     out.push(name);
   }
   return out.slice(0, 20);
+}
+
+/** 列表里最大的 createdAt（同毫秒锚定会让相邻消息 +1，取末条不够）。 */
+function latestCreatedAt(list = []) {
+  let latest = 0;
+  for (const msg of list) latest = Math.max(latest, Number(msg?.createdAt) || 0);
+  return latest;
 }
 
 export class Store {
@@ -2485,6 +2493,8 @@ export class Store {
       leadBotId: botId,
       createdAt: now(),
       lastMessageAt: now(),
+      // 已读位：新建会话从「现在」起算，不存在历史未读
+      lastReadAt: now(),
       cursors: {},
     };
     this.state.rooms[room.id] = room;
@@ -2516,6 +2526,7 @@ export class Store {
       leadBotId: lead,
       createdAt: now(),
       lastMessageAt: now(),
+      lastReadAt: now(),
       createdBy,
       cursors: {},
     };
@@ -2535,7 +2546,14 @@ export class Store {
     // 侧边栏的三个开关（右键菜单里改）。都是"看的人自己"的属性，不影响 bot 怎么干活。
     if (patch.pinned !== undefined) room.pinned = Boolean(patch.pinned);
     if (patch.hidden !== undefined) room.hidden = Boolean(patch.hidden);
-    if (patch.unread !== undefined) room.unread = Boolean(patch.unread);
+    if (patch.unread !== undefined) {
+      room.unread = Boolean(patch.unread);
+      // 手动标已读 = 把游标推到最新，否则下一次算未读又会把它算出来
+      if (room.unread === false) {
+        const list = this.messages.get(id) ?? [];
+        room.lastReadAt = Math.max(Number(room.lastReadAt) || 0, latestCreatedAt(list), now());
+      }
+    }
     if (patch.botIds !== undefined) {
       room.botIds = [...new Set(patch.botIds.filter((b) => this.state.bots[b]))];
       if (!room.botIds.includes(room.leadBotId)) room.leadBotId = room.botIds[0] ?? null;
@@ -3380,7 +3398,26 @@ export class Store {
     if (list.length > this.config.maxMessagesPerRoom) list.splice(0, list.length - this.config.maxMessagesPerRoom);
     this.dirtyRooms.add(roomId);
     const room = this.state.rooms[roomId];
-    if (room) room.lastMessageAt = msg.createdAt;
+    if (room) {
+      room.lastMessageAt = msg.createdAt;
+      // ★ 未读真源的写入侧：
+      //   · 用户发言 = 他自己看过了 → 游标推进、手动未读清掉；
+      //   · 老房间（无 lastReadAt）首次收到可计数 Bot 消息 → 游标锚在它前 1ms，
+      //     历史 500 条绝不倒灌成未读。
+      let createdAt = Number(msg.createdAt) || now();
+      if (isCountableUnreadMessage(msg) && Number(room.lastReadAt) > 0 && createdAt <= Number(room.lastReadAt)) {
+        // 同一毫秒内到达：把消息时间抬到已读位之后，保证严格大于（否则刚来的消息会被算成已读）
+        createdAt = Number(room.lastReadAt) + 1;
+        msg.createdAt = createdAt;
+      }
+      if (msg.authorType === 'user') {
+        // 用户发言 = 他已经看到这一条之前的全部内容：游标推到列表里最新的 createdAt
+        room.lastReadAt = Math.max(Number(room.lastReadAt) || 0, createdAt, latestCreatedAt(list));
+        room.unread = false;
+      } else if (isCountableUnreadMessage(msg) && !(Number(room.lastReadAt) > 0)) {
+        room.lastReadAt = Math.max(0, createdAt - 1);
+      }
+    }
     this.scheduleSave();
     if (!silent) {
       // 落点要一起告诉客户端 —— 不然它按"追加"放到最后，
@@ -3429,6 +3466,11 @@ export class Store {
     const msg = this.getMessage(roomId, messageId);
     if (!msg) return null;
     Object.assign(msg, patch, { updatedAt: now() });
+    const room = this.state.rooms[roomId];
+    if (room && isCountableUnreadMessage(msg) && !(Number(room.lastReadAt) > 0)) {
+      // 流式消息在这里才变成 done：老房间同样先锚定，避免历史倒灌
+      room.lastReadAt = Math.max(0, (Number(msg.createdAt) || now()) - 1);
+    }
     this.dirtyRooms.add(roomId);
     // 流式输出的热路径：每 80 ms 一次，绝不能带着整份 state.json 重写（§8.2）
     this.scheduleSave({ state: false });
@@ -3574,6 +3616,36 @@ export class Store {
     return n;
   }
 
+  /**
+   * 把房间标成已读（单调推进 lastReadAt，绝不让游标倒退）。
+   *
+   * ★ 服务端是未读数的单一真源：前端只上报「我读到哪了」，不自己算。
+   *   广播 `room.read` 让电脑和手机跨端同步。
+   *
+   * @param {string} roomId
+   * @param {{readAt?:number}} [opts]
+   * @returns {{roomId:string, lastReadAt:number, unreadCount:number}|null}
+   */
+  markRoomRead(roomId, { readAt } = {}) {
+    const room = this.state.rooms[roomId];
+    if (!room) return null;
+    const list = this.messages.get(roomId) ?? [];
+    const latest = latestCreatedAt(list);
+    // 手机时钟可能比服务器快：客户端传来的时间戳只允许往前推到「现在」，
+    // 否则一个未来游标会把此后所有新消息都判成已读（永久漏计）。
+    const requested = Number(readAt);
+    const serverNow = now();
+    const target = Number.isFinite(requested) && requested > 0
+      ? Math.min(requested, serverNow)
+      : serverNow;
+    room.lastReadAt = Math.max(Number(room.lastReadAt) || 0, latest, target);
+    room.unread = false;
+    this.scheduleSave();
+    const payload = { roomId, lastReadAt: room.lastReadAt, unreadCount: 0 };
+    this.bus.emit('event', { t: 'room.read', ...payload });
+    return payload;
+  }
+
   roomSummary(room) {
     // 直接读数组尾部/长度，避免两次 slice(-1)/(-500)
     const list = this.messages.get(room.id) ?? [];
@@ -3585,6 +3657,9 @@ export class Store {
       botNames: room.botIds.map((id) => this.state.bots[id]?.name).filter(Boolean),
       lastMessage: list.length ? list[list.length - 1] : null,
       messageCount: list.length,
+      // ★ 未读数由纯函数算，前端只读不算（跨端单一真源）
+      lastReadAt: room.lastReadAt ?? null,
+      unreadCount: computeRoomUnread(room, list),
     };
   }
 

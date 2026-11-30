@@ -686,6 +686,11 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           decision: publicDecision(store.decision()),
           // 最近被命令策略拦下的执行（新的在前），界面用来做审计提示
           denials: store.listDenials({ limit: 20 }),
+          // 待审批的权威 id 清单：App 的角标要算上「从没打开过的房间」，
+          // 只靠本地消息扫描会漏（那些房间的消息根本没加载）。
+          pendingApprovalIds: store
+            .listApprovals({ status: 'pending', limit: 200 })
+            .map((a) => a.id),
           // 任务板（房间页会按 roomId 过滤）
           tasks: store.listTasks({ limit: 200 }),
           // 定时任务（房间页按 roomId 过滤）
@@ -1898,6 +1903,17 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         return send(res, 200, { messages: store.listMessages(roomId, { limit }).map(withoutDeletedAttachments) });
       }
 
+      // 已读：客户端只上报「读到哪了」，未读数由服务端算（单一真源）。
+      // ★ 广播 room.read，电脑和手机跨端同步。
+      const roomReadMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/read$/);
+      if (roomReadMatch && req.method === 'POST') {
+        const roomId = roomReadMatch[1];
+        const body = await readBody(req);
+        const readAt = body?.readAt ?? body?.lastReadAt;
+        const result = store.markRoomRead(roomId, { readAt });
+        if (!result) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
+        return send(res, 200, { ok: true, ...result });
+      }
       // 表态：用户点气泡下方的小胶囊（toggle / add / remove）。
       // ★ 不改消息正文、不触发新一轮执行 —— 只落 reactions 并广播。
       const reactionMatch = pathname.match(

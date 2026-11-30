@@ -446,6 +446,7 @@ const areaPanel2 = StringArea(
     'msg.copyContent': '复制内容',
     // ---- 表态 ----
     'msg.react': '表情表态',
+    'alert.urgent': '需拍板',
     'msg.reactMore': '更多表情',
     'msg.reactLess': '收起',
     'msg.reactMe': '我',
@@ -916,6 +917,7 @@ const areaPanel2 = StringArea(
     'msg.copyContent': 'Copy text',
     // ---- reactions ----
     'msg.react': 'React',
+    'alert.urgent': 'Action needed',
     'msg.reactMore': 'More reactions',
     'msg.reactLess': 'Show less',
     'msg.reactMe': 'Me',

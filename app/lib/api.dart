@@ -161,6 +161,12 @@ class Api {
     return _decode(res);
   }
 
+  /// 上报「这个房间读到哪了」。服务端是未读数的单一真源，这里只发已读位。
+  Future<void> markRoomRead(String roomId, {int? readAt}) async {
+    await post('/api/rooms/$roomId/read', {
+      if (readAt != null) 'readAt': readAt,
+    });
+  }
   /// 给一条消息加/撤一个表态（服务端把 actorId 固定成 'user'）。
   Future<Map<String, dynamic>> toggleReaction(
     String roomId,

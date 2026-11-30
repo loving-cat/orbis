@@ -13,6 +13,7 @@ import 'app_state.dart';
 import 'avatar_appearance.dart';
 import 'models.dart';
 import 'frame_log.dart';
+import 'widgets/mobile_alert_popup.dart';
 import 'widgets/avatar_life.dart';
 import 'notify.dart';
 import 'scope.dart';
@@ -536,7 +537,8 @@ class _OrbisThemedApplicationState extends State<OrbisThemedApplication> {
             // 铺一层不透明底色，别让缝隙透出窗口本体
             //（分栏间的拖拽条、圆角外沿会露缝，透出来的是 macOS 窗口背景）。
             ColoredBox(color: PB.bgApp),
-            child ?? const SizedBox.shrink(),
+            // 手机端前台强提醒：浮在所有页面之上，不影响路由/桌面布局
+            MobileAlertBanner(child: child ?? const SizedBox.shrink()),
             if (WindowResizeOverlay.isSupported)
               const Positioned.fill(
                 child: WindowResizeOverlay(

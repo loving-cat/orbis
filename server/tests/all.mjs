@@ -94,6 +94,7 @@ const TESTS = [
   'role-tools',
   'reactions',
   'group-delegation',
+  'unread',
   'shells',
   'child-env-typed',
   'local-nonce',

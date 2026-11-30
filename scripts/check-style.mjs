@@ -22,6 +22,8 @@ const SERVER_TESTS = path.join(ROOT, 'server', 'tests');
 const PURE_MODULES = [
   // 表态：表情规范化 / 情绪分类 / 增删判定 / 上下文格式化，全纯函数
   'reactions.js',
+  // 未读数单一真源：判定什么算未读、怎么数，无 IO 无时钟
+  'unread.js',
   'grants.js',
   'capabilities.js',
   'policy-version.js',

@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "taskbar_badge.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -49,6 +50,43 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  // 任务栏角标通道：Dart 侧 TaskbarBadge.update() 只发 (count, urgent)。
+  taskbar_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "orbis/taskbar_badge",
+          &flutter::StandardMethodCodec::GetInstance());
+  taskbar_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "setBadge") {
+          result->NotImplemented();
+          return;
+        }
+        int count = 0;
+        bool urgent = false;
+        if (const auto* args =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          auto count_it = args->find(flutter::EncodableValue("count"));
+          if (count_it != args->end()) {
+            if (const auto* v = std::get_if<int32_t>(&count_it->second)) {
+              count = *v;
+            } else if (const auto* v64 =
+                           std::get_if<int64_t>(&count_it->second)) {
+              count = static_cast<int>(*v64);
+            }
+          }
+          auto urgent_it = args->find(flutter::EncodableValue("urgent"));
+          if (urgent_it != args->end()) {
+            if (const auto* v = std::get_if<bool>(&urgent_it->second)) {
+              urgent = *v;
+            }
+          }
+        }
+        taskbar_badge_.SetBadge(GetHandle(), count, urgent);
+        result->Success();
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -64,6 +102,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  taskbar_channel_.reset();
+  taskbar_badge_.SetBadge(GetHandle(), 0, false);
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -75,6 +115,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 资源管理器（重新）创建任务栏按钮：补画当前角标。
+  static const UINT kTaskbarButtonCreated =
+      RegisterWindowMessageW(L"TaskbarButtonCreated");
+  if (message == kTaskbarButtonCreated) {
+    taskbar_badge_.OnTaskbarButtonCreated(hwnd);
+    return 0;
+  }
+
   // ---- 无边框窗口 ----
   // ★ 必须放在 Flutter 的 HandleTopLevelWindowProc 之前：
   //   否则这个消息会被上游吃掉，我们自己的处理永远跑不到。

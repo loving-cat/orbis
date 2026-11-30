@@ -175,7 +175,14 @@ void main() {
     expect(find.byKey(const ValueKey('pending-actions-banner')), findsNothing);
     expect(find.byKey(const ValueKey('rooms-tab-pending')), findsOneWidget);
     expect(find.byKey(const ValueKey('rooms-pending-count')), findsOneWidget);
-    expect(find.text('1'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('rooms-pending-count')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+      reason: '未读胶囊现在也是数字，这条要限定在待处理计数里',
+    );
     expect(find.byKey(const ValueKey('pending-r-work')), findsOneWidget);
     expect(find.byKey(const ValueKey('pin-r-pin')), findsOneWidget);
     expect(find.byKey(const ValueKey('unread-r-pin')), findsOneWidget);
