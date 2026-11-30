@@ -196,7 +196,10 @@ export async function runContinuationGuard({ max, isStopped, readInput, onNudge,
     toolsAtNudge = Number(input.toolCalls ?? 0);
     onNudge(verdict, nudges);
     try {
-      await nudge(nudgePrompt(verdict.kind, { managed: input.managed === true }));
+      await nudge(nudgePrompt(verdict.kind, {
+        managed: input.managed === true,
+        isDeptLead: input.isDeptLead === true,
+      }));
     } catch (err) {
       // 会话还在处理别的（用户插话排进来了）：守卫让路，不把整轮判失败
       if (/already processing/i.test(String(err?.message || err))) return nudges;

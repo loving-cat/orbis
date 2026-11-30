@@ -93,6 +93,7 @@ const TESTS = [
   'readonly-regress',
   'role-tools',
   'reactions',
+  'group-delegation',
   'shells',
   'child-env-typed',
   'local-nonce',

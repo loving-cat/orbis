@@ -50,10 +50,12 @@ export function isToolUseAssistantMessage(message) {
 /**
  * 追踪单轮内「过程念白」与「最终正文」的草稿管理器。
  *
- * @param {{bufferUntilDone?:boolean}} [opts]
+ * @param {{bufferUntilDone?:boolean, preserveSegment?:(text:string)=>boolean}} [opts]
  *   bufferUntilDone=true（群聊）：过程中对前端隐藏文本增量，只在收尾或被用户打断时释放。
+   preserveSegment：这一段文字要不要在「普通工具调用」后仍保留（群聊里 @ 了同事 = 派活，
+   删掉等于把活丢了）。默认 null = 旧行为，100% 兼容。
  */
-export function createTurnDraft({ bufferUntilDone = false } = {}) {
+export function createTurnDraft({ bufferUntilDone = false, preserveSegment = null } = {}) {
   const finalSegments = [];
   const allSegments = [];
   let buffer = '';
@@ -92,7 +94,12 @@ export function createTurnDraft({ bufferUntilDone = false } = {}) {
       absorbedText = '';
       allSegments.push(trimmed);
       const isIntermediate = isToolUseAssistantMessage(message);
+      const keepIntermediate = isIntermediate && typeof preserveSegment === 'function'
+        && preserveSegment(trimmed) === true;
       if (!isIntermediate) finalSegments.push(trimmed);
+      else if (keepIntermediate && finalSegments[finalSegments.length - 1] !== trimmed) {
+        finalSegments.push(trimmed);
+      }
       return { isIntermediate, text: trimmed };
     },
     /**
@@ -118,7 +125,24 @@ export function createTurnDraft({ bufferUntilDone = false } = {}) {
       absorbedText = '';
       const hadVisible = finalSegments.length > 0 || pending.length > 0;
       if (pending) allSegments.push(pending);
-      finalSegments.length = 0;
+      if (typeof preserveSegment === 'function') {
+        // 群聊：@ 同事的那段是派活，普通工具（read/write…）不能把它冲掉。
+        // ★ 顺序：先按时间收已落定的 finalSegments，再补 pending（它是最新的）。
+        const kept = [];
+        for (const seg of finalSegments) {
+          if (preserveSegment(seg) === true && !kept.includes(seg)) kept.push(seg);
+        }
+        if (pending && preserveSegment(pending) === true && !kept.includes(pending)) {
+          kept.push(pending);
+          // 与 PRESERVE_TEXT_TOOLS 同口径：mock 可能先发 tool start 再补 message_end，
+          // 记住这段防止随后重复入账。
+          absorbedText = pending;
+        }
+        finalSegments.length = 0;
+        finalSegments.push(...kept);
+      } else {
+        finalSegments.length = 0;
+      }
       buffer = '';
       return hadVisible;
     },

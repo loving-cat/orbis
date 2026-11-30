@@ -13,6 +13,7 @@ import { deliverDirectInput } from '../direct-message-delivery.js';
 import { requestIdentityKey } from '../tasks/task-request-result.js';
 import { modelFailure } from '../model-reply.js';
 import { sessionKey } from './runner-utils.js';
+import { runGroupEscalation } from './group-dispatch.js';
 
 /** 启动或恢复心跳看门狗 */
 export function startWatchdog(runner) {
@@ -69,7 +70,8 @@ export function escalateFailure(runner, args) {
   }
   runner.__escalator ??= createEscalator({
     store: runner.store,
-    run: (roomId, botId, text, opts) => runner.run(roomId, botId, text, opts),
+    // 群聊里升级唤醒的负责人可能 @ 出下一波：跑完要把 @ 接力派出去（私聊原样）
+    run: (roomId, botId, text, opts) => runGroupEscalation(runner, roomId, botId, text, opts),
     onError: (what, err) => log(`${what}：`, err?.message || err),
   });
   return runner.__escalator(args);

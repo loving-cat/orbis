@@ -68,6 +68,11 @@ import {
   consumeSideContext, restoreSideContext, abortTalkInRoom, deliverMerged, sendUserMessage,
 } from './runner/duplex-lane.js';
 import { roundEpoch, dispatchGroupRound, executeGroupRound, cancelGroupRetries, cancelAllGroupRetries } from './runner/group-orchestrator.js';
+import {
+  dispatchLockedGroupRound,
+  resumeApprovalInRunner,
+  clearPendingGroupDispatches,
+} from './runner/group-dispatch.js';
 import { executeTurn } from './runner/turn-executor.js';
 
 export class PiRunner {
@@ -667,23 +672,7 @@ export class PiRunner {
   }
 
   async resumeAfterApproval(approval) {
-    const bot = this.store.getBot(approval.botId);
-    if (!bot) return { ok: false, error: 'bot 不存在' };
-    const prompt =
-      `用户已经批准了这次操作：${approval.tool} ${approval.summary}\n` +
-      '请继续把刚才没做完的事做完（同样的事情直接执行，不用再问）。';
-    this.store.appendMessage({
-      roomId: approval.roomId,
-      authorType: 'system',
-      authorName: '审批',
-      text: `已批准：${approval.summary}`,
-      status: 'done',
-      meta: { approvalId: approval.id, decision: 'approved' },
-    });
-    return this.run(approval.roomId, approval.botId, prompt, {
-      skipUserMessage: true,
-      meta: { approvalResume: approval.id },
-    });
+    return resumeApprovalInRunner(this, approval);
   }
 
   async runAutomation(automation) {
@@ -725,14 +714,15 @@ export class PiRunner {
       status: 'done',
       meta: { via: 'dispatch' },
     });
-    this.runRound(roomId, {
+    // ★ 房间级串行：同一房间已有群轮在跑时排队（不并发双轮、也不覆盖用户插话队列）
+    dispatchLockedGroupRound(this, roomId, {
       openerText: text,
       openerBotId: chief?.id ?? null,
       openerMessageId: msg.id,
       openerName: chief?.name ?? '主控',
       // 主控总汇总：把批次与目标键传进群轮，收尾时回填交付包
       summary,
-    }).catch((err) => log('dispatchToGroup 异常：', err?.stack || err));
+    });
     return { ok: true, messageId: msg.id };
   }
 
@@ -741,6 +731,7 @@ export class PiRunner {
     if (cleanScope !== 'talk') {
       this.directDeliveryEpochs.set(roomId, (this.directDeliveryEpochs.get(roomId) ?? 0) + 1);
       this.roundQueue.delete(roomId);
+      clearPendingGroupDispatches(this, roomId);
       cancelGroupRetries(this, roomId, '用户终止了这一轮');
       this.mergeQueue.drop(roomId);
       if (cleanScope === 'all') {

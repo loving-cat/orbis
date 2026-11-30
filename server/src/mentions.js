@@ -12,11 +12,30 @@ function escapeRe(text) {
 }
 
 /**
- * 匹配 "@名字"，允许 @ 和名字之间夹 emoji / 空白 / 零宽字符。
- * bot 很爱写 `@🎨UI设计师`、`@ UI设计师` 这种。
+ * 匹配 "@名字"，允许 @ 和名字之间夹：空白 / emoji / 零宽字符，
+ * 以及 Markdown 与中文引号包裹（`@**名字**`、`@「名字」`、`` @`名字` ``）和 Bot 自己的 emoji（`@π滴滴代打`）。
+ *
+ * ★ 只放宽「前缀噪音」：名字本身仍要完整匹配，不带 @ 绝不触发；
+ *   长名字优先由 parseMentions 的排序保证。
  */
-function mentionPattern(name) {
-  return new RegExp(`@[\\s\\p{Extended_Pictographic}\\uFE0F\\u200D\\u20E3]*${escapeRe(name)}`, 'gu');
+/** 允许出现在 @ 与名字之间的「噪音」单字符（不含各 Bot 自己的 emoji）。 */
+const MENTION_NOISE_CHAR = '[\\s\\p{Extended_Pictographic}\\uFE0F\\u200D\\u20E3`*_「『【\\[（(]';
+
+/**
+ * 生成 @ 前缀正则片段（单一真源：`task-mentions.js` 也复用它）。
+ *
+ * own emoji 走**非捕获分支**而不是拼进字符类：emoji 里可能带 `-`，
+ * 直接拼进 `[...]` 会变成字符区间（甚至让整个正则编译失败）。
+ */
+export function mentionPrefixSource(emoji = '') {
+  const own = String(emoji ?? '').trim();
+  if (!own) return MENTION_NOISE_CHAR + '*';
+  // 字符类整体作为一个分支：直接 slice 掉方括号会把里面的 `(` 暴露成未闭合的组
+  return `(?:${MENTION_NOISE_CHAR}|${escapeRe(own)})*`;
+}
+
+function mentionPattern(name, emoji = '') {
+  return new RegExp('@' + mentionPrefixSource(emoji) + escapeRe(name), 'gu');
 }
 
 /**
@@ -39,11 +58,11 @@ export function parseMentions(text, members, { selfId = null } = {}) {
 
   let rest = body;
   for (const member of sorted) {
-    const re = mentionPattern(member.name);
+    const re = mentionPattern(member.name, member.emoji);
     if (re.test(rest)) {
       found.add(member.id);
       // 把已匹配的部分抹掉，防止短名字再匹配到同一处
-      rest = rest.replace(mentionPattern(member.name), '\u0000');
+      rest = rest.replace(mentionPattern(member.name, member.emoji), '\u0000');
     }
   }
 

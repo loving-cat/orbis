@@ -12,7 +12,7 @@
 import { log, newId, isSuperiorCall } from '../util.js';
 import { pickDepartmentDelivery, pickLeadResult } from '../chief-summary.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
-import { shouldMirrorProgress, mirrorProgress, MIRROR_SKIPPED_NO_DM } from '../dm.js';
+import { shouldMirrorProgress } from '../dm.js';
 import { settleRetryMessage } from '../retry-messages.js';
 import { decideRetry, failureNote, retryHint, transientBackoffMs } from '../retry-policy.js';
 import { planFallbackForBot, hasImageAttachments } from './model-fallback.js';
@@ -32,7 +32,18 @@ import {
 import { parseMentions } from '../mentions.js';
 import { mentionsPeerMember } from './turn-slicing.js';
 import { decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev } from '../decision-router.js';
-import { planItem, shouldStopRound, leftBehind, planClosing, isUserInitiatedRound } from '../group-round.js';
+import { planItem, shouldStopRound, planClosing, isUserInitiatedRound } from '../group-round.js';
+
+import {
+  queueWaveReviewItem,
+  drainGroupRounds,
+  mirrorGroupProgress,
+  notifyRoundCapStop,
+  clearPendingGroupDispatches,
+  markGroupEpoch,
+  clearGroupEpoch,
+  isStaleGroupSession,
+} from './group-dispatch.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
 import { STOP } from '../tasks/task-contract.js';
 import {
@@ -62,6 +73,8 @@ export function interruptRoundForUser(runner, roomId) {
   runner.roundEpochs.set(roomId, roundEpoch(runner, roomId) + 1);
   // 用户插话 = 旧要求作废：挂着的上游续派必须跟着取消，否则会发「幽灵续派」
   cancelGroupRetries(runner, roomId, '用户插话');
+  // 排队的群轮接力也一起清掉：它们属于旧要求，插话后继续派就是幽灵派发
+  clearPendingGroupDispatches(runner, roomId);
 
   let n = 0;
   const botIds = [];
@@ -144,6 +157,7 @@ export async function dispatchGroupRound(
   //   以前是"检查忙 → await 一下 → 才加锁"：两个并发调用都能在加锁前通过上面的
   //   `roundLocks.has` 检查，各自起一轮 drain —— 双锁并发、消息互相 steer。
   runner.roundLocks.add(roomId);
+  let handedOff = false;
   try {
     if (runner.isRoomBusy(roomId)) {
       // 忙，但没有 drain 循环：打断旧会话后**自己持锁起一轮**，绝不入队。
@@ -159,49 +173,17 @@ export async function dispatchGroupRound(
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
     }
+    handedOff = true;
     await drainGroupRounds(runner, roomId, { text, files });
   } finally {
-    // drainGroupRounds 自己也会放；这里兜底一次（delete 是幂等的），
-    // 保证它抛异常时不会把锁泄漏在房间里。
-    runner.roundLocks.delete(roomId);
+    // ★ handedOff 之后锁归 drainGroupRounds 管：它可能已经把新一波接力加锁了，
+    //   外层再 delete 一次会把那一波刚上的锁反手删掉（并发缝隙）。
+    if (!handedOff) runner.roundLocks.delete(roomId);
   }
 }
 
-async function drainGroupRounds(runner, roomId, first) {
-  let next = first;
-  try {
-    while (next) {
-      try {
-        const { promptText } = await runner.buildInput(next.text, next.files, roomId);
-        await runner.runRound(roomId, {
-          openerText: next.text,
-          attachmentContext: promptText,
-          attachments: next.files,
-        });
-      } catch (err) {
-        log('runRound 异常：', err?.stack || err);
-      }
-      next = runner.roundQueue.get(roomId) ?? null;
-      if (next) runner.roundQueue.delete(roomId);
-    }
-  } finally {
-    runner.roundLocks.delete(roomId);
-  }
-}
 
-function mirrorGroupProgress(runner, progress) {
-  try {
-    const result = mirrorProgress({ store: runner.store, ...progress });
-    if (result === MIRROR_SKIPPED_NO_DM) {
-      log(
-        `私聊回执跳过：${progress.bot?.name ?? '某个 bot'} 还没和用户开过私聊 — ` +
-          '在侧边栏点开它一次，之后的部门回执才会同步到这里',
-      );
-    }
-  } catch (err) {
-    log('私聊进度回执失败：', err?.message || err);
-  }
-}
+
 
 async function awaitPending(pending, stale, { graceMs = 5000, pollMs = 100 } = {}) {
   if (!pending.length) return;
@@ -226,6 +208,8 @@ async function awaitPending(pending, stale, { graceMs = 5000, pollMs = 100 } = {
 
 function shouldBotReplySync(runner, { room, roomId, item, bot, isOpening = false }) {
   if (runner.aborting.has(roomId)) return false;
+  // 波次复盘：成员刚交回结果，负责人必须说话（不走 Jev 过滤）
+  if (Boolean(item?.waveReview)) return true;
   // 续段：它上一段自己说了还没做完，不需要再判「该不该发言」
   if (Boolean(item?.fromId) || isOpening || Number(item?.continuation) > 0) return true;
 
@@ -494,6 +478,12 @@ export async function executeGroupRound(
   // 本轮成功产出（主控汇总回传的兜底：没有独立收尾轮时用它）
   const roundSuccesses = [];
   for (;;) {
+    // ★ 多波次接力：这一波都交完了、还没到收尾 → 先给负责人一次「还能不能派下一波」；
+    //   不 @ 任何人时 memberSpokeAfterLead 为 false，下一圈自然结束（不反复触发）。
+    if (!queue.length && !pending.length && !stale() && !runner.aborting.has(roomId)
+      && queueWaveReviewItem({ runner, roomId, queue, leadId, runs, limits, used, roundStartMsgId, participants })) {
+      continue;
+    }
     const stop = shouldStopRound({
       queueLen: queue.length,
       pendingLen: pending.length,
@@ -504,16 +494,7 @@ export async function executeGroupRound(
     });
     if (stop.stop) {
       const voided = stop.why === '已终止' || stop.why === '用户插话';
-      if (queue.length) {
-        const left = leftBehind(queue, (id) => runner.store.getBot(id)?.name ?? id).join('、');
-        log(voided ? `【${room.name}】⏹ ${stop.why}，剩下的 ${queue.length} 个人不再派` : `【${room.name}】⚠️ ${stop.why}，还有 ${queue.length} 个人没轮到：${left}`);
-        if (!voided && queue.some((q) => Number(q.continuation) > 0)) {
-          runner.store.appendMessage({
-            roomId, authorType: 'system', authorName: '调度提示', status: 'done', meta: { via: 'round_cap_stop' },
-            text: `${stop.why}，${left} 还没完全收尾。回一句「继续」可接着做，或在「部门预算」里调高单次消息运行上限。`,
-          });
-        }
-      }
+      notifyRoundCapStop({ runner, roomId, roomName: room.name, why: stop.why, queue, voided });
       if (voided) queue.length = 0;
       break;
     }
@@ -575,6 +556,15 @@ export async function executeGroupRound(
        * 不 `continue`，落到下面正常派发，用压缩后的干净上下文直接跑用户最新要求。
        */
       const waitingCompaction = entry?.compactingOnly === true;
+      // ★ 忙会话明确属于**已作废的旧轮**（记过 epoch 且与当前不同）：不能 steer/followUp
+      //   投喂 —— 它的结果稍后会在 stale() 处被销毁，新要求会跟着一起消失。
+      //   `null` = 没有记过（老会话/别的入口起的）：保持原来的叫停语义，不能误伤。
+      const staleSession = isStaleGroupSession(runner, sessionKey(roomId, bot.id), entry, epoch);
+      const sameEpoch = !staleSession;
+      if (staleSession && !waitingCompaction && entry?.session) {
+        try { entry.session.abort().catch(() => {}); } catch { /* 已经退了 */ }
+        log(`【${room.name}】${bot.name} 的忙会话属于旧轮 → 先 abort 再等它释放`);
+      }
       if (waitingCompaction) {
         // 已经有一条更新的用户消息把这一轮顶掉了：连提示都不发，直接让位
         if (stale() || runner.aborting.has(roomId)) {
@@ -629,7 +619,7 @@ export async function executeGroupRound(
         // ★ 不 continue：压缩完、忙态已释放 → 落到下面正常派发
         log(`【${room.name}】${bot.name} 压缩完成 → 接着派发用户的新要求`);
       }
-      if (!waitingCompaction && plan.kind === 'interrupt' && entry?.session) {
+      if (!waitingCompaction && sameEpoch && plan.kind === 'interrupt' && entry?.session) {
         const userRound = isUserInitiatedRound({ openerBotId });
         const from = item.fromName || '上级';
         const steered = userRound
@@ -673,7 +663,7 @@ export async function executeGroupRound(
         }
       }
       log(`【${room.name}】${bot.name} 还在忙 → 等它空下来再派（${item.reason}）`);
-      if (!waitingCompaction && entry?.session?.followUp) {
+      if (!waitingCompaction && sameEpoch && entry?.session?.followUp) {
         try {
           await entry.session.followUp(
             `【${item.fromName || '同事'} 找你】${item.fromName || '同事'} 刚在群里说：\n` +
@@ -716,6 +706,9 @@ export async function executeGroupRound(
     runs++;
     const dispatchKey = sessionKey(roomId, bot.id);
     runner.dispatching.add(dispatchKey);
+    // ★ 记下这一轮属于哪个 epoch（首跑时 session 还不存在，所以走 Map）：
+    //   旧轮残留的忙会话不能被新轮 steer 投喂。
+    markGroupEpoch(runner, dispatchKey, epoch);
 
     const fresh = transcriptFor(roomId, bot.id, undefined, { store: runner.store });
     let prompt = composeGroupPrompt(room, bot, fresh, {
@@ -1231,8 +1224,13 @@ export async function executeGroupRound(
           //   活停在半路，等用户自己去私聊里再派一遍。
           //   续段占它自己的发言预算（leadTurns / memberTurns）和本轮总次数（maxRuns），
           //   所以有界；派活人沿用原来那条（权限与「用户点名」语义不变）。
-          pushContinuation(item, res, bot.name);
+          // ★ 负责人这一条已经 @ 出了下一波成员：它自己的续段不能并行排进同一波
+          //   （会和成员的活抢上下文，也让「这一波」的边界变得含糊）。
+          if (!(bot.id === leadId && next.length > 0)) {
+            pushContinuation(item, res, bot.name);
+          }
         } finally {
+          clearGroupEpoch(runner, dispatchKey, epoch);
           runner.dispatching.delete(dispatchKey);
         }
       })().catch((err) =>
@@ -1265,6 +1263,7 @@ export async function executeGroupRound(
     if (lead && closing.needed) {
       const leadKey = sessionKey(roomId, lead.id);
       runner.dispatching.add(leadKey);
+      markGroupEpoch(runner, leadKey, epoch);
       try {
         log(`【${room.name}】🗣 ${closing.why} → 叫 ${lead.name} 收尾`);
         const prompt = composeGroupPrompt(room, lead, transcriptFor(roomId, leadId, undefined, { store: runner.store }), {
@@ -1294,6 +1293,7 @@ export async function executeGroupRound(
       } catch (err) {
         log(`【${room.name}】收尾异常：`, err?.message || err);
       } finally {
+        clearGroupEpoch(runner, leadKey, epoch);
         runner.dispatching.delete(leadKey);
       }
     }
@@ -1306,8 +1306,6 @@ export async function executeGroupRound(
       // ★ 兜底：`closing.needed === false` 是**很常见的正常成功**
       //   （单人部门、负责人直接答完没人再被 @）—— 这时 closingResult 是 null，
       //   不能直接记成 failed。三档回落写在纯函数里，单测覆盖。
-      // 负责人可能说了两次（开头派活 + 最后结论）—— 要取**最后一条**，
-      // 否则回传里塞的是"@A @B 你俩分一下"这种派活话。
       // 负责人可能说了两次（开头派活 + 最后结论）—— 取最后一条，别把派活话当交付
       const leadResult = pickLeadResult(roundSuccesses, leadId);
       const lastResult = roundSuccesses.length ? roundSuccesses[roundSuccesses.length - 1].res : null;

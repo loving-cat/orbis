@@ -39,8 +39,10 @@ import {
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
+import { mentionsPeerMember } from './turn-slicing.js';
 import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
+import { isDelegatingLead } from '../role-tools.js';
 import { LENGTH_NOTICE, readContext } from '../context-budget.js';
 import { recoverFromLengthTruncation } from './turn-length-recovery.js';
 import { skillBudgetForContext } from '../skills.js';
@@ -361,7 +363,13 @@ async function runWithLease(
   beat();
   runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: true, lane: 'work', msgId: botMsg.id });
 
-  const draft = createTurnDraft({ bufferUntilDone: groupTurn });
+  // ★ 群聊：正文里 @ 了同事 = 派活，普通工具调用不能把这一段清掉。
+  const draft = createTurnDraft({
+    bufferUntilDone: groupTurn,
+    preserveSegment: groupTurn
+      ? (seg) => mentionsPeerMember({ store: runner.store, roomId, botId, text: seg })
+      : null,
+  });
   let usage = null;
   const meter = new RunUsage();
   // 长任务埋点（SPEC-PERF-V1 §4.2 a）：TTFT / SDK 重试等待 / 失败分类。
@@ -848,6 +856,7 @@ async function runWithLease(
           ),
           // 插话里说了「先别动 / 等我确认」也算
           askFirst: askFirstAtStart || wantsAskFirst(entry.turnAmends ?? []),
+          isDeptLead: groupTurn && isDelegatingLead(room, bot),
           // 群聊里已经通过 @ 同事或成功 assign_member_task / approve_subtask_checkpoint 把活交出去 → 不再误催
           handedOff: hasGroupHandOff({ store: runner.store, roomId, botId, text: render() || lastAssistantText, managed: isManaged, delegated }),
         }),

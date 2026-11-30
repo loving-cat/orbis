@@ -279,7 +279,17 @@ export function shouldNudge({
  * @param {string} kind shouldNudge 给出的类别
  * @param {{managed?:boolean}} [opts]
  */
-export function nudgePrompt(kind, { managed = false } = {}) {
+export function nudgePrompt(kind, { managed = false, isDeptLead = false } = {}) {
+  // ★ 多人部门负责人：它「说了安排但没 @ 人」时，催它自己干等于让它包办整个部门。
+  //   这里改成催它把活**派出去**（@ 同事会被系统自动唤醒）。
+  if (isDeptLead && !managed) {
+    return [
+      '【系统】你是多人部门负责人：刚才说了接下来的安排，但正文里还没有用「@同事名字」把活真正派出去。',
+      '请直接在回复正文里用「@同事名字」把具体分工派给对应的专职成员（写清要做什么、交回什么），系统会自动唤醒他们并行执行。',
+      '不要以“不想等/不空等”为由替空闲成员包办全部工作。',
+      '只有你已经 @ 过、对方确实失败或超时，且改派其他同事也无果时，才由你亲自接手并说明原因。',
+    ].join('\n');
+  }
   const head = kind === 'plan_only'
     ? '【系统】你刚才说了接下来要做什么，但还没动手 —— 现在就去做，不用等确认。'
     : '【系统】继续执行，不要停下来问「要不要继续」。';

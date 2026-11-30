@@ -18,7 +18,7 @@
  *   · 已有同版本、未终态的子任务 → 跳过（幂等，重放不重复建）；
  *   · 单轮上限 MAX_PER_ROUND，超出的记 skipped，不静默丢弃。
  */
-import { parseMentions } from '../mentions.js';
+import { parseMentions, mentionPrefixSource } from '../mentions.js';
 import { filesInText } from './task-file-claims.js';
 
 /** 单轮最多为多少个成员建子任务。 */
@@ -29,18 +29,36 @@ const MAX_REQUIREMENT = 300;
 
 const TERMINAL = new Set(['completed', 'cancelled']);
 
-/** 从正文里截出「跟这个成员有关的那句话」，作为子任务目标的提示。 */
-function excerptFor(text, name) {
+/** 从正文里截出「跟这个成员有关的那句/那一段」，作为子任务目标的提示。 */
+function excerptFor(text, name, emoji = '') {
   const body = String(text ?? '');
   const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(
-    '@[\\s\\p{Extended_Pictographic}\\uFE0F\\u200D\\u20E3]*' + escaped + '[^\\n]*',
-    'u',
-  );
-  const hit = body.match(pattern);
-  if (hit && hit[0].trim()) return hit[0].trim().slice(0, MAX_REQUIREMENT);
-  const line = body.split('\n').find((l) => l.includes(name));
-  return (line ?? body).trim().slice(0, MAX_REQUIREMENT);
+  // ★ 前缀跟 mentions.js 单一真源保持一致（Markdown/引号包裹/空白/emoji/Bot 自己的 emoji）
+  const prefix = mentionPrefixSource(emoji);
+  const pattern = new RegExp('@' + prefix + escaped + '[^\\n]*', 'u');
+  const lines = body.split('\n');
+  const idx = lines.findIndex((line) => pattern.test(line));
+  if (idx < 0) {
+    const line = lines.find((item) => item.includes(name));
+    return (line ?? body).trim().slice(0, MAX_REQUIREMENT);
+  }
+  const first = lines[idx].trim();
+  // ★ 这一行只有 @名字（实质内容 < 4 字）→ 往后拼非空行，直到遇到下一个 @ 提及行。
+  //   否则跨行清单（`@名字` 换行写任务明细）会被截成一个空壳子任务。
+  const headOnly = first
+    .replace(new RegExp('@' + prefix + escaped, 'gu'), '')
+    .replace(/[：:，,。.、\s—-]+/g, '');
+  if (headOnly.length >= 4) return first.slice(0, MAX_REQUIREMENT);
+  const picked = [first];
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const next = lines[i].trim();
+    if (!next) continue;
+    // ★ 只把「行首/空格后的 @」当下一段派活：任务明细里的邮箱 test@example.com 不算
+    if (/(?:^|\s)@/.test(next)) break;
+    picked.push(next);
+    if (picked.join('\n').length >= MAX_REQUIREMENT) break;
+  }
+  return picked.join('\n').slice(0, MAX_REQUIREMENT);
 }
 
 /**
@@ -107,7 +125,7 @@ export function planMentionDispatch({
     //
     // 文件占用从这个人那一句里挑：负责人写「@甲 改 app/lib/a.dart」时，
     // 那句话里的路径就是甲的占用声明；调度器据此把撞车的活排开。
-    const excerpt = excerptFor(body, m.name);
+    const excerpt = excerptFor(body, m.name, m.emoji);
     targets.push({
       botId: m.id,
       name: m.name,

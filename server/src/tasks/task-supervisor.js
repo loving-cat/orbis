@@ -1505,7 +1505,14 @@ export function createTaskSupervisor({
         //   第一步当成失败。计划是真实推进，不该被罚。
         const hasPlan = (afterRun.plan?.steps ?? []).length > 0
           && (taskRun.plan?.steps ?? []).length !== (afterRun.plan?.steps ?? []).length;
-        if (hasPlan) return { status: 'ok', why: '已登记分工计划' };
+        if (hasPlan) {
+          // ★ 只列了计划也必须续推：不排下一跳，负责人就永远停在「计划已登记」，
+          //   成员一个都不会被叫醒（实测：任务静死，用户以为它挂住了）。
+          const resumeAt = clock() + YIELD_RESUME_MS;
+          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
+          setTimer(resumeAt, taskRunId);
+          return { status: 'ok', why: '已登记分工计划' };
+        }
 
         // ★ 已经交付过产物，就不该按「没有产出」阻塞。
         //
@@ -1541,9 +1548,15 @@ export function createTaskSupervisor({
           (a) => a.state === 'settled' && (a.result?.stop === 'returned' || a.result?.stop === 'yielded'),
         );
         if (hasInterrupted && !executedNow) {
+          const resumeAt = clock() + YIELD_RESUME_MS;
+          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
+          setTimer(resumeAt, taskRunId);
           return { status: 'ok', why: '检测到被中断的执行，允许重新开始' };
         }
         if (hasInterrupted && ledger.filter((a) => a.state === 'settled').length <= 1) {
+          const resumeAt = clock() + YIELD_RESUME_MS;
+          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
+          setTimer(resumeAt, taskRunId);
           return { status: 'ok', why: '中断后首次推进，允许重新开始' };
         }
         const reason = '负责人这一轮没有产出可核验的交付（没有建子任务、没有登记文件，也没有完成申请）';
