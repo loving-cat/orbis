@@ -195,6 +195,9 @@ export async function runEgoScript({
         });
       });
 
+      // ★ 命令缺失（ENOENT）时进程根本不存在，stdin 已关：直接写入会抛
+      //   未捕获的 EPIPE（`write EPIPE`）把整个服务端带崩。挂个空 error 处理器。
+      child.stdin.on('error', () => {});
       child.stdin.end(body);
     });
 
@@ -202,7 +205,12 @@ export async function runEgoScript({
     const main = await execOnce(text, timeoutMs);
     // ★ 收尾：把页面从全屏里拉出来（规格 §2 第 2 条）。
     //   失败不影响主结果 —— 页面可能已经被用户关了，那也该算成功。
-    if (cleanup) {
+    // ★ CLI 都没装（主脚本直接失败在 spawn）时不要再 spawn 一次收尾脚本：
+    //   那只会再来一次 ENOENT/EPIPE，把真实错误淹没。
+    const cliUnavailable =
+      !main.ok &&
+      String(main.error ?? '').includes('ego-browser 命令不可用');
+    if (cleanup && !cliUnavailable) {
       try {
         await execOnce(buildFullscreenCleanupScript(), Math.min(timeoutMs, 20_000));
       } catch { /* 收尾失败不吞主结果 */ }
@@ -229,6 +237,26 @@ function stripEgoNoise(text) {
     .filter((line) => !line.startsWith('[ego-browser:'))
     .join('\n')
     .trim();
+}
+
+/**
+ * 把 ego 脚本失败结果拼成给模型看的文字（含用法说明）。
+ *
+ * ★ 以前这段是直接写在 tools.js 里的，而且误用了 Python 的 chr 换行写法 ——
+ *   JS 里没有这个函数，失败路径本身会抛 `ReferenceError: chr is not defined`，
+ *   用户看到的不是真实错误。抽成纯函数后可以直接单测。
+ *
+ * @param {{ok?:boolean, output?:string, error?:string}} result
+ * @param {{guide?:string}} [opts]
+ * @returns {string}
+ */
+export function formatEgoError(result, { guide = EGO_USAGE_GUIDE } = {}) {
+  const error = String(result?.error || '未知原因');
+  const output = String(result?.output ?? '');
+  const partial = output
+    ? `\n\n（部分输出）\n${output.slice(-1500)}`
+    : '';
+  return `浏览器脚本没跑成：${error}${partial}` + `\n\n${guide}`;
 }
 
 /** 给模型看的用法说明。ego-browser 不是 Playwright，API 是它自己的。 */

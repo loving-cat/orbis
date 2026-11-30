@@ -189,7 +189,13 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
         let loginSnapshot = null;
         let launchArgs = args ?? [];
         if (BROWSER_APPS[String(app ?? '').toLowerCase()] && shareLogin !== false) {
-          const snap = planLoginSnapshot({ app, dataDir: config.dataDir });
+          // ★ 带上会话键：不同 Bot 的岛浏览器各有各的快照目录，
+          //   否则和 browser_research 抢同一份 profile（SingletonLock 冲突）。
+          const snap = planLoginSnapshot({
+            app,
+            dataDir: config.dataDir,
+            sessionKey: name,
+          });
           if (!snap.ok) {
             loginNote = `\n（登录态没共享：${snap.text}）`;
           } else {

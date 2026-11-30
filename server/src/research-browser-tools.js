@@ -1,24 +1,12 @@
 /**
  * 「后台浏览器」工具：调研专用（规格 `spec-intent-and-habits-v1.md` §1）。
  *
- * ## 它不是 ego 的替代，是**另一档**
- *
- * | 需求 | 工具 |
- * |---|---|
- * | 用户**要看**（打开给我看、播放、演示） | `ego_browser` —— 在你眼前那个浏览器里 |
- * | 用户只要**结果**（查资料、抓数据、核对口径） | **这个** —— 岛里的浏览器 / 无头，你看不见 |
- * | 只要 HTML、不需要 JS | `web_fetch` 更省 |
- *
- * 为什么要有这一档：调研常常要**登录态 + JS 渲染**，而之前只有 ego 同时具备这两点
- * —— 于是调研会把浏览器弹到用户屏幕上，还拿走控制权。实测过：
- * 用户在群里让它"调研 xAI 的接口细节"，它开了 ego，用户看到一整块不能点的页面
- * 底下挂着 "Agent is in control"。
- *
- * ## 权威性
- *
- * 它驱动的是**真 Chromium**（不是无头解析器）：默认 `mode: 'island'` 在独立桌面上
- * 开真窗口（用户看不见），靠 CDP 驱动；需要更省资源时 `mode: 'headless'`。
+ * 它不是 ego 的替代，是**另一档**：用户只要结果时用后台浏览器（岛 / 无头），
+ * 用户要看时用 ego_browser；只要 HTML 用 web_fetch 更省。
  * 登录态用用户浏览器配置的**副本**（不会同步回本机）。
+ *
+ * ★ 非 Windows 没有独立桌面：默认走无头，说明文案按平台区分，
+ *   并把 `shareLogin=false`（干净隔离登录环境）写进工具描述。
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -28,6 +16,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { screenshotPath } from './desktop-observe.js';
 import { openBrowser, closeHeadless, listHeadless } from './headless-browser.js';
+import { isSupported as islandSupported } from './desktop-island-win.js';
 
 const ok = (text, details = {}) => ({ content: [{ type: 'text', text }], details });
 const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], details, isError: true });
@@ -35,14 +24,46 @@ const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], detai
 /** 页面内容摘要：正文太长会给模型灌一屏，这里只留开头一段 + 长度。 */
 const MAX_TEXT = 4000;
 
+/** browser_research 的工具说明（按平台区分：Windows 有独立桌面，其它平台只有后台无头）。 */
+export function researchBrowserDescription({ island = islandSupported() } = {}) {
+  if (island) {
+    return '**调研专用**：在独立桌面上开一个真浏览器（你看不见它），用 CDP 驱动它读页面、跑 JS、截图。\n'
+      + '\n'
+      + '什么时候用它：要查资料、抓数据、核对官方口径，而**用户只要结果**（不需要看见那个浏览器）。\n'
+      + '什么时候**不要**用它：用户要看（"打开给我看"/"播放这个"）→ 用 ego_browser。\n'
+      + '\n'
+      + '它会带上用户浏览器配置的**副本**（Cookies 登录态），所以能读需要登录的页面；\n'
+      + '那份副本不同步回本机 —— 你在里面登录/退出，用户那边不受影响。\n'
+      + '\n'
+      + 'action 用法：\n'
+      + '· open  + url：打开页面，返回标题 + 正文开头（够判断内容对不对）\n'
+      + '· eval  + js ：在页面里跑一段 JS，返回它的值（异步也行，`await` 会被等）\n'
+      + '· shot  ：截一张整页图存到工作目录，返回路径（要看图就自己用 send_image 发）\n'
+      + '· close ：收掉浏览器（用完记得收，它占着一个进程）';
+  }
+  return '**调研专用**：在后台启动无头 Chromium（不弹窗、不需要独立桌面），用 CDP 驱动读页面、跑 JS、截图。\n'
+    + '\n'
+    + '什么时候用它：要查资料、抓数据、核对官方口径，而**用户只要结果**（不需要看见那个浏览器）。\n'
+    + '什么时候**不要**用它：用户要看（"打开给我看"/"播放这个"）→ 用 ego_browser。\n'
+    + '\n'
+    + '默认带本机浏览器登录态的副本（Cookies），能读需要登录的页面；\n'
+    + '做全新账号登录 / 干净环境核验时传 shareLogin=false（隔离 profile，完全不带本机登录态）。\n'
+    + '\n'
+    + 'action 用法：\n'
+    + '· open  + url：打开页面，返回标题 + 正文开头（够判断内容对不对）\n'
+    + '· eval  + js ：在页面里跑一段 JS，返回它的值（异步也行，`await` 会被等）\n'
+    + '· shot  ：截一张整页图存到工作目录，返回路径（要看图就自己用 send_image 发）\n'
+    + '· close ：收掉浏览器（用完记得收，它占着一个进程）';
+}
+
 export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
   const sessionKey = String(botId || roomId || 'default');
-  const withSession = async () => {
+  const withSession = async (useLogin) => {
     const r = await openBrowser({
       key: sessionKey,
       mode: 'island',
       app: 'chrome.exe',
-      shareLogin: true,
+      shareLogin: useLogin,
       dataDir: config.dataDir,
     });
     return r;
@@ -52,39 +73,40 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
     defineTool({
       name: 'browser_research',
       label: '★ 后台浏览器（调研用，不占屏幕）',
-      description:
-        '**调研专用**：在独立桌面上开一个真浏览器（你看不见它），用 CDP 驱动它读页面、跑 JS、截图。\n'
-        + '\n'
-        + '什么时候用它：要查资料、抓数据、核对官方口径，而**用户只要结果**（不需要看见那个浏览器）。\n'
-        + '什么时候**不要**用它：用户要看（"打开给我看"/"播放这个"）→ 用 ego_browser。\n'
-        + '\n'
-        + '它会带上用户浏览器配置的**副本**（Cookies 登录态），所以能读需要登录的页面；\n'
-        + '那份副本不同步回本机 —— 你在里面登录/退出，用户那边不受影响。\n'
-        + '\n'
-        + 'action 用法：\n'
-        + '· open  + url：打开页面，返回标题 + 正文开头（够判断内容对不对）\n'
-        + '· eval  + js ：在页面里跑一段 JS，返回它的值（异步也行，`await` 会被等）\n'
-        + '· shot  ：截一张整页图存到工作目录，返回路径（要看图就自己用 send_image 发）\n'
-        + '· close ：收掉浏览器（用完记得收，它占着一个进程）',
+      description: researchBrowserDescription(),
       parameters: Type.Object({
         action: Type.Union([
           Type.Literal('open'), Type.Literal('eval'), Type.Literal('shot'), Type.Literal('close'),
         ], { description: 'open / eval / shot / close' }),
         url: Type.Optional(Type.String({ description: 'open 要打开的地址' })),
         js: Type.Optional(Type.String({ description: 'eval 要执行的表达式（返回可 JSON 化的值）' })),
+        shareLogin: Type.Optional(Type.Boolean({
+          description: '是否带本机浏览器登录态副本（默认 true；做新账号注册/干净登录核验时传 false）',
+        })),
         mode: Type.Optional(Type.Union([
           Type.Literal('island'), Type.Literal('headless'),
         ], { description: 'island=另一张桌面上的真窗口（默认，兼容性最好）；headless=无窗口（更省，部分站点会识别）' })),
       }),
-      execute: async (_toolCallId, { action, url, js, mode }) => {
+      execute: async (_toolCallId, { action, url, js, mode, shareLogin }) => {
+        // ★ 不传就保持 undefined（沿用已有会话）；只有显式布尔才改模式。
+        //   以前这里默认成 true，会导致「先开干净会话，再调不带 shareLogin 的
+        //   browser_research」把好会话误杀重建。
+        const shareLoginArg =
+          typeof shareLogin === 'boolean' ? shareLogin : undefined;
         if (action === 'close') {
           const r = await closeHeadless({ key: sessionKey });
           return ok(r.alreadyClosed ? '本来就没开着。' : '已收掉后台浏览器。');
         }
 
         const opened = mode === 'headless'
-          ? await openBrowser({ key: sessionKey, mode: 'headless', app: 'chrome.exe', shareLogin: true, dataDir: config.dataDir })
-          : await withSession();
+          ? await openBrowser({
+              key: sessionKey,
+              mode: 'headless',
+              app: 'chrome.exe',
+              shareLogin: shareLoginArg,
+              dataDir: config.dataDir,
+            })
+          : await withSession(shareLoginArg);
         if (!opened.ok) {
           return fail(
             `后台浏览器起不来：${opened.text}\n`

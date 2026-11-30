@@ -88,7 +88,24 @@ export const SNAPSHOT_ENTRIES = Object.freeze([
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
 /**
- * 算一份"登录快照"该怎么落地。
+ * 会话键清洗：只留 `[A-Za-z0-9_-]`，最长 32 字符。
+ *
+ * 为什么要：多个 Bot 同时开浏览器时，各自要有一份**独立**的登录快照目录
+ * （同一份会被 Chromium 的 ProcessSingleton 锁住）。键来自 Bot 名字，可能带
+ * 空格/中文/斜杠 —— 不洗直接拼进路径会造出奇怪的目录，甚至越界。
+ *
+ * @param {unknown} key
+ * @returns {string}
+ */
+export function sanitizeSessionKey(key) {
+  return String(key ?? '')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .slice(0, 32);
+}
+
+/**
+ * 算一份「登录快照」该怎么落地。
  *
  * 纯函数：只算路径和该复制哪些，不动文件系统。
  *
@@ -97,6 +114,7 @@ export const MAX_FILE_BYTES = 64 * 1024 * 1024;
  * @param {string} p.dataDir 服务器数据目录
  * @param {object} [p.exists] 注入的"存在吗"判断（测试用），默认 fs.existsSync
  * @param {string} [p.platform]
+ * @param {string} [p.sessionKey] 会话键（多个 Bot 要各自的快照目录，不能抢同一份）
  * @returns {{ok:true, browser:string, sourceRoot:string, destRoot:string, entries:string[]}
  *   | {ok:false, code:string, text:string}}
  */
@@ -105,6 +123,7 @@ export function planLoginSnapshot({
   dataDir,
   exists = fs.existsSync,
   platform = process.platform,
+  sessionKey = '',
 } = {}) {
   const base = String(app ?? '').toLowerCase();
   const browser = BROWSER_APPS[base];
@@ -122,7 +141,12 @@ export function planLoginSnapshot({
   const sourceRoot = roots[0];
   const safe = String(dataDir ?? '').trim();
   if (!safe) return { ok: false, code: 'no_data_dir', text: '没有数据目录，不敢往别处写登录凭据' };
-  const destRoot = path.join(safe, 'island-login', browser);
+  // ★ 带了会话键就各自一份目录：两个 Bot 共用一个 profile，第二个会被
+  //   Chromium 的 ProcessSingleton 直接顶掉（SingletonLock 已存在）。
+  const safeKey = sanitizeSessionKey(sessionKey);
+  const destRoot = safeKey
+    ? path.join(safe, 'island-login', `${browser}-${safeKey}`)
+    : path.join(safe, 'island-login', browser);
   const entries = SNAPSHOT_ENTRIES.filter((rel) => exists(path.join(sourceRoot, rel)));
   if (!entries.length) {
     return {
@@ -218,3 +242,74 @@ export function pruneLoginSnapshots({ dataDir, maxAgeMs = 7 * 24 * 3600_000, now
   }
   return { ok: true, removed };
 }
+/**
+ * 检查并清理 Chromium 的单实例锁。
+ *
+ * ## 为什么不能只看 existsSync
+ *
+ * macOS/Linux 上 `SingletonLock` 是一个**指向 `<hostname>-<pid>` 的符号链接**，
+ * 目标是「不存在的文件名」，所以 `existsSync(lock)` 恒为 false —— 但 Chromium
+ * 自己会去看这个链接目标并判断实例是否还活着。只看 existsSync 会得出
+ * 「没有锁」，然后两个浏览器进程用同一份 profile 互相踩（实测报
+ * `Failed to create a ProcessSingleton ... SingletonLock: File exists (17)`）。
+ *
+ * ## 判定
+ *
+ *   · 链接目标末尾的 pid 还活着（`process.kill(pid, 0)` 成功或 EPERM）→ 正在用，**不删**；
+ *   · pid 死了 / 读不出 pid / 是普通文件 → 视为残锁，删掉三个锁文件。
+ *
+ * @param {string} profileDir
+ * @param {{isPidAlive?:(pid:number)=>boolean, fsImpl?:object}} [opts]
+ * @returns {{state:'free'|'in_use'|'cleared_stale', pid:number|null}}
+ */
+export function inspectAndCleanBrowserLocks(
+  profileDir,
+  { isPidAlive = defaultPidAlive, fsImpl = fs } = {},
+) {
+  const dir = String(profileDir ?? '');
+  if (!dir) return { state: 'free', pid: null };
+  const lockPath = path.join(dir, 'SingletonLock');
+  let stat = null;
+  try {
+    stat = fsImpl.lstatSync(lockPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { state: 'free', pid: null };
+    // 读不到锁就当没有，别让一次 EACCES 把开浏览器整条路毙掉
+    return { state: 'free', pid: null };
+  }
+  let pid = null;
+  if (stat?.isSymbolicLink?.()) {
+    try {
+      const target = String(fsImpl.readlinkSync(lockPath) ?? '');
+      const match = /-(\d+)$/.exec(target);
+      if (match) pid = Number(match[1]);
+    } catch {
+      pid = null;
+    }
+    if (pid && isPidAlive(pid)) return { state: 'in_use', pid };
+  }
+  // 残锁（pid 已死 / 普通文件）：三个一起清，漏一个 Chromium 仍会拒绝启动
+  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try {
+      fsImpl.rmSync(path.join(dir, name), { force: true });
+    } catch {
+      try {
+        fsImpl.unlinkSync(path.join(dir, name));
+      } catch {
+        // ENOENT / EPERM 都忽略：清不掉就让下次启动再试
+      }
+    }
+  }
+  return { state: 'cleared_stale', pid };
+}
+
+/** 默认的存活判定：EPERM 说明进程存在但属于别人，也算活着。 */
+function defaultPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+

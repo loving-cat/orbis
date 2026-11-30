@@ -21,6 +21,7 @@ import { pathToFileURL } from 'node:url';
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
   locateBrowser, headlessArgs, openHeadless, closeHeadless, listHeadless, BROWSER_APPS,
+  prepareProfileDir, killBrowserProc,
   openBrowser,
 } = await import(src('headless-browser.js'));
 
@@ -69,6 +70,89 @@ await test('找不到浏览器时如实报错（不猜路径）', () => {
   const r = locateBrowser({ app: 'chrome.exe', platform: 'win32', exists: () => false });
   assert.equal(r.ok, false);
   assert.match(r.error, /没找到/);
+});
+
+// ---------------------------------------------------------------- 平台 / 进程（纯逻辑）
+await test('★ darwin：认 ~/Applications，Chromium 回退；Edge 优先 Edge', () => {
+  const existsWith = (set) =>
+    (p) => set.some((s) => p.replace(/\\/g, '/').endsWith(s));
+  const chromiumOnly = locateBrowser({
+    app: 'chrome.exe',
+    platform: 'darwin',
+    home: '/Users/example',
+    exists: existsWith(['/Users/example/Applications/Chromium.app/Contents/MacOS/Chromium']),
+  });
+  assert.equal(chromiumOnly.ok, true);
+  assert.match(chromiumOnly.file, /Chromium[.]app/);
+
+  const both = (key) => locateBrowser({
+    app: key,
+    platform: 'darwin',
+    home: '/Users/example',
+    exists: existsWith([
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ]),
+  });
+  assert.match(both('chrome.exe').file, /Google Chrome[.]app/);
+  assert.match(both('msedge.exe').file, /Microsoft Edge[.]app/);
+});
+
+await test('★ prepareProfileDir：不共享登录态 → 临时目录 + ephemeral', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-prep-'));
+  try {
+    const r = prepareProfileDir({
+      id: 'bot one',
+      shareLogin: false,
+      dataDir: dir,
+      platform: 'linux',
+    });
+    assert.equal(r.login, null);
+    assert.equal(r.ephemeralProfile, true);
+    assert.match(path.basename(r.profileDir), /^pi-headless-bot_one-/);
+    assert.equal(fs.existsSync(r.profileDir), true);
+    fs.rmSync(r.profileDir, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test('★ killBrowserProc：macOS/Linux 先整组 SIGTERM，再 SIGKILL', () => {
+  const calls = [];
+  const proc = { pid: 4242, kill: (sig) => calls.push(`proc:${sig}`) };
+  const original = process.kill;
+  process.kill = (pid, sig) => {
+    calls.push(`group:${pid}:${sig}`);
+    return true;
+  };
+  try {
+    killBrowserProc(proc, 'linux');
+    killBrowserProc(proc, 'linux', { force: true });
+  } finally {
+    process.kill = original;
+  }
+  assert.deepEqual(calls, [
+    'group:-4242:SIGTERM',
+    'proc:SIGTERM',
+    'group:-4242:SIGKILL',
+    'proc:SIGKILL',
+  ]);
+});
+
+await test('★ killBrowserProc：Windows 走 taskkill，不走进程组', () => {
+  const calls = [];
+  const proc = { pid: 77, kill: () => calls.push('proc:kill') };
+  const original = process.kill;
+  process.kill = (pid, sig) => {
+    calls.push(`group:${pid}:${sig}`);
+    return true;
+  };
+  try {
+    killBrowserProc(proc, 'win32');
+  } finally {
+    process.kill = original;
+  }
+  assert.deepEqual(calls, ['proc:kill'], 'Windows 不用进程组（没有这概念）');
 });
 
 // ---------------------------------------------------------------- 真机
@@ -174,6 +258,58 @@ try {
     assert.ok(png.length > 1000);
     await closeHeadless({ key: `${KEY}-island` });
   });
+  await test('★ ephemeralProfile / shareLogin 写进会话记录', async () => {
+    const r = await openHeadless({ key: `${KEY}-meta`, shareLogin: false, dataDir: root });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(r.session.shareLogin, false);
+    assert.equal(r.session.ephemeralProfile, true);
+    await closeHeadless({ key: `${KEY}-meta` });
+  });
+
+  await test('★ 同一个 key 切换 shareLogin：必须重建会话', async () => {
+    const a = await openHeadless({ key: `${KEY}-switch`, shareLogin: false, dataDir: root });
+    assert.equal(a.ok, true, a.text);
+    const b = await openHeadless({ key: `${KEY}-switch`, shareLogin: true, dataDir: root });
+    assert.equal(b.ok, true, b.text);
+    assert.ok(!b.reused, 'shareLogin 变了就必须重建');
+    assert.notEqual(b.session, a.session);
+    assert.equal(b.session.shareLogin, true);
+    await closeHeadless({ key: `${KEY}-switch` });
+  });
+
+  await test('★ 两个不同 key 并行：profile 不打架，关闭后都干净退出', async () => {
+    const one = await openHeadless({ key: `${KEY}-par-a`, shareLogin: false, dataDir: root });
+    const two = await openHeadless({ key: `${KEY}-par-b`, shareLogin: false, dataDir: root });
+    assert.equal(one.ok, true, one.text);
+    assert.equal(two.ok, true, two.text);
+    assert.notEqual(one.session.profileDir, two.session.profileDir, 'profile 必须各自一份');
+    assert.notEqual(one.session.port, two.session.port, '端口必须不同');
+    assert.equal(await two.session.evaluate('1 + 2'), 3);
+    const procOne = one.session.proc;
+    const procTwo = two.session.proc;
+    await closeHeadless({ key: `${KEY}-par-a` });
+    await closeHeadless({ key: `${KEY}-par-b` });
+    for (let i = 0; i < 25 && (procOne.exitCode === null || procTwo.exitCode === null); i += 1) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.notEqual(procOne.exitCode, null, '第一个进程要退出');
+    assert.notEqual(procTwo.exitCode, null, '第二个进程要退出');
+    assert.equal(fs.existsSync(one.session.profileDir), false, '临时 profile 要删干净');
+    assert.equal(fs.existsSync(two.session.profileDir), false, '临时 profile 要删干净');
+  });
+
+  await test('★ 不传 shareLogin 时复用已有会话（不误杀干净会话）', async () => {
+    const key = `${KEY}-omit`;
+    const a = await openHeadless({ key, shareLogin: false, dataDir: root });
+    assert.equal(a.ok, true, a.text);
+    const b = await openHeadless({ key, dataDir: root });
+    assert.equal(b.ok, true, b.text);
+    assert.equal(b.reused, true, '不传 shareLogin = 沿用，不能重建');
+    assert.equal(b.session, a.session);
+    assert.equal(b.session.shareLogin, false, '保持原来的干净环境');
+    await closeHeadless({ key });
+  });
+
 } finally {
   await closeHeadless({ key: `${KEY}-island` }).catch(() => {});
   await closeHeadless({ key: KEY }).catch(() => {});

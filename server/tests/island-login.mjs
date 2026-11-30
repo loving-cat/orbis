@@ -22,6 +22,7 @@ const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f))
 const {
   BROWSER_APPS, SNAPSHOT_ENTRIES, MAX_FILE_BYTES,
   browserProfileRoots, planLoginSnapshot, copyLoginSnapshot, islandBrowserArgs, pruneLoginSnapshots,
+  sanitizeSessionKey, inspectAndCleanBrowserLocks,
 } = await import(src('island-login.js'));
 
 const results = [];
@@ -187,6 +188,106 @@ test('没有快照目录时安静返回（housekeeping 不该报错）', () => {
   assert.equal(r.removed, 0);
 });
 
+// ---------------------------------------------------------------- 会话键 / 锁清理
+test('★ sanitizeSessionKey：只留安全字符、截断 32', () => {
+  const cleaned = sanitizeSessionKey(' 前端 Bot/一号 ');
+  assert.match(cleaned, /^[A-Za-z0-9_-]+$/, '不能留下空格/斜杠/中文');
+  assert.ok(cleaned.includes('Bot'));
+  assert.equal(cleaned.length, '前端 Bot/一号'.length, '每个非法字符换一个下划线');
+  assert.equal(sanitizeSessionKey('abc-123_XY'), 'abc-123_XY');
+  assert.equal(sanitizeSessionKey('中文名字'.repeat(20)).length, 32);
+  assert.equal(sanitizeSessionKey(null), '');
+  assert.equal(sanitizeSessionKey(undefined), '');
+});
+
+test('★ planLoginSnapshot：带 sessionKey 各自一份目录，不传保持旧路径', () => {
+  const exists = fakeExists([
+    'Library/Application Support/Google/Chrome',
+    'Local State',
+    'Default/Cookies',
+  ]);
+  const shared = planLoginSnapshot({
+    app: 'chrome.exe',
+    dataDir: '/data',
+    platform: 'darwin',
+    exists,
+    sessionKey: 'Bot 一号',
+  });
+  assert.equal(shared.ok, true);
+  assert.equal(
+    shared.destRoot,
+    path.join('/data', 'island-login', `chrome-${sanitizeSessionKey('Bot 一号')}`),
+  );
+  assert.ok(shared.destRoot.endsWith('chrome-Bot___'), '非法字符各换一个下划线');
+
+  const legacy = planLoginSnapshot({
+    app: 'chrome.exe',
+    dataDir: '/data',
+    platform: 'darwin',
+    exists,
+  });
+  assert.equal(legacy.ok, true, '不传 sessionKey 必须保持老行为');
+  assert.equal(legacy.destRoot, path.join('/data', 'island-login', 'chrome'));
+});
+
+test('★ 锁清理：死的 pid 软链 → cleared_stale（三个锁文件都删）', () => {
+  const removed = [];
+  const fsImpl = {
+    lstatSync: () => ({ isSymbolicLink: () => true }),
+    readlinkSync: () => 'mac-host-424242',
+    rmSync: (p) => removed.push(path.basename(p)),
+  };
+  const r = inspectAndCleanBrowserLocks('/profile', {
+    fsImpl,
+    isPidAlive: () => false,
+  });
+  assert.equal(r.state, 'cleared_stale');
+  assert.equal(r.pid, 424242);
+  assert.deepEqual(removed.sort(), ['SingletonCookie', 'SingletonLock', 'SingletonSocket']);
+});
+
+test('★ 锁清理：活着的 pid → in_use，一个文件都不删', () => {
+  const removed = [];
+  const fsImpl = {
+    lstatSync: () => ({ isSymbolicLink: () => true }),
+    readlinkSync: () => 'mac-host-777',
+    rmSync: (p) => removed.push(p),
+  };
+  const r = inspectAndCleanBrowserLocks('/profile', { fsImpl, isPidAlive: () => true });
+  assert.equal(r.state, 'in_use');
+  assert.equal(r.pid, 777);
+  assert.equal(removed.length, 0);
+});
+
+test('★ 锁清理：普通残余文件 / 没有锁 都按预期返回', () => {
+  const removed = [];
+  const regular = inspectAndCleanBrowserLocks('/profile', {
+    fsImpl: {
+      lstatSync: () => ({ isSymbolicLink: () => false }),
+      readlinkSync: () => {
+        throw new Error('不该读普通文件');
+      },
+      rmSync: (p) => removed.push(path.basename(p)),
+    },
+    isPidAlive: () => true,
+  });
+  assert.equal(regular.state, 'cleared_stale');
+  assert.equal(regular.pid, null);
+  assert.equal(removed.length, 3);
+
+  const free = inspectAndCleanBrowserLocks('/profile', {
+    fsImpl: {
+      lstatSync: () => {
+        const err = new Error('missing');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      readlinkSync: () => '',
+      rmSync: () => {},
+    },
+  });
+  assert.equal(free.state, 'free');
+});
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);

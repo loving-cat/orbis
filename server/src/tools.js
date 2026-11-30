@@ -22,7 +22,8 @@ import { menuText, menuEntries } from './model-menu.js';
 import { recommendModel } from './model-recommend.js';
 import { extractText } from './extract.js';
 import { webSearch, webFetch } from './web.js';
-import { runEgoScript, EGO_USAGE_GUIDE } from './ego-browser.js';
+import { runEgoScript, formatEgoError } from './ego-browser.js';
+import { isSupported as islandSupported } from './desktop-island-win.js';
 import { shells } from './shells.js';
 import { listWindows, captureScreenshot, screenshotPath, describeWindow } from './desktop-observe.js';
 import {
@@ -491,7 +492,10 @@ export function buildCommonTools({
       label: '★ 用 ego 浏览器',
       description:
         '★ **它会在用户眼前的屏幕上动** —— 只用于"用户要看"的事（打开网页/视频给他看、'
-        + '演示、要他用登录态操作）。**你自己查东西用岛（desktop_island_*）或 web_fetch**，不要用这个。\n'
+        + '演示、要他用登录态操作）。' +
+        (islandSupported()
+          ? '**你自己查东西用岛（desktop_island_*）或 web_fetch**，不要用这个。\n'
+          : '**你自己查东西用后台浏览器（browser_research）或 web_fetch**，不要用这个。\n')
         + '三条硬约束：① 不许进全屏；② 结束前退出全屏；③ 交还时必须是普通窗口、能拖、按 Esc 能退。\n'
         + '\n'
         + '用用户自己的 ego 浏览器操作网页：打开页面、点击、填表、复用登录态、截图、抓数据。' +
@@ -520,13 +524,9 @@ export function buildCommonTools({
         const result = await runEgoScript({ script, timeoutMs: seconds * 1000 });
 
         if (!result.ok) {
-          const partial = result.output
-            ? chr(10) + chr(10) + "（部分输出）" + chr(10) + result.output.slice(-1500)
-            : "";
-          return fail(
-            '浏览器脚本没跑成：' + (result.error || '未知原因') + partial +
-              chr(10) + chr(10) + EGO_USAGE_GUIDE,
-          );
+          // ★ 以前这里用的是 Python 的 chr 换行写法（JS 里根本没有这个函数），失败路径
+          //   自己会抛 ReferenceError，用户看不到真实错误。统一走纯函数。
+          return fail(formatEgoError(result));
         }
         const out = (result.output || "").trim();
         return ok(
@@ -641,7 +641,9 @@ export function buildCommonTools({
     //   一个部门的几个 Bot 共用同一个岛（`island-<roomId>`）—— 他们本来就是
     //   在同一个部门里协作，一张桌子轮流用比每人开一张更省资源，也更符合
     //   "一个部门就一个人操作电脑桌面"。同岛内由 island server 的管道串行。
-    ...buildIslandTools({ botId, roomId }),
+    // ★ 只有 Windows 有独立桌面（CreateDesktop）。macOS/Linux 上注册这组工具
+    //   只会让模型调到一个注定报「这个平台没有 CreateDesktop 等价 API」的工具。
+    ...(islandSupported() ? buildIslandTools({ botId, roomId }) : []),
     // ---------------- 向用户申请一次权限（规格 §6.1） ----------------
     //
     // 主 Bot 与**部门负责人**可以发起；批准只能在手机上点。

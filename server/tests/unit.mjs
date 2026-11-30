@@ -2026,6 +2026,39 @@ await test('proxy: 非法代理串退化成空串，不抛', () => {
   assert.equal(parseWindowsProxyValue('ftp=127.0.0.1:21'), '');
 });
 
+// ---------------------------------------------------------------- 平台化提示词 / ego 报错
+await test('★ system-prompt：macOS 引导 browser_research，Windows 仍教独立桌面', async () => {
+  const { buildAppendSystemPrompt } = await import('../src/system-prompt.js');
+  const mac = buildAppendSystemPrompt({ role: 'member' }, { platform: 'darwin' }).join('\n');
+  assert.ok(!mac.includes('desktop_island_launch'), 'macOS 不能引导一个不存在的工具');
+  assert.ok(mac.includes('browser_research'), 'macOS 要引导后台无头浏览器');
+  assert.ok(mac.includes('shareLogin=false'), '要说明干净隔离环境怎么开');
+
+  const win = buildAppendSystemPrompt({ role: 'member' }, { platform: 'win32' }).join('\n');
+  assert.ok(win.includes('desktop_island_launch'), 'Windows 保留独立桌面引导');
+  assert.ok(win.includes('desktop_island_input'), 'Windows 保留岛内输入引导');
+});
+
+await test('★ formatEgoError：带/不带输出都能拼，含用法说明且不抛', async () => {
+  const { formatEgoError, EGO_USAGE_GUIDE } = await import('../src/ego-browser.js');
+  const withOutput = formatEgoError({ ok: false, error: 'page.snapshot 崩了', output: '前半段日志' });
+  assert.ok(withOutput.includes('page.snapshot 崩了'));
+  assert.ok(withOutput.includes('（部分输出）'));
+  assert.ok(withOutput.includes('前半段日志'));
+  assert.ok(withOutput.includes(EGO_USAGE_GUIDE));
+  assert.ok(withOutput.split('\n').length > 3, '换行要是真的换行，不是字面量');
+
+  const noOutput = formatEgoError({ ok: false, error: '未知原因' });
+  assert.ok(noOutput.includes('未知原因'));
+  assert.ok(!noOutput.includes('（部分输出）'));
+  assert.ok(noOutput.includes(EGO_USAGE_GUIDE));
+
+  // 源码里不能再出现 Python 的 chr() 写法（失败路径自己抛 ReferenceError）
+  const fsMod = await import('node:fs');
+  const toolsSrc = fsMod.readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
+  assert.ok(!toolsSrc.includes('chr('), 'tools.js 源码不许再有 chr(');
+});
+
 const passed = results.filter((r) => r.ok).length;
 
 console.log('\n================ 单元测试 ================');
