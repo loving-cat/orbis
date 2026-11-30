@@ -2356,6 +2356,29 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 手动保存记忆摘要（空串 = 清空）。服务端已脱敏并作废会话缓存，
+  /// 这里只负责把新值写回缓存、让记忆页立刻显示新内容。
+  Future<MemorySummary?> saveMemory(
+    String roomId,
+    String summary, {
+    String? botId,
+  }) async {
+    final client = api;
+    if (client == null) return null;
+    try {
+      final res = await client.saveMemory(roomId, summary, botId: botId);
+      final m = MemorySummary.fromJson(res);
+      memorySummaries[_memoryKey(roomId, botId)] = m;
+      _notify();
+      return m;
+    } catch (err) {
+      // 保存失败要把原因抛回去：编辑器里的内容还在，用户得知道为什么没存上
+      lastError = '$err';
+      _notify();
+      rethrow;
+    }
+  }
+
   /// 「请切到某个会话」的一次性请求 —— 点 @提及 / 点引用气泡 / 点通知这些
   /// **外部入口**用。
   ///

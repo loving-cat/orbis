@@ -1260,6 +1260,14 @@ class _MemoryTabState extends State<_MemoryTab> {
   bool _loading = true;
   bool _generating = false;
 
+  /// 手动编辑态（用户改记忆时不要被后台刷新覆盖）
+  bool _editing = false;
+  bool _saving = false;
+  final TextEditingController _editor = TextEditingController();
+
+  /// 与服务端 MAX_MANUAL_SUMMARY 保持一致
+  static const int _maxLength = 12000;
+
   /// 群聊：当前看的是哪个 bot 的记忆
   String? _botId;
 
@@ -1268,6 +1276,12 @@ class _MemoryTabState extends State<_MemoryTab> {
     super.initState();
     _botId = _defaultBotId();
     WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  @override
+  void dispose() {
+    _editor.dispose();
+    super.dispose();
   }
 
   String? _defaultBotId() => widget.room.isGroup
@@ -1285,33 +1299,56 @@ class _MemoryTabState extends State<_MemoryTab> {
       _botId = _defaultBotId();
       _data = null;
       _loading = true;
+      _editing = false;
+      _saving = false;
+      _editor.clear();
       WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
     }
   }
 
   Future<void> _bootstrap() async {
-    final st = AppScope.read(context);
-    final m = await st.loadMemory(widget.room.id, botId: _botId);
-    if (!mounted) return;
+    // 记下这一轮是给「哪个房间 + 哪个成员」要的：await 期间用户可能切了
+    // 房间或切了成员，回来的过期结果必须丢掉 —— 否则 A 的记忆会写进 B 的
+    // 界面，甚至把 B 的正文盖成 A 的。
+    final reqRoom = widget.room.id;
+    final reqBot = _botId;
+    final m = await AppScope.read(context).loadMemory(reqRoom, botId: reqBot);
+    if (!mounted || reqRoom != widget.room.id || reqBot != _botId) return;
     setState(() {
       _data = m;
       _loading = false;
     });
+    // 用户已经在编辑了：别用自动整理打断他（编辑器里的内容会被换掉）
+    if (_editing) return;
     // 第一次进来还没有摘要 → 自动整理一份（会调模型，几秒）
     if (m == null || m.isEmpty) {
       await _refresh();
-    } else if (m.stale) {
+    } else if (m.stale && !m.manual) {
       // 有新消息：后台悄悄补一份新的，界面先显示旧的（不用用户手动点）
+      //
+      // ★ 用户手写过的（manual）**不能**静默覆盖：他刚改完就被模型整篇
+      //   重写，等于白改。这种情况留给他自己点「重新整理」。
       await _refresh(silent: true);
     }
   }
 
   Future<void> _refresh({bool silent = false}) async {
     if (_generating) return;
+    final reqRoom = widget.room.id;
+    final reqBot = _botId;
     if (!silent) setState(() => _generating = true);
-    final st = AppScope.read(context);
-    final m = await st.refreshMemory(widget.room.id, botId: _botId);
+    final m = await AppScope.read(context).refreshMemory(reqRoom, botId: reqBot);
     if (!mounted) return;
+    if (reqRoom != widget.room.id || reqBot != _botId) {
+      // 过期结果：只复位加载态，绝不写数据
+      setState(() => _generating = false);
+      return;
+    }
+    if (_editing) {
+      // 编辑中：后台整理的结果先不摆上界面（用户正在写，别抽走上下文）
+      setState(() => _generating = false);
+      return;
+    }
     setState(() {
       _data = m;
       _generating = false;
@@ -1324,8 +1361,65 @@ class _MemoryTabState extends State<_MemoryTab> {
       _botId = botId;
       _data = null;
       _loading = true;
+      _editing = false;
+      _saving = false;
+      _editor.clear();
     });
     _bootstrap();
+  }
+
+  void _startEdit() {
+    setState(() {
+      _editor.text = _data?.summary ?? '';
+      _editor.selection = TextSelection.collapsed(
+        offset: _editor.text.length,
+      );
+      _editing = true;
+    });
+  }
+
+  void _cancelEdit() {
+    if (_saving) return;
+    setState(() => _editing = false);
+  }
+
+  /// 保存：空内容 = 清空记忆（服务端会删掉摘要并作废会话缓存）
+  Future<void> _save() async {
+    if (_saving) return;
+    final s = L10n.s(context);
+    final text = _editor.text.trim();
+    if (text.length > _maxLength) {
+      toast(
+        context,
+        s.tf('room.memoryTooLong', {'n': text.length, 'max': _maxLength}),
+        kind: ToastKind.error,
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final m = await AppScope.read(context).saveMemory(
+        widget.room.id,
+        text,
+        botId: _botId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _data = m;
+        _saving = false;
+        _editing = false;
+      });
+      toast(context, s.t('room.memorySaved'), kind: ToastKind.success);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      // 失败保留编辑器内容：用户写的东西不能因为一次网络抖动就没了
+      toast(
+        context,
+        s.tf('room.memorySaveFailed', {'err': '$err'}),
+        kind: ToastKind.error,
+      );
+    }
   }
 
   String _ago(AppStrings s, int? ms) {
@@ -1406,6 +1500,114 @@ class _MemoryTabState extends State<_MemoryTab> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// 编辑态：多行输入 + 字数 + 取消/保存。
+  ///
+  /// 保存中禁用按钮防连点；失败时内容留在编辑器里（不重置控制器）。
+  Widget _buildEditor(AppStrings s) {
+    final length = _editor.text.trim().length;
+    final tooLong = length > _maxLength;
+    return Container(
+      key: const ValueKey('memory-editor'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: PB.bgActive,
+        borderRadius: BorderRadius.circular(PB.rXl),
+        border: Border.all(
+          color: tooLong ? PB.danger : PB.borderSecondary,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: 220,
+            child: TextField(
+              key: const ValueKey('memory-editor-field'),
+              controller: _editor,
+              maxLines: null,
+              expands: true,
+              textAlignVertical: TextAlignVertical.top,
+              keyboardType: TextInputType.multiline,
+              enabled: !_saving,
+              style: TextStyle(
+                fontSize: PB.fsSm,
+                height: 1.6,
+                color: PB.textPrimary,
+              ),
+              decoration: InputDecoration(
+                hintText: s.t('room.memoryEditorHint'),
+                hintStyle: TextStyle(
+                  fontSize: PB.fsSm,
+                  color: PB.textQuaternary,
+                ),
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.zero,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text(
+                '$length / $_maxLength',
+                key: const ValueKey('memory-editor-count'),
+                style: TextStyle(
+                  fontSize: PB.fsXxs,
+                  color: tooLong ? PB.danger : PB.textQuaternary,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                key: const ValueKey('memory-cancel'),
+                onPressed: _saving ? null : _cancelEdit,
+                child: Text(
+                  s.t('common.cancel'),
+                  style: TextStyle(fontSize: PB.fsXs),
+                ),
+              ),
+              const SizedBox(width: 4),
+              FilledButton(
+                key: const ValueKey('memory-save'),
+                onPressed: _saving || tooLong ? null : _save,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: _saving
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 1.6),
+                      )
+                    : Text(
+                        s.t('common.save'),
+                        style: TextStyle(fontSize: PB.fsXs),
+                      ),
+              ),
+            ],
+          ),
+          if (length == 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                s.t('room.memoryClearHint'),
+                style: TextStyle(
+                  fontSize: PB.fsXxs,
+                  color: PB.textQuaternary,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1492,13 +1694,43 @@ class _MemoryTabState extends State<_MemoryTab> {
                   ),
                 ),
               ),
+              if (m?.manual == true && !_editing)
+                Container(
+                  key: const ValueKey('memory-manual-badge'),
+                  margin: const EdgeInsets.only(right: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: PB.bgElevated,
+                    borderRadius: BorderRadius.circular(PB.rFull),
+                    border: Border.all(color: PB.borderTertiary),
+                  ),
+                  child: Text(
+                    s.t('room.memoryManual'),
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: PB.textTertiary,
+                    ),
+                  ),
+                ),
+              if (!_editing)
+                IconButton(
+                  key: const ValueKey('memory-edit'),
+                  tooltip: (m == null || m.isEmpty)
+                      ? s.t('room.memoryWriteManually')
+                      : s.t('room.memoryEdit'),
+                  onPressed: _startEdit,
+                  icon: const Icon(LucideIcons.pencilLine, size: 16),
+                ),
               if (_generating)
                 const SizedBox(
                   width: 15,
                   height: 15,
                   child: CircularProgressIndicator(strokeWidth: 1.6),
                 )
-              else
+              else if (!_editing)
                 IconButton(
                   tooltip: s.t('room.regenerate'),
                   onPressed: _refresh,
@@ -1507,7 +1739,9 @@ class _MemoryTabState extends State<_MemoryTab> {
             ],
           ),
           const SizedBox(height: 6),
-          if (_loading && m == null)
+          if (_editing)
+            _buildEditor(s)
+          else if (_loading && m == null)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Text(

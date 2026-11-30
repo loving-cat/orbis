@@ -1329,6 +1329,7 @@ class MemorySummary {
     this.count,
     this.stale = false,
     this.error,
+    this.manual = false,
   });
 
   final String summary;
@@ -1339,6 +1340,9 @@ class MemorySummary {
   final bool stale;
   final String? error;
 
+  /// 用户手动写过：过期时**不要**自动重新整理去覆盖他改的内容
+  final bool manual;
+
   bool get isEmpty => summary.trim().isEmpty;
 
   factory MemorySummary.fromJson(Map<String, dynamic> json) => MemorySummary(
@@ -1347,6 +1351,7 @@ class MemorySummary {
     count: (json['count'] as num?)?.toInt(),
     stale: json['stale'] == true,
     error: json['error'] as String?,
+    manual: json['manual'] == true,
   );
 }
 

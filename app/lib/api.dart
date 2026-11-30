@@ -161,6 +161,19 @@ class Api {
     return _decode(res);
   }
 
+  /// 手动保存记忆摘要（服务端会脱敏 + 作废会话缓存，下一句就生效）。
+  /// 传空串 = 清空记忆。
+  Future<Map<String, dynamic>> saveMemory(
+    String roomId,
+    String summary, {
+    String? botId,
+  }) async {
+    return put('/api/rooms/$roomId/memory', {
+      'summary': summary,
+      if (botId != null) 'botId': botId,
+    });
+  }
+
   /// 上报「这个房间读到哪了」。服务端是未读数的单一真源，这里只发已读位。
   Future<void> markRoomRead(String roomId, {int? readAt}) async {
     await post('/api/rooms/$roomId/read', {

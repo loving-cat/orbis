@@ -30,6 +30,7 @@ import {
 import { lanAddresses } from './pairing.js';
 import { timingSafeEqual, log } from './util.js';
 import { readLocalToken } from './local-token.js';
+import { memoryProgress } from './memory-digest.js';
 import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
 import { planAdminRoute } from './http-admin.js';
 import { createPairRequests } from './pair-requests.js';
@@ -302,6 +303,9 @@ function authenticate(req, url, { config = defaultConfig, store = defaultStore }
  * 这些发生在**还没有 token 之前**，必须能访问。
  * 但除此之外（尤其是所有改状态接口）都必须带 token。
  */
+// 用户手动编写的记忆摘要上限：再长就不该放在系统提示里了（每轮都要带）。
+const MAX_MANUAL_SUMMARY = 12000;
+
 const TOKEN_FREE_PATHS = new Set([
   '/',            // 引导页
   '/pair',        // 配对页（页面公开：地址不是秘密）
@@ -1984,8 +1988,72 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           count: rec?.count ?? null,
           stale: !rec || rec.lastId !== lastId,
           botId,
+          manual: rec?.manual === true,
         });
       }
+      // 记忆摘要（PUT）：用户手动编辑。
+      //
+      // ★ 落盘前过 setMemorySummary 里的 sanitizeMemoryText；写完必须
+      //   reloadSessionForBot —— 系统提示是建会话时算好的，不作废缓存就
+      //   “改完记忆下一句还是老记忆”，用户会以为改动没生效。
+      if (memoryMatch && req.method === 'PUT') {
+        const roomId = memoryMatch[1];
+        const room = store.getRoom(roomId);
+        if (!room) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
+        const body = await readBody(req);
+        const requested = typeof body.botId === 'string' ? body.botId : '';
+        const botId = requested || room.botIds?.[0] || null;
+        if (!botId) return fail(res, 400, 'ROOM_HAS_NO_BOT', '会话里没有 bot');
+        if (requested && !(room.botIds ?? []).includes(requested)) {
+          return fail(res, 400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
+        }
+        if (typeof body.summary !== 'string') {
+          return fail(res, 400, 'INVALID_SUMMARY', 'summary 必须是字符串');
+        }
+        const summary = body.summary.trim();
+        // 超限直接拒绝，不悄悄截断：用户写了 20000 字却只存了 12000 字
+        // 是最难查的那种“数据丢了但没人报错”。
+        if (summary.length > MAX_MANUAL_SUMMARY) {
+          return fail(
+            res, 400, 'SUMMARY_TOO_LONG',
+            `记忆摘要最多 ${MAX_MANUAL_SUMMARY} 字（当前 ${summary.length} 字）`,
+          );
+        }
+        if (!summary) {
+          store.clearMemorySummary(roomId, botId);
+          await runner.reloadSessionForBot?.(botId);
+          return send(res, 200, {
+            ok: true, summary: '', at: null, count: null, stale: false,
+            botId, manual: false,
+          });
+        }
+        // 手动写下的就是“当前全部记忆”：游标推到最新一条，
+        // 否则下一次自动总结会把用户刚写的内容当增量重复并入。
+        const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? 400;
+        const all = store.listMessages(roomId, { limit: windowLimit });
+        const { lastId, totalTurns } = memoryProgress(
+          all, store.memorySummaryFor(roomId, botId),
+        );
+        const rec = store.setMemorySummary(roomId, botId, {
+          text: summary,
+          lastId,
+          count: totalTurns,
+          turns: totalTurns,
+          at: Date.now(),
+          manual: true,
+        });
+        await runner.reloadSessionForBot?.(botId);
+        return send(res, 200, {
+          ok: true,
+          summary: rec?.text ?? '',
+          at: rec?.at ?? null,
+          count: rec?.count ?? null,
+          stale: false,
+          botId,
+          manual: true,
+        });
+      }
+
       const memoryRefreshMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/memory\/refresh$/);
       if (memoryRefreshMatch && req.method === 'POST') {
         const roomId = memoryRefreshMatch[1];
@@ -2006,6 +2074,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           stale: false,
           error: rec?.error ?? null,
           botId,
+          manual: rec?.manual === true,
         });
       }
 

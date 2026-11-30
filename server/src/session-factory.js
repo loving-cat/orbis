@@ -367,6 +367,26 @@ export function createSessionBuilder({
       ? baseAppendPrompt
       : (baseAppendPrompt ? [String(baseAppendPrompt)] : []);
 
+    /**
+     * 记忆摘要进系统提示。
+     *
+     * ★ 只有主会话注入：评审员（critic）是故意隔离的，
+     *   给它看主会话记忆就等于把执行者的自述喂进“独立评审”。
+     * ★ 上限 4000 字：系统提示每一轮都要发，摘要过长会挤掉真正的上下文。
+     * ★ 必须 push 到数组里（不能拼字符串）：见上面 applySources 的说明。
+     */
+    if (!isCriticLane) {
+      const memoryText = String(
+        store.memorySummaryFor(roomId, botId)?.text ?? '',
+      ).trim().slice(0, 4000);
+      if (memoryText) {
+        baseAppendList.push(
+          '【当前会话记忆摘要（用户可随时编辑纠正；与历史旧话冲突时以此为准）】\n' +
+          memoryText,
+        );
+      }
+    }
+
     const talkAppendPrompt = isTalkLane
       ? [...baseAppendList,
         '## 全双工快速旁路通道规则\n' +

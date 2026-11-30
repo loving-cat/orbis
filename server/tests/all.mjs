@@ -95,6 +95,7 @@ const TESTS = [
   'reactions',
   'group-delegation',
   'unread',
+  'memory-edit',
   'shells',
   'child-env-typed',
   'local-nonce',

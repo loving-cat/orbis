@@ -124,6 +124,10 @@ export function maybeAutoSummarize(runner, roomId, botId) {
     const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
     const all = runner.store.listMessages(roomId, { limit: windowLimit });
     const summary = runner.store.memorySummaryFor(roomId, botId);
+    // ★ 用户手动定稿的记忆绝不后台悄悄覆写：他刚在记忆页改完，
+    //   再让自动总结整篇重写等于白改。只有他主动点「重新整理」
+    //   （force: true）才重新生成。
+    if (summary?.manual === true) return;
     const { conversation, newMessages, totalTurns } = memoryProgress(all, summary);
     if (!conversation.length || !newMessages.length) return;
     const verdict = shouldAutoSummarize({
@@ -219,13 +223,17 @@ async function summarizeMemoryNow(runner, roomId, botId, { force = false, lease 
         stale: true,
       };
     }
-    return runner.store.setMemorySummary(roomId, botId, {
+    const saved = runner.store.setMemorySummary(roomId, botId, {
       text,
       lastId,
       count: totalTurns,
       turns: totalTurns,
       at: Date.now(),
     });
+    // 系统提示是建会话时算好的：不重载缓存，新摘要要等到下次重建会话
+    // 才生效（用户以为“整理完了”，模型下一句还在用旧记忆）。
+    await runner.reloadSessionForBot?.(botId);
+    return saved;
   } catch (err) {
     return { ...(cached ?? {}), error: String(err?.message || err), stale: true };
   } finally {
