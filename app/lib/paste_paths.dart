@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 /// macOS `autofs` 目录前缀：对其调用 `existsSync()` 可能触发内核阻塞等待，必须跳过。
 bool isMacOSAutomountTrap(String path, {bool? isMacOS}) {
@@ -9,6 +10,16 @@ bool isMacOSAutomountTrap(String path, {bool? isMacOS}) {
       path.startsWith('/Network/') ||
       path == '/home' ||
       path.startsWith('/home/');
+}
+
+/// Windows UNC 陷阱：`\\nas\share\a.doc`、`//nas/share/a.doc` 这种网络路径。
+///
+/// 对它们调 `existsSync()` 会同步走一遍 SMB 协商：目标不可达时 UI 线程会被卡
+/// 5~20 秒（用户看到的是「一按 Ctrl+V 整个界面冻住」）。宁可不当路径。
+bool isWindowsUncTrap(String path, {bool? isWindows}) {
+  if (!(isWindows ?? Platform.isWindows)) return false;
+  final text = path.trim();
+  return text.startsWith('\\\\') || text.startsWith('//');
 }
 
 /// URI 整段受保护，单字母盘符保留给 Windows 路径识别。
@@ -37,6 +48,44 @@ class PastePathResult {
   bool get hasFiles => files.isNotEmpty;
 }
 
+/// 前后缀公共段之外的「本次真正新增的子串」。
+///
+/// 用 diff 而不是长度差：选中一段替换时长度可能不变甚至变短；
+/// 而「全文含斜杠」这类判据会被历史内容污染（中文 IME 上屏 2~8 字就误触发探测）。
+String insertedSubstring(String before, String after) {
+  if (after.length <= before.length && after.startsWith(before)) return '';
+  var prefix = 0;
+  final maxPrefix = math.min(before.length, after.length);
+  while (prefix < maxPrefix &&
+      before.codeUnitAt(prefix) == after.codeUnitAt(prefix)) {
+    prefix++;
+  }
+  var suffix = 0;
+  final maxSuffix = math.min(before.length - prefix, after.length - prefix);
+  while (suffix < maxSuffix &&
+      before.codeUnitAt(before.length - 1 - suffix) ==
+          after.codeUnitAt(after.length - 1 - suffix)) {
+    suffix++;
+  }
+  return after.substring(prefix, after.length - suffix);
+}
+
+/// 这次输入值不值得做文件探测？值得就返回**新增的那段**，否则 null。
+///
+/// 三条闸门：IME 组词中不探；单字不探；新增内容不含路径分隔符不探。
+/// 中文输入法上屏 2~8 字即使旧文本里有 URL，也不会触发同步 existsSync()。
+String? pendingPasteCandidate(
+  String previous,
+  String next, {
+  required bool composing,
+}) {
+  if (composing) return null;
+  final inserted = insertedSubstring(previous, next);
+  if (inserted.length <= 1) return null;
+  if (!inserted.contains('/') && !inserted.contains('\\')) return null;
+  return inserted;
+}
+
 /// 解析粘贴文本。没有认出任何文件时 `files` 为空，`remainingText` 等于原文。
 PastePathResult extractPastedFiles(String text) {
   if (text.trim().isEmpty) {
@@ -49,6 +98,9 @@ PastePathResult extractPastedFiles(String text) {
 
   final files = <File>[];
   final kept = <String>[];
+  // ★ 跨行总探针预算：粘贴一大段含斜杠的日志时，逐行 64 次会变成几千次
+  //   同步 existsSync()，UI 线程直接卡死。
+  var probeBudget = 128;
 
   for (final rawLine in text.split(RegExp(r'[\r\n]'))) {
     final line = rawLine.trim();
@@ -66,7 +118,14 @@ PastePathResult extractPastedFiles(String text) {
     }
 
     // 行内混着路径：摘出路径，其余文字保留
-    final stripped = extractInlinePaths(line, files);
+    var used = 0;
+    final stripped = extractInlinePaths(
+      line,
+      files,
+      budget: probeBudget,
+      reportProbes: (n) => used = n,
+    );
+    probeBudget = math.max(0, probeBudget - used);
     if (stripped.trim().isEmpty) continue;
     kept.add(stripped.trim());
   }
@@ -89,6 +148,7 @@ File? asExistingFile(String raw, {bool? isMacOS, int maxLength = 260}) {
   // 不含路径分隔符的短词不当路径，避免把普通单词当文件
   if (!text.contains('/') && !text.contains('\\')) return null;
   if (isMacOSAutomountTrap(text, isMacOS: isMacOS)) return null;
+  if (isWindowsUncTrap(text)) return null;
   final file = File(text);
   return file.existsSync() ? file : null;
 }
@@ -118,13 +178,18 @@ bool _isBoundaryChar(String ch) =>
 
 /// 从一行里抽出所有真实存在的文件路径，把抽中的 File 追加进 [out]，
 /// 返回剩下的文字。
-String extractInlinePaths(String line, List<File> out) {
+String extractInlinePaths(
+  String line,
+  List<File> out, {
+  int budget = 64,
+  void Function(int used)? reportProbes,
+}) {
   final buffer = StringBuffer();
   final urls = _urlPattern.allMatches(line).toList();
   var urlIndex = 0;
   var i = 0;
   // 限制单行系统调用次数，避免含大量斜杠的长文阻塞 UI 线程。
-  var probeBudget = 64;
+  var probeBudget = budget;
   while (i < line.length) {
     while (urlIndex < urls.length && urls[urlIndex].end <= i) {
       urlIndex++;
@@ -216,5 +281,6 @@ String extractInlinePaths(String line, List<File> out) {
     buffer.write(ch);
     i++;
   }
+  reportProbes?.call(budget - probeBudget);
   return buffer.toString();
 }

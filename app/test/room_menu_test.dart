@@ -828,11 +828,11 @@ void main() {
     );
   });
 
-  testWidgets('★ 在已聚焦的输入框上再点一下 —— 会把输入连接重开一次', (tester) async {
-    // 有一种状态是：Dart 侧 hasFocus=true，但引擎那边的文本输入连接断了，
-    // 键盘事件到不了 Dart。这时"再点一下"本来没有状态变化（已经聚焦了），
-    // 引擎不会重连，点击也没用。
-    // 点一下走一次真正的 unfocus → 下一帧 requestFocus 才能重开连接。
+  testWidgets('★ 点击已聚焦的输入框**不再**断开输入连接（Phase 2.7）', (tester) async {
+    // 旧实现每次点击都 unfocus → requestFocus 来"重开连接"，代价是：
+    //   · 每次移光标 / 改选区都把 IME 连接断一次（中文输入法掉字、卡顿）
+    //   · 右键/长按菜单被顺手关掉
+    // 现在只在**没聚焦**时补焦点，已聚焦时零动作。
     tester.view.physicalSize = const Size(900, 700);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -879,8 +879,8 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(dropped, isTrue, reason: '★ 再点一下必须真的重开一次连接（先放下再拿起）');
-    expect(node.hasFocus, isTrue, reason: '重开完还得聚焦着，别把用户晾在那儿');
+    expect(dropped, isFalse, reason: '★ 已聚焦时再点一下不能再 unfocus（会打断 IME）');
+    expect(node.hasFocus, isTrue, reason: '焦点要保持在输入框上');
   });
 
   testWidgets('★★ 发出第一条之后，输入框**不能被重建**（重建＝打字就没反应）', (tester) async {

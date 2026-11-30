@@ -216,12 +216,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// 防止“粘贴路径 → 转附件”自己重入（清空文本也会触发监听）
   bool _convertingPaste = false;
-  int _lastInputLen = 0;
+  /// 上一次输入框全文（用于算「本次真正新增的子串」）。
+  ///
+  /// 只记长度不够：历史内容里可能本来就有 `/` 或 URL，中文 IME 上屏 2~8 字时
+  /// 长度差 > 1 且全文含 `/` → 会误触发一次同步文件系统探测（打字卡顿的根因之一）。
+  String _lastInputText = '';
 
-  /// 输入框 `@成员` / `/` 快捷指令浮层状态
+  /// 输入框 `@成员` / `/` 快捷指令浮层状态。
+  ///
+  /// ★ 这三个状态每敲一个字符都可能变。以前它们走 `setState`，等于每敲一下
+  ///   `@`/`/` 都把整页 ChatScreen（含几百条消息）重建一次 —— 中文输入法下就是
+  ///   「打字掉帧」。现在收敛到局部 notifier，只重绘浮层本身。
   String _lastTriggerSig = '';
   String? _escapedTriggerKey;
-  int _paletteIndex = 0;
+  final ValueNotifier<int> _paletteIndex = ValueNotifier<int>(0);
+  /// 浮层内容的代次：变了才重算候选（触发字符/转义状态变化时 ++）。
+  final ValueNotifier<int> _paletteTick = ValueNotifier<int>(0);
 
   /// 正在引用回复的目标消息
   Msg? _replyingTo;
@@ -239,7 +249,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// 刚被“点外面”关掉的时刻：用来吞掉同一次点击里反触发的那一下。
   DateTime? _taskBoardClosedAt;
   Timer? _highlightTimer;
-  bool _userTypingActive = false;
+  /// 用户正在输入（驱动头像 listening 表情）。局部 notifier，不重建整页。
+  final ValueNotifier<bool> _userTypingActive = ValueNotifier<bool>(false);
   Timer? _typingIdleTimer;
   String _lastObservedTypingText = '';
 
@@ -251,6 +262,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       AppScope.read(context).loadSummaries(); // read：post-frame 里不该再注册依赖
+      // 首次进入：焦点常被侧栏按钮拿走，主动还给输入框（不抢搜索框）
+      _keepComposerFocused(reclaimFromNonEditable: true);
     });
     _scrollFollow = ChatScrollFollow(
       _scroll,
@@ -265,7 +278,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _input.text = widget.initialText!;
       _input.selection = TextSelection.collapsed(offset: _input.text.length);
     }
-    _lastInputLen = _input.text.length;
+    _lastInputText = _input.text;
     _lastObservedTypingText = _input.text;
     _input.addListener(_absorbPastedPaths);
     _input.addListener(_onInputTriggerChanged);
@@ -288,7 +301,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (draft.isNotEmpty) {
           _input.text = draft;
           _input.selection = TextSelection.collapsed(offset: draft.length);
-          _lastInputLen = draft.length;
+          _lastInputText = draft;
         }
       }
       // 新消息计数：只在"往上翻着"的时候累加。
@@ -318,7 +331,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _closeTaskBoard = null;
       _typingIdleTimer?.cancel();
       _typingIdleTimer = null;
-      if (_userTypingActive) setState(() => _userTypingActive = false);
+      _userTypingActive.value = false;
       if (_focus.hasFocus) _focus.unfocus();
       return;
     }
@@ -331,7 +344,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (!widget.overlayCovered) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _keepComposerFocused();
+        if (mounted) _keepComposerFocused(reclaimFromNonEditable: true);
       });
     }
   }
@@ -343,17 +356,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (text.trim().isEmpty) {
       _typingIdleTimer?.cancel();
       _typingIdleTimer = null;
-      if (_userTypingActive) setState(() => _userTypingActive = false);
+      _userTypingActive.value = false;
       return;
     }
-    if (!_userTypingActive) setState(() => _userTypingActive = true);
+    _userTypingActive.value = true;
     _typingIdleTimer?.cancel();
     if (!WidgetsBinding.instance.runtimeType.toString().contains('Test')) {
       _typingIdleTimer = Timer(const Duration(milliseconds: 2500), () {
         _typingIdleTimer = null;
-        if (mounted && _userTypingActive) {
-          setState(() => _userTypingActive = false);
-        }
+        if (mounted) _userTypingActive.value = false;
       });
     }
   }
@@ -383,6 +394,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _msgContexts.clear();
     _measuredMsgHeights.clear();
     _railDragging.dispose();
+    _paletteIndex.dispose();
+    _paletteTick.dispose();
+    _userTypingActive.dispose();
     _state?.removeListener(_countIfScrolledUp);
     FocusManager.instance.removeListener(_onFocusChanged);
     // ★ 保活栈淘汰旧房间时，不能把**当前活跃房间**的 activeRoomId 清掉
@@ -439,8 +453,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    // 窗口重新激活时顺手重连一次 —— 从别的程序切回来最容易碰上这个状态
-    if (state == AppLifecycleState.resumed) _reattachInput();
+    if (state != AppLifecycleState.resumed) return;
+    // ★ 只在「这个房间正在被看、输入框真的有焦点、且没在 IME 组词」时才重连。
+    //   后台保活房间/切窗回来正在打字时，unfocus→requestFocus 会把组词打断。
+    final composing = _input.value.composing;
+    final inIme = composing.isValid && !composing.isCollapsed;
+    if (!mounted || !widget.isActive || widget.overlayCovered || !_focus.hasFocus || inIme) {
+      return;
+    }
+    _reattachInput();
   }
 
   /// 点了输入框（但没拖）但键盘还是没反应 —— 顺手重连一次。
@@ -487,10 +508,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             if (e.timeStamp - _tapAt > const Duration(milliseconds: 300)) {
               return;
             }
-            // ★ 有选区（双击选词、准备右键复制）时不动焦点：
-            //   _reattachInput() 会 unfocus，选区与菜单都会丢。
+            // ★ 有选区（双击选词、准备右键复制）时不动焦点。
             if (!_input.selection.isCollapsed) return;
-            _reattachInput();
+            // ★ 已经聚焦时**绝不** unfocus 再 requestFocus：那会每次点击都把 IME
+            //   连接断一次（移光标/改选区都变成卡一下）。只在没焦点时补一下。
+            if (!_focus.hasFocus) _focus.requestFocus();
           },
           child: Padding(
             padding: EdgeInsets.only(left: leftPad, right: layout.rightPad),
@@ -511,7 +533,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   ///   · 当前焦点在一个**具体控件**上（对话框输入框、悬浮菜单的 Focus）→ 不抢
   ///   · 焦点已经在自己身上 → 不用抢
   /// 只有"焦点落在空 scope 上"（也就是没人要）时才拿回来。
-  void _keepComposerFocused() {
+  /// [reclaimFromNonEditable]：焦点被**非输入控件**拿走时也抢回来。
+  ///
+  /// 场景：点左侧房间列表的 InkWell 切房 → 焦点落在按钮上，敲键盘完全没反应。
+  /// 只在这种「明确切回房间 / 首次进入」的时机用；常规帧后兜底仍保持保守。
+  /// 绝不抢搜索框、弹窗输入框（它们的焦点属于 EditableText）。
+  void _keepComposerFocused({bool reclaimFromNonEditable = false}) {
     if (!mounted ||
         widget.overlayCovered ||
         !widget.isActive ||
@@ -521,11 +548,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return;
     final primary = FocusManager.instance.primaryFocus;
+    final primaryContext = primary?.context;
+    final onEditable = primaryContext != null &&
+        (primaryContext.widget is EditableText ||
+            primaryContext.findAncestorWidgetOfExactType<EditableText>() != null);
     // ★ 判"有没有人持有焦点"要看**类型**，不要看 context.widget：
     //   `unfocus()` 之后主焦点会落到祖先的 FocusScopeNode 上（那就是"无主"），
     //   而 FocusScope 这个 widget 在树里不一定就是 FocusScope 类型 ——
     //   按 context.widget 判会误判成"有人持有"，兜底就永远不生效。
-    if (primary != null && primary is! FocusScopeNode) return;
+    final ownerless = primary == null || primary is FocusScopeNode;
+    final reclaim = reclaimFromNonEditable && !onEditable;
+    if (!ownerless && !reclaim) return;
     _focus.requestFocus();
   }
 
@@ -550,8 +583,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
 
     _input.clear();
-    _lastInputLen = 0;
+    _lastInputText = '';
     _lastTriggerSig = '';
+    _paletteTick.value++;
     setState(() {
       _pending.clear();
       _replyingTo = null;
@@ -571,22 +605,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (mounted) {
         toast(context, '$err');
         _input.text = text;
-        _lastInputLen = text.length;
+        _lastInputText = text;
         setState(() {
           _pending.addAll(files);
           _replyingTo = reply;
         });
       }
     } finally {
-      // 发完继续留着焦点，方便接着敲。
-      // 但如果正处在"还聚焦着、键盘却没反应"的状态，单纯 requestFocus
-      // 不顶用（没有状态变化 → 引擎不重连），得把连接重开一次。
-      if (mounted && !widget.overlayCovered) {
-        if (_focus.hasFocus) {
-          _reattachInput();
-        } else {
-          _focus.requestFocus();
-        }
+      // ★ 发送后只在「确实没焦点」时补一次，不再对已聚焦/组词中的输入框做
+      //   unfocus→requestFocus（那会打断 IME，表现就是发完消息接着打字掉字）。
+      if (mounted && widget.isActive && !widget.overlayCovered && !_focus.hasFocus) {
+        final composing = _input.value.composing;
+        final inIme = composing.isValid && !composing.isCollapsed;
+        final routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+        final primary = FocusManager.instance.primaryFocus;
+        final otherEditable = primary?.context?.widget is EditableText;
+        if (!inIme && routeCurrent && !otherEditable) _focus.requestFocus();
       }
     }
   }
@@ -631,13 +665,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_convertingPaste) return;
     final value = _input.value;
     final text = value.text;
-    final prevLen = _lastInputLen;
-    _lastInputLen = text.length;
+    final previous = _lastInputText;
+    _lastInputText = text;
     // 中文/日文输入法组词中，或逐字输入/删除（非整段粘贴）时不触发同步文件系统探测。
     if (value.composing.isValid && !value.composing.isCollapsed) return;
-    if (text.length - prevLen <= 1) return;
-    if (!text.contains('/') && !text.contains('\\')) return;
-
+    // ★ 只看**本次新增的子串**（IME 组词/单字/不含分隔符都不探）。
+    final inserted = pendingPasteCandidate(
+      previous,
+      text,
+      composing: false,
+    );
+    if (inserted == null) return;
     final result = extractPastedFiles(text);
     if (!result.hasFiles) return;
 
@@ -649,7 +687,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _input.text = kept;
       _input.selection = TextSelection.collapsed(offset: kept.length);
     }
-    _lastInputLen = _input.text.length;
+    _lastInputText = _input.text;
     _convertingPaste = false;
 
     unawaited(
@@ -664,6 +702,70 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final sel = _input.selection;
     if (!sel.isValid || sel.extentOffset < 0) return _input.text.length;
     return sel.extentOffset.clamp(0, _input.text.length);
+  }
+
+  /// 浮层的「当前状态快照」：触发字符、候选、选中项都在这里一次算清。
+  ///
+  /// 只在需要时调用（键盘事件、浮层重绘），不再让 build() 每次都算一遍。
+  ({
+    bool show,
+    int count,
+    String triggerSig,
+    ({int start, int end, String query})? mention,
+    String? slash,
+    List<ComposerMentionItem> mentions,
+    List<ComposerSlashItem> commands,
+  }) _paletteData(AppState state, Room room, AppStrings s) {
+    final triggerSig = _computeTriggerSignature();
+    final mention = _escapedTriggerKey == triggerSig
+        ? null
+        : detectMentionTrigger(_input.text, _cursorOffset);
+    final slash = (_escapedTriggerKey == triggerSig || mention != null)
+        ? null
+        : detectSlashTrigger(_input.text, _cursorOffset);
+    final mentions = mention != null
+        ? _mentionCandidates(state, room, mention.query)
+        : const <ComposerMentionItem>[];
+    final commands = slash != null
+        ? _slashCommands(context, state, room, s, slash)
+        : const <ComposerSlashItem>[];
+    return (
+      show: mentions.isNotEmpty || commands.isNotEmpty,
+      count: mentions.isNotEmpty ? mentions.length : commands.length,
+      triggerSig: triggerSig,
+      mention: mention,
+      slash: slash,
+      mentions: mentions,
+      commands: commands,
+    );
+  }
+
+  /// 浮层本体（只在 _paletteTick / 选中项变化时重建）。
+  Widget _paletteOverlay(
+    BuildContext context,
+    AppState state,
+    Room room,
+    AppStrings s,
+  ) {
+    final data = _paletteData(state, room, s);
+    if (!data.show) return const SizedBox.shrink();
+    // ★ 外层（Positioned）保持稳定，只有内容在这里跟着 _paletteTick 变 ——
+    //   Stack 的直接子节点类型不抖动，消息列表也不会被连带重建。
+    return Align(
+      alignment: Alignment.bottomLeft,
+      child: ValueListenableBuilder<int>(
+        valueListenable: _paletteIndex,
+        builder: (context, index, _) => ComposerPalette(
+          mentions: data.mentions,
+          commands: data.commands,
+          selectedIndex: index.clamp(0, math.max(0, data.count - 1)),
+          onPickMention: data.mention == null
+              ? null
+              : (bot) => _applyMentionPick(bot, data.mention!),
+          onPickCommand: _runSlashCommand,
+        ),
+      ),
+    );
   }
 
   String _computeTriggerSignature() {
@@ -684,9 +786,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_escapedTriggerKey != null && _escapedTriggerKey != sig) {
       _escapedTriggerKey = null;
     }
-    if (mounted) {
-      setState(() => _paletteIndex = 0);
-    }
+    _paletteIndex.value = 0;
+    _paletteTick.value++;
   }
 
   List<ComposerMentionItem> _mentionCandidates(
@@ -808,20 +909,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       text: nextText,
       selection: TextSelection.collapsed(offset: cursor),
     );
-    _lastInputLen = nextText.length;
+    _lastInputText = nextText;
     _lastTriggerSig = '';
     _escapedTriggerKey = null;
     if (isMobilePlatform) HapticFeedback.selectionClick();
-    setState(() => _paletteIndex = 0);
+    _paletteIndex.value = 0;
+    _paletteTick.value++;
     _focus.requestFocus();
   }
 
   void _runSlashCommand(ComposerSlashItem cmd) {
     _input.clear();
-    _lastInputLen = 0;
+    _lastInputText = '';
     _lastTriggerSig = '';
     _escapedTriggerKey = null;
-    setState(() => _paletteIndex = 0);
+    _paletteIndex.value = 0;
+    _paletteTick.value++;
     cmd.onRun();
   }
 
@@ -842,7 +945,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       text: nextText,
       selection: TextSelection.collapsed(offset: nextText.length),
     );
-    _lastInputLen = nextText.length;
+    _lastInputText = nextText;
     if (isMobilePlatform) HapticFeedback.selectionClick();
     _focus.requestFocus();
   }
@@ -1332,11 +1435,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final streamingTextActive =
         (state.talkingBots[room.id]?.isNotEmpty ?? false) ||
         msgs.any((m) => m.isLive && m.text.trim().isNotEmpty);
-    final roomAvatarMood = streamingTextActive
+    // 头像心情：typing 由局部 notifier 驱动（下面的 ValueListenableBuilder），
+    // 这样敲字时头像实时切 listening，而消息列表 0 重建。
+    AvatarMood moodForTyping(bool typing) => streamingTextActive
         ? AvatarMood.speaking
         : (busy
               ? AvatarMood.busy
-              : (_userTypingActive ? AvatarMood.listening : AvatarMood.idle));
+              : (typing ? AvatarMood.listening : AvatarMood.idle));
+
     final lead =
         state.botById(room.leadBotId) ??
         state.botById(room.botIds.isNotEmpty ? room.botIds.first : null);
@@ -1347,75 +1453,50 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (state.botById(id) != null) state.botById(id)!.name,
       },
     ];
-    final triggerSig = _computeTriggerSignature();
-    final mentionTrigger = _escapedTriggerKey == triggerSig
-        ? null
-        : detectMentionTrigger(_input.text, _cursorOffset);
-    final slashQuery =
-        (_escapedTriggerKey == triggerSig || mentionTrigger != null)
-        ? null
-        : detectSlashTrigger(_input.text, _cursorOffset);
-    final mentionItems = mentionTrigger != null
-        ? _mentionCandidates(state, room, mentionTrigger.query)
-        : const <ComposerMentionItem>[];
-    final slashItems = slashQuery != null
-        ? _slashCommands(context, state, room, s, slashQuery)
-        : const <ComposerSlashItem>[];
-    final showPalette = mentionItems.isNotEmpty || slashItems.isNotEmpty;
-
     KeyEventResult handlePaletteKey(KeyEvent event) {
-      if (!showPalette) return KeyEventResult.ignored;
-      final count = mentionItems.isNotEmpty
-          ? mentionItems.length
-          : slashItems.length;
+      // 键事件才现算（每次按键一次，成本可忽略）；不依赖 build 时的快照。
+      final data = _paletteData(state, room, s);
+      if (!data.show) return KeyEventResult.ignored;
+      final count = data.count;
       if (count == 0) return KeyEventResult.ignored;
       final key = event.logicalKey;
       if (key == LogicalKeyboardKey.arrowDown) {
-        setState(() => _paletteIndex = (_paletteIndex + 1) % count);
+        _paletteIndex.value = (_paletteIndex.value + 1) % count;
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowUp) {
-        setState(() => _paletteIndex = (_paletteIndex - 1 + count) % count);
+        _paletteIndex.value = (_paletteIndex.value - 1 + count) % count;
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.escape) {
-        setState(() => _escapedTriggerKey = triggerSig);
+        _escapedTriggerKey = data.triggerSig;
+        _paletteTick.value++;
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.enter ||
           key == LogicalKeyboardKey.numpadEnter ||
           key == LogicalKeyboardKey.tab) {
-        final safe = _paletteIndex.clamp(0, count - 1);
-        if (mentionItems.isNotEmpty && mentionTrigger != null) {
-          _applyMentionPick(mentionItems[safe].bot, mentionTrigger);
-        } else if (slashItems.isNotEmpty) {
-          _runSlashCommand(slashItems[safe]);
+        final safe = _paletteIndex.value.clamp(0, count - 1);
+        if (data.mentions.isNotEmpty && data.mention != null) {
+          _applyMentionPick(data.mentions[safe].bot, data.mention!);
+        } else if (data.commands.isNotEmpty) {
+          _runSlashCommand(data.commands[safe]);
         }
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
 
-    final paletteOverlay = !showPalette
-        ? null
-        : Positioned(
-            left: 16,
-            right: 28,
-            bottom: 8,
-            child: Align(
-              alignment: Alignment.bottomLeft,
-              child: ComposerPalette(
-                mentions: mentionItems,
-                commands: slashItems,
-                selectedIndex: _paletteIndex,
-                onPickMention: mentionTrigger == null
-                    ? null
-                    : (bot) => _applyMentionPick(bot, mentionTrigger),
-                onPickCommand: _runSlashCommand,
-              ),
-            ),
-          );
-
+    // ★ 浮层只在 _paletteTick 变化时重算/重绘：敲字不再重建整页消息列表。
+    final Widget paletteOverlay = Positioned(
+      left: 16,
+      right: 28,
+      bottom: 8,
+      child: ValueListenableBuilder<int>(
+        valueListenable: _paletteTick,
+        builder: (context, _, __) => _paletteOverlay(context, state, room, s),
+      ),
+    );
     if (state.lastError != null && state.lastError != _shownError) {
       _shownError = state.lastError;
       final message = _shownError!;
@@ -1520,39 +1601,41 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (room.isGroup)
-                        GroupBlobAvatar(
-                          seeds: room.botIds,
-                          size: 22,
-                          // idle 6 秒后自己 _sleep（0 Ticker）；表态/活动才醒 1.4s~6s
-                          animate: true,
-                          mood: roomAvatarMood,
-                          activityListenable: state.roomActivityTickFor(
-                            room.id,
-                          ),
-                          reactionListenable: state.lastReactionEvent,
-                          reactionRoomId: room.id,
-                        )
-                      else
-                        BlobAvatar(
-                          seed: room.botIds.isNotEmpty
-                              ? room.botIds.first
-                              : room.id,
-                          color: PB.colorFor(
-                            room.botIds.isNotEmpty
-                                ? room.botIds.first
-                                : room.id,
-                          ),
-                          emoji: lead?.emoji,
-                          size: 22,
-                          animate: true,
-                          mood: roomAvatarMood,
-                          activityListenable: state.roomActivityTickFor(
-                            room.id,
-                          ),
-                          reactionListenable: state.lastReactionEvent,
-                          reactionRoomId: room.id,
-                        ),
+                      ValueListenableBuilder<bool>(
+                        valueListenable: _userTypingActive,
+                        builder: (context, typing, _) => room.isGroup
+                            ? GroupBlobAvatar(
+                                seeds: room.botIds,
+                                size: 22,
+                                // idle 6 秒后自己 _sleep（0 Ticker）；表态/活动才醒 1.4s~6s
+                                animate: true,
+                                mood: moodForTyping(typing),
+                                activityListenable: state.roomActivityTickFor(
+                                  room.id,
+                                ),
+                                reactionListenable: state.lastReactionEvent,
+                                reactionRoomId: room.id,
+                              )
+                            : BlobAvatar(
+                                seed: room.botIds.isNotEmpty
+                                    ? room.botIds.first
+                                    : room.id,
+                                color: PB.colorFor(
+                                  room.botIds.isNotEmpty
+                                      ? room.botIds.first
+                                      : room.id,
+                                ),
+                                emoji: lead?.emoji,
+                                size: 22,
+                                animate: true,
+                                mood: moodForTyping(typing),
+                                activityListenable: state.roomActivityTickFor(
+                                  room.id,
+                                ),
+                                reactionListenable: state.lastReactionEvent,
+                                reactionRoomId: room.id,
+                              ),
+                      ),
                       const SizedBox(width: 8),
                       Text(
                         room.isGroup ? room.name : (lead?.name ?? room.name),
@@ -1709,13 +1792,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   child: msgs.isEmpty
                       ? Stack(
                           children: [
-                            _EmptyHint(
-                              room: room,
-                              lead: lead,
-                              mood: roomAvatarMood,
-                              onTapMember: _insertMention,
+                            ValueListenableBuilder<bool>(
+                              valueListenable: _userTypingActive,
+                              builder: (context, typing, _) => _EmptyHint(
+                                room: room,
+                                lead: lead,
+                                mood: moodForTyping(typing),
+                                onTapMember: _insertMention,
+                              ),
                             ),
-                            if (paletteOverlay != null) paletteOverlay,
+                            paletteOverlay,
                           ],
                         )
                       : Stack(
@@ -2105,7 +2191,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                       _scrollFollow.resume(animate: true),
                                 ),
                               ),
-                            if (paletteOverlay != null) paletteOverlay,
+                            paletteOverlay,
                             // 顶部渐变：消息滚上去时柔和淡出，而不是被标题栏硬切
                             Positioned(
                               left: 0,
@@ -2521,29 +2607,40 @@ class _ComposerState extends State<_Composer> {
     _multiLine = widget.controller.text.contains('\n');
   }
 
-  /// Ctrl+V：剪贴板有图就发图，没有就按文本插进输入框。
+  /// 粘贴重入守卫：连按 Ctrl+V 时只跑一次（避免堆多个 PowerShell/osascript 子进程）。
+  bool _pasting = false;
+
+  /// Ctrl+V：文本优先（< 1ms），没有文本才去读剪贴板图片。
+  ///
+  /// ★ 以前先 readClipboardImage()：它要起 PowerShell / osascript，Windows 上
+  ///   典型 80~300ms，连按几次就叠出好几个子进程 —— 用户看到的是「粘贴卡一下」。
   Future<void> _paste() async {
-    final img = await readClipboardImage();
-    if (img != null) {
+    if (_pasting) return;
+    _pasting = true;
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text;
+      if (text != null && text.isNotEmpty) {
+        final value = widget.controller.value;
+        final sel = value.selection;
+        final start = sel.isValid ? sel.start : value.text.length;
+        final end = sel.isValid ? sel.end : value.text.length;
+        widget.controller.value = TextEditingValue(
+          text: value.text.replaceRange(start, end, text),
+          selection: TextSelection.collapsed(offset: start + text.length),
+        );
+        return;
+      }
+      final img = await readClipboardImage();
+      if (img == null) return;
       try {
         await widget.onPasteImage?.call(img.name, img.bytes);
       } finally {
         img.dispose();
       }
-      return;
+    } finally {
+      _pasting = false;
     }
-    // 没图：走默认的文本粘贴
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
-    if (text == null || text.isEmpty) return;
-    final value = widget.controller.value;
-    final sel = value.selection;
-    final start = sel.isValid ? sel.start : value.text.length;
-    final end = sel.isValid ? sel.end : value.text.length;
-    widget.controller.value = TextEditingValue(
-      text: value.text.replaceRange(start, end, text),
-      selection: TextSelection.collapsed(offset: start + text.length),
-    );
   }
 
   void _onTextChanged() {
