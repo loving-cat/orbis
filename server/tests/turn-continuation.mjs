@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
   classifyTurnEnding, shouldNudge, wantsAskFirst, claimsCompleted, extractContinuation,
+  claimsOverallCompleted, looksLikePartialProgress, shouldContinueAfterSlice,
   nudgePrompt, wrapUpPrompt, continuationPrompt, CONTINUE_MARKER,
   shouldSilenceContinuationBubble, isPureQuestion,
 } = await import(src('turn-continuation.js'));
@@ -222,6 +223,64 @@ test('续段标记：取出并从正文里去掉；没有标记原样返回', ()
   assert.match(continuationPrompt({ n: 2, max: 12 }), /续段 2\/12/);
 });
 
+test('★ Phase 2.8：真实的「未完计划」结尾必须命中 plan_only', () => {
+  const cases = [
+    '后续从页面登录最小路径继续，再做私有产品库的详情核对。',
+    '接下来从接口字段对账、分页和详情页开始，随后补策略池的验证。',
+    '下一步优先处理策略池加载，然后再进入需要单独授权的 AI 生成与写操作测试。',
+  ];
+  for (const text of cases) {
+    assert.equal(classifyTurnEnding(text).kind, 'plan_only', text);
+    assert.equal(shouldNudge({ text, workTurn: true, userPrompt: '把这件事做完' }).nudge, true, text);
+  }
+});
+
+test('★ Phase 2.8：局部进度汇报算 partial_progress，软截止要续段', () => {
+  const text = '我已从上一段断点继续，按普通用户的真实目标完成了“私募产品库”的只读路径。';
+  assert.equal(looksLikePartialProgress(text), true);
+  assert.equal(claimsOverallCompleted(text), false, '模块级完成不能当整体完成');
+  const verdict = shouldNudge({ text, workTurn: true, userPrompt: '把这件事做完' });
+  assert.equal(verdict.nudge, true);
+  assert.equal(verdict.kind, 'partial_progress');
+  assert.equal(shouldContinueAfterSlice({ text, sliceEnding: true }), true);
+});
+
+test('★ Phase 2.8：整体完成 vs 局部完成', () => {
+  assert.equal(claimsOverallCompleted('构建完成。'), true);
+  assert.equal(claimsOverallCompleted('已全部完成，结论如下。'), true);
+  assert.equal(claimsOverallCompleted('所有无需授权的项均已完成'), true);
+  assert.equal(claimsOverallCompleted('从上一段断点继续，完成了“私募产品库”的只读路径'), false);
+  assert.equal(claimsOverallCompleted('本阶段先做完了甲模块，还剩乙模块待验证'), false);
+});
+
+test('★ Phase 2.8 review：整体完成的新表述（wrapUpPrompt 教的写法）', () => {
+  assert.equal(claimsOverallCompleted('全部已完成，结论如下。'), true);
+  assert.equal(claimsOverallCompleted('已完成全部验证。'), true);
+  assert.equal(claimsOverallCompleted('测试已完成。'), true);
+  assert.equal(shouldContinueAfterSlice({ text: '全部已完成，结论如下。', sliceEnding: true }), false);
+});
+
+test('★ Phase 2.8 review：英文 next 不再误报普通句子', () => {
+  assert.equal(
+    classifyTurnEnding('Deployed cleanly. Check the next release notes for details.').kind,
+    'none',
+  );
+  assert.equal(classifyTurnEnding('Next steps: verify billing.').kind, 'plan_only');
+});
+test('★ Phase 2.8：shouldContinueAfterSlice 分支矩阵', () => {
+  const partial = '本阶段先完成了甲模块，还剩乙模块待验证';
+  assert.equal(shouldContinueAfterSlice({ text: partial }), false, '没到软截止不接管');
+  assert.equal(shouldContinueAfterSlice({ text: partial, marked: true }), true, '主动标记照样续');
+  assert.equal(shouldContinueAfterSlice({ text: partial, marked: true, waiting: true }), false);
+  assert.equal(shouldContinueAfterSlice({ text: partial, marked: true, askFirst: true }), false);
+  assert.equal(shouldContinueAfterSlice({ text: partial, sliceEnding: true, waiting: true }), false);
+  assert.equal(shouldContinueAfterSlice({ text: partial, sliceEnding: true, handedOff: true }), false);
+  assert.equal(shouldContinueAfterSlice({ text: partial, sliceEnding: true, userPrompt: '这是什么？' }), false);
+  assert.equal(shouldContinueAfterSlice({ text: partial, sliceEnding: true }), true, '默认续段');
+  assert.equal(shouldContinueAfterSlice({ text: '构建完成。', sliceEnding: true }), false);
+  assert.equal(shouldContinueAfterSlice({ text: '需要你授权删除数据，不可逆', sliceEnding: true }), false);
+  assert.equal(shouldContinueAfterSlice({ text: '等你确认后我再派给同事', sliceEnding: true }), false);
+});
 test('★ 模型复读的老续段尾巴一律剥掉（2.0.2 上下文残留）', () => {
   const timeTail = extractContinuation('前三步做完了。' + '\n_（这一段时间用完了，接着做下一段…）_');
   assert.equal(timeTail.wanted, true, '时间片尾巴要识别成续段收尾');

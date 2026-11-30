@@ -102,11 +102,22 @@ const COMPLETED = [
   /✅\s*(?:完成|done)/i,
 ];
 
-/** 只报了计划、没动手：结尾是「接下来我会……」「我现在开始……」。 */
+/**
+ * 只报了计划、没动手：结尾是「接下来我会……」「后续从……继续」「下一步优先处理……」。
+ *
+ * ★ 实测模型很爱在末尾写一句「后续从 X 继续」「下一步优先处理 Y，然后再……」——
+ *   旧规则强要求「我会/将要」这类情态词，于是这些**真实的未完计划**全漏了，
+ *   用户看到的是「干了一点就停死」。这里把动词放宽成一串推进词，并把尾窗从
+ *   60 字放宽到 160 字（末尾常接着一整条清单）。
+ */
 const PLAN_ONLY_TAIL = [
-  /(?:接下来|下一步|然后|随后|稍后)[，,]?\s*(?:我)?(?:会|将|要|准备|打算|就|马上|这就)[^。！？\n]{0,60}[。.!！]?\s*$/,
-  /我(?:现在|马上|这就|立即|立刻|接着|先)(?:就)?(?:开始|去|来|动手|着手)[^。！？\n]{0,60}[。.!！…]?\s*$/,
-  /\b(?:next|now),? i(?:'ll| will| am going to)\b[^.!?\n]{0,80}[.!]?\s*$/i,
+  /(?:接下来|下一步|然后|随后|稍后)[，,]?\s*(?:我)?(?:会|将|要|准备|打算|就|马上|这就)[^。！？\n]{0,160}[。.!！]?\s*$/,
+  /(?:后续|接下来|下一步|下阶段|下一阶段|随后|稍后)[，,：:]?\s*(?:从|将|先|优先|按|再|补|推进|验证|继续|会|要|开始|做|处理)[^。！？\n]{0,160}[。.!！…]?\s*$/,
+  /下一?步[：:]\s*[^。！？\n]{1,160}[。.!！…]?\s*$/,
+  /接下来的?(?:步骤|计划|安排)[：:，,]?\s*[^。！？\n]{0,160}[。.!！…]?\s*$/,
+  /我(?:现在|马上|这就|立即|立刻|接着|先)(?:就)?(?:开始|去|来|动手|着手)[^。！？\n]{0,160}[。.!！…]?\s*$/,
+  /(?:^|[\n.!?]\s*)next[,:]\s*(?:i(?:'ll| will| am going to)|we(?:'ll| will| are going to)|let's)\b[^.!?\n]{0,160}[.!]?\s*$/i,
+  /\bnext\s+steps?\s*[：:][^.!?\n]{1,160}[.!]?\s*$/i,
 ];
 
 /**
@@ -209,6 +220,94 @@ export function classifyTurnEnding(text) {
   return { kind: 'none', hit: '' };
 }
 
+/** 整体完成（整件事 / 全部 / 所有项）的明确声明，与「某个模块做完」区分。 */
+const OVERALL_DONE = [
+  /(?:已经|已|都)(?:全部|整件事|整体)(?:完成|做完|搞定|结束|收口)/,
+  /(?:全部|整体|整件事)(?:已经|均已|都已|已|都)?(?:完成|做完|搞定|结束|收口)/,
+  /(?:已|已经)?(?:完成|做完)(?:了)?(?:全部|所有|整件事)/,
+  /所有[^。！？\n]{0,30}(?:均已|都已|已|均)(?:完成|做完|验证|交付|收口)/,
+  /^(?:构建|测试|任务|修复|修改|部署|验证|检查|处理|分析)(?:已)?完成[。.!！]?$/m,
+  /\ball done\b/i,
+];
+
+/** 断点续跑中的「局部进度」开头信号。 */
+const PARTIAL_LEAD = [
+  /从上一段断点继续/,
+  /本阶段先/,
+  /本轮先(?:完成|做)/,
+  /首批已完成/,
+  /首轮已完成/,
+  /阶段性进展/,
+];
+
+/** 尾部明确写出「还有剩余项未做完」。 */
+const PARTIAL_TAIL = [
+  /还剩[^。！？\n]{0,80}?(?:未|待)(?:完成|测试|验证|核对|处理)/,
+  /待继续|待补测|待补全/,
+  /尚未覆盖/,
+  /还没测完/,
+];
+
+/** 正文是否明确声明「整件事已经完成」（不是只做完一个子模块）。 */
+export function claimsOverallCompleted(text) {
+  const body = String(text ?? '');
+  return OVERALL_DONE.some((re) => re.test(body));
+}
+
+/**
+ * 是不是「断点续跑中的局部进度 / 还有剩余项没做完」。
+ *
+ * ★ 这是「永不自主推进」的核心漏网之一：模型如实汇报「本阶段先做完了 X，还剩 Y 待验证」
+ *   —— 这明显没做完，但旧规则只认「接下来我会…」这种句式，于是直接停死。
+ *   反例保护：明确声明整体完成、且尾部没有未完计划时，不算局部进度。
+ */
+export function looksLikePartialProgress(text) {
+  const body = String(text ?? '');
+  if (!body.trim()) return false;
+  const tail = body.slice(-320);
+  const hasTail = PARTIAL_TAIL.some((re) => re.test(tail));
+  const hasLead = PARTIAL_LEAD.some((re) => re.test(body));
+  if (!hasLead && !hasTail) return false;
+  if (claimsOverallCompleted(body) && !hasTail) return false;
+  return true;
+}
+
+/**
+ * 软截止之后要不要自动续下一段。
+ *
+ * 规则（按优先级）：
+ *   1. 用户闸门（waiting / askFirst）永远优先 → 不续；
+ *   2. 模型主动写了【未完待续】→ 续（**哪怕还没到软截止**，别把标记吞掉）；
+ *   3. 没撞软截止 → 由 runContinuationGuard 处理，这里不续；
+ *   4. 撞了软截止：handedOff / 纯提问 / 不可逆 / 等用户拍板 → 不续；
+ *      尾部是未完计划或局部进度 → 续；
+ *      没明确声明整体完成 → 续（默认续段，不因漏写 6 字暗号停死）；
+ *      明确整体完成 → 不续。
+ */
+export function shouldContinueAfterSlice({
+  text = '',
+  marked = false,
+  sliceEnding = false,
+  waiting = false,
+  askFirst = false,
+  handedOff = false,
+  userPrompt = '',
+} = {}) {
+  if (waiting || askFirst) return false;
+  if (marked === true) return true;
+  if (!sliceEnding) return false;
+  if (handedOff) return false;
+  if (isPureQuestion(userPrompt)) return false;
+  const tail = String(text ?? '').slice(-320);
+  if (IRREVERSIBLE_STOP.some((re) => re.test(tail))) return false;
+  if (DEFER_TO_USER.some((re) => re.test(tail))) return false;
+  const ending = classifyTurnEnding(text);
+  if (ending.kind === 'plan_only' || ending.kind === 'continue_permission') return true;
+  if (looksLikePartialProgress(text)) return true;
+  if (!claimsOverallCompleted(text)) return true;
+  return false;
+}
+
 /** 正文里是否说了「做完了」。 */
 export function claimsCompleted(text) {
   const body = String(text ?? '');
@@ -268,6 +367,11 @@ export function shouldNudge({
     if (claimsCompleted(text) && !managed) return no('做完后的附加提议', ending.kind);
     return { nudge: true, kind: ending.kind, why: ending.hit };
   }
+  // ★ 非受管干活回合：只报了局部进度（「本阶段先…还剩…」）也必须催 ——
+  //   这是「干了一点就停死」最常见的漏网写法。
+  if (!managed && workTurn && looksLikePartialProgress(text) && !claimsOverallCompleted(text)) {
+    return { nudge: true, kind: 'partial_progress', why: '只报了局部进度，还有剩余项没做完' };
+  }
   // 受管任务：没申请完成、没登记等待就收手了 —— 催一次「做完就交付，没做完就继续」
   if (managed) return { nudge: true, kind: 'managed_unfinished', why: '没有申请完成也没有登记等待' };
   return no('正常收尾');
@@ -283,6 +387,13 @@ export function nudgePrompt(kind, { managed = false, isDeptLead = false } = {}) 
   // ★ 多人部门负责人：它「说了安排但没 @ 人」时，催它自己干等于让它包办整个部门。
   //   这里改成催它把活**派出去**（@ 同事会被系统自动唤醒）。
   if (isDeptLead && !managed) {
+    if (kind === 'partial_progress') {
+      return [
+        '【系统】你是多人部门负责人：刚才只完成了其中一段/一个子模块，不要停在阶段汇报。',
+        '请直接在回复正文里用「@同事名字」把剩下还没做的部分派给对应的空闲成员并行推进，直到全部完成再收口。',
+        '不要以“不想等/不空等”为由替空闲成员包办全部工作。',
+      ].join('\n');
+    }
     return [
       '【系统】你是多人部门负责人：刚才说了接下来的安排，但正文里还没有用「@同事名字」把活真正派出去。',
       '请直接在回复正文里用「@同事名字」把具体分工派给对应的专职成员（写清要做什么、交回什么），系统会自动唤醒他们并行执行。',
@@ -292,7 +403,9 @@ export function nudgePrompt(kind, { managed = false, isDeptLead = false } = {}) 
   }
   const head = kind === 'plan_only'
     ? '【系统】你刚才说了接下来要做什么，但还没动手 —— 现在就去做，不用等确认。'
-    : '【系统】继续执行，不要停下来问「要不要继续」。';
+    : kind === 'partial_progress'
+      ? '【系统】刚才只完成了其中一段/一个模块，不要停在阶段汇报 —— 立即继续推进剩余无需授权的部分，直到全部完成再给最终结论。'
+      : '【系统】继续执行，不要停下来问「要不要继续」。';
   const lines = [
     head,
     '拿不准的地方按最合理的做法推进，把你做的假设记下来、在最后的汇报里列出来（用户随时可以插话纠正）。',
@@ -332,10 +445,10 @@ export function wrapUpPrompt({ managed = false, reason = 'time', canContinue = t
   }
   return [
     head + '把手上这一步收个尾（别再开新的大步骤）。',
-    `如果还没做完、需要系统接着跑下一段：最后单独一行只写「${CONTINUE_MARKER}」。` +
-      '不用汇报中间进度（要 @ 同事派活、或者需要用户拍板/给东西时才写正文）。',
-    '如果已经全部做完，就直接给最终结果，不要写这个标记。',
-    '如果卡在等用户提供东西（粘贴密钥、账号密码）或等用户拍板，就直接说明并停下来等用户，不要写这个标记 —— 写了系统会以为你还要继续，立刻再跑一段。',
+    '如果已经全部做完：明确写清「全部已完成」并给最终结论 —— 系统看到这句就收口，不会再跑下一段。',
+    '如果卡在等用户提供东西（粘贴密钥、账号密码）或等用户拍板，就直接说明并停下来等用户 —— 不要写这个标记，系统不会再自动续。',
+    '其余情况（没做完、或只做完了其中一段）：**系统会自动接着跑下一段** —— 不用汇报中间进度，' +
+      `也可以在这一行末尾写「${CONTINUE_MARKER}」明确表态。`,
   ].join('\n');
 }
 

@@ -177,6 +177,9 @@ await test('workDoneBy：只认运行层事实（改了文件 / 登记了产物�
   assert.equal(workDoneBy(null), false);
   assert.equal(workDoneBy({ ok: true, text: '我改好了' }), false, '只说不算');
   assert.equal(workDoneBy({ work: { files: 3 } }), true);
+  // ★ Phase 2.8：只读实测（浏览器/接口核验）不改文件，但工具调用数是运行层事实。
+  assert.equal(workDoneBy({ work: { files: 0, tools: 8 } }), true);
+  assert.equal(workDoneBy({ work: { files: 0, tools: 0 }, artifacts: [] }), false);
   assert.equal(workDoneBy({ artifacts: ['out/report.md'] }), true);
   assert.equal(workDoneBy({ attemptEvent: { attempt: { artifacts: ['a.csv'] } } }), true);
   assert.equal(workDoneBy({ work: { files: 0 }, artifacts: [] }), false);

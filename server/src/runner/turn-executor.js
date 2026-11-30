@@ -11,6 +11,7 @@
 import { log, newId } from '../util.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
 import { formatReactionNote } from '../reactions.js';
+import { shouldContinueAfterSlice } from '../turn-continuation.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
 import { readForModel, saveFromPath } from '../attachments.js';
@@ -1066,8 +1067,15 @@ async function runWithLease(
     const marked = extractContinuation(finalText);
     const hasVisibleText = Boolean(marked.wanted ? marked.text : rawFinalText);
     if (marked.wanted) finalText = marked.text || '（这一段先做到这里）';
-    const continueWanted = !isManaged && autoContinueOn
-      && ((sliceEnding && marked.wanted) || stepCapHit);
+    // ★ 软截止默认续段：只有「整体完成 / 等授权 / 已交接 / 纯提问」才停，不再要求写暗号。
+    const userWaiting = Boolean(reportWaiting('need_approval') || reportWaiting('need_input') || reportWaiting('waiting_dependency') || firstNewApproval() || askedUser);
+    const handoffNow = hasGroupHandOff({ store: runner.store, roomId, botId, text: finalText, managed: isManaged, delegated });
+    const continueWanted = !isManaged && autoContinueOn && guardAutonomous && (stepCapHit
+      || shouldContinueAfterSlice({
+        text: finalText, marked: marked.wanted, sliceEnding, waiting: userWaiting,
+        askFirst: askFirstAtStart || wantsAskFirst(entry.turnAmends ?? []),
+        handedOff: handoffNow, userPrompt: String(meta?.text ?? (groupTurn ? '' : prompt)),
+      }));
     const continuing = continueWanted || sliceYield || (isManaged && stepCapHit);
     if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : sliceReason };
 
@@ -1088,7 +1096,8 @@ async function runWithLease(
     return withAttempt({
       ok: true, text: finalText, ms: Date.now() - started,
       ...settled.tail,
-      work: { files: Number(changed?.total ?? 0) }, // 改动数：推进器据此区分干活与卡住
+      // 推进器据此区分干活与卡住：只读工具也算干活（Phase 2.8）
+      work: { files: Number(changed?.total ?? 0), tools: toolCalls },
     }, {
       usage: meter.snapshot(), artifacts: artifactPathsOf(produced),
       stepCapHit: stepCapHit || sliceYield, needsApproval: firstNewApproval(),
@@ -1132,7 +1141,7 @@ async function runWithLease(
       return withAttempt({
         ok: true, text: capPartial, ms: Date.now() - started,
         ...capSettled.tail,
-        work: { files: Number(capChanged?.total ?? 0) },
+        work: { files: Number(capChanged?.total ?? 0), tools: toolCalls },
       }, {
         usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), stepCapHit: true,
       });

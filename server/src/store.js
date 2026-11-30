@@ -137,7 +137,7 @@ export const GROUP_LIMITS_DEFAULT = {
    *   · 群聊要推进任务，一两轮的 @ 已经够；
    *   · 真需要长跑的任务该拆成多次用户消息，而不是一条消息里闷头跑。
    */
-  maxRuns: 20,
+  maxRuns: 40,
   /** 部门里单次最多**来回几轮**（对话轮次，不是工具调用次数） */
   maxSteps: 30,
   /**
@@ -1235,6 +1235,19 @@ export class Store {
       if (saved.maxRuns === 10) out.maxRuns = GROUP_LIMITS_DEFAULT.maxRuns;
       this.state.groupLimits = { ...out };
       this.state.groupLimitsMigrated = true;
+      this.scheduleSave();
+      this.bus.emit('event', { t: 'groupLimits.updated', limits: { ...out } });
+    }
+    // ★ 上一版默认 maxRuns = 20：7 人部门跑 3~4 波就撞顶，看着像「半路停死」。
+    //   用户没显式改过、值也仍是旧默认 20 → 平滑升到 40（只迁一次）。
+    if (
+      this.state.groupLimitsMaxRunsMigrated !== true &&
+      saved.maxRuns === 20 &&
+      this.state.groupLimitsExplicit?.maxRuns !== true
+    ) {
+      out.maxRuns = GROUP_LIMITS_DEFAULT.maxRuns;
+      this.state.groupLimits = { ...out };
+      this.state.groupLimitsMaxRunsMigrated = true;
       this.scheduleSave();
       this.bus.emit('event', { t: 'groupLimits.updated', limits: { ...out } });
     }

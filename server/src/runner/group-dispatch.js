@@ -74,7 +74,7 @@ export function queueWaveReviewItem({
     sourceMessageId: null,
     waveReview: true,
     reason:
-      '成员已交回这一波结果：若还有下一波分工，直接 @ 对应成员继续派活；若整件事已完成，直接给用户最终结论且不要再 @ 任何人',
+      '成员已交回这一波结果：核对整个目标里是否还有未覆盖的模块或未完成的步骤 —— 还有就立刻 @ 对应成员继续派下一波（不要停在阶段汇报）；只有全部无需授权的工作都已完成时，才给用户最终结论且不再 @ 任何人',
   });
   return true;
 }

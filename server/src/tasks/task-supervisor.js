@@ -3250,6 +3250,10 @@ export function bumpStall(taskRun, { didWork = false } = {}) {
 export function workDoneBy(raw) {
   if (!raw || typeof raw !== 'object') return false;
   if (Number(raw.work?.files ?? 0) > 0) return true;
+  // ★ 只读实测（浏览器/接口核验）不改文件，但工具调用数是运行层的真实事件计数。
+  //   只认 files 会把「查了一小时接口、一份文件没改」误判成 no_progress 直接阻塞；
+  //   无界空转仍由双档停滞里的 maxMilestoneRounds 兜底。
+  if (Number(raw.work?.tools ?? 0) > 0) return true;
   const listed = Array.isArray(raw.attemptEvent?.attempt?.artifacts)
     ? raw.attemptEvent.attempt.artifacts
     : (Array.isArray(raw.artifacts) ? raw.artifacts : []);

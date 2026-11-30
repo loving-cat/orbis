@@ -269,6 +269,66 @@ await test('收尾轮（noContinueGuard）不催', async () => {
 // 3. 软截止 / 续段
 // ---------------------------------------------------------------------------
 
+await test('★ Phase 2.8：软截止漏写【未完待续】只回报阶段进度 → 默认自动续段', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'build' } });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'bash' });
+      begin(emit);
+      reply(emit, '我已从上一段断点继续，完成了“私募产品库”的只读路径。');
+    },
+  ], { runTimeoutMs: 150, turnGraceMs: 3000, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '把这个产品库全流程验证一遍');
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.continuation?.reason, 'time', '没写标记也要续（漏写 6 字暗号不该停死）');
+});
+
+await test('★ Phase 2.8：软截止但明确写「构建完成。」→ 不续段', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'build' } });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'bash' });
+      begin(emit);
+      reply(emit, '构建完成。');
+    },
+  ], { runTimeoutMs: 150, turnGraceMs: 3000, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '构建一下');
+  assert.equal(res.ok, true, res.error);
+  assert.ok(!res.continuation, '明确整体完成不能再跑下一段');
+});
+
+await test('★ Phase 2.8：软截止且结尾是不可逆说明 → 停下等用户', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'build' } });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'bash' });
+      begin(emit);
+      reply(emit, '需要你授权删除数据，这一步不可逆，等你确认。');
+    },
+  ], { runTimeoutMs: 150, turnGraceMs: 3000, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '清理旧数据');
+  assert.equal(res.ok, true, res.error);
+  assert.ok(!res.continuation, '不可逆动作必须等用户授权');
+});
+
+await test('★ Phase 2.8：没到软截止但模型主动写【未完待续】→ 照样续段', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      begin(emit);
+      await work(emit);
+      reply(emit, `第一批只做了一半。\n${CONTINUE_MARKER}`);
+    },
+  ], { autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '做很久的活');
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.continuation?.reason, 'time', '主动标记不能被吞掉');
+});
 await test('★ 软截止：到点先发收尾通知，它写了续段标记 → 让出待续，私聊自动排下一段', async () => {
   const { runner, room, bot, session } = setup([
     async ({ emit, session: s }) => {

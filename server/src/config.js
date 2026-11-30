@@ -261,7 +261,8 @@ export function createConfig(overrides = {}) {
     // 回合收尾续跑守卫：半路停下来问「要不要继续」时自动催它继续
     continueGuard: readBrandEnv(env, 'CONTINUE_GUARD') !== '0',
     // 每轮最多催几次（催了仍只回文字就说明它真的需要用户，不再催）
-    continueGuardMax: Number(readBrandEnv(env, 'CONTINUE_GUARD_MAX') ?? 2),
+    // ★ 2 → 6：多模块任务要连续催 4~6 次才推得完；催完不调工具仍会 1 次即停（见 turn-slicing）。
+    continueGuardMax: Number(readBrandEnv(env, 'CONTINUE_GUARD_MAX') ?? 6),
     // 非受管私聊连续自动续段的上限（每段约一个单段时长）
     autoContinueMax: Number(readBrandEnv(env, 'AUTO_CONTINUE_MAX') ?? 12),
     hostname: os.hostname(),
