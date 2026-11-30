@@ -26,6 +26,9 @@ const PASS_ONLY = /^\[?PASS\]?$/i;
 export function isCountableUnreadMessage(msg) {
   if (!msg || msg.authorType !== 'bot') return false;
   if (msg.status !== 'done') return false;
+  // 团队群镜像到成员私聊的「进展回执」（meta.progress）不算未读：
+  // 那是过程播报，不是给用户的消息 —— 计入只会让每个成员私聊都挂着红点。
+  if (msg.meta?.progress === true) return false;
   const text = String(msg.text ?? '').trim();
   const hasText = text.length > 0 && !PASS_ONLY.test(text);
   const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;

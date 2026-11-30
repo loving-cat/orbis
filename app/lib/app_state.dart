@@ -226,6 +226,18 @@ class AppState extends ChangeNotifier {
   /// 只靠消息扫描会漏：没打开过的房间根本不在 messages 里，角标就会少算。
   Set<String>? _pendingApprovalIds;
 
+  /// 这条审批卡在服务端还有效吗？
+  ///
+  /// 服务端 `/api/state` 会下发 `pendingApprovalIds` 权威清单；有它时以它为准，
+  /// 避免历史消息里那张早已处理/被清理的审批卡永远挂「待批准」。
+  /// 老服务端没有这个字段（`_pendingApprovalIds == null`）时保持旧行为。
+  bool isApprovalStillPending(String? approvalId) {
+    final ids = _pendingApprovalIds;
+    if (ids == null) return true;
+    if (approvalId == null || approvalId.isEmpty) return true;
+    return ids.contains(approvalId);
+  }
+
   /// 还没点的审批卡：有权威清单就用它，否则回退到本地消息扫描。
   int _pendingApprovalCount() {
     final authoritative = _pendingApprovalIds;
@@ -3847,6 +3859,9 @@ class AppState extends ChangeNotifier {
   /// 判据与 blob 头像/角标共用同一套口径（正文非空或带附件、非 [PASS]）。
   void _onDoneForUnread(Msg msg) {
     if (msg.authorType != 'bot' || msg.status != 'done') return;
+    // 团队进展回执（meta.progress）是过程播报，不是给用户的消息：
+    // 计入未读会让每个成员私聊永远挂着红点。
+    if (msg.isProgress) return;
     final text = msg.text.trim();
     final countable = (text.isNotEmpty && !_isPassText(text)) ||
         msg.attachments.isNotEmpty;
@@ -3886,6 +3901,8 @@ class AppState extends ChangeNotifier {
 
   void _maybeNotify(Msg msg) {
     if (msg.authorType != 'bot') return;
+    // 进展回执不弹系统通知 / 前台强提醒（同上：它不是一条「回复」）
+    if (msg.isProgress) return;
     final text = msg.text.trim();
     if (text.isEmpty) return;
     // ★ PASS 不弹通知。

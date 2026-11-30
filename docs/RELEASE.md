@@ -266,7 +266,7 @@ alpha.1 的教训（这次照做）：
 ### `v2.0.0-rc.x` → `v2.0.0` GA 清单
 
 > **状态：`v2.0.0` 已于 2026-11-27 发布**（正式版，**不带** `--prerelease`，已成为 `/releases/latest`）。下面这套流程保留作为**下一次 GA 的模板**：
-> 门禁数以本次为准（2026-11-30 复核：`v2.1.0` 之后）—— server **223/223**、flutter **1216 通过 / 3 跳过**、cargo **29/29**；`flutter analyze` 0 issue、`flutter build windows --debug` 通过；check-consistency 8/8、capability-drift 16 动作 / 75 工具 / 3 派生层、check-pack 557 文件 / 1.58MB、spec-progress 6 文档 / 44 SHA / 173 路径。
+> 门禁数以本次为准（2026-11-30 复核：`v2.1.0` 之后）—— server **223/223**、flutter **1220 通过 / 3 跳过**、cargo **29/29**；`flutter analyze` 0 issue、`flutter build windows --debug` 通过；check-consistency 8/8、capability-drift 16 动作 / 75 工具 / 3 派生层、check-pack 557 文件 / 1.58MB、spec-progress 6 文档 / 44 SHA / 173 路径。
 
 
 > rc.1 是**预发布**（`--prerelease`）：先把整条栈合进 `main`、切 rc.1、跑真机验收；
@@ -301,7 +301,7 @@ cd server && node tests/all.mjs            # 期望 223/223（含 real-sdk-lanes
 cargo test --release --manifest-path ../native/orbis-desktop-win/Cargo.toml   # 期望 29/29
 cd .. && node scripts/check-style.mjs && node scripts/check-legacy.mjs --strict   && node scripts/check-spec-progress.mjs && node scripts/check-secrets.mjs   && node scripts/check-licenses.mjs --check
 cd server && node scripts/check-consistency.mjs && node scripts/check-capability-drift.mjs
-cd ../app && flutter analyze && flutter test        # 期望 1216 通过 / 3 跳过
+cd ../app && flutter analyze && flutter test        # 期望 1220 通过 / 3 跳过
 
 # 3. 原生助手产物（阶段 B：常驻 serve + 原生截图）
 powershell -File scripts/build-desktop-win.ps1          # → resources/orbis-desktop-win.exe + .sha256

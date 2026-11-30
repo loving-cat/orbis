@@ -121,5 +121,29 @@ await test('回答太长会被截断，不会把存储撑爆', () => {
   assert.equal(saved.length, 500);
 });
 
+await test('多张历史未答卡片：一次回答全部收口，返回最新那张', () => {
+  // 老数据里可能堆着多张没人答的 ask 卡（旧版一次只标最新一张），
+  // 只收口最新那张的话，重启后更早的卡会重新变成「等你回复」。
+  const fresh = store.ensureDm(store.createBot({ name: '多卡房间', persona: 'x' }).id);
+  const make = (text) => store.appendMessage({
+    roomId: fresh.id,
+    authorType: 'bot',
+    authorId: 'bot-9',
+    authorName: '多卡房间',
+    kind: 'ask',
+    text,
+    status: 'done',
+    meta: { options: [] },
+  });
+  const older = make('先问的');
+  const newer = make('后问的');
+  const updated = store.answerPendingAsk(fresh.id, '一起答了');
+  assert.equal(updated?.id, newer.id, '返回值仍是最新那张（兼容既有语义）');
+  assert.equal(store.getMessage(fresh.id, older.id).meta.answer, '一起答了', '更早的未答卡也要收口');
+  assert.equal(store.getMessage(fresh.id, newer.id).meta.answer, '一起答了');
+  assert.equal(store.answerPendingAsk(fresh.id, '再答一次'), null, '都答过之后再调应返回 null');
+});
+
 console.log(`\n${failed ? '✗' : '✓'} ${passed} 通过，${failed} 失败`);
+
 process.exit(failed ? 1 : 0);

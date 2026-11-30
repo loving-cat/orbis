@@ -198,6 +198,32 @@ await test('HTTP POST /read：推进 + room.read 广播 + 404', async () => {
   }
 });
 
+
+await test('进展回执（meta.progress）不计入成员私聊未读', () => {
+  const bot = store.createBot({ name: '进展回执测试员', persona: 't' });
+  const room = store.ensureDm(bot.id);
+  assert.equal(
+    isCountableUnreadMessage({
+      authorType: 'bot', status: 'done', text: '进展：已抓取 200 只', meta: { progress: true },
+    }),
+    false,
+    '团队群镜像过来的进展回执不是给用户的消息',
+  );
+  assert.equal(
+    isCountableUnreadMessage({ authorType: 'bot', status: 'done', text: '做好了' }),
+    true,
+  );
+  store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorName: bot.name,
+    text: '进展：已抓取 200 只', status: 'done', meta: { progress: true },
+  });
+  assert.equal(store.roomSummary(store.state.rooms[room.id]).unreadCount, 0, '回执不能加未读');
+  store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorName: bot.name, text: '做好了', status: 'done',
+  });
+  assert.equal(store.roomSummary(store.state.rooms[room.id]).unreadCount, 1, '真正的回复仍然计 1');
+});
+
 server.close();
 
 const failed = results.filter((r) => !r.ok);

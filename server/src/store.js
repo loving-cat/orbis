@@ -3485,28 +3485,33 @@ export class Store {
    * （点了某个选项，或者自己打了一句），这件事就已经往下走了 ——
    * 卡片还挂着能被再点第二次，只会让人迷惑“我刚才点了吗”／误点拨乱进程。
    *
-   * 只标**最新一张**：老的卡片在它被回答时就已经标过了；一次回答只对应一张卡。
+   * 不过磁盘里可能残留**多张**历史未答卡（老版本一次只标最新一张），
+   * 只收口最新那张的话，重启后更早的卡会重新冒出来 —— 右栏永远挂着
+   * 「待回复」。所以这里把所有未答卡一起标上同一个回答，
+   * 返回**最新被更新的那张**（既有断言按“最近一次提问”的语义写）。
    *
-   * @returns {object|null} 被更新的消息
+   * @returns {object|null} 被更新的消息（最新一张）
    */
   answerPendingAsk(roomId, answer, { silent = false } = {}) {
     const list = this.messages.get(roomId);
     if (!Array.isArray(list)) return null;
+    const answered = String(answer ?? '').slice(0, 500);
+    const at = now();
+    let newest = null;
     for (let i = list.length - 1; i >= 0; i--) {
       const msg = list[i];
       if (msg?.kind !== 'ask') continue;
       // 已答过的跳过，继续往前找
       if (msg.meta?.answer != null) continue;
-      const answered = String(answer ?? '').slice(0, 500);
       const next = this.updateMessage(
         roomId,
         msg.id,
-        { meta: { ...(msg.meta ?? {}), answer: answered, answeredAt: now() } },
+        { meta: { ...(msg.meta ?? {}), answer: answered, answeredAt: at } },
         { silent },
       );
-      return next;
+      if (!newest) newest = next;
     }
-    return null;
+    return newest;
   }
 
   /**
