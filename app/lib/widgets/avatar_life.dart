@@ -49,6 +49,12 @@ class AvatarLife {
   /// 整颗头像倾斜时慢半拍才不显得"抽搐"（整块动比只动眼睛更容易看出急）。
   static const gazeFollowRate = 9.0;
 
+  /// 自主环境微动作（环视 / 歪头 / 点头）的阻尼速率。
+  ///
+  /// 比指针跟随慢得多（3.2 vs 9.0）：自主动作是「自己想了一下」的节奏，
+  /// 用 9.0 会变成抽搐；归位也走这个速率，收得干净又不突然。
+  static const ambientGazeRate = 3.2;
+
   /// 在 `MaterialApp.builder` 里套一层：让所有头像都能知道鼠标在哪。
   static Widget watchPointer({required Widget child}) {
     return MouseRegion(
@@ -153,4 +159,178 @@ enum AvatarMood {
 
   /// 是否处于主动干活状态（免除 6 秒休眠）。
   bool get isActiveWork => this == AvatarMood.busy || this == AvatarMood.speaking;
+}
+
+/// 一步环境微动作：视线/歪头目标 + 保持时长，可选触发双眨眼。
+class AmbientGestureStep {
+  const AmbientGestureStep({
+    required this.targetGaze,
+    required this.targetRoll,
+    required this.holdMs,
+    this.triggerDoubleBlink = false,
+  });
+
+  /// 目标视线偏移（逻辑像素，已按头像尺寸缩放）。
+  final Offset targetGaze;
+
+  /// 目标歪头角度（弧度，叠加在角色自身 restTilt 上）。
+  final double targetRoll;
+
+  /// 保持多久（毫秒）再走下一步。
+  final int holdMs;
+
+  /// 这一步同时眨两下（思考/会意感，不额外开 Ticker）。
+  final bool triggerDoubleBlink;
+}
+
+/// 回正步：所有序列都以它收尾，保证动作结束停在「正视前方、不歪头」。
+const AmbientGestureStep ambientRestStep = AmbientGestureStep(
+  targetGaze: Offset.zero,
+  targetRoll: 0,
+  holdMs: 280,
+);
+
+/// 按心情生成一串环境微动作（纯函数，可单测）。
+///
+/// 约束：
+///   · 单步总时长（含回正）<= 2.4s —— 一口气做太久会像抽搐；
+///   · **最后一步永远是 [ambientRestStep]**（Offset.zero / roll 0）；
+///   · 只用传入的 [rng]，不读时钟、不建 Timer（执行在 BlobAvatar 里）。
+List<AmbientGestureStep> planAmbientGesture({
+  required AvatarMood mood,
+  required math.Random rng,
+  required double size,
+}) {
+  final reach = size * 0.16;
+  final dir = rng.nextBool() ? 1.0 : -1.0;
+  switch (mood) {
+    case AvatarMood.busy:
+      // 三种思考动作轮换：阅读扫视 / 轻歪头思考 / 思考双眨眼
+      switch (rng.nextInt(3)) {
+        case 0:
+          return [
+            AmbientGestureStep(
+              targetGaze: Offset(dir * reach * 0.85, -reach * 0.30),
+              targetRoll: dir * 0.02,
+              holdMs: 620,
+            ),
+            AmbientGestureStep(
+              targetGaze: Offset(-dir * reach * 0.85, -reach * 0.30),
+              targetRoll: -dir * 0.02,
+              holdMs: 620,
+            ),
+            ambientRestStep,
+          ];
+        case 1:
+          return [
+            AmbientGestureStep(
+              targetGaze: Offset(dir * reach * 0.25, -reach * 0.45),
+              targetRoll: dir * 0.08,
+              holdMs: 700,
+            ),
+            AmbientGestureStep(
+              targetGaze: Offset.zero,
+              targetRoll: dir * 0.05,
+              holdMs: 260,
+            ),
+            ambientRestStep,
+          ];
+        default:
+          return [
+            const AmbientGestureStep(
+              targetGaze: Offset.zero,
+              targetRoll: 0,
+              holdMs: 160,
+              triggerDoubleBlink: true,
+            ),
+            ambientRestStep,
+          ];
+      }
+    case AvatarMood.speaking:
+      // 轻点头（两下）或轻柔交流扫视
+      if (rng.nextBool()) {
+        return [
+          AmbientGestureStep(
+            targetGaze: Offset(0, reach * 0.18),
+            targetRoll: dir * 0.015,
+            holdMs: 240,
+          ),
+          AmbientGestureStep(
+            targetGaze: Offset(0, -reach * 0.02),
+            targetRoll: 0,
+            holdMs: 160,
+          ),
+          AmbientGestureStep(
+            targetGaze: Offset(0, reach * 0.12),
+            targetRoll: -dir * 0.012,
+            holdMs: 220,
+          ),
+          ambientRestStep,
+        ];
+      }
+      return [
+        AmbientGestureStep(
+          targetGaze: Offset(dir * reach * 0.50, -reach * 0.10),
+          targetRoll: dir * 0.02,
+          holdMs: 520,
+        ),
+        AmbientGestureStep(
+          targetGaze: Offset(-dir * reach * 0.50, -reach * 0.10),
+          targetRoll: -dir * 0.02,
+          holdMs: 520,
+        ),
+        ambientRestStep,
+      ];
+    case AvatarMood.listening:
+      // 轻歪头倾听（朝下看）或轻点头
+      if (rng.nextBool()) {
+        return [
+          AmbientGestureStep(
+            targetGaze: Offset(dir * reach * 0.15, reach * 0.45),
+            targetRoll: dir * 0.07,
+            holdMs: 760,
+          ),
+          ambientRestStep,
+        ];
+      }
+      return [
+        AmbientGestureStep(
+          targetGaze: Offset(0, reach * 0.30),
+          targetRoll: 0,
+          holdMs: 300,
+        ),
+        AmbientGestureStep(
+          targetGaze: Offset(0, reach * 0.05),
+          targetRoll: 0,
+          holdMs: 220,
+        ),
+        ambientRestStep,
+      ];
+    case AvatarMood.idle:
+    case AvatarMood.happy:
+      // 柔和环视 / 轻歪头：幅度比 busy 更轻
+      if (rng.nextBool()) {
+        return [
+          AmbientGestureStep(
+            targetGaze: Offset(dir * reach * 0.40, -reach * 0.05),
+            targetRoll: dir * 0.012,
+            holdMs: 640,
+          ),
+          AmbientGestureStep(
+            targetGaze: Offset(-dir * reach * 0.40, -reach * 0.05),
+            targetRoll: -dir * 0.012,
+            holdMs: 640,
+          ),
+          ambientRestStep,
+        ];
+      }
+      return [
+        AmbientGestureStep(
+          targetGaze: Offset(dir * reach * 0.12, -reach * 0.20),
+          targetRoll: dir * 0.05,
+          holdMs: 700,
+        ),
+        ambientRestStep,
+      ];
+  }
 }

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'avatar_character.dart';
+import '../reaction_palette.dart';
 import 'avatar_life.dart';
 import 'avatar_projection.dart';
 import 'avatar_solid.dart';
@@ -21,6 +22,9 @@ class AvatarCharacterPainter extends CustomPainter {
     this.ring = false,
     this.mood = AvatarMood.idle,
     this.smile = 0,
+    this.extraRoll = 0.0,
+    this.reactionMood,
+    this.reactionIntensity = 0.0,
   });
 
   final AvatarCharacter character;
@@ -32,6 +36,15 @@ class AvatarCharacterPainter extends CustomPainter {
   final bool ring;
   final AvatarMood mood;
   final double smile;
+
+  /// 额外歪头（弧度）：环境微动作与表态联动的轻歪头都走这里。
+  final double extraRoll;
+
+  /// 表态微表情的情绪档位（null = 不画）。
+  final ReactionMood? reactionMood;
+
+  /// 表态微表情强度（0..1，由 BlobAvatar 的包络驱动，结束归 0）。
+  final double reactionIntensity;
 
   static final Map<AvatarCharacterKind, _Geometry> _geometries = {};
   static final Map<int, _Palette> _palettes = {};
@@ -57,8 +70,10 @@ class AvatarCharacterPainter extends CustomPainter {
     final breathWave = math.sin(phase);
     final squeeze =
         (1.0 + poke.clamp(-0.35, 1.0) * 0.065) * (1.0 + breathWave * 0.012);
-    final dynamicRoll =
-        character.restTilt - projection.yaw * 0.10 + breathWave * 0.020;
+    final dynamicRoll = character.restTilt -
+        projection.yaw * 0.10 +
+        breathWave * 0.020 +
+        extraRoll;
     final front = projection.planeTransform(
       depth: AvatarProjection.frontDepth,
       roll: dynamicRoll,
@@ -169,18 +184,42 @@ class AvatarCharacterPainter extends CustomPainter {
       mood == AvatarMood.happy ? 1.0 : 0.0,
     );
 
-    if (effectiveSmile > 0.25 && side >= 20 && blink < 0.4) {
-      final stroke = math.max(
-        eyeWidth * 0.56,
-        0.85 / side / projection.fit,
-      );
-      final archPaint = Paint()
-        ..color = palette.eyePaint.color
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = stroke;
-      final hw = eyeWidth * 0.86;
-      final archH = eyeHeight * 0.48 * effectiveSmile;
+    // ★ 表态微表情：单一真源 ReactionMood，纯 Path/RRect，0 模糊/0 离屏层。
+    final reaction = reactionIntensity.clamp(0.0, 1.0);
+    final reactionActive = reactionMood != null &&
+        reaction > 0.05 &&
+        side >= 18 &&
+        blink < 0.4;
+    final reactionMoodNow = reactionActive ? reactionMood : null;
+    final stroke = math.max(
+      eyeWidth * 0.56,
+      0.85 / side / projection.fit,
+    );
+    final archPaint = Paint()
+      ..color = palette.eyePaint.color
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = stroke;
+    final hw = eyeWidth * 0.86;
+    // 弯月笑眼：positive 用强度放大，neutral 只是温和轻笑
+    final archStrength = switch (reactionMoodNow) {
+      ReactionMood.positive => 0.55 + reaction * 0.45,
+      ReactionMood.neutral => 0.25 + reaction * 0.25,
+      _ => effectiveSmile,
+    };
+    final smileEyes = reactionMoodNow == ReactionMood.positive ||
+        reactionMoodNow == ReactionMood.neutral ||
+        (reactionMoodNow == null &&
+            effectiveSmile > 0.25 &&
+            side >= 20 &&
+            blink < 0.4);
+    final normalEyes = {
+      ReactionMood.playful: {-1.0}, // 左眼正常睁亮，右眼眨（sign=1 画弧）
+      ReactionMood.skeptical: {-1.0, 1.0}, // 两只都在，左眼压扁（见下方 squint）
+    }[reactionMoodNow] ??
+        { -1.0, 1.0 };
+    if (smileEyes) {
+      final archH = eyeHeight * 0.48 * archStrength;
       for (final sign in [-1.0, 1.0]) {
         final center = faceCenter + Offset(sign * spacing, eyeHeight * 0.12);
         final arc = Path()
@@ -193,25 +232,60 @@ class AvatarCharacterPainter extends CustomPainter {
           );
         canvas.drawPath(arc, archPaint);
       }
+    } else if (reactionMoodNow == ReactionMood.negative) {
+      // 柔和垂眼：两条向下浅弧（委屈但不夸张）
+      final archH = eyeHeight * 0.30 * reaction;
+      for (final sign in [-1.0, 1.0]) {
+        final center = faceCenter + Offset(sign * spacing, eyeHeight * 0.10);
+        final arc = Path()
+          ..moveTo(center.dx - hw, center.dy)
+          ..quadraticBezierTo(
+            center.dx,
+            center.dy + archH * 1.4,
+            center.dx + hw,
+            center.dy,
+          );
+        canvas.drawPath(arc, archPaint);
+      }
     } else {
       final opening = 1 - blink.clamp(0.0, 1.0) * 0.91;
-      final visibleHeight = math.max(
+      final baseHeight = math.max(
         0.65 / side / projection.fit / math.cos(projection.pitch),
         eyeHeight * opening,
       );
+      // 狡黠/怀疑：一只眼压扁 + 瞳位微偏（斜视感）
+      final squint = reactionMoodNow == ReactionMood.skeptical ? reaction : 0.0;
+      final shift = reactionMoodNow == ReactionMood.skeptical
+          ? Offset(eyeWidth * 0.12 * squint, 0)
+          : Offset.zero;
       for (final sign in [-1.0, 1.0]) {
-        final center = faceCenter + Offset(sign * spacing, 0);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromCenter(
-              center: center,
-              width: eyeWidth,
-              height: visibleHeight,
+        if (normalEyes.contains(sign)) {
+          final center = faceCenter + Offset(sign * spacing, 0);
+          final height = sign < 0 ? baseHeight * (1 - squint * 0.32) : baseHeight;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(
+                center: center + shift,
+                width: eyeWidth,
+                height: height,
+              ),
+              Radius.circular(eyeWidth * 0.5),
             ),
-            Radius.circular(eyeWidth * 0.5),
-          ),
-          palette.eyePaint,
-        );
+            palette.eyePaint,
+          );
+        } else {
+          // playful：右眼画成弯弧眨眼
+          final center = faceCenter + Offset(sign * spacing, eyeHeight * 0.10);
+          final arch = Path()
+            ..moveTo(center.dx - hw, center.dy)
+            ..quadraticBezierTo(
+              center.dx,
+              center.dy - eyeHeight * 0.42 * math.max(reaction, 0.6),
+              center.dx + hw,
+              center.dy,
+            );
+          canvas.drawPath(arch, archPaint);
+        }
       }
     }
     canvas.restore();
@@ -228,7 +302,10 @@ class AvatarCharacterPainter extends CustomPainter {
       oldDelegate.gaze != gaze ||
       oldDelegate.ring != ring ||
       oldDelegate.mood != mood ||
-      oldDelegate.smile != smile;
+      oldDelegate.smile != smile ||
+      oldDelegate.extraRoll != extraRoll ||
+      oldDelegate.reactionMood != reactionMood ||
+      oldDelegate.reactionIntensity != reactionIntensity;
 }
 
 class _Palette {

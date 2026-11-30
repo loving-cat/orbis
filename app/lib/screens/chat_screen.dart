@@ -1524,8 +1524,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         GroupBlobAvatar(
                           seeds: room.botIds,
                           size: 22,
-                          animate: roomAvatarMood.isActiveWork,
+                          // idle 6 秒后自己 _sleep（0 Ticker）；表态/活动才醒 1.4s~6s
+                          animate: true,
                           mood: roomAvatarMood,
+                          activityListenable: state.roomActivityTickFor(
+                            room.id,
+                          ),
+                          reactionListenable: state.lastReactionEvent,
+                          reactionRoomId: room.id,
                         )
                       else
                         BlobAvatar(
@@ -1541,6 +1547,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           size: 22,
                           animate: true,
                           mood: roomAvatarMood,
+                          activityListenable: state.roomActivityTickFor(
+                            room.id,
+                          ),
+                          reactionListenable: state.lastReactionEvent,
+                          reactionRoomId: room.id,
                         ),
                       const SizedBox(width: 8),
                       Text(
@@ -2315,6 +2326,9 @@ class _EmptyHint extends StatelessWidget {
                 size: 64,
                 animate: true,
                 mood: mood,
+                activityListenable: state.roomActivityTickFor(room.id),
+                reactionListenable: state.lastReactionEvent,
+                reactionRoomId: room.id,
               )
             else
               BlobAvatar(
@@ -2326,6 +2340,9 @@ class _EmptyHint extends StatelessWidget {
                 size: 64,
                 animate: true,
                 mood: mood,
+                activityListenable: state.roomActivityTickFor(room.id),
+                reactionListenable: state.lastReactionEvent,
+                reactionRoomId: room.id,
                 // 空会话里这个大头像是"孤零零挂着"的，戳一下挤一下不会抢谁的点击
                 interactive: true,
               ),

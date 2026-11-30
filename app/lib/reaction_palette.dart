@@ -103,6 +103,7 @@ class ReactionEvent {
     required this.emoji,
     required this.added,
     required this.at,
+    this.targetAuthorId,
   });
 
   final String roomId;
@@ -113,6 +114,12 @@ class ReactionEvent {
   final String emoji;
   final bool added;
   final DateTime at;
+
+  /// 被表态那条消息的 authorId：用户消息为 null，Bot 消息为对应 botId。
+  ///
+  /// 任意头像都能 O(1) 判断「这条表态是不是给自己的」：
+  /// `event.targetAuthorId == seed || event.botId == seed`。
+  final String? targetAuthorId;
 
   ReactionMood get mood => reactionMoodOf(emoji);
 

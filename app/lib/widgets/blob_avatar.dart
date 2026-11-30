@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/material.dart';
 
+import '../reaction_palette.dart';
 import '../theme.dart';
 import '../avatar_appearance.dart';
 import '../scope.dart';
@@ -29,6 +31,9 @@ class BlobAvatar extends StatefulWidget {
     this.hovered = false,
     this.shape,
     this.useBotAppearance = true,
+    this.activityListenable,
+    this.reactionListenable,
+    this.reactionRoomId,
   });
 
   final String seed;
@@ -54,6 +59,15 @@ class BlobAvatar extends StatefulWidget {
   final bool followPointer;
 
   final bool interactive;
+
+  /// 房间活动计数：长思考/跑工具步骤时把头像「唤醒」，不僵住。
+  final ValueListenable<int>? activityListenable;
+
+  /// 表态事件（统一信号源）：命中自己时播一段微表情。
+  final ValueListenable<ReactionEvent?>? reactionListenable;
+
+  /// 只响应这个房间的表态（null = 任意房间）。
+  final String? reactionRoomId;
 
   @visibleForTesting
   /// 测试开关，关闭所有动画与指针驱动。
@@ -158,6 +172,29 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
   Ticker? _gazeTicker;
   Duration _lastGazeTick = Duration.zero;
 
+  /// 微动作的歪头角度（弧度），与视线共用同一个 ticker 做阻尼插值。
+  /// 歪头角度用 ValueNotifier：wobble 休眠、视线也收敛时，纯歪头动画
+  /// 仍然要能重绘（AnimatedBuilder 直接在听它），且不额外开 Ticker。
+  final ValueNotifier<double> _roll = ValueNotifier<double>(0);
+  double _rollTarget = 0;
+
+  /// 表态动画代数：连续两次表态时，先一次的回调不能把后一次的 mood 抹掉。
+  int _reactionGen = 0;
+
+  /// 指针离开后的「回正」仍走快速率（9.0）—— 眼睛被鼠标带着跑完
+  /// 一瞬间就该收回原位，用 3.2 会像反应迟钝。自主动作用柔和速率。
+  bool _fastReturn = false;
+
+  /// 表态微表情包络（按需创建，1400ms 单次播放，绝不 repeat）。
+  AnimationController? _reaction;
+  ReactionMood? _activeReactionMood;
+
+  /// 上一次「活动唤醒」的帧时间戳（1.5s 内不重复刷唤醒）。
+  Duration? _lastActivityStamp;
+
+  ValueListenable<int>? _subscribedActivity;
+  ValueListenable<ReactionEvent?>? _subscribedReaction;
+
   Timer? _ambientTimer;
 
   bool _awake = false;
@@ -175,6 +212,7 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     _rng = math.Random(widget.seed.hashCode);
 
     _syncAnimationMode();
+    _syncSignalSubscriptions();
   }
 
   /// 控制器按需创建并复用，模式切换时重排活动与休眠。
@@ -201,6 +239,10 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     _poke ??= AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 520),
+    );
+    _reaction ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
     );
     _wake();
   }
@@ -242,6 +284,10 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     _blink?.value = 0;
     _poke?.stop();
     _poke?.value = 0;
+    _reaction?.stop();
+    _reaction?.value = 0;
+    ++_reactionGen;
+    _activeReactionMood = null;
     _awake = false;
     _syncAmbient();
   }
@@ -356,6 +402,12 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     _startGazeTicker();
   }
 
+  void _aimRoll(double next) {
+    if ((next - _rollTarget).abs() < 0.004) return;
+    _rollTarget = next;
+    _startGazeTicker();
+  }
+
   void _startGazeTicker() {
     if (_gazeTicker?.isActive ?? false) return;
     if (!mounted) return;
@@ -369,15 +421,30 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
         : (elapsed - _lastGazeTick).inMicroseconds / 1e6;
     _lastGazeTick = elapsed;
     if (!mounted) return;
+    // 指针跟随 / 指针离开后的回正：快速率；自主微动作：柔和速率（3.2）
+    final rate = _following || _fastReturn
+        ? AvatarLife.gazeFollowRate
+        : AvatarLife.ambientGazeRate;
     final step = advanceGaze(
       current: _gaze.value,
       target: _gazeTarget,
       dtSeconds: dt,
-      rate: AvatarLife.gazeFollowRate,
+      rate: rate,
     );
     _gaze.value = step.value;
 
-    if (step.arrived) {
+    // 歪头用同一个 ticker：指数阻尼趋近目标，和视线一起收敛后停表。
+    final rollDiff = _rollTarget - _roll.value;
+    final rollArrived = rollDiff.abs() < 0.002;
+    if (rollArrived) {
+      _roll.value = _rollTarget;
+    } else {
+      final k = 1 - math.exp(-rate * dt.clamp(0.0, 0.1));
+      _roll.value += rollDiff * k;
+    }
+
+    if (step.arrived) _fastReturn = false;
+    if (step.arrived && rollArrived) {
       _gazeTicker?.stop();
     }
   }
@@ -397,6 +464,9 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     if (!BlobAvatar.animationsEnabled || !widget.followPointer) return;
     AvatarLife.pointer.addListener(_followPointer);
     _following = true;
+    _fastReturn = false;
+    // 自主歪头途中鼠标移进来：先把歪头收回，避免卡在一个角度上
+    _aimRoll(0);
     _followPointer();
     _wake();
     _syncAmbient();
@@ -406,6 +476,8 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     if (!_following) return;
     AvatarLife.pointer.removeListener(_followPointer);
     _following = false;
+    _fastReturn = true;
+    _aimRoll(0);
     _aimGaze(Offset.zero);
     _syncAmbient();
   }
@@ -455,6 +527,11 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
         widget.followPointer != old.followPointer) {
       _syncFollow();
     }
+    if (widget.animate != old.animate ||
+        widget.activityListenable != old.activityListenable ||
+        widget.reactionListenable != old.reactionListenable) {
+      _syncSignalSubscriptions();
+    }
     if (widget.size != old.size && _following) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _following) _followPointer();
@@ -501,41 +578,139 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
     if (!mounted || !_ambientAllowed || _following) return;
     final rng = _rng;
     if (rng == null) return;
+    _fastReturn = false;
+    final steps = planAmbientGesture(
+      mood: widget.mood,
+      rng: rng,
+      size: widget.size,
+    );
+    _runAmbientStep(steps, 0);
+  }
 
-    final reach = widget.size * 0.16;
-    final Offset target;
-    if (widget.mood == AvatarMood.busy) {
-      final dir = rng.nextBool() ? 1.0 : -1.0;
-      target = Offset(dir * reach * 0.85, -reach * 0.35);
-    } else if (widget.mood == AvatarMood.speaking) {
-      final dir = rng.nextBool() ? 1.0 : -1.0;
-      target = Offset(dir * reach * 0.45, -reach * 0.12);
-    } else {
-      target = Offset(
-        (rng.nextDouble() * 2 - 1) * reach * 0.55,
-        (rng.nextDouble() * 2 - 1) * reach * 0.3,
-      );
-    }
-    _aimGaze(target);
-    final holdMs = widget.mood.isActiveWork ? 900 : 1200;
-    _ambientTimer = Timer(Duration(milliseconds: holdMs), () {
-      if (!mounted || !_ambientAllowed || _following) return;
-      _aimGaze(Offset.zero);
+  /// 逐步执行微动作序列：设目标 → 保持 holdMs → 下一步，末尾回正后重排下次。
+  void _runAmbientStep(List<AmbientGestureStep> steps, int index) {
+    if (!mounted || !_ambientAllowed || _following) return;
+    if (index >= steps.length) {
       _scheduleAmbient();
-    });
+      return;
+    }
+    final step = steps[index];
+    _aimGaze(step.targetGaze);
+    _aimRoll(step.targetRoll);
+    if (step.triggerDoubleBlink) unawaited(_runBlink(allowDouble: true));
+    _ambientTimer = Timer(
+      Duration(milliseconds: step.holdMs),
+      () => _runAmbientStep(steps, index + 1),
+    );
+  }
+
+  /// 活动/表态信号订阅：严格成对，animate=false 的静态头像一根都不挂。
+  void _syncSignalSubscriptions() {
+    final activity = _alive ? widget.activityListenable : null;
+    if (!identical(activity, _subscribedActivity)) {
+      _subscribedActivity?.removeListener(_onActivityTick);
+      _subscribedActivity = activity;
+      _subscribedActivity?.addListener(_onActivityTick);
+    }
+    final reaction = _alive ? widget.reactionListenable : null;
+    if (!identical(reaction, _subscribedReaction)) {
+      _subscribedReaction?.removeListener(_onReactionEvent);
+      _subscribedReaction = reaction;
+      _subscribedReaction?.addListener(_onReactionEvent);
+    }
+  }
+
+  /// 房间有活动（token / 工具步骤 / 完成 / 表态）→ 刷新静默窗口。
+  void _onActivityTick() {
+    if (!mounted || !_alive) return;
+    // currentFrameTimeStamp 只在帧内有值；这里用系统帧时间戳（恒有值，
+    // 测试里随 pump 推进），避免在回调线程外读它触发断言。
+    final stamp = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+    final last = _lastActivityStamp;
+    if (last != null &&
+        stamp - last < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _lastActivityStamp = stamp;
+    _wake();
+  }
+
+  /// 表态事件：只有「给自己的、加了表情的、本房间的」才播。
+  void _onReactionEvent() {
+    if (!mounted || !_alive) return;
+    final event = widget.reactionListenable?.value;
+    if (event == null || !event.added) return;
+    if (widget.reactionRoomId != null &&
+        event.roomId != widget.reactionRoomId) {
+      return;
+    }
+    if (event.targetAuthorId != widget.seed &&
+        event.botId != widget.seed) {
+      return;
+    }
+    _playReaction(event.mood);
+  }
+
+  void _playReaction(ReactionMood mood) {
+    if (!mounted || !_alive) return;
+    _wake();
+    final controller = _reaction;
+    if (controller == null) return;
+    _activeReactionMood = mood;
+    final gen = ++_reactionGen;
+    unawaited(
+      controller.forward(from: 0).whenComplete(() {
+        // ★ 连续表态（👍 后 200ms 又点 🐶）：先一次的完成回调不能抹掉后一次。
+        if (!mounted || gen != _reactionGen) return;
+        // 播完停在 1.0（包络已归 0）；绝不 repeat，避免常驻 Ticker。
+        _activeReactionMood = null;
+      }),
+    );
+  }
+
+  /// 包络：前 15% 缓入、中段保持、后 30% 缓出。
+  double _reactionEnvelope(double t) {
+    const fadeIn = 0.15;
+    const fadeOut = 0.30;
+    if (t <= 0 || t >= 1) return 0;
+    if (t < fadeIn) return t / fadeIn;
+    if (t > 1 - fadeOut) return (1 - t) / fadeOut;
+    return 1;
+  }
+
+  /// 表态配套的轻弹跳 / 轻歪头（纯函数，供绘制与测试复用）。
+  double reactionRollFor(ReactionMood? mood, double intensity) {
+    final base = switch (mood) {
+      ReactionMood.playful => 0.06,
+      ReactionMood.skeptical => -0.05,
+      ReactionMood.negative => -0.03,
+      _ => 0.0,
+    };
+    return base * intensity;
+  }
+
+  double reactionBounceFor(ReactionMood? mood, double intensity) {
+    if (mood != ReactionMood.positive) return 0;
+    return -math.sin(intensity * math.pi) * widget.size * 0.03;
   }
 
   @override
   void dispose() {
     AvatarLife.pointer.removeListener(_followPointer);
+    _subscribedActivity?.removeListener(_onActivityTick);
+    _subscribedActivity = null;
+    _subscribedReaction?.removeListener(_onReactionEvent);
+    _subscribedReaction = null;
     _blinkTimer?.cancel();
     _settleTimer?.cancel();
     _ambientTimer?.cancel();
     _gazeTicker?.dispose();
     _gaze.dispose();
+    _roll.dispose();
     _wobble?.dispose();
     _blink?.dispose();
     _poke?.dispose();
+    _reaction?.dispose();
     super.dispose();
   }
 
@@ -612,21 +787,32 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
       double poke,
       Offset gaze, {
       double smile = 0,
-    }) =>
-        CustomPaint(
-          size: Size.square(widget.size),
-          painter: AvatarCharacterPainter(
-            character: _character,
-            color: _resolvedColor,
-            phase: phase,
-            blink: blink,
-            poke: poke,
-            gaze: gaze + moodLift,
-            ring: widget.ring,
-            mood: widget.mood,
-            smile: smile,
-          ),
-        );
+    }) {
+      final reactionMood = _activeReactionMood;
+      final intensity = reactionMood == null
+          ? 0.0
+          : _reactionEnvelope(_reaction?.value ?? 0);
+      final painted = CustomPaint(
+        size: Size.square(widget.size),
+        painter: AvatarCharacterPainter(
+          character: _character,
+          color: _resolvedColor,
+          phase: phase,
+          blink: blink,
+          poke: poke,
+          gaze: gaze + moodLift,
+          ring: widget.ring,
+          mood: widget.mood,
+          smile: smile,
+          extraRoll: _roll.value + reactionRollFor(reactionMood, intensity),
+          reactionMood: intensity > 0.01 ? reactionMood : null,
+          reactionIntensity: intensity,
+        ),
+      );
+      final bounce = reactionBounceFor(reactionMood, intensity);
+      if (bounce == 0) return painted;
+      return Transform.translate(offset: Offset(0, bounce), child: painted);
+    }
 
     if (!_alive || _wobble == null) {
       return RepaintBoundary(
@@ -639,7 +825,14 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
 
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: Listenable.merge([_wobble!, _blink!, _poke!, _gaze]),
+        animation: Listenable.merge([
+          _wobble!,
+          _blink!,
+          _poke!,
+          _gaze,
+          _roll,
+          if (_reaction != null) _reaction!,
+        ]),
         builder: (context, _) {
           final pokeRaw = _poke!.value;
           return paint(
@@ -663,12 +856,20 @@ class GroupBlobAvatar extends StatelessWidget {
     required this.size,
     this.animate = true,
     this.mood = AvatarMood.idle,
+    this.activityListenable,
+    this.reactionListenable,
+    this.reactionRoomId,
   });
 
   final List<String> seeds;
   final double size;
   final bool animate;
   final AvatarMood mood;
+
+  /// 透传给每个成员：群里谁被点了表态，只有那个 seed 会做微表情。
+  final ValueListenable<int>? activityListenable;
+  final ValueListenable<ReactionEvent?>? reactionListenable;
+  final String? reactionRoomId;
 
   @override
   Widget build(BuildContext context) {
@@ -710,6 +911,9 @@ class GroupBlobAvatar extends StatelessWidget {
                 size: inner,
                 animate: animate,
                 mood: mood,
+                activityListenable: activityListenable,
+                reactionListenable: reactionListenable,
+                reactionRoomId: reactionRoomId,
               ),
             ),
         ],

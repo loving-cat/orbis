@@ -198,6 +198,24 @@ class AppState extends ChangeNotifier {
   /// 最后一条表态事件（头像微表情等跨功能联动的统一信号源）。
   final ValueNotifier<ReactionEvent?> lastReactionEvent = ValueNotifier(null);
 
+  /// 按房间隔离的活动计数（头像「活动唤醒」用）。
+  ///
+  /// 只自增、不 notifyListeners —— 订阅方（头像）自己监听，
+  /// 整树不会因为一条 token 重建。懒创建，dispose 统一释放。
+  final Map<String, ValueNotifier<int>> _roomActivityTicks = {};
+
+  /// 取某房间的活动计数（懒创建）。
+  ValueNotifier<int> roomActivityTickFor(String roomId) =>
+      _roomActivityTicks.putIfAbsent(roomId, () => ValueNotifier<int>(0));
+
+  void _bumpRoomActivity(String? roomId) {
+    if (roomId == null || roomId.isEmpty) return;
+    final tick = _roomActivityTicks[roomId];
+    // 没有订阅者就不建对象：绝大多数房间不会挂头像信号。
+    if (tick == null) return;
+    tick.value++;
+  }
+
   /// 每个会话未发送的草稿。切换 bot/会话时输入框会被重建，草稿必须放在
   /// 会话之外，切回来才能恢复；发送成功或清空时移除。
   ///
@@ -2360,12 +2378,14 @@ class AppState extends ChangeNotifier {
       next[emoji] = actors;
     }
     msg.reactions = next;
+    _bumpRoomActivity(roomId);
     lastReactionEvent.value = ReactionEvent(
       roomId: roomId,
       msgId: msgId,
       actorId: 'user',
       emoji: emoji,
       added: !had,
+      targetAuthorId: msg.authorId,
       at: DateTime.now(),
     );
     _notify();
@@ -3293,6 +3313,7 @@ class AppState extends ChangeNotifier {
 
       case 'msg.delta':
         final msg = _find(ev['roomId'] as String, ev['msgId'] as String);
+        _bumpRoomActivity(ev['roomId'] as String?);
         if (msg != null) {
           final wasEmpty = msg.text.trim().isEmpty;
           msg.text = ev['text'] as String? ?? msg.text;
@@ -3340,6 +3361,7 @@ class AppState extends ChangeNotifier {
         return;
 
       case 'msg.steps':
+        _bumpRoomActivity(ev['roomId'] as String?);
         final msg = _find(ev['roomId'] as String, ev['msgId'] as String);
         if (msg != null) {
           msg.steps = ((ev['steps'] as List?) ?? const [])
@@ -3358,6 +3380,7 @@ class AppState extends ChangeNotifier {
           final msg = _visibleMessage(
             (ev['msg'] as Map).cast<String, dynamic>(),
           );
+          if (ev['t'] == 'msg.done') _bumpRoomActivity(msg.roomId);
           if (!msg.isLive || ev['t'] == 'msg.done') {
             _retireStreamTick(msg.id);
             // 终态到达：这一轮的重试态就此作废（key 用消息自己的 roomId，
@@ -3399,6 +3422,7 @@ class AppState extends ChangeNotifier {
           final msg = (roomId != null && msgId != null)
               ? _find(roomId, msgId)
               : null;
+          _bumpRoomActivity(roomId);
           if (msg != null && raw is Map) {
             msg.reactions = parseReactions(raw);
             final actorId = '${ev['actorId'] ?? 'user'}';
@@ -3422,6 +3446,7 @@ class AppState extends ChangeNotifier {
                 actorId: actorId,
                 emoji: emoji,
                 added: added,
+                targetAuthorId: msg.authorId,
                 at: DateTime.now(),
               );
             }
@@ -3920,6 +3945,10 @@ class AppState extends ChangeNotifier {
     browser.dispose();
     streamTick.dispose();
     lastReactionEvent.dispose();
+    for (final tick in _roomActivityTicks.values) {
+      tick.dispose();
+    }
+    _roomActivityTicks.clear();
     _disposeIdleStreamTicks();
     super.dispose();
   }
