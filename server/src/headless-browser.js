@@ -166,6 +166,22 @@ export function headlessArgs({
 }
 
 /**
+ * 进程是不是**真的退出了**？
+ *
+ * ★ POSIX 语义陷阱（Linux/macOS CI 上 100% 复现）：
+ *   Node 的子进程被**信号**终止（SIGTERM / SIGKILL）时，`exitCode` 永远是 null，
+ *   退出信息写在 `signalCode` 里；只有 Windows 的 TerminateProcess 才会给 exitCode = 1。
+ *   所以「只看 exitCode !== null」在 Linux/macOS 上永远为假 —— 等多久都等不到，
+ *   表现出来就是关不掉、profile 删不掉的假故障。两个字段都要看。
+ *
+ * @param {{exitCode?:number|null, signalCode?:string|null}|null} proc
+ * @returns {boolean}
+ */
+export function isProcExited(proc) {
+  return Boolean(proc && (proc.exitCode !== null || proc.signalCode !== null));
+}
+
+/**
  * 杀浏览器的整棵进程树。
  *
  * macOS/Linux 上启动时 `detached: true` 会开一个新进程组，所以可以按
@@ -408,7 +424,7 @@ export async function openHeadless({
       version = await fetchJson(`http://127.0.0.1:${port}/json/version`);
       break;
     } catch {
-      if (child.exitCode !== null) break;
+      if (isProcExited(child)) break;
       await new Promise((r) => setTimeout(r, 200));
     }
   }
@@ -631,12 +647,17 @@ export async function closeHeadless({ key } = {}) {
       await new Promise((r) => setTimeout(r, 300));
     } else {
       const deadline = Date.now() + 500;
-      while (Date.now() < deadline && session.proc.exitCode === null) {
+      while (Date.now() < deadline && !isProcExited(session.proc)) {
         await new Promise((r) => setTimeout(r, 50));
       }
-      if (session.proc.exitCode === null) {
+      if (!isProcExited(session.proc)) {
         killBrowserProc(session.proc, platform, { force: true });
-        await new Promise((r) => setTimeout(r, 150));
+        // ★ 补刀之后还要等内核把它收掉（最多 500ms）再删 profileDir ——
+        //   抢在回收前删会撞上"文件还被占着"，下一次启动就报 profile 锁冲突。
+        const killBy = Date.now() + 500;
+        while (Date.now() < killBy && !isProcExited(session.proc)) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
       }
     }
   }

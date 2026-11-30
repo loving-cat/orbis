@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url';
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
   locateBrowser, headlessArgs, openHeadless, closeHeadless, listHeadless, BROWSER_APPS,
-  prepareProfileDir, killBrowserProc,
+  prepareProfileDir, killBrowserProc, isProcExited,
   openBrowser,
 } = await import(src('headless-browser.js'));
 
@@ -155,6 +155,16 @@ await test('★ killBrowserProc：Windows 走 taskkill，不走进程组', () =>
   assert.deepEqual(calls, ['proc:kill'], 'Windows 不用进程组（没有这概念）');
 });
 
+await test('★ isProcExited：POSIX 上被信号杀掉（signalCode）也算退出', () => {
+  // 真机事故：Linux/macOS CI 上「关不掉、profile 删不掉」，等多久都等不到 exitCode ——
+  // 因为被信号终止时 Node 只写 signalCode，exitCode 永远是 null。
+  assert.equal(isProcExited({ exitCode: 0, signalCode: null }), true, '正常退出');
+  assert.equal(isProcExited({ exitCode: null, signalCode: 'SIGTERM' }), true, 'SIGTERM 也是退出');
+  assert.equal(isProcExited({ exitCode: null, signalCode: 'SIGKILL' }), true, 'SIGKILL 也是退出');
+  assert.equal(isProcExited({ exitCode: null, signalCode: null }), false, '还活着');
+  assert.equal(isProcExited(null), false, '没有进程对象');
+});
+
 // ---------------------------------------------------------------- 真机
 const probe = locateBrowser({ app: 'chrome.exe' });
 if (!probe.ok) {
@@ -224,10 +234,10 @@ try {
     await closeHeadless({ key: KEY });
     assert.ok(!listHeadless().some((s) => s.key === KEY));
     // 给进程一点时间退出（Windows 上 TerminateProcess 到 exit 事件有延迟）
-    for (let i = 0; i < 20 && before.proc.exitCode === null; i += 1) {
+    for (let i = 0; i < 20 && !isProcExited(before.proc); i += 1) {
       await new Promise((r) => setTimeout(r, 200));
     }
-    assert.notEqual(before.proc.exitCode, null, '进程应该已经退出');
+    assert.equal(isProcExited(before.proc), true, '进程应该已经退出');
   });
 
   await test('没有登录态需求时用的是临时 profile（收摊时删掉）', async () => {
@@ -289,11 +299,11 @@ try {
     const procTwo = two.session.proc;
     await closeHeadless({ key: `${KEY}-par-a` });
     await closeHeadless({ key: `${KEY}-par-b` });
-    for (let i = 0; i < 25 && (procOne.exitCode === null || procTwo.exitCode === null); i += 1) {
+    for (let i = 0; i < 25 && (!isProcExited(procOne) || !isProcExited(procTwo)); i += 1) {
       await new Promise((r) => setTimeout(r, 100));
     }
-    assert.notEqual(procOne.exitCode, null, '第一个进程要退出');
-    assert.notEqual(procTwo.exitCode, null, '第二个进程要退出');
+    assert.equal(isProcExited(procOne), true, '第一个进程要退出');
+    assert.equal(isProcExited(procTwo), true, '第二个进程要退出');
     assert.equal(fs.existsSync(one.session.profileDir), false, '临时 profile 要删干净');
     assert.equal(fs.existsSync(two.session.profileDir), false, '临时 profile 要删干净');
   });
