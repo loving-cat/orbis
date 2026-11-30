@@ -4,7 +4,7 @@
 > 来源是"真的装在机器上的东西"（`server/node_modules`、`app/.dart_tool`、`native/*/Cargo.lock`），
 > 不是手写的依赖列表 —— 规格 §14.2 要求核对的是锁文件与打包清单，不是记忆。
 
-生成时间：2026-11-25　｜　共 232 个组件：✅ 宽松 231　⚠️ 需复核 1
+生成时间：2026-11-30　｜　共 235 个组件：✅ 宽松 234　⚠️ 需复核 1
 
 ## 判定规则
 
@@ -44,14 +44,16 @@
 | @aws-sdk/xml-builder | 3.972.41 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws/lambda-invoke-store | 0.3.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @babel/runtime | 7.29.10 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-agent-core | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-ai | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-codemode | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-coding-agent | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-mcp | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-telemetry | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-tui | 1.2.0 | MIT | ✅ 宽松 | node_modules |
-| @google/genai | 2.21.0 | Apache-2.0 | ✅ 宽松 | node_modules |
+| @earendil-works/pi-agent-core | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-ai | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-codemode | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-coding-agent | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-mcp | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-schema | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-telemetry | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-tui | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @google/genai | 3.6.1 | Apache-2.0 | ✅ 宽松 | node_modules |
+| @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
 | @napi-rs/canvas | 0.1.80 | MIT | ✅ 宽松 | node_modules |
 | @napi-rs/canvas-win32-x64-msvc | 0.1.80 | MIT | ✅ 宽松 | node_modules |
 | @protobufjs/aspromise | 1.1.2 | BSD-3-Clause | ✅ 宽松 | node_modules |
@@ -71,7 +73,7 @@
 | @smithy/signature-v4 | 5.7.4 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @smithy/types | 4.19.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @stablelib/base64 | 1.0.1 | MIT | ✅ 宽松 | node_modules |
-| @types/node | 26.6.5 | MIT | ✅ 宽松 | node_modules |
+| @types/node | 26.6.11 | MIT | ✅ 宽松 | node_modules |
 | @types/retry | 0.12.0 | MIT | ✅ 宽松 | node_modules |
 | @xmldom/xmldom | 0.8.15 | MIT | ✅ 宽松 | node_modules |
 | adler-32 | 1.3.1 | Apache-2.0 | ✅ 宽松 | node_modules |
@@ -134,7 +136,6 @@
 | google-auth-library | 10.9.1 | Apache-2.0 | ✅ 宽松 | node_modules |
 | google-logging-utils | 1.1.3 | Apache-2.0 | ✅ 宽松 | node_modules |
 | graceful-fs | 4.2.11 | ISC | ✅ 宽松 | node_modules |
-| grok-mermaid | 0.2.3 | Apache-2.0 | ✅ 宽松 | node_modules |
 | highlight.js | 10.7.3 | BSD-3-Clause | ✅ 宽松 | node_modules |
 | hosted-git-info | 9.0.3 | ISC | ✅ 宽松 | node_modules |
 | htmlparser2 | 10.1.0 | MIT | ✅ 宽松 | node_modules |
@@ -157,17 +158,19 @@
 | locate-path | 5.0.0 | MIT | ✅ 宽松 | node_modules |
 | long | 5.3.2 | Apache-2.0 | ✅ 宽松 | node_modules |
 | lop | 0.4.2 | BSD-2-Clause | ✅ 宽松 | node_modules |
+| lovely-mermaid | 0.3.3 | Apache-2.0 | ✅ 宽松 | node_modules |
 | lru-cache | 11.5.3 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
 | mammoth | 1.13.0 | BSD-2-Clause | ✅ 宽松 | node_modules |
 | marked | 18.0.11 | MIT | ✅ 宽松 | node_modules |
-| minimatch | 10.2.6 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
+| marked-cjk-friendly | 0.1.2 | MIT | ✅ 宽松 | node_modules |
+| minimatch | 11.0.3 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | ms | 2.1.3 | MIT | ✅ 宽松 | node_modules |
 | node-domexception | 1.0.0 | MIT | ✅ 宽松 | node_modules |
 | node-fetch | 3.3.2 | MIT | ✅ 宽松 | node_modules |
 | nth-check | 2.1.1 | BSD-2-Clause | ✅ 宽松 | node_modules |
-| openai | 7.19.0 | Apache-2.0 | ✅ 宽松 | node_modules |
+| openai | 7.59.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | option | 0.2.4 | BSD-2-Clause | ✅ 宽松 | node_modules |
 | orbis-desktop-win | 0.2.0 | MIT OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | orbis-sandbox | 0.2.0 | MIT OR Apache-2.0 | ✅ 宽松 | cargo (orbis-sandbox) |

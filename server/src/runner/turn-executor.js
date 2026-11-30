@@ -38,7 +38,7 @@ import {
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
-import { settleRunningSteps, applyPendingReseat, settleTurnBubble } from './stream-bubbles.js';
+import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { LENGTH_NOTICE, readContext } from '../context-budget.js';
 import { recoverFromLengthTruncation } from './turn-length-recovery.js';
@@ -1059,41 +1059,25 @@ async function runWithLease(
 
     settleRunningSteps(steps, '本轮结束，这一步没有返回结果');
     const changed = changes();
-    const bubble = settleTurnBubble({
+    const settled = settleTurnExit({
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
-      continuing, artifacts: produced.length, hasVisibleText, text: finalText,
-      claimOrder: finalText ? claimOrder : null,
-      update: {
-        text: continuing || !stepCapHit ? finalText
-          : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
-        status: 'done',
-        steps,
-        usage,
-        attachments: produced,
-        meta: {
-          ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}),
-        },
-      },
+      continuing, artifacts: produced.length, hasVisibleText, steps, usage, attachments: produced,
+      text: continuing || !stepCapHit ? finalText : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
+      claimOrder: finalText ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
+      meta: { ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}) },
     });
-    nextBeforeFiles = bubble.silentContinue ? beforeFiles : (afterFiles ?? beforeFiles);
-    runner.recordRun({
-      roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
+    nextBeforeFiles = settled.nextBeforeFiles;
+    runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
       taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride, ...(sliceEnding ? { kind: 'slice' } : {}),
     });
     turnSucceeded = true;
     return withAttempt({
-      ok: true,
-      text: finalText,
-      ms: Date.now() - started,
-      messageId: bubble.messageId,
+      ok: true, text: finalText, ms: Date.now() - started,
+      ...settled.tail,
       work: { files: Number(changed?.total ?? 0) }, // 改动数：推进器据此区分干活与卡住
-      ...(bubble.silentContinue || continuationPlan ? { ...(bubble.silentContinue ? { silentContinue: true } : {}), beforeFiles: nextBeforeFiles } : {}),
-      ...(continuationPlan ? { continuation: continuationPlan } : {}),
     }, {
-      usage: meter.snapshot(),
-      artifacts: artifactPathsOf(produced),
-      stepCapHit: stepCapHit || sliceYield,
-      needsApproval: firstNewApproval(),
+      usage: meter.snapshot(), artifacts: artifactPathsOf(produced),
+      stepCapHit: stepCapHit || sliceYield, needsApproval: firstNewApproval(),
     });
   } catch (err) {
     let failure = cancelled() ? modelFailure(turnController.signal.reason ?? { name: 'AbortError' })
@@ -1117,40 +1101,26 @@ async function runWithLease(
       if (capContinue) continuationPlan = { reason: 'steps' };
       const capChanged = changes();
       const capPartial = extractContinuation(partial).text;
-      const capBubble = settleTurnBubble({
+      const capSettled = settleTurnExit({
         store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
-        continuing: isManaged || capContinue, artifacts: collectedArtifacts.length,
-        hasVisibleText: Boolean(capPartial), text: capPartial,
-        claimOrder: capPartial ? claimOrder : null,
-        update: {
-          text: (isManaged || capContinue)
-            ? capPartial
-            : `${capPartial || '（这一轮先收住）'}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
-          status: 'done',
-          steps,
-          usage,
-          meta: { ...(botMsg.meta ?? {}), ...(capChanged ? { changed: capChanged } : {}) },
-        },
+        continuing: isManaged || capContinue, artifacts: collectedArtifacts.length, steps, usage,
+        hasVisibleText: Boolean(capPartial),
+        text: (isManaged || capContinue) ? capPartial : `${capPartial || '（这一轮先收住）'}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
+        claimOrder: capPartial ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
+        meta: { ...(botMsg.meta ?? {}), ...(capChanged ? { changed: capChanged } : {}) },
       });
-      nextBeforeFiles = capBubble.silentContinue ? beforeFiles : (afterFiles ?? beforeFiles);
-      runner.recordRun({
-        roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
+      nextBeforeFiles = capSettled.nextBeforeFiles;
+      runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
         taskRunId, attemptIndex, sdkRetries: meter.retries, kind: 'step-cap', timing, modelOverride,
       });
       // 轮数到上限也算"跑完了"（真实落出了回复），只是被收住 —— 照样可以评估
       turnSucceeded = true;
       return withAttempt({
-        ok: true,
-        text: capPartial,
-        ms: Date.now() - started,
-        messageId: capBubble.messageId,
+        ok: true, text: capPartial, ms: Date.now() - started,
+        ...capSettled.tail,
         work: { files: Number(capChanged?.total ?? 0) },
-        ...(capBubble.silentContinue || continuationPlan ? { ...(capBubble.silentContinue ? { silentContinue: true } : {}), beforeFiles: nextBeforeFiles } : {}),
-        ...(continuationPlan ? { continuation: continuationPlan } : {}),
       }, {
-        usage: meter.snapshot(),
-        artifacts: artifactPathsOf(collectedArtifacts),
-        stepCapHit: true,
+        usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), stepCapHit: true,
       });
     }
     const changedOnce = changes();
@@ -1342,8 +1312,8 @@ async function runWithLease(
 }
 
 /**
- * 气泡收尾/换条的具体实现抽到了 `runner/stream-bubbles.js`（给后续接线留行预算）。
+ * 气泡收尾/换条/出口结算的具体实现抽到了 `runner/stream-bubbles.js`（给后续接线留行预算）。
  * 这里**原样 re-export**，外部 `import { settleRunningSteps } from './turn-executor.js'`
  * 等写法 100% 不变。
  */
-export { settleRunningSteps, applyPendingReseat } from './stream-bubbles.js';
+export { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';

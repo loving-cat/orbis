@@ -89,6 +89,75 @@ class _HomeShellState extends State<HomeShell> {
   double? _cachedBrowserPaneWidth;
   bool? _cachedBrowserPaneTrailing;
 
+  /// ★ 房间保活栈（LRU）：最近访问的 4 个房间各留一棵 ChatScreen 子树。
+  ///
+  ///   切组时以前是 `key: ValueKey(selected.id)` 直接重建整棵子树：
+  ///   长上下文群来回切会重新 build 全量列表、重建 Markdown 块、丢滚动位置。
+  ///   现在隐藏房间只是 Offstage + TickerMode(false)，连 AppState 都不订阅
+  ///   （见 AppScope.active），切回去滚动位置和已解析的块都还在。
+  static const _maxKeptRooms = 4;
+  final List<String> _lruRoomIds = <String>[];
+
+  /// 保活槽的 widget 实例缓存：参数没变就返回**同一个实例**，
+  /// Element.updateChild 判定 widget 没变 → 隐藏房间连 build 都不跑。
+  /// （只是 Offstage + inactive AppScope 还不够：HomeShell 自己会随 AppState
+  ///   重建，新 new 出来的 ChatScreen 仍然会让整棵子树 rebuild 一次。）
+  final Map<String, Widget> _keptSlotWidgets = <String, Widget>{};
+  final Map<String, String> _keptSlotKeys = <String, String>{};
+
+  /// 把当前房间放到栈顶、剔除已删房间，返回按栈序排好的房间。
+  List<Room> _syncRoomLru(AppState state, Room? selected) {
+    final live = <String, Room>{for (final room in state.rooms) room.id: room};
+    _lruRoomIds.removeWhere((id) => !live.containsKey(id));
+    final activeId = selected?.id;
+    if (activeId != null) {
+      _lruRoomIds.remove(activeId);
+      _lruRoomIds.insert(0, activeId);
+      if (_lruRoomIds.length > _maxKeptRooms) {
+        _lruRoomIds.removeRange(_maxKeptRooms, _lruRoomIds.length);
+      }
+    }
+    _keptSlotWidgets.removeWhere((id, _) => !_lruRoomIds.contains(id));
+    _keptSlotKeys.removeWhere((id, _) => !_lruRoomIds.contains(id));
+    return <Room>[
+      for (final id in _lruRoomIds)
+        if (live[id] != null) live[id]!,
+    ];
+  }
+
+  /// 一个保活槽：隐藏时不闻不问，切回来立刻能看到隐藏期间的新消息。
+  Widget _keptChat(AppState state, Room room, {required bool isActive, required bool overlayCovered}) {
+    final signature = '${room.id}|${isActive ? 1 : 0}|${overlayCovered ? 1 : 0}';
+    final cached = _keptSlotWidgets[room.id];
+    if (cached != null && _keptSlotKeys[room.id] == signature) return cached;
+    _keptSlotKeys[room.id] = signature;
+    final slot = Offstage(
+      key: ValueKey('slot-${room.id}'),
+      offstage: !isActive,
+      child: TickerMode(
+        enabled: isActive,
+        child: ExcludeFocus(
+          excluding: !isActive,
+          child: IgnorePointer(
+            ignoring: !isActive,
+            child: AppScope(
+              state: state,
+              active: isActive,
+              child: ChatScreen(
+                key: ValueKey(room.id),
+                room: room,
+                embedded: true,
+                isActive: isActive,
+                overlayCovered: overlayCovered,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return _keptSlotWidgets[room.id] = slot;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -103,6 +172,10 @@ class _HomeShellState extends State<HomeShell> {
     _cachedBrowserPane = null;
     _cachedBrowserPaneWidth = null;
     _cachedBrowserPaneTrailing = null;
+    // ★ 保活槽缓存**不**在这里清：AppState 每次 notify 都会走 didChangeDependencies，
+    //   清了就等于隐藏房间每来一条消息都重建一次。主题切换由 main.dart 整树重挂，
+    //   语言/主题色这类 InheritedWidget 变化由子孙自己订阅（ChatScreen 读 L10n / PB），
+    //   不依赖这里重挂。
   }
 
   /// 参数没变就返回上一次的实例，让 Element.updateChild 跳过 rebuild。
@@ -221,6 +294,8 @@ class _HomeShellState extends State<HomeShell> {
       if (room.id == _selectedId) selected = room;
     }
     selected ??= state.rooms.isNotEmpty ? state.rooms.first : null;
+    // 保活栈：栈顶是当前房间；已删除的房间在 _syncRoomLru 里剔除。
+    final keptRooms = _syncRoomLru(state, selected);
     _fileInlineAvailable = canDisplayFileInline(
       width: width,
       panelOpen: state.panelOpen && selected != null,
@@ -313,11 +388,19 @@ class _HomeShellState extends State<HomeShell> {
                         layout.browserWidth == 0,
                     child: selected == null
                         ? const _NoSelection()
-                        : ChatScreen(
-                            key: ValueKey(selected.id),
-                            room: selected,
-                            embedded: true,
-                            overlayCovered: layout.hasOverlay,
+                        // 已保活的房间层叠在一起：活跃的放最后（画在最上层）。
+                        // 隐藏槽位是 Offstage + IgnorePointer，不抢指针/焦点。
+                        : Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              for (final kept in keptRooms.reversed)
+                                _keptChat(
+                                  state,
+                                  kept,
+                                  isActive: kept.id == selected.id,
+                                  overlayCovered: layout.hasOverlay,
+                                ),
+                            ],
                           ),
                   ),
                 ),

@@ -1484,6 +1484,7 @@ class AppState extends ChangeNotifier {
     messages.clear();
     _attachmentDeletions.bind(null);
     serverInfo = null;
+    _summariesLoaded = false;
     _notify();
   }
 
@@ -1755,11 +1756,31 @@ class AppState extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> loadSummaries() async {
+  /// 主控汇总是否已经拉过一次（保活栈里每个 ChatScreen 都会首拉，去重用）
+  bool _summariesLoaded = false;
+  Future<void>? _summariesInFlight;
+
+  Future<void> loadSummaries({bool force = false}) async {
     if (api == null) return;
+    // ★ 保活栈里每挂一个新 ChatScreen 都会首拉一次 → 不去重就是重复 HTTP。
+    //   （重连会 reset 标记，那时确实需要重新拉。）
+    if (!force && _summariesLoaded) return;
+    final inFlight = _summariesInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _loadSummaries();
+    _summariesInFlight = future;
+    try {
+      await future;
+    } finally {
+      _summariesInFlight = null;
+    }
+  }
+
+  Future<void> _loadSummaries() async {
     try {
       final json = await api!.get('/api/summaries');
       applySummaries((json['items'] as List?) ?? const []);
+      _summariesLoaded = true;
     } catch (err) {
       lastError = '汇总加载失败：$err';
       _notify();
@@ -2279,6 +2300,12 @@ class AppState extends ChangeNotifier {
   void openRoom(String? roomId) {
     _openRoomId = roomId;
   }
+
+  /// 当前正在看哪个房间（null = 没在聊天页）。
+  ///
+  /// ChatScreen.dispose 要用它判断「是不是我把活跃房间清掉的」—— 保活栈淘汰
+  /// 旧房间时，旧房间 dispose 不能把当前房间的 activeRoomId 一起清空。
+  String? get activeRoomId => _openRoomId;
 
   /// 上传一个本地文件（图片/文档）→ 返回附件元信息
   Future<Attachment?> uploadFile(List<int> bytes, String name) async {

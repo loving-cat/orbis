@@ -32,16 +32,17 @@ import { ASK_FIRST_PATTERNS } from './tasks/task-autonomy.js';
 /** 「还没做完，下一段接着做」的标记（只在收尾通知后才认）。 */
 export const CONTINUE_MARKER = '【未完待续】';
 
-/** 自动续段时追加在气泡里的说明（给用户看：不是卡住了，是接着做）。 */
-export const CONTINUE_NOTE = '_（这一段时间用完了，接着做下一段…）_';
-
-/** 步数到上限、系统自动续段时的说明（与时间片区分，不把「步数」说成「时间」）。 */
-export const CONTINUE_STEPS_NOTE = '_（这一段步数用完了，接着做下一段…）_';
-
-/** 按断点原因挑选对应的续段提示。 */
-export function continueNote(reason = 'time') {
-  return reason === 'steps' ? CONTINUE_STEPS_NOTE : CONTINUE_NOTE;
-}
+/**
+ * 2.0.2 之前拼进气泡的「续段尾巴」。
+ *
+ * ★ 系统已经不再拼这些字了，但老会话的上下文里还在，模型会照着复读 ——
+ *   于是用户又在正文里看到「（这一段时间用完了，接着做下一段…）」。
+ *   extractContinuation 一并剥掉它们，并识别成续段收尾。
+ */
+const LEGACY_CONTINUE_TAILS = [
+  /_?[（(]\s*这一段时间用完了[，,]\s*接着做下一段(?:…|\.{3}|。|\.)?\s*[）)]_?/g,
+  /_?[（(]\s*这一段(?:的)?步数用完了[，,]\s*接着做下一段(?:…|\.{3}|。|\.)?\s*[）)]_?/g,
+];
 
 /**
  * 这一段结束后自动续下一段时，要不要把当前占位气泡静默撤掉、等真正做完再发最终结论：
@@ -303,9 +304,10 @@ export function nudgePrompt(kind, { managed = false } = {}) {
  *   canContinue=false：这个会话不会自动续段（例如 SDK 默认），就不教它写续段标记
  */
 export function wrapUpPrompt({ managed = false, reason = 'time', canContinue = true } = {}) {
+  // ★ 不再用「快用完了 / 接着做下一段」这种整句：模型会原样复读进正文。
   const head = reason === 'steps'
-    ? '【系统·分段】这一段的步数快用完了。'
-    : '【系统·分段】这一段的执行时间快用完了。';
+    ? '【系统·分段】这一段已到步数上限。'
+    : '【系统·分段】这一段已到时间上限。';
   if (managed) {
     return [
       head + '系统会自动接着排下一段，不会中断任务，也不需要问用户。',
@@ -319,10 +321,11 @@ export function wrapUpPrompt({ managed = false, reason = 'time', canContinue = t
     return head + '把手上这一步收个尾（别再开新的大步骤），然后用你自己的话简单说一句做到哪了、还剩什么。';
   }
   return [
-    head + '把手上这一步收个尾（别再开新的大步骤），然后用你自己的话简单说一句做到哪了、接下来从哪继续 —— 不用套格式。',
-    `只有「还要接着干、只是这一段的时间/步数用完了」才在最后单独一行写「${CONTINUE_MARKER}」，系统会自动让你接着做下一段，不用问用户。`,
+    head + '把手上这一步收个尾（别再开新的大步骤）。',
+    `如果还没做完、需要系统接着跑下一段：最后单独一行只写「${CONTINUE_MARKER}」。` +
+      '不用汇报中间进度（要 @ 同事派活、或者需要用户拍板/给东西时才写正文）。',
     '如果已经全部做完，就直接给最终结果，不要写这个标记。',
-    '如果你现在卡在等用户提供东西或拍板（比如要用户粘贴密钥、账号密码，或者让用户选方案），就直接说明并停下来等用户，不要写这个标记 —— 写了系统会以为你还要继续，立刻再跑一段。',
+    '如果卡在等用户提供东西（粘贴密钥、账号密码）或等用户拍板，就直接说明并停下来等用户，不要写这个标记 —— 写了系统会以为你还要继续，立刻再跑一段。',
   ].join('\n');
 }
 
@@ -348,7 +351,17 @@ export function continuationPrompt({ n = 1, max = 0 } = {}) {
  */
 export function extractContinuation(text) {
   const body = String(text ?? '');
-  if (!body.includes(CONTINUE_MARKER)) return { wanted: false, text: body };
-  const cleaned = body.split(CONTINUE_MARKER).join('').replace(/\n{3,}/g, '\n\n').trim();
+  const hasMarker = body.includes(CONTINUE_MARKER);
+  let cleaned = hasMarker ? body.split(CONTINUE_MARKER).join('') : body;
+  let legacy = false;
+  for (const pattern of LEGACY_CONTINUE_TAILS) {
+    pattern.lastIndex = 0;
+    if (!pattern.test(cleaned)) continue;
+    legacy = true;
+    pattern.lastIndex = 0;
+    cleaned = cleaned.replace(pattern, '');
+  }
+  if (!hasMarker && !legacy) return { wanted: false, text: body };
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
   return { wanted: true, text: cleaned };
 }

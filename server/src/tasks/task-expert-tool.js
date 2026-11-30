@@ -18,8 +18,7 @@ export function buildExpertReviewTool({ runner, store, roomId, botId, laneKey = 
     label: '负责人专业验收',
     description:
       '负责人对当前受管任务的 expert 验收条件作专业判断（通过/不通过并说明理由）。' +
-      '这是判断记录，不是机械证明；机械条件仍由系统另行核对。' +
-      '仅在受管验收轮次可用；普通群聊直接在回复正文里写验收结论即可，无需调用本工具。',
+      '这是判断记录，不是机械证明；机械条件仍由系统另行核对。',
     parameters: Type.Object({
       conditionId: Type.String({ description: '目标里 expert 验收条件的 id' }),
       verdict: Type.Union([Type.Literal('passed'), Type.Literal('failed')]),

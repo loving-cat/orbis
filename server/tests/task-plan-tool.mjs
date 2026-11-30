@@ -134,10 +134,10 @@ test('房间不存在 / store 缺方法时退化成花名册，不抛', () => {
   assert.deepEqual(planMembersFor(bare, 'r_main'), []);
 });
 
-test('★ 工具说明写清「仅受管任务轮次可用」，普通群聊直接正文 @ 成员', () => {
+test('★ 说明不再重复「仅受管任务轮次可用」（普通轮次已由 setActiveToolsByName 硬摘）', () => {
   const tool = buildPlanTool({ runner: {}, store: { taskRuns: {} }, roomId: 'r_fixture', botId: 'b_fixture' });
-  assert.match(tool.description, /仅在受管任务轮次可用/);
-  assert.match(tool.description, /@成员名字/);
+  assert.doesNotMatch(tool.description, /仅在受管任务轮次可用/, '普通轮次看不到这个工具，说明里不再重复受管限定');
+  assert.match(tool.description, /派活\*\*之前\*\*/, '仍要讲清先写计划再派活');
 });
 console.log(`\ntask-plan-tool：${passed}/${passed + failed} 通过`);
 process.exit(failed ? 1 : 0);

@@ -1,8 +1,12 @@
+import 'dart:io' show File;
+
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../attachment_external_open.dart';
+import '../chat_link_resolver.dart';
 import '../l10n/l10n.dart';
 import '../attachment_preview_request.dart';
 import '../models.dart';
@@ -26,23 +30,30 @@ Future<void> openAttachmentExternally(
 }
 
 /// 将原附件保存到用户选择的位置；取消选择不视为错误。
+///
+/// [localPath] 非空时直接从本机读字节（聊天里链接到的本地 HTML 没有服务端地址，
+/// 拿 `file://` 去 http.get 只会报错）。
 Future<void> downloadAttachment(
   BuildContext context, {
   required Attachment file,
   required String url,
+  String? localPath,
 }) async {
   toast(context, L10n.s(context).tf('attach.downloading', {'name': file.name}));
   try {
-    final response = await http
-        .get(Uri.parse(url))
-        .timeout(const Duration(seconds: 120));
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('HTTP ${response.statusCode}');
+    final List<int> bytes;
+    if (localPath != null) {
+      bytes = await File(localPath).readAsBytes();
+    } else {
+      final response = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 120));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw StateError('HTTP ${response.statusCode}');
+      }
+      bytes = response.bodyBytes;
     }
-    final path = await saveAttachment(
-      name: file.name,
-      bytes: response.bodyBytes,
-    );
+    final path = await saveAttachment(name: file.name, bytes: bytes);
     if (path == null || !context.mounted) return;
     toast(
       context,
@@ -82,13 +93,37 @@ class _AttachmentActionButtonsState extends State<AttachmentActionButtons> {
   late AttachmentOpenController _opener;
 
   void _create() {
+    // 本地文件直接交给系统程序：http.get 对 file:// 一律失败，而且用系统
+    // 浏览器打开**原始路径**能保留相对 CSS/JS/图片，预览通道只看得到单页 HTML。
+    final localPath = widget.request.localPath;
     _opener = AttachmentOpenController(
       operation: widget.openOperation ??
-          () => openAttachmentFile(
-            name: widget.request.file.name,
-            url: widget.request.sourceUrl,
-          ),
+          (localPath != null
+              ? () => _openLocalFile(localPath)
+              : () => openAttachmentFile(
+                  name: widget.request.file.name,
+                  url: widget.request.sourceUrl,
+                )),
     )..addListener(_changed);
+  }
+
+  Future<String?> _openLocalFile(String path) async {
+    final failure = L10n.s(context).t('attach.openFailed');
+    // ★ 本地文件可能是 .bat/.js/.sh —— 双击脚本就是执行任意命令。
+    //   只放行数据类文件；脚本/代码只允许站内只读预览。
+    if (!isSafeSystemOpenLocalFile(widget.request.file.name)) {
+      return failure;
+    }
+    try {
+      final opened = await launchUrl(
+        Uri.file(path),
+        mode: LaunchMode.externalApplication,
+      );
+      if (opened) return null;
+    } catch (_) {
+      // 落到下面统一反馈
+    }
+    return failure;
   }
 
   /// 一次性的结果提示：成功/失败都走 toast（会自动消失）。
@@ -137,6 +172,13 @@ class _AttachmentActionButtonsState extends State<AttachmentActionButtons> {
     super.dispose();
   }
 
+  /// 本地文件交给系统程序是否安全（脚本/可执行文件一律禁用按钮）。
+  bool get _canOpenWithSystem {
+    final localPath = widget.request.localPath;
+    if (localPath == null) return true;
+    return isSafeSystemOpenLocalFile(widget.request.file.name);
+  }
+
   @override
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
@@ -154,6 +196,7 @@ class _AttachmentActionButtonsState extends State<AttachmentActionButtons> {
           context,
           file: widget.request.file,
           url: widget.request.sourceUrl,
+          localPath: widget.request.localPath,
         ),
       ),
       IconButton(
@@ -171,7 +214,10 @@ class _AttachmentActionButtonsState extends State<AttachmentActionButtons> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             : const Icon(LucideIcons.externalLink, size: 16),
-        onPressed: _opener.opening ? null : _opener.open,
+        onPressed: _opener.opening || !_canOpenWithSystem
+            ? null
+            : _opener.open,
+
       ),
     ],
   );

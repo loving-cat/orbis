@@ -341,6 +341,11 @@ const areaPanel2 = StringArea(
     'attach.openingShort': '正在打开…',
     'attach.imageFailed': '图片加载失败',
 
+    // ---- 聊天里的链接（本地 HTML / 附件 / 外部协议）----
+    'link.missingLocalFile': '找不到本地文件：{name}',
+    'link.openFailed': '打不开这个链接，请检查系统里有没有对应的应用。',
+    'link.openFailedFile': '打不开 {name}，请检查系统里有没有对应的应用。',
+
     // ---- 用户名 ----
     'user.title': '我是谁',
     'user.saved': '已保存，bot 下一轮起会这么称呼你',
@@ -789,6 +794,11 @@ const areaPanel2 = StringArea(
     'attach.preview': 'Preview file',
     'attach.openingShort': 'Opening…',
     'attach.imageFailed': 'Image failed to load',
+
+    // ---- links in chat (local HTML / attachments / external schemes) ----
+    'link.missingLocalFile': 'Local file not found: {name}',
+    'link.openFailed': 'Could not open this link. Check that an app is installed for it.',
+    'link.openFailedFile': 'Could not open {name}. Check that an app is installed for it.',
 
     // ---- user name ----
     'user.title': 'Who am I',

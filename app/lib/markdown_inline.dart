@@ -35,7 +35,7 @@ final _email = RegExp(
   r'$',
 );
 final _code = RegExp(r'^(`+)([^\n]*?)\1$');
-final _link = RegExp(r'^\[([^\]]+)\]\(([^)\s]+)\)$');
+final _link = RegExp(r'^\[([^\]]+)\]\((?:<([^>\n]+)>|([^)\s]+))\)$');
 
 /// 解析行内标记；代码、显式链接和网址优先于裸邮箱与成员提及。
 List<MarkdownInlineToken> markdownInlineTokens(
@@ -51,7 +51,7 @@ List<MarkdownInlineToken> markdownInlineTokens(
     r'|`+[^\n]*$'
     r'|\*\*[^*\n]+\*\*'
     r'|~~[^~\n]+~~'
-    r'|\[[^\]\n]+\]\([^)\s]+\)'
+    r'|\[[^\]\n]+\]\((?:<[^>\n]+>|[^)\s]+)\)'
     r'|\[[^\]\n]*\](?:\([^\n)]*)?$'
     r'|https?://[^\s<>`\u3002\uff0c\uff1b\uff1a\uff09)]+'
     '|$_emailPattern'
@@ -81,11 +81,13 @@ List<MarkdownInlineToken> markdownInlineTokens(
     } else if (raw.startsWith('`') || (raw.startsWith('[') && link == null)) {
       tokens.add(MarkdownInlineToken(MarkdownInlineKind.plain, raw));
     } else if (link != null) {
+      // CommonMark 尖括号链接目标：`[文字](<含空格路径.html>)` ——
+      // 本地路径里常带空格，不剥掉 <> 就整条都不算链接。
       tokens.add(
         MarkdownInlineToken(
           MarkdownInlineKind.link,
           link.group(1)!,
-          target: link.group(2),
+          target: link.group(2) ?? link.group(3),
         ),
       );
     } else if (raw.startsWith('**') || raw.startsWith('~~')) {

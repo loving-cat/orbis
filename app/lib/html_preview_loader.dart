@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File, FileSystemException, Platform;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 const htmlPreviewMaxBytes = 1024 * 1024;
@@ -100,6 +102,10 @@ class HtmlPreviewLoader {
       _result.completeError(_cancelled);
     } else if (declaredSize > htmlPreviewMaxBytes) {
       _fail(_tooLarge);
+    } else if (source.scheme == 'file') {
+      // 本地 HTML（聊天里的 ./report.html / D:\work\demo.html）：
+      // 直达本机文件，不经过任何网络栈。扩展名规矩和附件预览一致。
+      unawaited(_readLocal(source));
     } else if (!{'http', 'https'}.contains(source.scheme) ||
         source.host.isEmpty ||
         source.userInfo.isNotEmpty) {
@@ -167,6 +173,42 @@ class HtmlPreviewLoader {
       );
     } catch (_) {
       _fail(const HtmlPreviewLoadException('network', '读取附件失败，请检查连接后重试。'));
+    }
+  }
+
+  /// 读本机 HTML：先看大小（1 MiB 上限）再读字节，取消后不再回填。
+  Future<void> _readLocal(Uri source) async {
+    try {
+      final windows = !kIsWeb && Platform.isWindows;
+      final path = source.toFilePath(windows: windows);
+      if (!isHtmlAttachment(path, '')) {
+        _fail(
+          const HtmlPreviewLoadException(
+            'address',
+            '只能预览本地的 .html / .htm 文件。',
+          ),
+        );
+        return;
+      }
+      final file = File(path);
+      final size = await file.length();
+      if (_result.isCompleted) return;
+      if (size > htmlPreviewMaxBytes) {
+        _fail(_tooLarge);
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (_result.isCompleted) return;
+      _result.complete(decodeHtmlPreview(bytes));
+      _close();
+    } on FileSystemException {
+      _fail(
+        const HtmlPreviewLoadException('missing', '找不到这个本地文件，请确认路径。'),
+      );
+    } on HtmlPreviewLoadException catch (error) {
+      _fail(error);
+    } catch (_) {
+      _fail(const HtmlPreviewLoadException('io', '读取本地文件失败。'));
     }
   }
 

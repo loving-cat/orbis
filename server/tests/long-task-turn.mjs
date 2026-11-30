@@ -30,7 +30,7 @@ globalThis.fetch = () => { throw new Error('测试期间不允许联网'); };
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const { store } = await import(src('store.js'));
 const { PiRunner } = await import(src('pi-runner.js'));
-const { CONTINUE_NOTE, NUDGE_NOTE, CONTINUE_MARKER } = await import(src('turn-continuation.js'));
+const { NUDGE_NOTE, CONTINUE_MARKER } = await import(src('turn-continuation.js'));
 const { createTaskRun } = await import(src('tasks/task-run-factory.js'));
 const { runManagedAttempt } = await import(src('tasks/run-managed-attempt.js'));
 const { reduceTaskRun } = await import(src('tasks/task-reduce.js'));
@@ -287,7 +287,6 @@ await test('★ 软截止：到点先发收尾通知，它写了续段标记 →
   assert.equal(res.continuation?.reason, 'time');
   const text = lastBotText(room);
   assert.ok(text.includes('前三步做完了'), '模型自己的话要原样保留');
-  assert.ok(!text.includes(CONTINUE_NOTE), '正文里不能再拼「这一段时间用完了」的系统尾巴');
   assert.ok(!text.includes('这一段时间用完了'), '自动续段不许往正文里塞硬拼尾巴');
   assert.ok(!text.includes(CONTINUE_MARKER), '续段标记不能露给用户');
   const last = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot').pop();

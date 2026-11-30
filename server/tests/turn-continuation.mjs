@@ -12,8 +12,8 @@ import { pathToFileURL } from 'node:url';
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
   classifyTurnEnding, shouldNudge, wantsAskFirst, claimsCompleted, extractContinuation,
-  nudgePrompt, wrapUpPrompt, continuationPrompt, CONTINUE_MARKER, CONTINUE_NOTE,
-  CONTINUE_STEPS_NOTE, continueNote, shouldSilenceContinuationBubble, isPureQuestion,
+  nudgePrompt, wrapUpPrompt, continuationPrompt, CONTINUE_MARKER,
+  shouldSilenceContinuationBubble, isPureQuestion,
 } = await import(src('turn-continuation.js'));
 
 const results = [];
@@ -222,12 +222,24 @@ test('续段标记：取出并从正文里去掉；没有标记原样返回', ()
   assert.match(continuationPrompt({ n: 2, max: 12 }), /续段 2\/12/);
 });
 
-test('续段提示按断点原因分开：时间片说时间、步数到顶说步数', () => {
-  assert.equal(continueNote(), CONTINUE_NOTE);
-  assert.equal(continueNote('time'), CONTINUE_NOTE);
-  assert.equal(continueNote('steps'), CONTINUE_STEPS_NOTE);
-  assert.ok(!CONTINUE_STEPS_NOTE.includes('时间'), '步数到顶不能写成「时间用完了」');
-  assert.match(CONTINUE_STEPS_NOTE, /步数/);
+test('★ 模型复读的老续段尾巴一律剥掉（2.0.2 上下文残留）', () => {
+  const timeTail = extractContinuation('前三步做完了。' + '\n_（这一段时间用完了，接着做下一段…）_');
+  assert.equal(timeTail.wanted, true, '时间片尾巴要识别成续段收尾');
+  assert.equal(timeTail.text, '前三步做完了。');
+  const stepTail = extractContinuation('还在改。' + '\n(这一段步数用完了，接着做下一段…)');
+  assert.equal(stepTail.wanted, true, '步数尾巴同样识别');
+  assert.equal(stepTail.text, '还在改。');
+  const plainTail = extractContinuation('（这一段时间用完了，接着做下一段…）');
+  assert.equal(plainTail.wanted, true);
+  assert.equal(plainTail.text, '');
+  assert.deepEqual(extractContinuation('全部完成。'), { wanted: false, text: '全部完成。' });
+});
+
+test('★ 收尾通知不再教模型复读「用完了/接着做下一段」', () => {
+  const text = wrapUpPrompt({ managed: false });
+  assert.ok(!text.includes('时间用完了'), '不许再出现易复读的整句');
+  assert.ok(!text.includes('接着做下一段'), '不许再出现易复读的整句');
+  assert.match(text, /【未完待续】/);
 });
 
 test('自动续段的占位气泡：群聊一律静默，私聊只在没写出正文时静默', () => {

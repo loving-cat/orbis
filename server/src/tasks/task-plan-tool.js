@@ -178,8 +178,7 @@ export function buildPlanTool({ runner, store, roomId, botId, laneKey = null }) 
     description:
       '在派活**之前**先写出这件事怎么做：每条写清交给谁、要做什么、交付什么。'
       + '写好之后再照它一个一个派出去；之后每一轮你都会读到这份计划，按它对齐。'
-      + '同一轮重复调用是修订计划（覆盖），不是追加。'
-      + '仅在受管任务轮次可用；普通群聊直接在回复正文里用「@成员名字」派活或写分工即可，无需调用本工具。',
+      + '同一轮重复调用是修订计划（覆盖），不是追加。',
     parameters: Type.Object({
       steps: Type.Array(
         Type.Object({

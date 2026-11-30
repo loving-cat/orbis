@@ -9,7 +9,9 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../attachment_preview_request.dart';
 import '../browser_pane_state.dart';
+import '../chat_link_resolver.dart';
 import '../l10n/l10n.dart';
 import '../browser_navigation.dart';
 import '../scope.dart';
@@ -18,6 +20,55 @@ import '../theme.dart';
 import '../window_chrome.dart';
 import 'attachment_actions.dart';
 import 'attachment_preview_content.dart';
+import 'toast.dart';
+
+/// 地址栏里的本地文件目标。
+class _LocalFileTarget {
+  const _LocalFileTarget.preview({
+    required this.path,
+    required this.name,
+    required this.size,
+  }) : mode = _LocalTargetMode.preview;
+
+  const _LocalFileTarget.system({required this.path, required this.name})
+    : size = 0,
+      mode = _LocalTargetMode.system;
+
+  const _LocalFileTarget.missing(this.name)
+    : path = null,
+      size = 0,
+      mode = _LocalTargetMode.missing;
+
+  /// 可执行文件 / 危险协议：地址栏直接拦下（不打开、不搜索）。
+  const _LocalFileTarget.blocked()
+    : path = null,
+      name = '',
+      size = 0,
+      mode = _LocalTargetMode.blocked;
+
+  final String? path;
+  final String name;
+  final int size;
+  final _LocalTargetMode mode;
+}
+
+enum _LocalTargetMode { preview, system, missing, blocked }
+
+/// 只拦「本地文件」：真网址、域名、搜索词照旧走 normalizeUrl。
+_LocalFileTarget? _localFileTarget(String raw, String? workspace) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  final resolution = resolveChatLink(text, workspace: workspace);
+  return switch (resolution) {
+    ChatLinkLocalPreview(:final path, :final name, :final size) =>
+      _LocalFileTarget.preview(path: path, name: name, size: size),
+    ChatLinkLocalSystemOpen(:final path, :final name) =>
+      _LocalFileTarget.system(path: path, name: name),
+    ChatLinkMissingLocalFile(:final label) => _LocalFileTarget.missing(label),
+    ChatLinkRejected() => const _LocalFileTarget.blocked(),
+    _ => null,
+  };
+}
 
 class BrowserPane extends StatefulWidget {
   const BrowserPane({
@@ -397,10 +448,71 @@ class _BrowserPaneState extends State<BrowserPane> {
   }
 
   Future<void> _submit(String raw) async {
+    // ★ 地址栏粘一个本地文件路径（`D:\work\plan.md`、`D:\work\report.pdf`、
+    //   `file:///…`、`./report.html`）时不能交给 normalizeUrl：它只认 http/https，
+    //   其余一律当搜词发给 Bing。这里是「直接打开文件」的唯一入口。
+    final state = widget.state;
+    // ★ 不用 AppScope.read 强解包：二级预览弹窗里的 BrowserPane 可能不在
+    //   AppScope 下面（或挂在另一棵子树里），强解包会直接抛。
+    final appState =
+        context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+    final localFile = _localFileTarget(raw, appState?.serverInfo?.workspace);
+    if (localFile != null) {
+      _addressFocus.unfocus();
+      switch (localFile.mode) {
+        case _LocalTargetMode.blocked:
+          // 可执行文件 / 危险协议：直接拦下，绝不回落到 normalizeUrl 搜 Bing
+          return;
+        case _LocalTargetMode.missing:
+          if (mounted) {
+            toast(
+              context,
+              L10n.s(context).tf('link.missingLocalFile', {
+                'name': localFile.name,
+              }),
+              kind: ToastKind.error,
+            );
+          }
+        case _LocalTargetMode.system:
+          final opened = isSafeSystemOpenLocalFile(localFile.name)
+              ? await launchUrl(
+                  Uri.file(localFile.path!),
+                  mode: LaunchMode.externalApplication,
+                ).catchError((Object _) => false)
+              : false;
+          if (!opened && mounted) {
+            toast(
+              context,
+              L10n.s(context).tf('link.openFailedFile', {
+                'name': localFile.name,
+              }),
+              kind: ToastKind.error,
+            );
+          }
+        case _LocalTargetMode.preview:
+          final request = AttachmentPreviewRequest.localFile(
+            path: localFile.path!,
+            name: localFile.name,
+            size: localFile.size,
+          );
+          // 主栏（AppState 自己那份 BrowserPaneState）走附件请求；
+          // 二级预览弹窗里的独立 BrowserPaneState 只能直接 showFile。
+          if (appState != null &&
+              identical(widget.state, appState.browser)) {
+            appState.showAttachmentRequest(request);
+          } else {
+            state.showFile(
+              name: request.file.name,
+              htmlUrl: request.viewUrl,
+              request: request,
+            );
+          }
+      }
+      return;
+    }
+
     final normalized = normalizeUrl(raw);
     if (normalized == null) return;
-
-    final state = widget.state;
     // ★ 只有「从文件 / PDF 原生预览切到网页」时才重建 WebView。
     //
     //   重建的代价很大：InAppWebView 是 incognito 的，重建会丢 cookie、

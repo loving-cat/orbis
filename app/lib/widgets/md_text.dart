@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -96,6 +97,9 @@ class _MdTextState extends State<MdText> {
   String? _parsedFor;
   List<_Block> _blocksCache = const [];
 
+  /// 静态文本的进程级块缓存（见 _blocksFor）。跨房间、跨滚动回收共享。
+  static final _BlockLru _staticBlocks = _BlockLru(capacity: 300);
+
   /// 流式增量解析的游标（SPEC-PERF-V1 §7.2 第 1 条）。
   final _IncrementalMarkdown _incremental = _IncrementalMarkdown();
 
@@ -108,8 +112,27 @@ class _MdTextState extends State<MdText> {
 
   List<_Block> _blocksFor(String text) {
     if (text != _parsedFor) {
+      // ★ 静态历史消息：先查进程级 LRU。
+      //
+      //   滚动出屏回收、切房间（保活栈淘汰）、整屏重建都会重新 init 一棵
+      //   MdText —— 同一段历史 Markdown 会被反复解析。块结构只由文本决定，
+      //   所以直接复用不可变块列表，跨 State / 跨房间都安全。
+      //
+      //   流式那条（streamingCursorColor != null）不走缓存：文本每帧都在变，
+      //   缓存永远不命中，还会把 300 条半成品塞满 LRU。
+      final cacheable = widget.streamingCursorColor == null &&
+          text.length <= 64 * 1024;
+      if (cacheable) {
+        final hit = _staticBlocks.get(text);
+        if (hit != null) {
+          _blocksCache = hit;
+          _parsedFor = text;
+          return _blocksCache;
+        }
+      }
       _blocksCache = _incremental.blocksFor(text);
       _parsedFor = text;
+      if (cacheable) _staticBlocks.put(text, _blocksCache);
     }
     return _blocksCache;
   }
@@ -1260,3 +1283,39 @@ class _MentionChip extends StatelessWidget {
     );
   }
 }
+
+/// Markdown 静态文本的进程级块缓存（LRU，容量 300）。
+///
+/// 块结构只由文本决定，因此可以跨 State 复用；key 就是原文本身。
+/// 命中时把它挪到队尾（最近使用），超容量从队头淘汰。
+class _BlockLru {
+  _BlockLru({this.capacity = 300});
+
+  final int capacity;
+  final LinkedHashMap<String, List<_Block>> _entries =
+      LinkedHashMap<String, List<_Block>>();
+
+  int get length => _entries.length;
+
+  List<_Block>? get(String key) {
+    final hit = _entries.remove(key);
+    if (hit == null) return null;
+    _entries[key] = hit;
+    return hit;
+  }
+
+  void put(String key, List<_Block> blocks) {
+    _entries.remove(key);
+    _entries[key] = blocks;
+    while (_entries.length > capacity) {
+      _entries.remove(_entries.keys.first);
+    }
+  }
+
+  void clear() => _entries.clear();
+}
+
+/// 单测用：当前缓存条目数 / 清空（验证跨挂载复用，不污染其它用例）。
+int debugMdTextCacheSize() => _MdTextState._staticBlocks.length;
+
+void debugClearMdTextCache() => _MdTextState._staticBlocks.clear();

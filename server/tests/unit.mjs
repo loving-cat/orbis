@@ -536,6 +536,7 @@ await test('prompt: 系统提示里明确写了"在跟谁说话"', async () => {
     /唯一的决策者|最高权威/,
     '★ 还要说清它的分量 —— 不说的话模型会把用户当成"又一个来插话的同事"',
   );
+  assert.match(p, /过程自言自语/, '过程自言自语的唯一真源：只写在系统提示里，群聊提示不再重复');
 });
 
 await test('prompt: 没传用户名也不能拼出"跟 说话"这种残句', async () => {
@@ -1375,14 +1376,14 @@ await test('★ 会话层：自然工作群对话规矩（不泄露内部机制�
   assert.equal(/受管任务|普通群聊|派发接口/.test(lp), false);
   assert.match(lp, /验收标准/, '仍要讲清把要求和验收标准交代清楚');
   assert.match(lp, /填表模板/, '显式禁止给每个人复制粘贴填表格式');
-  assert.match(lp, /过程自言自语/, '显式禁止把过程自言自语发进群里');
+  assert.equal(/过程自言自语/.test(lp), false, '只说一遍：过程自言自语写在系统提示（system-prompt.js），群聊提示不再重复');
 
   const mp = composeGroupPrompt(room, mate, [], { isLead: false, members, leadId: lead.id });
   assert.equal(/assign_member_task|task_report|task_blackboard/.test(mp), false);
   assert.equal(/受管任务|普通群聊/.test(mp), false);
   assert.equal(/验收标准/.test(mp), false, '成员不需要派活规矩');
   assert.match(mp, /公文式模板/, '成员提示词要求直接人话同步结论，拒绝公文模板');
-  assert.match(mp, /过程自言自语/);
+  assert.equal(/过程自言自语/.test(mp), false, '同样不重复：这句只在系统提示里说一次');
 });
 await test('会话层：补给的记录带发言人，超长会截断', () => {
   const lead = { id: 'l2', name: '头儿' };

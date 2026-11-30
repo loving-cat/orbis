@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io' show File;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -30,7 +32,11 @@ class _AttachmentPreviewContentState extends State<AttachmentPreviewContent> {
   @override
   void initState() {
     super.initState();
-    _load();
+    // ★ L10n.s(context) 要读 InheritedWidget，不能在 initState 里同步调；
+    //   推到第一帧之后再读（页面一样是一打开就出现在读数中）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
   }
 
   @override
@@ -57,10 +63,30 @@ class _AttachmentPreviewContentState extends State<AttachmentPreviewContent> {
     if (request.kind != AttachmentPreviewKind.markdown &&
         request.kind != AttachmentPreviewKind.text)
       return;
+    final strings = L10n.s(context);
+    // ★ 本地文件直达磁盘：没有服务端地址，走 http 只会报错。
+    final localPath = request.localPath;
+    if (localPath != null) {
+      _loading = true;
+      try {
+        final text = await _readLocalText(localPath, strings);
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _text = text;
+          _loading = false;
+        });
+      } catch (_) {
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _error = strings.t('preview.readFailed');
+          _loading = false;
+        });
+      }
+      return;
+    }
     final client = http.Client();
     _client = client;
     _loading = true;
-    final strings = L10n.s(context);
     try {
       final text = await _readText(
         client,
@@ -82,6 +108,35 @@ class _AttachmentPreviewContentState extends State<AttachmentPreviewContent> {
       client.close();
       if (identical(_client, client)) _client = null;
     }
+  }
+
+  /// 本机文本/代码/Markdown：最多读 512KB，超长追加提示，严格按 UTF-8 解。
+  ///
+  /// ★ 不整读：几十 MB 的日志 readAsBytes() 会直接 OOM —— 只开一个
+  ///   `_textLimit + 1` 字节的有界读取流，多出来的那 1 字节用来判“被截断”。
+  Future<String> _readLocalText(String path, AppStrings strings) async {
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    var truncated = false;
+    await for (final chunk in File(path).openRead(0, _textLimit + 1)) {
+      final room = _textLimit + 1 - total;
+      if (chunk.length >= room) {
+        builder.add(chunk.sublist(0, room));
+        total += room;
+        truncated = true;
+        break;
+      }
+      builder.add(chunk);
+      total += chunk.length;
+    }
+    final bytes = builder.takeBytes();
+    final slice = bytes.length > _textLimit
+        ? bytes.sublist(0, _textLimit)
+        : bytes;
+    final text = utf8.decode(slice, allowMalformed: true);
+    return truncated
+        ? '$text\n\n${strings.t('preview.truncated')}'
+        : text;
   }
 
   Future<String> _readText(
@@ -128,12 +183,19 @@ class _AttachmentPreviewContentState extends State<AttachmentPreviewContent> {
           minScale: 0.6,
           maxScale: 5,
           child: Center(
-            child: Image.network(
-              request.sourceUrl,
-              fit: BoxFit.contain,
-              errorBuilder: (_, _, _) =>
-                  _PreviewMessage(strings.t('preview.imageFailed')),
-            ),
+            child: request.localPath != null
+                ? Image.file(
+                    File(request.localPath!),
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) =>
+                        _PreviewMessage(strings.t('preview.imageFailed')),
+                  )
+                : Image.network(
+                    request.sourceUrl,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) =>
+                        _PreviewMessage(strings.t('preview.imageFailed')),
+                  ),
           ),
         ),
       );

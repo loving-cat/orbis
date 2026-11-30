@@ -43,8 +43,7 @@ export function buildMemberTaskTool({ runner, store, roomId, botId, laneKey = nu
       '把当前目标拆出一份可独立完成的小任务，派给部门里的某个成员去做。' +
       '每份小任务都要写清目标与验收条件；派出去之后成员会自己执行，结果回来你再继续。' +
       '如果两份活要改同一批文件，填 files 声明一下——撞车的会排队，不会两个人同时改坏同一份文件。' +
-      '不要替成员做它们自己的工作。' +
-      '仅在受管任务轮次可用；普通群聊直接在回复正文里用「@成员名字」派活或写分工即可，无需调用本工具。',
+      '不要替成员做它们自己的工作。',
     parameters: Type.Object({
       memberBotId: Type.String({ description: '指派给哪个成员（部门成员 id）' }),
       requirement: Type.String({ description: '这份小任务要达成什么' }),
@@ -289,8 +288,7 @@ export function buildCheckpointApproveTool({ runner, store, roomId, botId, laneK
     description:
       '有一份分工的前置已经都交付了，但它设了「先由你放行」，现在停着等你把关。' +
       '看过前置产物觉得可以，就调用它放行（放行后立即自动开跑）；不够就改派或取消。' +
-      '不传 childTaskRunId 时放行当前所有等把关的分工。' +
-      '仅在受管任务轮次可用；普通群聊直接在回复正文里确认即可，无需调用本工具。',
+      '不传 childTaskRunId 时放行当前所有等把关的分工。',
     parameters: Type.Object({
       childTaskRunId: Type.Optional(Type.String({ description: '要放行的子任务 id（不填=全部待放行的）' })),
       reason: Type.Optional(Type.String({ description: '放行理由（一句话，会记在子任务上）' })),

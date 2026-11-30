@@ -149,3 +149,45 @@ export function settleTurnBubble({
   }
   return finishOrSilenceTurnBubble({ store, bus, roomId, msgId, silent, claimOrder, update });
 }
+
+/**
+ * 单轮出口的公共尾巴：**结算气泡 → 算下一段基线 → 拼返回字段**。
+ *
+ * 正常出口与 `stepCapHit` 出口这三步完全一样（以前两边各写一遍，还把续段字段
+ * 压成了嵌套展开的单行）。差异只在文末兜底句、附件与 meta —— 那些由调用方传进来。
+ *
+ * @param {object} args 解构参数：store/bus/roomId/botId/msgId/groupTurn 交给 `settleTurnBubble`；
+ *   text/steps/usage/attachments/meta 写进这一条气泡；beforeFiles/afterFiles/continuationPlan 算下一段基线；
+ *   continuing/artifacts/hasVisibleText/claimOrder 决定静默与游标。
+ * @returns {{bubble:object, nextBeforeFiles:any, tail:object}}
+ *   `tail` 直接展开进 `withAttempt` 的返回对象（含 messageId 与续段字段）。
+ */
+export function settleTurnExit({
+  store, bus, roomId, botId, msgId, groupTurn = false,
+  continuing = false, artifacts = 0, hasVisibleText = false, text = '',
+  claimOrder = null, steps = null, usage = null, attachments = null, meta = null,
+  beforeFiles = null, afterFiles = null, continuationPlan = null,
+}) {
+  const bubble = settleTurnBubble({
+    store, bus, roomId, botId, msgId, groupTurn, continuing, artifacts, hasVisibleText, text, claimOrder,
+    update: {
+      text,
+      status: 'done',
+      steps,
+      usage,
+      // ★ 不给就不写这个键（步数上限出口本来就不带附件，别凭空多一个 null）
+      ...(attachments ? { attachments } : {}),
+      meta,
+    },
+  });
+  // 静默续段（占位已删）按开跑前的基线重算；可见续段滚到这一段结束
+  const nextBeforeFiles = bubble.silentContinue ? beforeFiles : (afterFiles ?? beforeFiles);
+  const tail = {
+    messageId: bubble.messageId,
+    ...(bubble.silentContinue || continuationPlan
+      ? { ...(bubble.silentContinue ? { silentContinue: true } : {}), beforeFiles: nextBeforeFiles }
+      : {}),
+    ...(continuationPlan ? { continuation: continuationPlan } : {}),
+  };
+  return { bubble, nextBeforeFiles, tail };
+}

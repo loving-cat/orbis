@@ -239,7 +239,7 @@ class _FakeState extends AppState {
   }
 
   @override
-  Future<void> loadSummaries() async {}
+  Future<void> loadSummaries({bool force = false}) async {}
 
   final List<String> openedRooms = [];
 

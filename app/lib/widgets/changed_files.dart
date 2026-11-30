@@ -11,9 +11,13 @@ import '../theme.dart';
 /// 点开看清单（新增 / 修改 / 删除各带标记）。和工具调用一样：不展开不占视线，
 /// 但**一定要看得见**。
 class ChangedFilesView extends StatefulWidget {
-  const ChangedFilesView({super.key, required this.summary});
+  const ChangedFilesView({super.key, required this.summary, this.onFileTap});
 
   final ChangedSummary summary;
+
+  /// 点某一行（新增 + / 修改 ~）把该文件打开（聊天里接的是链接解析器）。
+  /// 删除行不可点：文件已经不在磁盘上了。
+  final void Function(String path)? onFileTap;
 
   @override
   State<ChangedFilesView> createState() => _ChangedFilesViewState();
@@ -105,7 +109,11 @@ class _ChangedFilesViewState extends State<ChangedFilesView> {
             ),
             if (_open) ...[
               for (final (mark, file) in shown)
-                Padding(
+                InkWell(
+                  onTap: widget.onFileTap == null || mark == '-'
+                      ? null
+                      : () => widget.onFileTap!(file.path),
+                  child: Padding(
                   padding: const EdgeInsets.fromLTRB(10, 0, 10, 3),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -143,6 +151,7 @@ class _ChangedFilesViewState extends State<ChangedFilesView> {
                       ),
                     ],
                   ),
+                ),
                 ),
               if (rows.length > shown.length)
                 Padding(

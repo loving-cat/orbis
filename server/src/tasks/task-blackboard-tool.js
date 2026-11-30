@@ -41,8 +41,7 @@ export function buildBlackboardTool({ runner, store, roomId, botId, laneKey = nu
       '把一条**对整件事都有用**的决定、约束或事实记到大家共用的黑板上（跨成员、跨轮次都在）。' +
       '例：口径与规范（约束）、已定下的取舍（决定）、关键数据事实（事实）、重要文件位置（引用）。' +
       `最多保留 ${BLACKBOARD_LIMITS.maxEntries} 条（超过先淘汰最旧的普通条目），单条 ≤ ${BLACKBOARD_LIMITS.maxTextChars} 字。` +
-      '写一次，后面所有成员开工时都会自动看到；不要把只跟自己这一份活有关的细节写进来。'
-      + '仅在受管任务轮次可用；普通群聊直接在回复正文里写清约束、决定或进展即可，无需调用本工具。',
+      '写一次，后面所有成员开工时都会自动看到；不要把只跟自己这一份活有关的细节写进来。',
     parameters: Type.Object({
       kind: Type.Union(
         BLACKBOARD_KINDS.map((k) => Type.Literal(k)),

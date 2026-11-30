@@ -275,10 +275,12 @@ try {
       assert.ok(found, `${name} 应该注册给负责人`);
       return found;
     };
+    // 2.0.2 起普通群聊轮次用 setActiveToolsByName 硬摘掉这 6 个工具，
+    // 工具栏上根本看不到它们 —— 说明里不再重复写"仅在受管轮次可用"（少一段念白）。
     for (const name of ['assign_member_task', 'approve_subtask_checkpoint', 'task_plan', 'task_blackboard', 'task_report']) {
-      assert.match(tool(name).description, /仅在受管任务轮次可用/, `${name} 的说明要写清普通群聊不用调`);
+      assert.doesNotMatch(tool(name).description, /仅在受管任务轮次可用/, `${name} 的说明不再重复受管限定`);
     }
-    assert.match(tool('task_expert_review').description, /仅在受管验收轮次可用/, '验收工具要写清普通群聊不用调');
+    assert.doesNotMatch(tool('task_expert_review').description, /仅在受管验收轮次可用/, '验收工具不再重复受管限定');
     const assign = await tool('assign_member_task').execute('fixture-call', {
       memberBotId: member.id, requirement: 'fixture', verification: [{ kind: 'expert', description: 'x' }],
     });
