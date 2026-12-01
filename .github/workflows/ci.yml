@@ -3,6 +3,11 @@ name: CI
 # 目标只有一个：共享代码改动，在两端都真的跑一遍。
 # 教训：macOS 的 20 个提交合并回 Windows 时，4 个用例直接红 —— 其中 2 个
 # （.app/Contents 判断、版本目录解析）是真 bug，分叉期间没人能发现。
+#
+# ★ macOS 只有一台 Runner 在跑（下面那台单例 `macos` job）。以前服务端测试、
+#   Flutter 测试、原生助手是 3 个独立 job 同时抢 macOS 配额，经常排到 15 分钟
+#   上限被 GitHub 直接 cancelled（steps=[]、runner_name 为空）—— 红叉不是代码问题，
+#   却把整条流水线卡死。合并成串行后总时长变长，但不会再因为排队而假红。
 
 on:
   push:
@@ -39,13 +44,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 三个平台都跑：
+        # 两个平台在这里跑：
         #   · Windows —— PATH / 进程 / 编码 / 换行只在那边暴露；
-        #   · macOS   —— 沙箱走 sandbox-exec（Seatbelt）、数据目录在
-        #                ~/Library/Application Support、代理从系统设置读，
-        #                这些分支在 Linux 上一条都跑不到；
         #   · Linux   —— bwrap 与 XDG 那套。
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        #
+        # ★ macOS 的服务端测试**不在这个 matrix 里**：它和「原生助手编译 + Flutter
+        #   测试 + 真打 DMG」一起放在下面那台单例 `macos` job 里串行跑。
+        #   以前是 3 个 macOS job（server / app / native helper）同时抢 GitHub 的
+        #   macOS Runner 配额，经常排到 15 分钟上限被直接 cancelled
+        #   （steps=[]、runner_name 为空）—— 流水线卡死在一个「不是代码问题」的红叉上。
+        #   sandbox-exec / ~/Library/Application Support / 系统代理这些只有 macOS 才
+        #   走得到的分支仍然每个 commit 都测，只是换到那台串行 job 里测。
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -159,32 +169,11 @@ jobs:
         run: |
           node ../../server/tools/check-desktop-helper-version.mjs target/release/orbis-desktop-win.exe
 
-  native-macos:
-    name: native helper (macos)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      # macOS 桌面输入助手是 Swift 编译的；`native/**` 改动以前根本不触发 CI，
-      # 编译不过要等到发版那天才发现。这里真编一次（universal，零第三方依赖）。
-      - name: Build desktop helper (universal)
-        run: ./scripts/build-desktop-mac.sh
-      # 版本单真源：源码里的 DESKTOP_HELPER_VERSION / HELPER_PROTOCOL 必须与
-      # 二进制自报的 version 输出一致（和 Windows 助手、沙箱启动器同一套做法）。
-      - name: Desktop helper version matches the Node side
-        run: node server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js server/resources/orbis-desktop-mac
-
   app:
-    name: app analyze + test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: app analyze + test (windows-latest)
+    runs-on: windows-latest
     env:
       PUB_HOSTED_URL: https://pub.dev
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -193,7 +182,6 @@ jobs:
           channel: stable
           cache: true
       - uses: NuGet/setup-nuget@v4
-        if: runner.os == 'Windows'
       # App 的集成用例（local_server_token_test 等）会真起服务端子进程，要有服务端依赖。
       # 不装的话那些用例会自己跳过，等于没测。
       - uses: actions/setup-node@v5
@@ -216,8 +204,8 @@ jobs:
         # windows-latest 上首次 npm install 比本地慢很多。
         timeout-minutes: 20
         run: flutter test --no-pub
+      # ★ macOS 的 Flutter analyze / test / 原生编译 / 真打 DMG 全在下面的 `macos` job。
       - name: Build Windows desktop client
-        if: runner.os == 'Windows'
         working-directory: app
         timeout-minutes: 20
         run: flutter build windows --release --no-pub
@@ -226,7 +214,6 @@ jobs:
       #   · 只有 mtime 变了（先 git update-index --refresh 刷掉 stat 抖动）。
       #   真脏（内容变了 / 新增 / 删除）照样拦，并把 diff 打出来，省得下次再猜。
       - name: Build must not dirty the tree (Windows)
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           git update-index -q --refresh >/dev/null 2>&1 || true
@@ -248,29 +235,93 @@ jobs:
           echo "::error::flutter build windows 之后工作区变脏了（见上面的 diff）"
           exit 1
 
-      # ★ macOS 原生编译 + 真打包一次：这两件事必须走**同一条中性构建路径**。
-      #   以前是先原地 `flutter build macos`、再 `pack-macos.sh --no-build` 复用那份
-      #   原地产物 —— 原地构建发生在 /Users/runner/work/... 下，家目录会被写进
-      #   App.framework，prepare-macos-bundle.mjs 必然拦下（本机开发时看不到，
-      #   因为构建根在 /tmp）。所以这里直接跑完整的 pack-macos.sh：
-      #   它自己把源码复制到 /tmp 中性目录再编，只编一次 Flutter。
-      #   顺带把 Dock 角标那段 MainFlutterWindow.swift 也真编了一遍。
-      #
-      #   助手缺失/过期时 pack-macos.sh 会自动调 build-desktop-mac.sh；
-      #   这里再显式校验一次版本，确保「源码常量 ↔ 二进制自报版本」没有漂移。
+  # ★ 一台 macOS Runner 串行跑完「服务端测试 → 原生助手 → Flutter → 真打 DMG」。
+  #   合并前这三件事分属 3 个 job，同时抢 GitHub 的 macOS 配额，经常排到上限被
+  #   cancelled（不是代码问题）。合并后总时长变长（~25-30min），但不会因为排队
+  #   把整条流水线卡死；门禁覆盖一项没少。
+  #
+  #   ★ 顺序是硬约束：**服务端测试必须排在 build-desktop-mac.sh 之前**。
+  #     助手一旦落盘，服务端里「有助手就探显示器」的分支会被激活，而无头 Runner
+  #     没有真实显示器 —— 那会让一批服务端用例莫名其妙地红。
+  macos:
+    name: macos (server + helper + app + dmg)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      PUB_HOSTED_URL: https://pub.dev
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          # 用支持的最低版本，别拿新版掩盖兼容问题
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: server/package.json
+      - name: Install server deps
+        working-directory: server
+        # 仓库里没有 package-lock.json（有意不入库），所以用 install 而不是 ci
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Capability manifest drift check
+        working-directory: server
+        # 加能力只该改 src/capabilities.js。派生层里再出现手写工具名就红 ——
+        # 这条护栏防的是"结构慢慢长回去"，那种回归不会报错，只会静默出错。
+        run: node scripts/check-capability-drift.mjs
+      - name: Permission layer consistency check
+        working-directory: server
+        # 六项一致性：只读漂移 / allow 档覆盖 / 新主体 / 审计完整 /
+        # 窄范围 fail-closed / 空范围不限。这一周的四次静默事故都在这六项里。
+        run: node scripts/check-consistency.mjs
+      - name: Spec ledger and style checks
+        run: |
+          node scripts/check-spec-progress.mjs
+          node scripts/check-style.mjs
+          # 旧品牌串（env 前缀 / 请求头 / 包名 / 原生产物）只许变小：
+          # 新文件出现就红，已登记文件计数上涨也红。基线在 scripts/legacy-allowlist.json。
+          # --strict：2.0 收门 —— 待清债必须为 0（只留 permanent 与行内 legacy-guard-ok）。
+          node scripts/check-legacy.mjs --strict
+      - name: Run server unit tests
+        working-directory: server
+        timeout-minutes: 15
+        run: node tests/all.mjs
+      - name: Packaging script tests
+        run: |
+          node scripts/tests/all.mjs
+          bash scripts/tests/pack-macos-test.sh
+      # 原生助手：Swift 编译（universal，零第三方依赖）。必须排在服务端测试之后，
+      # 理由见上面 job 注释（有助手会激活「探显示器」分支，无头 Runner 没有显示器）。
+      - name: Build desktop helper (universal)
+        run: ./scripts/build-desktop-mac.sh
+      # 版本单真源：源码里的 DESKTOP_HELPER_VERSION / HELPER_PROTOCOL 必须与
+      # 二进制自报的 version 输出一致（和 Windows 助手、沙箱启动器同一套做法）。
+      - name: Desktop helper version matches the Node side
+        run: node server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js server/resources/orbis-desktop-mac
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve locked Flutter dependencies
+        working-directory: app
+        run: flutter pub get --enforce-lockfile
+      - name: Flutter analyze
+        working-directory: app
+        run: flutter analyze --no-pub
+      - name: Flutter test
+        working-directory: app
+        timeout-minutes: 20
+        run: flutter test --no-pub
+      # ★ 真编 + 真打包一次，且只编一次 Flutter：pack-macos.sh 自己把源码复制到
+      #   /tmp 中性目录再编（原地编会把家目录写进 App.framework，prepare-macos-bundle
+      #   必然拦下）。顺带把 Dock 角标那段 MainFlutterWindow.swift 也真编了一遍。
+      #   助手此时已是最新，pack-macos.sh 不会再重编它。
       - name: Build and pack macOS DMG (real neutral build + helper + codesign + hdiutil)
-        if: runner.os == 'macOS'
         timeout-minutes: 30
         shell: bash
         run: |
           ./scripts/pack-macos.sh
           node server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js server/resources/orbis-desktop-mac
-      # ★ 构建不许污染工作区。但有两种「假脏」要放过，否则守卫会天天狼来了：
-      #   · 只有换行符不同（runner 的 autocrlf 与构建写文件的换行不一致）；
-      #   · 只有 mtime 变了（先 git update-index --refresh 刷掉 stat 抖动）。
-      #   真脏（内容变了 / 新增 / 删除）照样拦，并把 diff 打出来，省得下次再猜。
+      # ★ 构建不许污染工作区（同上：放过纯换行与 mtime，真脏才拦）。
       - name: Build must not dirty the tree (macOS)
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           git update-index -q --refresh >/dev/null 2>&1 || true
@@ -280,7 +331,6 @@ jobs:
           while IFS= read -r line; do
             [[ -z "$line" ]] && continue
             path="${line:3}"
-            # 已跟踪文件只有换行差异 → 放过
             if [[ "${line:0:2}" == " M" ]] && git diff --quiet --ignore-cr-at-eol -- "$path"; then
               continue
             fi
