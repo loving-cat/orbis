@@ -616,9 +616,14 @@ await test('★ 任务级授权（带 taskId）盖世代 —— 重启后作废�
   const saved = store.state.grants.find((g) => g.id === out.grant.id);
   assert.equal(saved.generation, 'gen-new', '任务级的必须绑进程');
   const gate2 = createGrantGate({ store, currentPolicyRevision: () => 'p1', currentGeneration: () => 'gen-next' });
-  const verdict = gate2.check({ subject: { botId: chief.id }, action: ACTION.fileRead });
+  // 带着同一个 taskId 回来：能看到这条授权，但世代已经变了 → 必须作废
+  const verdict = gate2.check({ subject: { botId: chief.id }, action: ACTION.fileRead, taskId: 'tr_1' });
   assert.equal(verdict.ok, false, '上个进程给这个任务的批准，重启后不该续命');
   assert.equal(verdict.code, DENY.generationStale);
+  // ★ 而且：不带任务上下文的普通聊天**根本看不到**这条任务级授权（Finding #5）
+  const noTask = gate2.check({ subject: { botId: chief.id }, action: ACTION.fileRead });
+  assert.equal(noTask.ok, false, '普通聊天不能借到任务级授权');
+  assert.equal(noTask.code, DENY.noGrant);
 });
 await test('★ 迁移授权也不绑世代（它是长期事实，不是某个进程的批准）', () => {
   store.state.grants = [];
@@ -745,6 +750,40 @@ await test('describeGrant 不含凭据，只给可读摘要', () => {
   assert.match(text, /gr_root/);
   assert.match(text, /file\.read/);
   assert.ok(!text.includes('password'), text);
+});
+
+// ---------------------------------------------------------------------------
+// 任务级授权不跨任务借（Finding #5）
+// ---------------------------------------------------------------------------
+
+await test('★★ 普通聊天（taskId=null）不许命中别的任务批的授权；全局授权照旧可用', () => {
+  store.state.grants = [];
+  const gate = createGrantGate({ store, currentPolicyRevision: () => 'p1', currentGeneration: () => 'gen-x' });
+  const taskA = gate.add({
+    source: 'user', subject: { botId: chief.id }, taskId: 'tr_A',
+    actions: [ACTION.fileWrite], resources: [], mode: 'host',
+  });
+  assert.equal(taskA.ok, true, JSON.stringify(taskA));
+
+  const write = (taskId) => gate.check({ subject: { botId: chief.id }, action: ACTION.fileWrite, taskId });
+  // ① 此时此刻房间里只有任务 A 的这条授权：
+  //    普通聊天看到的是「没有任何授权」，而不是「任务 A 随手批的那张」
+  assert.equal(write(null).ok, false, '普通聊天绝不能借到任务 A 的临时授权');
+  assert.equal(write(null).code, DENY.noGrant);
+  // ② 任务 A 自己可以；③ 任务 B 不行
+  assert.equal(write('tr_A').ok, true, '任务 A 自己应当命中');
+  assert.equal(write('tr_B').ok, false, '任务 B 不能拿任务 A 的票');
+  assert.equal(write('tr_B').code, DENY.noGrant);
+
+  // ④ 全局授权（没有 taskId）在任何上下文都能用 —— 别把它一起锁死
+  const global = gate.add({
+    source: 'user', subject: { botId: chief.id }, actions: [ACTION.fileRead], resources: [], mode: 'host',
+  });
+  assert.equal(global.ok, true, JSON.stringify(global));
+  const read = (taskId) => gate.check({ subject: { botId: chief.id }, action: ACTION.fileRead, taskId });
+  assert.equal(read(null).ok, true, '全局授权对普通聊天必须照旧可用');
+  assert.equal(read('tr_A').ok, true);
+  assert.equal(read('tr_B').ok, true);
 });
 
 const failed = results.filter((r) => !r.ok);

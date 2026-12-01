@@ -1,5 +1,8 @@
 import { explicitChildEnv } from './child-env.js';
 import { probeMcpServer } from './mcp-probe.js';
+// 凭据名表只有一张（mcp-credentials.js 里导出），别再内联抄一份 ——
+// 两份正则各改一半，就会出现「脱敏认得、校验不认得」的缝。
+import { isSecretQueryKey } from './mcp-credentials.js';
 
 /**
  * MCP 服务库（MCP server library）—— 纯函数，无 IO。
@@ -198,7 +201,7 @@ export function mcpRejectReason(raw = {}) {
     }
     try {
       const target = new URL(url);
-      if (target.username || target.password || [...target.searchParams.keys()].some((key) => /^(?:access[-_]?token|refresh[-_]?token|token|api[-_]?key|key|secret|password|passwd|authorization|signature|sig)$/i.test(key))) {
+      if (target.username || target.password || [...target.searchParams.keys()].some(isSecretQueryKey)) {
         return '请把凭据放在请求头中，不要写入服务地址';
       }
     } catch {

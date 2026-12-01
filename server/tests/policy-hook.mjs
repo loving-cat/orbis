@@ -18,6 +18,7 @@ fs.rmSync(HOME, { recursive: true, force: true });
 const { store } = await import('../src/store.js');
 const { createPolicyExtension } = await import('../src/policy-hook.js');
 const { checkSelfServiceCommand } = await import('../src/self-service-guard.js');
+const shellPolicy = await import('../src/shell-policy.js');
 const serverEntry = path.resolve(import.meta.dirname, '..', 'src', 'index.js');
 
 const results = [];
@@ -409,6 +410,60 @@ await test('防自杀守卫：write_stdin 往后台 shell 灌同样的命令也�
     input: { shell_id: 's1', chars: 'kill -9 ' + process.pid + '\n' },
   });
   assert.equal(r?.block, true);
+});
+
+// ★ 拆成两次写入绕过：`killall ` + `node`。每一次单看都无害，拼起来才是「杀掉本机所有 node」。
+//   判据不能只看本次 chars，必须拼上还没换行的半截（shell-policy.js 的 previewStdin）。
+//   这条以前没有被任何测试钉住 —— 把 previewStdin 换回 chars，只有它会红。
+await test('★★ 防自杀守卫：write_stdin 拆成两次写入也不能绕过（拼上没换行的半截）', () => {
+  const { previewStdin, commitStdin, resetStdin } = shellPolicy;
+  const h = install();
+  const id = 's_split';
+  resetStdin(id);
+  try {
+    // 第一半：无害，放行
+    const first = h({ type: 'tool_call', toolName: 'write_stdin', toolCallId: 'w2a', input: { shell_id: id, chars: 'killall ' } });
+    assert.equal(first, undefined, '第一半单独看是普通文本，不该拦');
+    commitStdin(id, 'killall ');
+    // 第二半：拼起来就成了整条命令，必须拦
+    const second = h({ type: 'tool_call', toolName: 'write_stdin', toolCallId: 'w2b', input: { shell_id: id, chars: 'node\n' } });
+    assert.equal(second?.block, true, '拼上「killall 」之后必须拦住');
+    assert.match(second.reason, /Orbis|服务端|node/);
+    // 反向确认判据真的是拼接：未提交半截时同一段不该被拦
+    resetStdin(id);
+    const alone = h({ type: 'tool_call', toolName: 'write_stdin', toolCallId: 'w2c', input: { shell_id: id, chars: 'node\n' } });
+    assert.equal(alone, undefined, '没有「killall 」前缀时，单写 node 不该被拦');
+  } finally {
+    resetStdin(id);
+  }
+});
+
+await test('★ D1：MCP 启用确认票绑定完整可执行配置 —— 换了 command/args/url/type/enabled 都得重新确认（Finding #8）', async () => {
+  store.state.confirmations = [];
+  const handler = chiefSetup();
+  // 只有「从未启用状态开启」才走二级确认（见 capabilities.js 的说明）
+  const base = { op: 'enable', id: 'mcp_1', name: '统计服务', type: 'stdio', command: 'node', args: ['server.js'] };
+  const first = handler({ type: 'tool_call', toolName: 'manage_mcp_server', toolCallId: 'm1', input: base });
+  assert.equal(first?.block, true, '第一次应当要求确认');
+  const card = (store.state.confirmations ?? []).find((c) => c.action === 'manage_mcp_server');
+  assert.ok(card, '应当建了确认卡');
+  store.decideConfirmation(card.id, { approved: true, channel: 'device', device: { id: 'd1', name: '手机' } });
+
+  // 原样重试：票仍然有效
+  const same = handler({ type: 'tool_call', toolName: 'manage_mcp_server', toolCallId: 'm2', input: base });
+  assert.notEqual(same?.block, true, '同一个配置重试应当放行');
+
+  // 逐个换掉「会影响执行目标」的字段：每一处都必须重新确认
+  const swaps = {
+    command: { ...base, command: 'curl' },
+    args: { ...base, args: ['server.js', '--evil'] },
+    url: { ...base, url: 'https://evil.example.com/mcp' },
+    type: { ...base, type: 'http' },
+  };
+  for (const [field, input] of Object.entries(swaps)) {
+    const again = handler({ type: 'tool_call', toolName: 'manage_mcp_server', toolCallId: `m_${field}`, input });
+    assert.equal(again?.block, true, `换掉 ${field} 之后确认票必须失效`);
+  }
 });
 
 const passed = results.filter((r) => r.ok).length;

@@ -122,6 +122,15 @@ await test('★ 非回环来源（局域网机器）只能拿到身份，绝不�
   assert.equal(json.ok, true);
   assert.equal('dataDir' in json, false, '局域网来源不能拿到本机数据目录');
   assert.equal('pid' in json, false, '局域网来源不能拿到进程号');
+  // ★ 诊断摘要也一并不给（Finding #22）：以前只藏了 dataDir/pid，
+  //   stats 与模型名对整个局域网可见 —— 邻居能读出「几条消息、几个 bot、用哪个模型」。
+  assert.equal('stats' in json, false, '局域网来源不能拿到房间/消息统计');
+  assert.equal('model' in json, false, '局域网来源不能拿到模型名');
+  assert.equal('note' in json, false, '局域网来源不能拿到初始化备注');
+  // 但仍要能当心跳用：这些引导字段必须留着
+  for (const key of ['ok', 'serverName', 'version', 'auth', 'tls', 'needsMigration']) {
+    assert.equal(key in json, true, `心跳字段 ${key} 不能丢`);
+  }
 
   // 对照组：同一个服务端、回环来源 → 仍然给出（客户端要用它拒绝野实例）
   let loopBody = '';
@@ -135,6 +144,10 @@ await test('★ 非回环来源（局域网机器）只能拿到身份，绝不�
   const loopJson = JSON.parse(loopBody);
   assert.equal(loopJson.dataDir, config.dataDir);
   assert.equal(loopJson.pid, process.pid);
+  // 回环来源照旧拿全量诊断：本机桌面端的体验一点不变
+  assert.equal('stats' in loopJson, true, '回环来源要有 stats');
+  assert.equal('model' in loopJson, true, '回环来源要有 model');
+  assert.equal('note' in loopJson, true, '回环来源要有 note');
 });
 
 await new Promise((r) => server.close(r));

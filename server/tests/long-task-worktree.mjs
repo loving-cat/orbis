@@ -1154,6 +1154,68 @@ await test('15. 行预算：pi-runner ≤ 850、turn-executor ≤ 1350', () => {
 
 // ---------------------------------------------------------------------------
 
+await test('16. ★ buildCommonTools 绑 workDir：读文件/发文件/开后台全落在 worktree 里（Finding #4）', async () => {
+  const { buildCommonTools } = await import(src('tools.js'));
+  const { config } = await import(src('config.js'));
+  const { shells } = await import(src('shells.js'));
+
+  const workDir = path.join(workspace, '.orbis-worktrees', 'tr_tools');
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.writeFileSync(path.join(workDir, 'report.txt'), 'I AM THE WORKTREE COPY');
+  // 主工作区里放同名文件与另一个文件：工具若绑错目录，就会读到它们
+  fs.writeFileSync(path.join(workspace, 'report.txt'), 'I AM THE MAIN WORKSPACE COPY');
+  path.join(workspace, 'only-main');
+  fs.mkdirSync(path.join(workspace, 'only-main'), { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'only-main', 'secret.txt'), 'MAIN ONLY');
+
+  const wtBot = store.createBot({ name: 'worktree 工具成员', persona: '测试' });
+  const room = store.ensureDm(wtBot.id);
+  const botId = wtBot.id;
+  const sent = [];
+  const runner = {
+    bus: { emit() {}, on() {}, off() {} },
+    store,
+    sendImage: ({ filePath }) => {
+      sent.push(filePath);
+      return { meta: { id: 'att_1', name: path.basename(filePath), kind: 'file', size: 4 } };
+    },
+    currentTaskContext: () => null,
+    escalate: async () => {},
+  };
+  const tools = buildCommonTools({
+    runner, roomId: room.id, botId, isMain: false, store, config, bus: runner.bus, workDir,
+  });
+  const byName = (n) => tools.find((t) => t.name === n);
+
+  // ① extract_file：相对路径必须在 worktree 里解析（同名文件读到的应该是 worktree 那版）
+  const read = await byName('extract_file').execute('c1', { path: 'report.txt' });
+  assert.equal(read.isError, undefined, read.content?.[0]?.text);
+  assert.match(read.content[0].text, /I AM THE WORKTREE COPY/);
+  assert.ok(!read.content[0].text.includes('MAIN WORKSPACE'), '绝不能读到主工作区那份');
+
+  // ② 只存在于主工作区的文件：在 worktree 视角下必须「不存在 / 不能读」
+  const denied = await byName('extract_file').execute('c2', { path: 'only-main/secret.txt' });
+  assert.equal(denied.isError, true, '主工作区的文件不该从 worktree 里读到');
+  assert.ok(!String(denied.content?.[0]?.text ?? '').includes('MAIN ONLY'));
+
+  // ③ send_image：交给发送层的绝对路径也必须是 worktree 里的那个
+  fs.writeFileSync(path.join(workDir, 'chart.png'), 'PNG');
+  const sentRes = await byName('send_image').execute('c3', { path: 'chart.png' });
+  assert.equal(sentRes.isError, undefined, sentRes.content?.[0]?.text);
+  assert.equal(sent.length, 1);
+  assert.equal(path.resolve(sent[0]), path.resolve(path.join(workDir, 'chart.png')), '发出去的必须是 worktree 里的文件');
+
+  // ④ run_background：省略 cwd 时，后台进程的工作目录就是 worktree
+  const bg = await byName('run_background').execute('c4', { command: 'echo hi' });
+  assert.equal(bg.isError, undefined, bg.content?.[0]?.text);
+  const shellId = bg.details?.shellId;
+  assert.ok(shellId, '应当拿到 shellId');
+  const entry = shells.shells.get(shellId);
+  assert.ok(entry, '后台进程应当登记在案');
+  assert.equal(path.resolve(entry.cwd), path.resolve(workDir), '省略 cwd 时必须落在 worktree');
+  try { shells.kill?.(shellId, { force: true }); } catch { /* 已结束 */ }
+});
+
 const passed = results.filter((r) => r.ok).length;
 const failed = results.length - passed;
 console.log(`\nlong-task-worktree：${passed}/${results.length} 通过`);

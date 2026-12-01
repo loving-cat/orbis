@@ -67,6 +67,7 @@ const TESTS = [
   'action-catalog',
   'template-grants',
   'grants',
+  'grant-task-isolation',
   'desktop-observe',
   'http-admin',
   'git-ops',

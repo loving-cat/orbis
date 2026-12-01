@@ -5,8 +5,21 @@ import crypto from 'node:crypto';
 
 const PRIVATE_FIELDS = ['env', 'headers'];
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const SECRET_QUERY = /^(?:access[-_]?token|refresh[-_]?token|token|api[-_]?key|key|secret|password|passwd|authorization|signature|sig)$/i;
-const SECRET_ARGUMENT = /^--?(?:access[-_]?token|refresh[-_]?token|token|api[-_]?key|secret|password|passwd|authorization)(?:=|$)/i;
+// ★ 凭据名匹配：**允许前后缀**（`client_secret`、`my_token`、`X-Api-Key`、
+//   `db_private_key` 都要算），但命中词必须是一段独立的词 —— 用 `(?:^|[-_])` /
+//   `(?:$|[-_])` 卡边界，否则 `keyboard_layout` 这种常规参数会被误判成凭据。
+//   注意 `sessionId` 不算（那是会话 id，不是凭据），这正是边界要求的效果。
+const SECRET_WORD = 'access[-_]?token|refresh[-_]?token|token|api[-_]?key|key|secret|password|passwd|pwd|auth|authorization|jwt|session|credential|cred|signature|sig|cookie|bearer|private[-_]?key';
+const SECRET_QUERY = new RegExp(`(?:^|[-_])(${SECRET_WORD})(?:$|[-_])`, 'i');
+// 命令行参数：`--client-secret`、`--auth`、`--jwt`、`--private-key`、`--credential` 等
+// 允许一个前缀段（`--client-secret` / `--x-api-key`），和查询串那边同一套语义；
+// 宁可多藏一点，也不能漏掉一个带前缀的凭据参数。
+const SECRET_ARGUMENT = new RegExp(`^--?(?:[A-Za-z0-9]+[-_])?(?:${SECRET_WORD})(?:$|[=:])`, 'i');
+
+/** 这个 URL 查询参数名是不是凭据（导出给 mcp.js 复用同一张表，别再抄一份）。 */
+export function isSecretQueryKey(name) {
+  return SECRET_QUERY.test(String(name ?? ''));
+}
 
 export class McpCredentialError extends Error {
   constructor(message = '连接凭据无法解密，请恢复密钥或重新配置凭据；原配置未修改。') {
@@ -151,7 +164,7 @@ export function publicMcpTarget(record) {
       url.username = '';
       url.password = '';
       for (const name of [...url.searchParams.keys()]) {
-        if (SECRET_QUERY.test(name)) url.searchParams.set(name, '[已隐藏]');
+        if (isSecretQueryKey(name)) url.searchParams.set(name, '[已隐藏]');
       }
       out.url = url.href;
     } catch {

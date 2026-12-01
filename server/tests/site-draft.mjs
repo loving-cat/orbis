@@ -25,6 +25,10 @@ fs.mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
 
 const { siteDrafts, describeDraftForConfirm, draftConfirmOptions } = await import('../src/site-draft.js');
 const { store } = await import('../src/store.js');
+// ★ 站点口令只允许密文落盘：没有密钥时 #persistSites 会直接抛错（fail-closed）。
+//   这里给测试 store 一把固定密钥 —— 与 credential-target-reuse.mjs 同一做法，
+//   绝不为测试方便去放宽生产侧的那道闸。
+store.useSecretsKey(Buffer.alloc(32, 7));
 const { buildChiefTools } = await import('../src/tools.js');
 
 let passed = 0;

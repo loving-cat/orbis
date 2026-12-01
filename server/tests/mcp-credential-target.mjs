@@ -20,7 +20,8 @@ fs.mkdirSync(process.env.HOME, { recursive: true });
 fs.mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
 
 const { loadOrCreateKey } = await import('../src/secrets.js');
-const { mcpTargetChanged } = await import('../src/mcp-credentials.js');
+const { mcpTargetChanged, isSecretQueryKey, publicMcpTarget } = await import('../src/mcp-credentials.js');
+const { mcpRejectReason } = await import('../src/mcp.js');
 const { store } = await import('../src/store.js');
 store.useSecretsKey(loadOrCreateKey(root));
 
@@ -141,6 +142,40 @@ await test('★ 连接测试（不落盘）：带 id 换地址也拿不到已存
   assert.equal(same.server.headers?.['X-Api-Key'], 'fake-value-a');
   // 测试不改已保存记录
   assert.equal(headersOf(id)['X-Api-Key'], 'fake-value-a');
+});
+
+await test('★ 凭据名表：常见前后缀都认，常规参数不误伤（Finding #12）', () => {
+  const secrets = ['client_secret', 'my_token', 'X-Api-Key', 'auth', 'jwt', 'session',
+    'credential', 'private_key', 'custom_token', 'db_password', 'webhook_sig', 'X-Auth-Token'];
+  for (const name of secrets) assert.equal(isSecretQueryKey(name), true, `${name} 应判为凭据`);
+  const normal = ['format', 'page', 'limit', 'mode', 'version', 'locale', 'keyboard_layout', 'q'];
+  for (const name of normal) assert.equal(isSecretQueryKey(name), false, `${name} 不该判为凭据`);
+});
+
+await test('★ 校验：地址里带 client_secret / auth / jwt 也要拒绝（同一条凭据名表）', () => {
+  for (const q of ['client_secret=x', 'auth=y', 'jwt=z', 'session=s', 'credential=c', 'private_key=k', 'custom_token=t']) {
+    const reason = mcpRejectReason({ type: 'http', name: 'svc', url: `https://example.com/mcp?${q}` });
+    assert.match(String(reason), /凭据|请求头/, `${q} 应被拒绝，实际：${reason}`);
+  }
+  // 普通查询参数照常放行
+  assert.equal(mcpRejectReason({ type: 'http', name: 'svc', url: 'https://example.com/mcp?format=json&limit=10' }), null);
+});
+
+await test('★ 脱敏：查询串与命令行参数都按同一张表隐藏，普通参数不动', () => {
+  const out = publicMcpTarget({
+    id: 'x1',
+    url: 'https://example.com/mcp?client_secret=abc&format=json',
+    args: ['--client-secret', 'abc', '--private-key=xyz', '--format', 'json', '--auth', 'tok'],
+  });
+  assert.ok(!String(out.url).includes('abc'), out.url);
+  assert.match(String(out.url), /client_secret=%5B%E5%B7%B2%E9%9A%90%E8%97%8F%5D|client_secret=\[已隐藏\]/, out.url);
+  assert.match(String(out.url), /format=json/, '普通参数必须原样保留');
+  const argText = JSON.stringify(out.args);
+  assert.ok(!argText.includes('abc'), argText);
+  assert.ok(!argText.includes('xyz'), argText);
+  assert.ok(!argText.includes('tok'), argText);
+  assert.ok(argText.includes('--format'), '普通参数名要留着');
+  assert.ok(argText.includes('json'));
 });
 
 fs.rmSync(root, { recursive: true, force: true });

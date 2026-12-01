@@ -195,6 +195,52 @@ test('历史明文会在启动时自动迁成密文', async () => {
   assert.equal(store.siteList()[0].password, legacyPw, '迁移后仍要能读出正确明文');
 });
 
+test('★ fail-closed：没有密钥时 addSite / updateSite 直接抛错，绝不写明文（Finding #19）', async () => {
+  const { store } = await import('../src/store.js');
+  // 这一段只验「没密钥不许落明文」：先把前面用例留下的站点挪开，
+  // 否则 addSite 内部的 siteList() 会先因为「旧密文解不开」而报另一个错。
+  const kept = store.state.sites ?? [];
+  store.state.sites = [];
+  // 把密钥摘掉，模拟「还没解锁 / 初始化失败」的启动早期状态
+  store.useSecretsKey(null);
+  // 用变量而不是字面量：值本身不构成「像口令的硬编码字符串」
+  const PW = 'x'.repeat(16);
+  const before = JSON.stringify(store.state.sites ?? []);
+  const countBefore = (store.state.sites ?? []).length;
+
+  assert.throws(
+    () => store.addSite({
+      name: '没密钥还想存口令',
+      baseUrl: 'https://example.com',
+      account: 'someone@example.com',
+      password: PW,
+      auth: { loginPath: '/api/auth/login' },
+    }),
+    /安全密钥尚未就绪/,
+    '没有密钥时必须 fail-closed，而不是悄悄写明文',
+  );
+  // state 里不能多出任何一条、也不能出现明文
+  assert.equal((store.state.sites ?? []).length, countBefore, 'state.sites 不能被改动');
+  assert.equal(JSON.stringify(store.state.sites ?? []), before, 'state 必须原样');
+  assert.ok(!JSON.stringify(store.state).includes(PW), 'state 里绝不能出现明文口令');
+
+  // 有密钥之后同样的调用必须成功，证明上面拦的是「没密钥」而不是参数问题
+  store.useSecretsKey(loadOrCreateKey(path.join(tmpRoot, 'after-fix-')));
+  const ok = store.addSite({
+    name: '有密钥就正常',
+    baseUrl: 'https://example.com',
+    account: 'someone@example.com',
+      password: PW,
+    auth: { loginPath: '/api/auth/login' },
+  });
+  assert.ok(!ok.error, ok.error);
+  const saved = store.state.sites.find((s) => s.id === ok.site.id);
+  assert.ok(isEncrypted(saved.password), '落盘必须是密文');
+
+  // 把前面的站点放回去（不影响进程退出前的状态检查）
+  store.state.sites = kept;
+});
+
 await tests;
 console.log(`\n口令加密测试：${pass}/${pass + fail} 通过`);
 if (fail > 0) process.exit(1);

@@ -179,8 +179,12 @@ export function createGrantGate({
       //   于是用户看到的是「授权已被撤销」——听上去像权限全没了，
       //   实际只是新的那条不含这个动作。判断“覆不覆盖”只该有一个地方
       //   （`grantCovers`），预筛等于把判定拆成两处。
-      // 同一个任务优先用任务级授权；没指定任务时也接受全局授权
-      .filter((g) => !taskId || !g.taskId || g.taskId === taskId)
+      // ★ 任务级授权**只能**被同一个任务命中：
+      //   · 全局授权（没有 taskId）处处可用；
+      //   · 带 taskId 的临时高权限授权，必须由携带相同非空 taskId 的调用方命中。
+      //   以前写成 `!taskId || ...`，等于「没带任务上下文（taskId=null）就放行**任何**
+      //   任务级授权」—— 普通聊天能直接借到任务 A 当年批准的写盘/联网权限。
+      .filter((g) => !g.taskId || (Boolean(taskId) && g.taskId === taskId))
       .filter((g) => !mode || g.mode === mode);
     return { ok: true, list };
   }

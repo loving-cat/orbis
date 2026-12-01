@@ -444,12 +444,16 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           // 旧数据目录里有数据、新目录还没有 → 前端据此提示"先跑 orbis migrate"
           // （2.0 不再自动读旧目录；绝不能静默建空库让人以为聊天记录丢了）
           needsMigration: Boolean(config.legacyDataDir),
-          ...(config.trustLocal
+          // ★ 诊断摘要（stats / model / note / dataDir / pid）**只给回环来源**。
+          //   以前只把 dataDir / pid 收进回环判断，stats 与模型名对整个局域网都可见 ——
+          //   未认证的邻居能读出「这个人的 Orbis 有几条消息、几个 bot、在用哪个模型」。
+          //   本机桌面端（127.0.0.1 / ::1）体验完全不变；非回环的未认证请求只拿到
+          //   最小心跳与引导字段（ok / serverName / version / auth / tls / needsMigration）。
+          ...(config.trustLocal && isLoopback(req, config)
             ? {
               stats: store.stats(), model: runner.modelLabel(), note: runner.initNote,
-              // ★ dataDir / pid 只给**回环来源**：客户端据此拒绝复用另一个数据目录的野实例；
-              //   局域网里的其它机器不该拿到本机路径与进程号。
-              ...(isLoopback(req, config) ? { dataDir: config.dataDir, pid: process.pid } : {}),
+              // 客户端据此拒绝复用另一个数据目录的野实例
+              dataDir: config.dataDir, pid: process.pid,
             }
             : {}),
         });

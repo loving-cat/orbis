@@ -172,12 +172,14 @@ class _AttachmentActionButtonsState extends State<AttachmentActionButtons> {
     super.dispose();
   }
 
-  /// 本地文件交给系统程序是否安全（脚本/可执行文件一律禁用按钮）。
-  bool get _canOpenWithSystem {
-    final localPath = widget.request.localPath;
-    if (localPath == null) return true;
-    return isSafeSystemOpenLocalFile(widget.request.file.name);
-  }
+  /// 交给系统程序是否安全（脚本/可执行文件一律禁用按钮）。
+  ///
+  /// ★ 这里**不能**按「是不是本地文件」分岔：远程附件以前走 `return true` 早退，
+  ///   于是 .bat / .cmd / .ps1 / .sh / .js / .exe / .lnk 这些脚本与可执行附件
+  ///   在「用系统程序打开」按钮上是放行的 —— 点一下就落盘再交给 ShellExecute，
+  ///   等于把下载+执行合成一步。远程与本地统一走同一张安全名单。
+  bool get _canOpenWithSystem =>
+      isSafeSystemOpenLocalFile(widget.request.file.name);
 
   @override
   Widget build(BuildContext context) => Row(

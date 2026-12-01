@@ -210,9 +210,23 @@ export function buildCommonTools({
    *   后台 shell 不再挂到任务名下（取消时收不回），截图/租约记到错的任务上。
    */
   laneKey = null,
+  /**
+   * 这一轮的实际工作目录（worktree 隔离子任务会传各自的 worktree）。
+   *
+   * ★ 为什么必须传进来：以前这里固定用 `config.workspace`（= 主工作区），
+   *   于是 worktree 里跑的成员读文件 / 发文件 / 开后台进程全都落在**主工作区**上 ——
+   *   读到别人正在改的版本，产物也不落在自己的 worktree 里。
+   *   worktree 的意义就是隔离，工具却指着共享目录，等于隔离形同虚设。
+   */
+  workDir = null,
 }) {
   const store = scopedStore ?? runner?.store ?? defaultStore;
   const config = scopedConfig ?? runner?.config ?? defaultConfig;
+  // 有 workDir 就以它为工作区；其余配置原样保留（只换 workspace 一个字段）
+  const effectiveWorkspace = workDir ? path.resolve(String(workDir)) : config.workspace;
+  const toolConfig = effectiveWorkspace === config.workspace
+    ? config
+    : { ...config, workspace: effectiveWorkspace };
   const bus = scopedBus ?? runner?.bus ?? defaultBus;
   /**
    * 派活真没送出去 → **报给主控**，让主控重试或重新派人（至少重试 3 次）。
@@ -1145,7 +1159,7 @@ export function buildCommonTools({
         maxChars: Type.Optional(Type.Number({ description: '最多返回多少字，默认 8 万（上限也是 8 万）' })),
       }),
       execute: async (_toolCallId, { path: inputPath, maxChars }) => {
-        const full = insideWorkspace(inputPath, config);
+        const full = insideWorkspace(inputPath, toolConfig);
         if (!full) return fail('只能读工作目录里的文件');
         const result = await extractText(full, maxChars ? { maxChars } : undefined);
         if (!result.ok) return fail(result.error);
@@ -1164,7 +1178,7 @@ export function buildCommonTools({
         caption: Type.Optional(Type.String({ description: '配一句话说明' })),
       }),
       execute: async (_toolCallId, { path: inputPath, caption }) => {
-        const full = insideWorkspace(inputPath, config);
+        const full = insideWorkspace(inputPath, toolConfig);
         if (!full) return fail('只能发工作目录里的文件');
         try {
           const { meta } = runner.sendImage({ roomId, botId, filePath: full, caption });
@@ -1212,12 +1226,13 @@ export function buildCommonTools({
 
         let dir;
         if (isMain && config.jarvisMode !== false) {
-          dir = cwd ? path.resolve(config.workspace, String(cwd).trim()) : config.workspace;
+          dir = cwd ? path.resolve(toolConfig.workspace, String(cwd).trim()) : toolConfig.workspace;
           if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
             return fail(`工作目录不存在或不是目录：${dir}`);
           }
         } else {
-          dir = cwd ? insideWorkspace(cwd, config) : config.workspace;
+          // `.` / 省略 cwd：都落在这一轮的实际工作目录（worktree）里
+          dir = cwd ? insideWorkspace(cwd, toolConfig) : toolConfig.workspace;
           if (!dir) return fail('工作目录必须在工作区里');
         }
 

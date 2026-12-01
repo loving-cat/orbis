@@ -223,7 +223,12 @@ export function createSessionBuilder({
     const effectivePolicy = isolatedLane ? { ...policy, dangerous: 'deny' } : policy;
     const roleKey = roleConfigurationKey(room, bot);
     // isMain 决定要不要给 ask_user（主控不给 —— 它直接跟用户对话，不弹卡片）
-    const commonTools = buildCommonTools({ runner, roomId, botId, isMain: isChief, store, config, bus, laneKey });
+    // ★ 传 workDir：worktree 隔离子任务的通用工具（读文件 / 发文件 / 后台进程）
+    //   必须绑在它自己的 worktree 上，不能指着主工作区。
+    const commonTools = buildCommonTools({
+      runner, roomId, botId, isMain: isChief, store, config, bus, laneKey,
+      workDir: effectiveWorkDir,
+    });
     // ★ 受管阶段报告工具：真的注册进 SDK，模型才能调用。
     //   收集器由 runner 按「房间:Bot」挂，工具 execute 时取当前那个。
     const reportTools = wantsReportTool

@@ -9,6 +9,7 @@ import 'package:pi_bot/attachment_external_open.dart';
 import 'package:pi_bot/attachment_preview_request.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/widgets/attachment_actions.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 AttachmentOpenController _ctl({
   String? failure,
@@ -108,5 +109,50 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('已交给系统程序'), findsNothing, reason: '不许永久停留在顶栏上');
+  });
+
+  testWidgets('★ 远程脚本/可执行附件：「用系统程序打开」按钮必须是禁用的（Finding #7）', (tester) async {
+    Future<void> pumpWith(String name) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            appBar: AppBar(
+              actions: [
+                AttachmentActionButtons(
+                  request: AttachmentPreviewRequest(
+                    // 远程附件：只有 sourceUrl，没有 localPath
+                    file: Attachment(
+                      id: 'a_$name',
+                      name: name,
+                      mime: 'application/octet-stream',
+                      size: 1,
+                      kind: 'file',
+                    ),
+                    sourceUrl: 'http://127.0.0.1/x/$name',
+                  ),
+                  openOperation: () async => null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    IconButton systemButton() => tester
+        .widgetList<IconButton>(find.byType(IconButton))
+        .firstWhere((b) => b.icon is Icon && (b.icon as Icon).icon == LucideIcons.externalLink);
+
+    for (final name in ['setup.bat', 'run.cmd', 'x.ps1', 'x.sh', 'x.js', 'x.exe', 'x.lnk']) {
+      await pumpWith(name);
+      expect(systemButton().onPressed, isNull, reason: '$name 不该能交给系统程序');
+    }
+
+    // 对照：合法的远程附件仍然可以点
+    for (final name in ['report.pdf', 'chart.png']) {
+      await pumpWith(name);
+      expect(systemButton().onPressed, isNotNull, reason: '$name 应当允许用系统程序打开');
+    }
   });
 }

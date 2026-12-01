@@ -1325,6 +1325,14 @@ export class Store {
    *   siteList() 返回的是明文，很容易踩这个坑。
    */
   #persistSites(plainList) {
+    // ★ fail-closed：密钥没就绪时**绝不能**把明文口令写进 state.json。
+    //   `secretsKey` 为空（还没解锁 / 初始化失败 / 测试没给密钥）时，下面那行
+    //   会原样把明文塞进 state —— 一次落盘，明文就永久留在磁盘和备份里了。
+    //   宁可直接抛错让调用方看见，也不静默降级成明文。
+    if (!this.secretsKey
+      && plainList.some((s) => s && s.password && !isEncrypted(s.password))) {
+      throw new Error('安全密钥尚未就绪，拒绝以明文保存站点口令（未修改任何数据）');
+    }
     this.state.sites = plainList.map((s) => ({
       ...s,
       password: this.secretsKey && s.password ? encrypt(s.password, this.secretsKey) : s.password,
