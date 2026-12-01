@@ -29,7 +29,19 @@ String _norm(String p) {
   return s.toLowerCase();
 }
 
-bool _insideUri(String root, Uri child) => _norm(child.path).startsWith('${_norm(root)}/');
+/// 和 root 比较前先把 root 也解析成真实路径。
+///
+/// ★ CI 的 Windows runner 上 `Directory.systemTemp.path` 是 8.3 **短名**
+///   （形如 `C:\Users\RUNNER~1\…`），而落盘用的是 `resolveSymbolicLinksSync()`
+///   出来的**长名**。拿短名去 startsWith 长名必假 —— 这不是实现的问题，
+///   是测试辅助函数没把两边放进同一套坐标系。
+bool _insideUri(String root, Uri child) {
+  var realRoot = root;
+  try {
+    realRoot = Directory(root).resolveSymbolicLinksSync();
+  } catch (_) {/* 解析不了就用原样 */}
+  return _norm(child.path).startsWith('${_norm(realRoot)}/');
+}
 
 void main() {
   group('sanitizeAttachmentFileName：只留安全单段名', () {
