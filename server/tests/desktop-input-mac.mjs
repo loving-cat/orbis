@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
@@ -374,6 +375,76 @@ if (!HAS_HELPER) {
   });
 }
 
+// ---------------------------------------------------------------- 版本单真源
+const TOOL = path.join(import.meta.dirname, '..', 'tools', 'check-desktop-helper-version.mjs');
+const HELPER_SRC_DIR = path.join(import.meta.dirname, '..', '..', 'native', 'orbis-desktop-mac');
+const runTool = (...args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8' });
+
+test('★ Node 侧常量与 Swift 助手的 version 输出是同源（改一边就要改另一边）', () => {
+  assert.equal(M.HELPER_PROTOCOL, 1, '协议版本现阶段保持 1');
+  assert.equal(M.DESKTOP_HELPER_VERSION, '1.0.0');
+  const swift = fs.readFileSync(path.join(HELPER_SRC_DIR, 'main.swift'), 'utf8');
+  assert.ok(swift.includes('"version": "' + M.DESKTOP_HELPER_VERSION + '"'), 'main.swift 的 version 必须与常量一致');
+  assert.ok(swift.includes('"protocol": ' + M.HELPER_PROTOCOL), 'main.swift 的 protocol 必须与常量一致');
+});
+
+test('版本校验脚本：非法 --module 被拒绝（防路径穿越），缺参数 exit 2', () => {
+  const bad = runTool('--module=../x.js', 'whatever');
+  assert.equal(bad.status, 2, bad.stderr);
+  assert.match(bad.stderr, /非法的 --module/);
+  assert.equal(runTool().status, 2, '缺二进制路径要报用法');
+  assert.equal(runTool('--module=desktop-input-mac.js').status, 2);
+  assert.equal(runTool('--module=nope.js', path.join(fixture, 'nope')).status, 1);
+});
+
+test('版本校验脚本：--module 可放在二进制之后；跑不通的二进制返回非 0', () => {
+  // 用 node 自己冒充助手：能启动、但输出不是 JSON → 必须判失败（三端都能跑）
+  const r = runTool(process.execPath, '--module=desktop-input-mac.js');
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /跑不起来|不是 JSON/);
+});
+
+/**
+ * 桩助手的脚本内容：一个只会 `cat` 固定 JSON 的 sh 脚本。
+ *
+ * ★ 单独抽成纯函数是为了**三端都能验**：真正 spawn 它只在 POSIX 上做得到，
+ *   但「这段字符串拼错」这种事（比如引用了不存在的变量）必须在 Windows CI 上
+ *   也立刻红 —— 否则一个只跑在 Linux/macOS 的分支可以一直坏着没人发现。
+ */
+const stubScript = (json) => `#!/bin/sh\ncat <<'JSON'\n${json}\nJSON\n`;
+
+test('桩助手脚本内容正确（三端都验）', () => {
+  const body = stubScript('{"ok": true}');
+  const NL = String.fromCharCode(10);
+  assert.equal(body, ["#!/bin/sh", "cat <<'JSON'", '{"ok": true}', "JSON", ""].join(NL));
+});
+
+test('版本校验脚本：桩助手版本/协议一致 → 通过；不一致 → 非 0', () => {
+  if (process.platform === 'win32') {
+    console.log('  （Windows 上无法伪造可直接 spawn 的桩可执行文件，正向用例只在 POSIX 跑；CI 的 native-macos job 会真跑一次）');
+    return;
+  }
+  const stub = (json) => {
+    const file = path.join(fixture, 'stub-helper-' + Math.random().toString(16).slice(2));
+    fs.writeFileSync(file, stubScript(json), 'utf8');
+    fs.chmodSync(file, 0o755);
+    return file;
+  };
+  const good = stub('{"ok": true, "version": "1.0.0", "protocol": 1}');
+  const ok = runTool('--module=desktop-input-mac.js', good);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /version ok: 1\.0\.0 \(protocol 1\)/);
+
+  const oldVersion = stub('{"ok": true, "version": "0.9.0", "protocol": 1}');
+  const badVersion = runTool('--module=desktop-input-mac.js', oldVersion);
+  assert.notEqual(badVersion.status, 0);
+  assert.match(badVersion.stderr, /版本不一致/);
+
+  const oldProtocol = stub('{"ok": true, "version": "1.0.0", "protocol": 2}');
+  const badProtocol = runTool('--module=desktop-input-mac.js', oldProtocol);
+  assert.notEqual(badProtocol.status, 0);
+  assert.match(badProtocol.stderr, /协议版本不一致/);
+});
 // ---------------------------------------------------------------- 汇总
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {

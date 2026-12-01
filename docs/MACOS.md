@@ -54,6 +54,25 @@ App 复制回下述构建路径，并将调试信息保存到 `app/build/debug-i
 `--clear-quarantine` 仅在显式传入时清除本轮产物的隔离属性，默认关闭。
 `.app`、`.dmg` 和 `node_modules` 不应提交到仓库；发布安装包时使用 Release 附件。
 
+### 常见本机排障
+
+- **从 SPM 切回 CocoaPods 后首次构建报 `Missing package product`**：Xcode 还留着旧的
+  target graph 缓存。先删掉构建目录再编：
+
+  ```bash
+  rm -rf app/build/macos
+  ```
+
+- **报 `Xcode not installed` / `xcode-select` 指向命令行工具**：`xcode-select -p`
+  落到 `/Library/Developer/CommandLineTools` 时，Flutter 编 macOS 会直接失败。
+  临时用完整 Xcode 路径（不需要 sudo）：
+
+  ```bash
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/pack-macos.sh
+  ```
+
+  要长期切换就用 `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`。
+
 ## 本机更新与预览清理
 
 - 客户端更新须使用完整构建产物，不能只替换 `App.framework`。Dart 代码可能依赖新增的
@@ -108,13 +127,17 @@ HTML 附件在两种阅读位置都使用独立离线预览策略。客户端和
 
 ### 桌面输入（`desktop_input` / `desktop_lease`）
 
-**状态：空壳，未实现。** `server/src/desktop-input-mac.js` 的六个入口
-全部返回 `not_platform`；`describePlatform('darwin').supported === false`。
-`server/tests/desktop-input-mac.mjs` 的 13 项测试守着这一点 ——
-空壳不许谎报成功，也不许抛异常。
+**状态：已实现（v2.0 起），下面这张表留着当「为什么这么写」的对照。**
 
-要做什么、改哪些文件、先验哪三件事，全部写在
-**[MACOS-DESKTOP-INPUT.md](MACOS-DESKTOP-INPUT.md)**。一句话概览：
+- 原生助手：`native/orbis-desktop-mac/main.swift`（Swift，零第三方依赖）
+- 构建：`./scripts/build-desktop-mac.sh`（universal，产物落到
+  `server/resources/orbis-desktop-mac`，并写一份 `main.swift` 的 sha256 供打包时判新鲜度）
+- JS 薄包装：`server/src/desktop-input-mac.js`
+  （`DESKTOP_HELPER_VERSION = '1.0.0'`、`HELPER_PROTOCOL = 1`，与助手 `version` 输出同源，
+  由 `server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js` 校验）
+- 实机验收记录见下面「桌面输入（v2.0 实机验收）」
+
+设计与踩坑细节仍写在 **[MACOS-DESKTOP-INPUT.md](MACOS-DESKTOP-INPUT.md)**。一句话概览：
 
 | | Windows（已实机） | macOS（待填） |
 |---|---|---|

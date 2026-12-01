@@ -11,6 +11,7 @@ on:
       - 'app/**'
       - 'server/**'
       - 'scripts/**'
+      - 'native/**'
       - 'docs/**'
       - 'README.md'
       - '.github/workflows/ci.yml'
@@ -22,6 +23,7 @@ on:
       - 'app/**'
       - 'server/**'
       - 'scripts/**'
+      - 'native/**'
       - 'docs/**'
       - 'README.md'
       - '.github/workflows/ci.yml'
@@ -157,6 +159,23 @@ jobs:
         run: |
           node ../../server/tools/check-desktop-helper-version.mjs target/release/orbis-desktop-win.exe
 
+  native-macos:
+    name: native helper (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      # macOS 桌面输入助手是 Swift 编译的；`native/**` 改动以前根本不触发 CI，
+      # 编译不过要等到发版那天才发现。这里真编一次（universal，零第三方依赖）。
+      - name: Build desktop helper (universal)
+        run: ./scripts/build-desktop-mac.sh
+      # 版本单真源：源码里的 DESKTOP_HELPER_VERSION / HELPER_PROTOCOL 必须与
+      # 二进制自报的 version 输出一致（和 Windows 助手、沙箱启动器同一套做法）。
+      - name: Desktop helper version matches the Node side
+        run: node server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js server/resources/orbis-desktop-mac
+
   app:
     name: app analyze + test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -202,15 +221,46 @@ jobs:
         working-directory: app
         timeout-minutes: 20
         run: flutter build windows --release --no-pub
-      # ★ macOS 原生编译（对称补上）：Runner 工程是 CODE_SIGN_IDENTITY = "-"
-      #   的 ad-hoc 签名，不需要 Apple 证书，所以能在 CI 里真编一次
-      #   MainFlutterWindow.swift —— 那段（Dock 角标）在这之前门禁里
-      #   根本没被编译过，只有 Mac 上手工打包时才会发现问题。
-      - name: Build macOS desktop client
+      # ★ 构建不许污染工作区：生成物进了 git 跟踪路径，说明某处把「产物」当成了源文件
+      #   （以前踩过：构建把文件写进仓库、本地不报、下一个人 pull 就冲突）。
+      - name: Build must not dirty the tree (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git status --porcelain
+            echo "::error::flutter build windows 之后工作区变脏了（构建产物写进了仓库）"
+            exit 1
+          fi
+      # ★ macOS 原生编译 + 真打包一次：这两件事必须走**同一条中性构建路径**。
+      #   以前是先原地 `flutter build macos`、再 `pack-macos.sh --no-build` 复用那份
+      #   原地产物 —— 原地构建发生在 /Users/runner/work/... 下，家目录会被写进
+      #   App.framework，prepare-macos-bundle.mjs 必然拦下（本机开发时看不到，
+      #   因为构建根在 /tmp）。所以这里直接跑完整的 pack-macos.sh：
+      #   它自己把源码复制到 /tmp 中性目录再编，只编一次 Flutter。
+      #   顺带把 Dock 角标那段 MainFlutterWindow.swift 也真编了一遍。
+      #
+      #   助手缺失/过期时 pack-macos.sh 会自动调 build-desktop-mac.sh；
+      #   这里再显式校验一次版本，确保「源码常量 ↔ 二进制自报版本」没有漂移。
+      - name: Build and pack macOS DMG (real neutral build + helper + codesign + hdiutil)
         if: runner.os == 'macOS'
-        working-directory: app
-        timeout-minutes: 25
-        run: flutter build macos --release --no-pub
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          ./scripts/pack-macos.sh
+          node server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js server/resources/orbis-desktop-mac
+      # ★ 打包不许把仓库变脏：真正的脏点只有被跟踪的锁文件
+      #   （Podfile.lock / Package.resolved）—— app/build、macos/Flutter/ephemeral
+      #   都在 .gitignore 里，git status 看不到，不会误报。
+      - name: Build must not dirty the tree (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git status --porcelain
+            echo "::error::macOS 构建打包之后工作区变脏了"
+            exit 1
+          fi
 
   android:
     name: android apk build

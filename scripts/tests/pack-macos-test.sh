@@ -26,6 +26,14 @@ mkdir -p "$FIXTURE/app/lib" "$FIXTURE/app/macos/Runner.xcodeproj"
 printf 'name: fixture\nversion: 0.1.0+1\n' > "$FIXTURE/app/pubspec.yaml"
 printf 'packages: {}\n' > "$FIXTURE/app/pubspec.lock"
 printf 'void main() {}\n' > "$FIXTURE/app/lib/main.dart"
+mkdir -p "$FIXTURE/app/macos"
+cat > "$FIXTURE/app/macos/Podfile.lock" <<'PODFILE_LOCK'
+PODS:
+  - desktop_drop (0.0.1):
+    - FlutterMacOS
+
+COCOAPODS: 1.17.0
+PODFILE_LOCK
 printf 'fixture project\n' > "$FIXTURE/app/macos/Runner.xcodeproj/project.pbxproj"
 cp "$FIXTURE/app/pubspec.yaml" "$TEST_ROOT/source-pubspec"
 cp "$FIXTURE/app/pubspec.lock" "$TEST_ROOT/source-lock"
@@ -147,6 +155,17 @@ case "$tool" in
     [[ "$*" == 'build macos --release --no-pub --build-name='*' --build-number='*' --split-debug-info='* ]]
     [[ -f .dart_tool/lock-ready ]]
     [[ "${PACK_FAIL:-}" != build ]] || exit 39
+
+    # PACK_PODFILE=cocoapods → 只有 COCOAPODS 版本行不同（应通过）
+    # PACK_PODFILE=pods     → PODS 内容不同（必须失败）
+    if [[ -n "${PACK_PODFILE:-}" ]]; then
+      mkdir -p macos
+      if [[ "$PACK_PODFILE" == pods ]]; then
+        printf 'PODS:\n  - other_plugin (9.9.9):\n    - FlutterMacOS\n\nCOCOAPODS: 1.17.0\n' > macos/Podfile.lock
+      else
+        printf 'PODS:\n  - desktop_drop (0.0.1):\n    - FlutterMacOS\n\nCOCOAPODS: 1.23.0\n' > macos/Podfile.lock
+      fi
+    fi
     product="$PWD/build/macos/Build/Products/Release/Orbis.app"
     mkdir -p "$product/Contents/MacOS"
     # 真实 Flutter 会把 --build-name 写进 CFBundleShortVersionString；
@@ -350,4 +369,46 @@ grep -q -- '--build-name=2.0.0 --build-number=1' "$TRACE" \
   || die '预发布版没把 --build-name 降成纯数字 X.Y.Z'
 cp "$TEST_ROOT/package.json" "$FIXTURE/server/package.json"
 ok '预发布版本：产物名带 -alpha.1，CFBundle 版本降到纯数字'
+# ★ 源码哈希守卫：只看 mtime 会放过旧二进制（换 checkout / git 还原时间戳），
+#   所以构建脚本额外写一份 main.swift 的 sha256，打包时按内容比。
+mkdir -p "$FIXTURE/native/orbis-desktop-mac"
+printf 'fixture swift source v1\n' > "$FIXTURE/native/orbis-desktop-mac/main.swift"
+printf '%s  main.swift\n' 'deadbeefdeadbeef' > "$FIXTURE/server/resources/orbis-desktop-mac.src.sha256"
+run_fail --no-build
+grep -q 'build-desktop-mac.sh' "$TEST_ROOT/run.log" || die '源码哈希不一致时没指向 build-desktop-mac.sh'
+ok '源码哈希与助手不一致时拒绝打包（--no-build 也不例外）并指向构建脚本'
+
+HASH_NOW="$("$REAL_NODE" -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$FIXTURE/native/orbis-desktop-mac/main.swift")"
+printf '%s  main.swift\n' "$HASH_NOW" > "$FIXTURE/server/resources/orbis-desktop-mac.src.sha256"
+run_ok --no-build
+ok '源码哈希一致时 --no-build 正常打包'
+
+# ★ 正常构建：助手缺失（或过期）时自动补一次，而不是让旧二进制静默进包。
+rm -f "$FIXTURE/server/resources/orbis-desktop-mac" "$FIXTURE/server/resources/orbis-desktop-mac.src.sha256" "$FIXTURE/helper-build.log"
+cat > "$FIXTURE/scripts/build-desktop-mac.sh" <<'BUILD'
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+printf 'fixture rebuilt helper\n' > "$ROOT/server/resources/orbis-desktop-mac"
+chmod 755 "$ROOT/server/resources/orbis-desktop-mac"
+HASH="$(node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$ROOT/native/orbis-desktop-mac/main.swift")"
+printf '%s  main.swift\n' "$HASH" > "$ROOT/server/resources/orbis-desktop-mac.src.sha256"
+printf 'built by stub\n' >> "$ROOT/helper-build.log"
+BUILD
+chmod +x "$FIXTURE/scripts/build-desktop-mac.sh"
+run_ok
+[[ -f "$FIXTURE/helper-build.log" ]] || die '助手缺失时没有自动调用 build-desktop-mac.sh'
+grep -q 'fixture rebuilt helper' "$FIXTURE/dist/Orbis.app/Contents/Resources/server/resources/orbis-desktop-mac" \
+  || die '自动构建出的助手没有进包'
+ok '正常构建时助手缺失/过期会自动调用 build-desktop-mac.sh 补齐并打包'
+
+
+# ★ Podfile.lock 中性构建一致性：pod install 在不同机器上会重写锁文件，
+#   除 `COCOAPODS:` 版本行外有任何差异都必须拦下来。
+PACK_PODFILE=cocoapods run_ok
+ok 'Podfile.lock 只差 COCOAPODS 版本行时放行'
+PACK_PODFILE=pods run_fail
+grep -q 'Podfile.lock' "$TEST_ROOT/run.log" || die '锁文件被改却报错没点名 Podfile.lock'
+no_stage
+ok 'Podfile.lock 内容被构建改动时拒绝打包'
 printf '%s 项命令桩测试通过（真实 macOS 构建需另行验证）。\n' "$PASS"

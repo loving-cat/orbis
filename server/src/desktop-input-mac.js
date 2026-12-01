@@ -53,6 +53,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** 助手协议版本。助手 `version` 子命令会回这个数。 */
 export const HELPER_PROTOCOL = 1;
 
+/**
+ * 助手**功能版本**，必须与 `native/orbis-desktop-mac/main.swift` 里
+ * `version` 子命令输出的 `"version": "1.0.0"` 一致 —— 由
+ * `server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js`
+ * 在 CI 与打包脚本里校验（真源只有这两处，改一边就要改另一边）。
+ */
+export const DESKTOP_HELPER_VERSION = '1.0.0';
+
 /** 助手可能的位置，按优先级。 */
 export function helperCandidates() {
   const out = [];

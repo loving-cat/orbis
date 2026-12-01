@@ -153,6 +153,28 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
   (cd "$BUILD_WORK/app" && PUB_HOSTED_URL=https://pub.dev flutter build macos --release --no-pub --build-name="$APPLE_VERSION" --build-number="$APPLE_BUILD" --split-debug-info="$BUILD_WORK/debug-info")
   cmp -s "$ROOT/app/pubspec.lock" "$BUILD_WORK/app/pubspec.lock" \
     || fail "构建改动了 pubspec.lock，已停止打包"
+  # ★ CocoaPods 锁文件也要跟着中性构建走一遍：pod install 在不同机器上
+  #   （CocoaPods 版本 / 插件顺序不同）会重写 Podfile.lock。仓库里那份是
+  #   大家共享的真源，构建把它改掉却不提交，下一个人拉下来又是另一种顺序。
+  #   唯一允许的差异是行首的 `COCOAPODS:` 版本号（开发机 1.17.0 与 runner 的
+  #   小版本差异），其余任何差异都算「构建改了锁文件」。
+  if [[ -f "$ROOT/app/macos/Podfile.lock" ]]; then
+    node - "$ROOT/app/macos/Podfile.lock" "$BUILD_WORK/app/macos/Podfile.lock" <<'PODLOCK' \
+      || fail "构建改动了 app/macos/Podfile.lock，请同步提交后再打包"
+const fs = require('node:fs');
+const strip = (p) => fs.readFileSync(p, 'utf8')
+  .replace(/\r/g, '')
+  .split('\n')
+  .filter((line) => !/^COCOAPODS: /.test(line))
+  .join('\n')
+  .trim();
+const [a, b] = process.argv.slice(2);
+if (strip(a) !== strip(b)) {
+  console.error('COCOAPODS 版本行之外还有差异');
+  process.exit(1);
+}
+PODLOCK
+  fi
   NEUTRAL_APP="$BUILD_WORK/app/build/macos/Build/Products/Release/${APP_NAME}.app"
   if [[ ! -d "$NEUTRAL_APP" && -d "$BUILD_WORK/app/build/macos/Build/Products/Release/orbis.app" ]]; then
     NEUTRAL_APP="$BUILD_WORK/app/build/macos/Build/Products/Release/orbis.app"
@@ -205,8 +227,40 @@ fi
 #   ./scripts/build-desktop-mac.sh
 # 缺它的话 App 能起来，但 desktop_input 会一路返回 not_platform ——
 # 发版包里少一个能力却没人发现，比构建失败更糟，所以这里直接挡。
+# ★ 新鲜度：磁盘上的助手必须**由当前 main.swift 编出来**。
+#   只比 mtime 不够 —— 换一个 checkout、git 恢复旧时间戳，都会让上一次
+#   构建留下的旧二进制静默进包（然后在用户机器上少一个能力）。
 DESKTOP_HELPER="$ROOT/server/resources/orbis-desktop-mac"
+HELPER_SRC="$ROOT/native/orbis-desktop-mac/main.swift"
+HELPER_SRC_HASH_FILE="$ROOT/server/resources/orbis-desktop-mac.src.sha256"
+helper_is_stale() {
+  [[ ! -f "$DESKTOP_HELPER" ]] && return 0
+  if [[ -f "$HELPER_SRC" ]]; then
+    if [[ -f "$HELPER_SRC_HASH_FILE" ]]; then
+      # 用 node 而不是 shasum：Ubuntu CI 与桩测试都会隔离 PATH，node 一定有
+      # （打包链本身就跑 node），shasum 不一定在。
+      local want have
+      want="$(awk 'NR==1{print $1}' "$HELPER_SRC_HASH_FILE")"
+      have="$(node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$HELPER_SRC")"
+      [[ "$want" != "$have" ]] && return 0
+    elif [[ "$DESKTOP_HELPER" -ot "$HELPER_SRC" ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# 正常完整构建时自动补一次：没有助手、或助手与源码对不上，才去编。
+# --no-build 不动任何东西，只按下面的规则判过期。
+if [[ $SKIP_BUILD -eq 0 ]] && [[ -f "$ROOT/scripts/build-desktop-mac.sh" ]] && helper_is_stale; then
+  echo "== 桌面输入助手缺失或与源码不一致 → 先构建 =="
+  bash "$ROOT/scripts/build-desktop-mac.sh"
+fi
+
 [[ -f "$DESKTOP_HELPER" ]] || fail "缺少桌面输入助手：${DESKTOP_HELPER} —— 先跑 ./scripts/build-desktop-mac.sh"
+if [[ -f "$HELPER_SRC" ]] && helper_is_stale; then
+  fail "桌面输入助手与当前源码不一致（可能是上一次构建留下的）—— 先跑 ./scripts/build-desktop-mac.sh"
+fi
 DESKTOP_RES="$SERVER_DST/resources"
 mkdir -p "$DESKTOP_RES"
 ditto "$DESKTOP_HELPER" "$DESKTOP_RES/orbis-desktop-mac"

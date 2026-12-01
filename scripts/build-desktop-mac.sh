@@ -61,7 +61,14 @@ chmod 755 "$OUT"
 echo "== 自检 =="
 VERSION_JSON="$(echo '{}' | "$OUT" version)" || die "助手跑不起来"
 echo "   version: $VERSION_JSON"
-echo "$VERSION_JSON" | grep -q '"protocol":1' || die "协议版本不对：$VERSION_JSON"
+if command -v node >/dev/null 2>&1; then
+  # ★ 有 node 就用单真源校验脚本（真源是 server/src/desktop-input-mac.js 里的
+  #   DESKTOP_HELPER_VERSION / HELPER_PROTOCOL），没装 node 才退回 grep。
+  node "$ROOT/server/tools/check-desktop-helper-version.mjs" \
+    --module=desktop-input-mac.js "$OUT" || die "助手与 Node 侧版本常量不一致"
+else
+  echo "$VERSION_JSON" | grep -q '"protocol":1' || die "协议版本不对：$VERSION_JSON"
+fi
 echo "   arch: $(lipo -archs "$OUT" 2>/dev/null || echo "$HOST_ARCH")"
 echo "   size: $(stat -f%z "$OUT") 字节"
 
@@ -75,6 +82,13 @@ HASH="$(shasum -a 256 "$OUT" | awk '{print $1}')"
 printf "%s  orbis-desktop-mac\n" "$HASH" > "$OUT_DIR/orbis-desktop-mac.sha256"
 printf "%s  orbis-desktop-mac\n" "$HASH" > "$RES_DIR/orbis-desktop-mac.sha256"
 echo "   sha256: ${HASH:0:16}…"
+
+# ★ 源码哈希：证明「这份二进制确实由当前 main.swift 编出来」。
+#   只看 mtime 不够 —— 换 checkout / git 恢复旧 mtime 都会让旧二进制静默通过。
+SRC_HASH="$(shasum -a 256 "$SRC" | awk '{print $1}')"
+printf "%s  main.swift\n" "$SRC_HASH" > "$OUT_DIR/orbis-desktop-mac.src.sha256"
+printf "%s  main.swift\n" "$SRC_HASH" > "$RES_DIR/orbis-desktop-mac.src.sha256"
+echo "   src sha256: ${SRC_HASH:0:16}…"
 
 echo ""
 echo "完成："
