@@ -35,8 +35,19 @@ target 'Runner' do
   end
 end
 
+# 插件自己的 podspec 会把 pod target 的部署目标写回 10.14，和 Runner 的 12.0 不一致：
+# flutter_inappwebview_macos 的 WebAuthenticationSession.swift 里
+# ASWebAuthenticationPresentationContextProviding.presentationAnchor(for:) 需要 macOS 11+，
+# 部署目标停在 10.14 时 Swift 直接编译报错（CI 的 flutter build macos 就是这样红的）。
+# 这里统一抬到 App 自己的 12.0 —— pod 是各自独立的 target，只改 Runner 不够。
+
+MACOS_DEPLOYMENT_TARGET = '12.0'
+
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
+    target.build_configurations.each do |config|
+      config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = MACOS_DEPLOYMENT_TARGET
+    end
   end
 end
