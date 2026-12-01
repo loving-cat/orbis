@@ -21,6 +21,12 @@ export const MIN_TURNS_STEP = 6;
 export const MAX_TURNS_STEP = 20;
 
 /**
+ * 记忆摘要字数上限（单一真源）：手动保存的校验、系统提示注入、前端编辑器都用它。
+ * 系统提示每一轮都要带，宁可短一点；超出时保存直接拒绝，不悄悄截断。
+ */
+export const MAX_MEMORY_SUMMARY_CHARS = 4000;
+
+/**
  * 关键内容的信号。命中越多，越该马上总结。
  *
  * 刻意只认**明确改变后续行为**的东西：决策、结论、口径变更、

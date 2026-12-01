@@ -50,6 +50,8 @@ const { Pairing } = await import(src('pairing.js'));
 const { buildReactionTools, resolveReactionTarget, reactToTriggerMessage } = await import(
   src('reaction-tool.js')
 );
+const { PiRunner } = await import(src('pi-runner.js'));
+const { executeGroupRound } = await import(src('runner/group-orchestrator.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -477,6 +479,57 @@ await test('群聊单表情回复：命中就转表态并删占位气泡（源�
   assert.match(source, /parseSingleEmojiReaction\(passText\)/);
   assert.match(source, /reactToTriggerMessage\(\{ store: runner\.store/);
   assert.match(source, /runner\.store\.deleteMessage\(roomId, res\.messageId\)/);
+});
+
+/** 真编排器 + 桩 run：成员第一段只回一个表情，`extra` 决定这一段干没干活。 */
+async function soloEmojiRound(label, extra) {
+  const lead = store.createBot({ name: `${label}负责人`, role: 'lead', persona: 't' });
+  const member = store.createBot({ name: `${label}前端`, role: 'member', persona: 't' });
+  const room = store.createGroup({ name: `${label}部门`, botIds: [member.id, lead.id], leadBotId: lead.id });
+  const runner = new PiRunner();
+  runner.model = { provider: 'fixture', id: 'fixture', contextWindow: 16000, maxTokens: 1000 };
+  runner.modelRuntime = { completeSimple: () => { throw new Error('这一轮不该问模型'); } };
+  let memberRuns = 0;
+  runner.run = async (roomId, botId) => {
+    if (botId !== member.id) return { ok: true, text: '收到', ms: 1, messageId: '' };
+    memberRuns += 1;
+    if (memberRuns > 1) return { ok: true, text: '剩下的也做完了', ms: 1, messageId: '' };
+    // 执行器真实留下的样子：done 气泡带着这一段的改动记录
+    const bubble = store.appendMessage({
+      roomId, authorType: 'bot', authorId: member.id, authorName: member.name, text: '👌', status: 'done',
+      steps: [{ tool: 'edit', detail: 'src/button.js', status: 'done' }],
+      meta: { changed: { total: 1, modified: ['src/button.js'], added: [], removed: [] } },
+    });
+    return { ok: true, text: '👌', ms: 1, messageId: bubble.id, ...extra };
+  };
+  const opener = store.appendMessage({
+    roomId: room.id, authorType: 'user', authorName: '用户', text: `@${member.name} 把按钮改成蓝色`, status: 'done',
+  });
+  await executeGroupRound(runner, room.id, { openerText: opener.text, openerBotId: null, openerMessageId: opener.id });
+  const bubble = store.listMessages(room.id, { limit: 50 }).find((m) => m.authorId === member.id && m.text === '👌');
+  return { bubble, reactions: store.getMessage(room.id, opener.id)?.reactions ?? {}, memberRuns };
+}
+
+await test('群聊单表情：没干活 → 转成对用户那条的表态，并删掉占位气泡', async () => {
+  const { bubble, reactions, memberRuns } = await soloEmojiRound('纯表态', { work: { files: 0, tools: 0 } });
+  assert.equal(bubble, undefined, '纯表态不留气泡');
+  assert.equal(Object.keys(reactions).length, 1, '要记到用户那条消息上');
+  assert.equal(memberRuns, 1);
+});
+
+await test('群聊单表情：改过文件（work.files > 0）→ 不转表态、不删气泡', async () => {
+  const { bubble, reactions } = await soloEmojiRound('改文件表态', { work: { files: 1, tools: 1 } });
+  assert.ok(bubble, '改过文件的气泡是干活记录，不能被当成表态删掉');
+  assert.deepEqual(bubble.meta?.changed?.modified, ['src/button.js']);
+  assert.deepEqual(reactions, {}, '不能再额外记一个表态');
+});
+
+await test('群聊单表情：这一段还要续（res.continuation）→ 不删气泡、续段照常排上', async () => {
+  const { bubble, memberRuns } = await soloEmojiRound('续段表态', {
+    work: { files: 0, tools: 1 }, continuation: { reason: 'time' },
+  });
+  assert.ok(bubble, '还要续段的气泡不能删');
+  assert.equal(memberRuns, 2, '续段要照常跑');
 });
 
 // ---------------------------------------------------------------- HTTP + WS

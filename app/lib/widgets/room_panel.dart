@@ -1334,8 +1334,8 @@ class _MemoryTabState extends State<_MemoryTab> {
   /// 编辑框焦点：外框的高亮由它驱动（唯一一层边框，内层 TextField 无边框）
   final FocusNode _editorFocus = FocusNode();
 
-  /// 与服务端 MAX_MANUAL_SUMMARY 保持一致
-  static const int _maxLength = 12000;
+  /// 与服务端 MAX_MEMORY_SUMMARY_CHARS（server/src/memory-policy.js）保持一致
+  static const int _maxLength = 4000;
 
   /// 群聊：当前看的是哪个 bot 的记忆
   String? _botId;

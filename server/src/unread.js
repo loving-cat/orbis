@@ -54,7 +54,8 @@ export function computeRoomUnread(room, messages = []) {
   let count = 0;
   for (const msg of list) {
     if (!isCountableUnreadMessage(msg)) continue;
-    if ((Number(msg.createdAt) || 0) > marker) count += 1;
+    // 按「说完的时刻」比：开跑早、跑完晚的长任务，不能因为中途看过一眼就漏计
+    if ((Number(msg.doneAt) || Number(msg.createdAt) || 0) > marker) count += 1;
   }
   return manual ? Math.max(count, 1) : count;
 }

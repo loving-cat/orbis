@@ -230,9 +230,10 @@ async function summarizeMemoryNow(runner, roomId, botId, { force = false, lease 
       turns: totalTurns,
       at: Date.now(),
     });
-    // 系统提示是建会话时算好的：不重载缓存，新摘要要等到下次重建会话
-    // 才生效（用户以为“整理完了”，模型下一句还在用旧记忆）。
-    await runner.reloadSessionForBot?.(botId);
+    // 系统提示是建会话时算好的：用户点「重新整理」（force）要立刻生效，才重建会话。
+    // 后台自动总结只落盘不重建：重建会换掉系统提示，整段对话的提示词缓存都要重算；
+    // 新摘要等下次自然重建时生效（它描述的内容本来就还在会话历史里）。
+    if (force) await runner.reloadSessionForBot?.(botId);
     return saved;
   } catch (err) {
     return { ...(cached ?? {}), error: String(err?.message || err), stale: true };

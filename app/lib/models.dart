@@ -246,6 +246,7 @@ class Msg {
     this.error,
     this.usage,
     this.meta,
+    this.doneAt,
   });
 
   final String id;
@@ -257,6 +258,9 @@ class Msg {
   String text;
   String status; // streaming | done | error
   final int createdAt;
+
+  /// 服务端把它标成 done 的时刻（老消息没有 → 回落 [createdAt]）。未读按它算。
+  final int? doneAt;
   List<ToolStep> steps;
   List<Attachment> attachments;
 
@@ -394,6 +398,7 @@ class Msg {
     text: stripTrailingPassMarker(json['text'] as String? ?? ''),
     status: json['status'] as String? ?? 'done',
     createdAt: _asInt(json['createdAt'], DateTime.now().millisecondsSinceEpoch),
+    doneAt: (json['doneAt'] as num?)?.toInt(),
     steps: ((json['steps'] as List?) ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(ToolStep.fromJson)

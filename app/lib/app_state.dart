@@ -3876,7 +3876,7 @@ class AppState extends ChangeNotifier {
     if (activeHere) {
       unawaited(markRoomRead(msg.roomId));
     } else if (_countedUnreadMsgIds.add(msg.id) &&
-        msg.createdAt > (room.lastReadAt ?? 0)) {
+        (msg.doneAt ?? msg.createdAt) > (room.lastReadAt ?? 0)) {
       room.unreadCount += 1;
       // 防泄漏：只保留最近 500 个 id（老房间不会无限涨）
       while (_countedUnreadMsgIds.length > 500) {

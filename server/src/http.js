@@ -31,6 +31,7 @@ import { lanAddresses } from './pairing.js';
 import { timingSafeEqual, log } from './util.js';
 import { readLocalToken } from './local-token.js';
 import { memoryProgress } from './memory-digest.js';
+import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
 import { planAdminRoute } from './http-admin.js';
 import { createPairRequests } from './pair-requests.js';
@@ -303,9 +304,6 @@ function authenticate(req, url, { config = defaultConfig, store = defaultStore }
  * 这些发生在**还没有 token 之前**，必须能访问。
  * 但除此之外（尤其是所有改状态接口）都必须带 token。
  */
-// 用户手动编写的记忆摘要上限：再长就不该放在系统提示里了（每轮都要带）。
-const MAX_MANUAL_SUMMARY = 12000;
-
 const TOKEN_FREE_PATHS = new Set([
   '/',            // 引导页
   '/pair',        // 配对页（页面公开：地址不是秘密）
@@ -2013,12 +2011,12 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           return fail(res, 400, 'INVALID_SUMMARY', 'summary 必须是字符串');
         }
         const summary = body.summary.trim();
-        // 超限直接拒绝，不悄悄截断：用户写了 20000 字却只存了 12000 字
-        // 是最难查的那种“数据丢了但没人报错”。
-        if (summary.length > MAX_MANUAL_SUMMARY) {
+        // 超限直接拒绝，不悄悄截断：存得进去的就要能完整注入系统提示（同一个上限），
+        // 否则就是最难查的那种“数据丢了但没人报错”。
+        if (summary.length > MAX_MEMORY_SUMMARY_CHARS) {
           return fail(
             res, 400, 'SUMMARY_TOO_LONG',
-            `记忆摘要最多 ${MAX_MANUAL_SUMMARY} 字（当前 ${summary.length} 字）`,
+            `记忆摘要最多 ${MAX_MEMORY_SUMMARY_CHARS} 字（当前 ${summary.length} 字）`,
           );
         }
         if (!summary) {

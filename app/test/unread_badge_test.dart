@@ -169,6 +169,60 @@ void main() {
       expect(state.rooms.first.lastReadAt, 999);
     });
 
+    test('跨端：电脑上看过（room.read）之后才说完的回复，按 doneAt 计 1 条未读', () async {
+      final state = _BadgeState()
+        ..rooms = [_room(lastReadAt: 50)]
+        ..bots = [Bot(id: 'b1', name: '助手', role: 'main')];
+      addTearDown(state.dispose);
+      Map<String, dynamic> reply(String status, {int? doneAt}) => {
+        'id': 'm_long',
+        'roomId': _roomId,
+        'authorType': 'bot',
+        'authorId': 'b1',
+        'authorName': '助手',
+        'text': status == 'done' ? '长任务跑完了' : '',
+        'status': status,
+        'createdAt': 100,
+        if (doneAt != null) 'doneAt': doneAt,
+      };
+      // 开跑：占位气泡 createdAt = 100
+      state.handleFrameForTest({'t': 'msg.new', 'msg': reply('streaming')});
+      // 用户在电脑上看了一眼：已读位同步到 200（越过了占位气泡的 createdAt）
+      state.handleFrameForTest({
+        't': 'room.read',
+        'roomId': _roomId,
+        'lastReadAt': 200,
+        'unreadCount': 0,
+      });
+      expect(state.rooms.first.unreadCount, 0);
+      // 300 才说完：手机上必须计 1 条未读
+      state.handleFrameForTest({'t': 'msg.done', 'msg': reply('done', doneAt: 300)});
+      expect(state.rooms.first.unreadCount, 1);
+      await state.markRoomRead(_roomId);
+      expect(state.rooms.first.unreadCount, 0);
+    });
+
+    test('老服务端没下发 doneAt：回落 createdAt（已读之前开跑的不计）', () {
+      final state = _BadgeState()
+        ..rooms = [_room(lastReadAt: 200)]
+        ..bots = [Bot(id: 'b1', name: '助手', role: 'main')];
+      addTearDown(state.dispose);
+      state.handleFrameForTest({
+        't': 'msg.done',
+        'msg': {
+          'id': 'm_old',
+          'roomId': _roomId,
+          'authorType': 'bot',
+          'authorId': 'b1',
+          'authorName': '助手',
+          'text': '老版本的回复',
+          'status': 'done',
+          'createdAt': 100,
+        },
+      });
+      expect(state.rooms.first.unreadCount, 0);
+    });
+
     test('markRoomRead：乐观清零 + 下发角标', () async {
       final calls = <(int, bool)>[];
       TaskbarBadge.debugHandler = (count, urgent) async {

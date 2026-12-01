@@ -77,6 +77,13 @@ await test('computeRoomUnread：老房间无 lastReadAt 不倒灌历史', () => 
   assert.equal(computeRoomUnread(room, history), 100, '只算已读位之后的');
 });
 
+await test('computeRoomUnread：按 doneAt ?? createdAt 计（老消息没有 doneAt 回落 createdAt）', () => {
+  const room = { lastReadAt: 500 };
+  assert.equal(computeRoomUnread(room, [botMsg({ createdAt: 100, doneAt: 600 })]), 1, '开跑早、说完晚 → 计');
+  assert.equal(computeRoomUnread(room, [botMsg({ createdAt: 100, doneAt: 400 })]), 0, '读之前就说完了 → 不计');
+  assert.equal(computeRoomUnread(room, [botMsg({ createdAt: 600 })]), 1, '老消息没有 doneAt → 回落 createdAt');
+});
+
 // ---------------------------------------------------------------- store
 
 await test('store：老房间收到新 Bot 消息只记 1 条未读（倒灌保护）', () => {
@@ -137,6 +144,81 @@ await test('store.markRoomRead：客户端传来的未来时间戳被钳位（�
   });
   assert.ok(msg.createdAt > res.lastReadAt - 1, '新消息的 createdAt 必须晚于已读游标');
   assert.equal(store.roomSummary(store.state.rooms[room.id]).unreadCount, 1, '钳位后新消息仍要计未读');
+});
+
+// ★ 跑完的长任务漏计（真机口径）：占位气泡开跑时就建好，用户中途看一眼（已读位越过它的
+//   createdAt）再离开，跑完的结论旧逻辑按 createdAt 算成「已读」。时间戳全部显式给，
+//   不靠 sleep —— Windows 的时钟粒度会让同毫秒的先后关系抖动。
+await test('store：私聊开跑后中途看一眼离开，跑完按 doneAt 计 1 条未读', () => {
+  const bot = store.createBot({ name: '长任务未读员', persona: 't' });
+  const room = store.ensureDm(bot.id);
+  const t0 = Date.now() - 60_000;
+  store.state.rooms[room.id].lastReadAt = t0 - 1;
+  store.appendMessage({
+    roomId: room.id, authorType: 'user', authorName: '我', text: '把 X 重构一下', status: 'done', createdAt: t0,
+  });
+  const live = store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorId: bot.id, authorName: bot.name,
+    text: '', status: 'streaming', createdAt: t0 + 10,
+  });
+  // 它干活时用户看了一眼，然后离开
+  store.markRoomRead(room.id, { readAt: t0 + 20 });
+  assert.equal(store.state.rooms[room.id].lastReadAt, t0 + 20);
+  const done = store.updateMessage(room.id, live.id, {
+    text: '重构完成，改了 3 个文件。', status: 'done', doneAt: t0 + 30,
+  });
+  assert.equal(done.doneAt, t0 + 30);
+  assert.equal(
+    store.roomSummary(store.state.rooms[room.id]).unreadCount, 1,
+    '跑完的结论必须计未读（按 createdAt 会算成 0）',
+  );
+  store.markRoomRead(room.id);
+  assert.equal(store.roomSummary(store.state.rooms[room.id]).unreadCount, 0, '看过之后归 0');
+});
+
+await test('store：群里前端先交、看一眼离开、后端后交 → 后交那条计 1 条未读', () => {
+  const fe = store.createBot({ name: '未读前端', persona: 't' });
+  const be = store.createBot({ name: '未读后端', persona: 't' });
+  const group = store.createGroup({ name: '未读项目群', botIds: [fe.id, be.id], leadBotId: fe.id });
+  const t0 = Date.now() - 60_000;
+  store.state.rooms[group.id].lastReadAt = t0 - 1;
+  store.appendMessage({
+    roomId: group.id, authorType: 'user', authorName: '我', text: '@未读前端 @未读后端 一起做', status: 'done', createdAt: t0,
+  });
+  const a = store.appendMessage({
+    roomId: group.id, authorType: 'bot', authorId: fe.id, authorName: fe.name, text: '', status: 'streaming', createdAt: t0 + 10,
+  });
+  const b = store.appendMessage({
+    roomId: group.id, authorType: 'bot', authorId: be.id, authorName: be.name, text: '', status: 'streaming', createdAt: t0 + 10,
+  });
+  store.updateMessage(group.id, a.id, { text: '页面好了', status: 'done', doneAt: t0 + 20 });
+  store.markRoomRead(group.id, { readAt: t0 + 25 }); // 点开看了前端那条，然后离开
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 0);
+  store.updateMessage(group.id, b.id, { text: '接口也好了', status: 'done', doneAt: t0 + 40 });
+  assert.equal(
+    store.roomSummary(store.state.rooms[group.id]).unreadCount, 1,
+    '后交的那条不能因为中途看过一眼就漏计',
+  );
+  store.markRoomRead(group.id);
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 0, '看过之后归 0');
+});
+
+await test('store.updateMessage：每次转为 done 才记 doneAt（done 后的修订不改；重开再完成重记）', () => {
+  const bot = store.createBot({ name: 'doneAt 守门员', persona: 't' });
+  const room = store.ensureDm(bot.id);
+  const live = store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorId: bot.id, authorName: bot.name, text: '', status: 'streaming',
+  });
+  assert.equal(live.doneAt, undefined, '还在写的消息没有 doneAt');
+  const first = store.updateMessage(room.id, live.id, { text: '一', status: 'done' });
+  assert.ok(Number(first.doneAt) >= Number(live.createdAt), '没传 doneAt 时取 now()');
+  const stamp = first.doneAt;
+  store.updateMessage(room.id, live.id, { text: '一（补一句）' });
+  store.updateMessage(room.id, live.id, { status: 'done', meta: { re: 'x' } });
+  assert.equal(store.getMessage(room.id, live.id).doneAt, stamp, '已经是 done 的修订不能改 doneAt');
+  store.updateMessage(room.id, live.id, { status: 'streaming' });
+  const again = store.updateMessage(room.id, live.id, { status: 'done', doneAt: stamp + 5000 });
+  assert.equal(again.doneAt, stamp + 5000, '重开再完成要重记');
 });
 
 // ---------------------------------------------------------------- HTTP + WS

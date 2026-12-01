@@ -34,9 +34,9 @@ const { store } = await import(src('store.js'));
 const { createHttpServer } = await import(src('http.js'));
 const { Pairing } = await import(src('pairing.js'));
 const { createSessionBuilder } = await import(src('session-factory.js'));
-const { maybeAutoSummarize } = await import(src('runner/memory-compactor.js'));
+const { maybeAutoSummarize, summarizeMemory } = await import(src('runner/memory-compactor.js'));
 const { memoryProgress } = await import(src('memory-digest.js'));
-const { shouldAutoSummarize } = await import(src('memory-policy.js'));
+const { shouldAutoSummarize, MAX_MEMORY_SUMMARY_CHARS } = await import(src('memory-policy.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -141,7 +141,7 @@ await test('PUT 空串 = 清空摘要（并作废会话缓存）', async () => {
 await test('PUT 超长：400 SUMMARY_TOO_LONG（不悄悄截断）', async () => {
   const bot = store.createBot({ name: '记忆测试员3', persona: 't' });
   const room = store.ensureDm(bot.id);
-  const res = await put(`/api/rooms/${room.id}/memory`, { summary: 'x'.repeat(12001) });
+  const res = await put(`/api/rooms/${room.id}/memory`, { summary: 'x'.repeat(MAX_MEMORY_SUMMARY_CHARS + 1) });
   assert.equal(res.status, 400);
   assert.equal(res.json.code, 'SUMMARY_TOO_LONG');
   assert.equal(store.memorySummaryFor(room.id, bot.id), null, '失败不能写入');
@@ -257,6 +257,21 @@ await test('独立评审通道（criticLane）：不注入主会话记忆', asyn
   assert.doesNotMatch(flat, /不该出现在评审员上下文里/, '评审通道必须保持隔离');
 });
 
+await test('上限单一真源：MAX_MEMORY_SUMMARY_CHARS 字能存，注入系统提示时一字不截', async () => {
+  const capturedRef = { value: null };
+  const { bot, room, builder } = buildFixture({ capturedRef });
+  const unit = '用户偏好结论先行不要客套。';
+  const full = unit.repeat(Math.ceil(MAX_MEMORY_SUMMARY_CHARS / unit.length)).slice(0, MAX_MEMORY_SUMMARY_CHARS);
+  assert.equal(full.length, MAX_MEMORY_SUMMARY_CHARS);
+  const res = await put(`/api/rooms/${room.id}/memory`, { summary: full });
+  assert.equal(res.status, 200, '上限以内必须能存');
+  assert.equal(res.json.summary.length, MAX_MEMORY_SUMMARY_CHARS);
+  await builder(room.id, bot.id, {});
+  const append = capturedRef.value?.appendSystemPrompt ?? [];
+  const hit = (Array.isArray(append) ? append : [append]).find((x) => String(x).includes('记忆摘要'));
+  assert.ok(String(hit ?? '').endsWith(full), '存进去多少就注入多少（不能悄悄截断）');
+});
+
 await test('maybeAutoSummarize：手改过的记忆不会被后台自动总结悄悄覆写', async () => {
   const bot = store.createBot({ name: '自动总结守门员', persona: 't' });
   const room = store.ensureDm(bot.id);
@@ -307,6 +322,36 @@ await test('maybeAutoSummarize：手改过的记忆不会被后台自动总结�
 
   assert.equal(spawned, 0, 'manual 记忆不能被自动总结覆盖');
   assert.equal(store.memorySummaryFor(room.id, bot.id)?.text, '用户手写的记忆，别动');
+});
+
+await test('自动总结（force: false）只落盘、不重建会话；「重新整理」（force: true）立刻重建', async () => {
+  const bot = store.createBot({ name: '记忆重建守门员', persona: 't' });
+  const room = store.ensureDm(bot.id);
+  store.appendMessage({ roomId: room.id, authorType: 'user', authorName: '用户', text: '以后回答结论先行', status: 'done' });
+  store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorId: bot.id, authorName: bot.name, text: '好的，记住了', status: 'done',
+  });
+  const rebuilt = [];
+  const fake = {
+    store,
+    constructor: { MEMORY_WINDOW: 400 },
+    config: {},
+    model: { provider: 'fixture', id: 'fixture' },
+    resolveModel: () => null,
+    flushProviderUpdates() {},
+    providerUpdates: { withLease: async (fn) => fn({ restrictTo() {} }) },
+    withBackgroundSlot: (_label, fn) => fn(),
+    modelRuntime: {
+      completeSimple: async () => ({ content: [{ type: 'text', text: '用户偏好结论先行，不要客套。' }] }),
+    },
+    reloadSessionForBot: (botId) => { rebuilt.push(botId); },
+  };
+  const auto = await summarizeMemory(fake, room.id, bot.id, { force: false });
+  assert.match(String(auto?.text ?? ''), /结论先行/, '自动总结照常落盘');
+  assert.deepEqual(rebuilt, [], '后台自动总结不重建会话（重建会换掉系统提示、击穿提示词缓存）');
+  const forced = await summarizeMemory(fake, room.id, bot.id, { force: true });
+  assert.match(String(forced?.text ?? ''), /结论先行/);
+  assert.deepEqual(rebuilt, [bot.id], '用户点「重新整理」要立刻生效：重建会话');
 });
 
 server.close();

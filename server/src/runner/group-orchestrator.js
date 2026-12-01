@@ -1030,9 +1030,9 @@ export async function executeGroupRound(
           }
           const passText = (res.text ?? '').trim();
           const isPass = res.ok && /^\[?PASS\]?$/i.test(passText);
-          // ★ 整条回复只有一个表情 = 表态（不落废气泡、也不触发下一跳 @）
-          const solo = !isPass && res.ok && !res.silentContinue && !managedContext
-            && !(res.artifacts?.length) ? parseSingleEmojiReaction(passText) : null;
+          // ★ 整条回复只有一个表情 = 表态（不落废气泡、不触发下一跳 @）；改过文件 / 还要续段的不算：那条气泡是干活记录
+          const solo = !isPass && res.ok && !res.silentContinue && !managedContext && !res.continuation
+            && !(res.artifacts?.length) && !(Number(res.work?.files) > 0) ? parseSingleEmojiReaction(passText) : null;
           if (solo && reactToTriggerMessage({ store: runner.store, bus: runner.bus, roomId, botId: bot.id, emoji: solo, item, targetKind: !openerBotId ? 'user' : 'latest' })) {
             if (res.messageId) runner.store.deleteMessage(roomId, res.messageId);
             log(`【${room.name}】${bot.name} 只回了 ${solo} → 记为表态`);

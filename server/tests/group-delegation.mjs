@@ -43,7 +43,7 @@ const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f))
 const { store, GROUP_LIMITS_DEFAULT } = await import(src('store.js'));
 const { PiRunner } = await import(src('pi-runner.js'));
 const { executeGroupRound } = await import(src('runner/group-orchestrator.js'));
-const { createTurnDraft } = await import(src('runner/turn-draft.js'));
+const { createTurnDraft, isNearDuplicateSegment } = await import(src('runner/turn-draft.js'));
 const { nudgePrompt } = await import(src('turn-continuation.js'));
 const { parseMentions } = await import(src('mentions.js'));
 const { planMentionDispatch } = await import(src('tasks/task-mentions.js'));
@@ -271,12 +271,14 @@ await test('2d-3. 前段带 @负责人 的完整报告 + 后段换词复读但�
   const draft = createTurnDraft({ bufferUntilDone: true, segmentTargets: toLead });
   const withMention = '@负责人 这批页面我已经全部走通：注册、登录、下单、支付四条主链路各点了一遍，没有阻塞问题，异常分支也覆盖到了。';
   const noMention = '这批页面我已经全部走通：注册、登录、下单、支付四条主链路各点了一遍，没有阻塞问题，异常分支也覆盖到了，可以验收。';
+  assert.equal(isNearDuplicateSegment(withMention, noMention), true, '前置：两段确实是近重复（否则用例空转）');
   draft.onMessageStart();
   draft.onTextDelta(withMention);
   draft.onMessageEnd({ text: withMention, message: intermediate('read') });
+  // ★ 后段必须是收尾回合（stop）：中间回合里不带 @ 的段本来就不入账，到不了层 3
   draft.onMessageStart();
   draft.onTextDelta(noMention);
-  draft.onMessageEnd({ text: noMention, message: intermediate('write') });
+  draft.onMessageEnd({ text: noMention, message: { stopReason: 'stop', content: [{ type: 'text', text: noMention }] } });
 
   const final = draft.finalText();
   assert.equal(final, withMention, 'must keep the @-carrying copy, and only one copy');
@@ -291,6 +293,22 @@ await test('2d-4. 前段 @甲、后段 @乙：互不覆盖，两段都留（绝�
   draft.onTextDelta('@乙 做 B');
   draft.onMessageEnd({ text: '@乙 做 B', message: intermediate('write') });
   assert.equal(draft.finalText(), '@甲 做 A\n\n@乙 做 B');
+});
+
+await test('2d-5. 前段 @前端、后段 @后端 的模板活（近重复）：两段都留，绝不吞活', () => {
+  const PEERS = [['前端', 'fe'], ['后端', 'be']];
+  const toPeers = (seg) => PEERS.filter(([name]) => seg.includes(`@${name}`)).map(([, id]) => id);
+  const draft = createTurnDraft({ bufferUntilDone: true, segmentTargets: toPeers });
+  const fe = '@前端 请你检查一下登录模块的全部单元测试，跑一遍全量测试，把失败的用例列出来并修复，完成后在群里回复结果和改动的文件。';
+  const be = '@后端 请你检查一下支付模块的全部单元测试，跑一遍全量测试，把失败的用例列出来并修复，完成后在群里回复结果和改动的文件。';
+  assert.equal(isNearDuplicateSegment(fe, be), true, '前置：两段确实是近重复（否则用例空转）');
+  draft.onMessageStart();
+  draft.onTextDelta(fe);
+  draft.onMessageEnd({ text: fe, message: intermediate('read') });
+  draft.onMessageStart();
+  draft.onTextDelta(be);
+  draft.onMessageEnd({ text: be, message: { stopReason: 'stop', content: [{ type: 'text', text: be }] } });
+  assert.equal(draft.finalText(), `${fe}\n\n${be}`, '派给不同人的活两段都要留');
 });
 
 // ---------------------------------------------------------------------------

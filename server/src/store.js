@@ -391,10 +391,11 @@ function normalizeBotMcpNames(list) {
   return out.slice(0, 20);
 }
 
-/** 列表里最大的 createdAt（同毫秒锚定会让相邻消息 +1，取末条不够）。 */
+/** 列表里最大的 createdAt / doneAt（同毫秒锚定会让相邻消息 +1，取末条不够）。 */
 function latestCreatedAt(list = []) {
   let latest = 0;
-  for (const msg of list) latest = Math.max(latest, Number(msg?.createdAt) || 0);
+  // ★ 已读位要追得上「刚说完」的消息：未读按 doneAt ?? createdAt 算，这里两个都看
+  for (const msg of list) latest = Math.max(latest, Number(msg?.doneAt) || 0, Number(msg?.createdAt) || 0);
   return latest;
 }
 
@@ -3476,11 +3477,15 @@ export class Store {
   updateMessage(roomId, messageId, patch, { silent = false } = {}) {
     const msg = this.getMessage(roomId, messageId);
     if (!msg) return null;
+    const wasDone = msg.status === 'done';
     Object.assign(msg, patch, { updatedAt: now() });
+    // ★ 未读按「说完的时刻」算：占位气泡开跑时就建好了，createdAt 会早于用户中途
+    //   看过一眼的已读位 —— 跑完的长任务就漏计了。每次转为 done 都重记一次。
+    if (!wasDone && msg.status === 'done') msg.doneAt = patch.doneAt ?? now();
     const room = this.state.rooms[roomId];
     if (room && isCountableUnreadMessage(msg) && !(Number(room.lastReadAt) > 0)) {
       // 流式消息在这里才变成 done：老房间同样先锚定，避免历史倒灌
-      room.lastReadAt = Math.max(0, (Number(msg.createdAt) || now()) - 1);
+      room.lastReadAt = Math.max(0, (Number(msg.doneAt) || Number(msg.createdAt) || now()) - 1);
     }
     this.dirtyRooms.add(roomId);
     // 流式输出的热路径：每 80 ms 一次，绝不能带着整份 state.json 重写（§8.2）
@@ -3695,7 +3700,6 @@ export class Store {
     this.scheduleSave();
   }
 
-  /** 删除一条消息（用于 [PASS] 这种占位） */
   /**
    * 给一条消息加/撤一个表态（用户点、Bot 工具、群聊单表情回复共用）。
    *
@@ -3769,6 +3773,7 @@ export class Store {
     return [...notes];
   }
 
+  /** 删除一条消息（用于 [PASS] 这种占位） */
   deleteMessage(roomId, messageId) {
     const list = this.messages.get(roomId);
     if (!list) return false;

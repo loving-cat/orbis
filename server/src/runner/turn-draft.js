@@ -84,7 +84,8 @@ export function isNearDuplicateSegment(a, b) {
  *     旧段被新段**完整覆盖**（新段 @ 了旧段 @ 的全部人，或新段是 @all）就换掉它；
  *     ★ 只覆盖一部分（前段 @甲、后段 @乙）时两段都留 —— 否则会丢活；
  *   · 层 3 近重复兜底：换词复读同一段报告时用新段替换旧段（保留最新润色版）；
- *     ★ 例外：旧段带 @ 而新段没带 @ → 保住旧段（那份 @ 是唤醒同事用的）。
+ *     ★ 例外：旧段带 @ 而新段没带 @ → 保住旧段（那份 @ 是唤醒同事用的）；
+ *     ★ 两段都带 @ 但旧段的人新段没覆盖（@前端… / @后端… 的模板活）→ 两段都留。
  *
  * @param {string[]} list 会被原地修改
  * @param {string} next
@@ -115,6 +116,8 @@ export function pushDedupedSegment(list, next, { segmentTargets = null, preserve
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const prev = list[i];
     if (!isNearDuplicateSegment(prev, text)) continue;
+    // 派给不同人的模板活不是复读（与层 2 同口径）；新段没 @ 时仍走下一行，绝不复读
+    if (nextTargets.length > 0 && targetsOf(prev).some((id) => !nextTargets.includes(id) && !nextTargets.includes('__all__'))) continue;
     if (sticky(prev) && !sticky(text)) return false;
     list.splice(i, 1);
     break;

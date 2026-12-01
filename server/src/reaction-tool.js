@@ -178,12 +178,11 @@ export function buildReactionTools({ roomId, botId, store, bus }) {
         ),
         target: Type.Optional(
           Type.Union(
-            [Type.Literal('user'), Type.Literal('peer'), Type.Literal('latest')],
+            [Type.Literal('user'), Type.Literal('peer')],
             {
               description:
                 "'user'（默认）= 给**用户**最新那条消息点；"
-                + "'peer' = 给同事/负责人点（本轮叫你的人，或房间里最新一条别人的消息）；"
-                + "'latest' 与 'peer' 等价，兼容旧写法",
+                + "'peer' = 给同事/负责人点（本轮叫你的人，或房间里最新一条别人的消息）",
             },
           ),
         ),
