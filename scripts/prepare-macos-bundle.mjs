@@ -140,7 +140,11 @@ export function prepareMacosBundle(appPath, { home = os.homedir(), run = command
     }
   }
   const nativeAssets = validateNativeAssets(app, files, run);
-  const privateFiles = files.filter((file) => containsLocalHome(file, home));
+  // ★ 跳过第三方**预编译原生插件**（`.node`）：它们是上游在自己的 CI 机器上编译的，
+  //   二进制里天然带着 `__FILE__` 那种构建机路径。GitHub 托管 runner 的家目录正好是
+  //   `/Users/runner`，于是 CI 上会「恰好」命中自己的家目录 —— 那是上游的信息，
+  //   不是我们这台构建机泄漏，也没法靠重编消掉。其余文件照旧全扫。
+  const privateFiles = files.filter((file) => !file.endsWith('.node') && containsLocalHome(file, home));
   if (privateFiles.length) {
     // ★ 只说「有 1 个文件」等于没说：CI 上第一眼看到这条的人得自己 grep 整个 .app
     //   才知道是哪个。把相对路径列出来（最多 5 个），下一次直接就知道该改哪里。

@@ -665,7 +665,15 @@ export async function closeHeadless({ key } = {}) {
   const profileDir = session.profileDir;
   if (profileDir) {
     if (session.ephemeralProfile || session.login == null) {
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
+      // ★ 删不掉 ≠ 删掉了：进程刚退、内核还占着句柄时 rmSync 会失败（Windows 上
+      //   渲染进程是孤儿时更常见）。以前这里把异常一吞就走人，临时 profile 就留在
+      //   os.tmpdir() 里越堆越多，CI 上还表现为「关掉了但目录还在」的偶发红。
+      //   重试几次再放弃：真占着就维持原语义（下次再删），正常情况第一次就成功。
+      for (let i = 0; i < 10; i += 1) {
+        try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
+        if (!fs.existsSync(profileDir)) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
     } else {
       clearProfileLocks(profileDir);
     }
