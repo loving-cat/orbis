@@ -1118,14 +1118,19 @@ async function runWithLease(
     // ★ 已保留正文（meta.interrupted）或用户取消时已有正文：绝不覆写回 aborted；硬超时/心跳断/报错必须保持 error
     const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && interruptPartial !== ''));
     const keepAborted = cancelled() && current?.status === 'aborted';
-    if (stepCapHit || leadDispatch.isSettled()) {
+    // ★ 单次请求超时（≠轮次墙钟、也≠model-idle 真停滞）：做了 47 步只因最后一步超时就整轮记死
+    //   等于成果全丢。有产出时让它「让出续段」；model-idle 仍如实报（endedBy 有人消费）。
+    const timeoutYield = failure.timedOut === true && !timedOut && idle.fired !== true
+      && !keepAborted && !cancelled() && !isManaged && autoContinueOn
+      && (toolCalls > 0 || Boolean(partial.trim()));
+    if (stepCapHit || leadDispatch.isSettled() || timeoutYield) {
       // ★ 步数到上限 / 负责人派活后又自转到被打断（dispatch-settle）共用这段：
       //   派活收口必须立刻以 done 落进群聊，编排器才能解析 @ 唤醒被派的同事。
       const dispatchSettle = leadDispatch.isSettled();
-      settleRunningSteps(steps, dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
+      settleRunningSteps(steps, timeoutYield ? '单次请求超时，自动续段继续' : dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
       // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
       const capContinue = !dispatchSettle && !isManaged && autoContinueOn && !cancelled();
-      if (capContinue) continuationPlan = { reason: 'steps' };
+      if (capContinue) continuationPlan = { reason: timeoutYield ? 'time' : 'steps' };
       const capChanged = changes();
       const capPartial = extractContinuation(partial).text;
       const capSettled = settleTurnExit({
@@ -1139,7 +1144,7 @@ async function runWithLease(
       nextBeforeFiles = capSettled.nextBeforeFiles;
       runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
         taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride,
-        kind: dispatchSettle ? 'dispatch-settle' : 'step-cap',
+        kind: timeoutYield ? 'request-timeout' : dispatchSettle ? 'dispatch-settle' : 'step-cap',
       });
       // 轮数到上限也算"跑完了"（真实落出了回复），只是被收住 —— 照样可以评估
       turnSucceeded = true;
@@ -1148,7 +1153,7 @@ async function runWithLease(
         ...capSettled.tail,
         work: { files: Number(capChanged?.total ?? 0), tools: toolCalls },
       }, {
-        usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), stepCapHit: !dispatchSettle,
+        usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), stepCapHit: !dispatchSettle && !timeoutYield,
       });
     }
     const changedOnce = changes();

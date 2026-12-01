@@ -768,6 +768,36 @@ await test('★ P2(GA回归)：硬超时已有半截正文 → 保持 error，�
   assert.ok(String(msg?.text).includes('查到一半的内容'), `应保留已输出正文：${msg?.text}`);
 });
 
+await test('★ 单次请求超时（≠轮次墙钟）：干了活就续段，不许整轮记死', async () => {
+  // 现场：一轮做完 47 步，最后一步等模型回复超时 → 以前 sysAbort 把整轮判 error，成果全丢。
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      begin(emit);
+      await work(emit);   // 真有工具产出（toolCalls > 0）
+      throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    },
+  ], { runTimeoutMs: 0, autoContinueMax: 3 });
+  const res = await runner.run(room.id, bot.id, '做一个要很久的活');
+  assert.equal(res.ok, true, `单次请求超时且有产出 → 应让出续段，实际 ${res.error}`);
+  assert.equal(res.continuation?.reason, 'time', '续段原因要说时间（不是步数）');
+  assert.equal(res.stepCapHit, undefined, '这不是步数上限，别标 stepCapHit');
+  // 没写出正文 → 占位气泡静默撤掉（私聊无正文时不该给用户留一条空转圈），
+  // 关键是不能留下 error 气泡：那才是"成果全丢"的形态。
+  const errored = store.listMessages(room.id, { limit: 50 })
+    .filter((m) => m.authorType === 'bot' && m.status === 'error');
+  assert.equal(errored.length, 0, `不该留下 error 气泡：${errored.map((m) => m.error).join(' / ')}`);
+});
+
+await test('★ 单次请求超时但一步没干（连正文都没有）→ 仍然报错，不假装续段', async () => {
+  const { runner, room, bot } = setup([
+    async () => {
+      throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    },
+  ], { runTimeoutMs: 0, autoContinueMax: 3 });
+  const res = await runner.run(room.id, bot.id, '做点事');
+  assert.equal(res.ok, false, '没有任何产出时不该假装续段');
+});
+
 await test('★ P2(GA回归)：看门狗心跳断了且已有半截正文 → 保持 error 并保留心跳文案，不覆写成 done 或「已终止」', async () => {
   let partialSent = false;
   const { runner, room, bot, entry } = setup([

@@ -120,6 +120,7 @@ const TESTS = [
   'disk',
   'room-lock',
   'group-cursor',
+  'group-limits-migration',
   'abort-placeholder',
   'reap-orphan-streaming',
   // 孤儿文件清理（orbis prune-orphans）：默认预览、apply 挪进备份、有引用的不碰

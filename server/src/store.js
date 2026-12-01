@@ -153,6 +153,43 @@ export const GROUP_LIMITS_DEFAULT = {
 };
 
 /**
+ * 历史默认值存档：**每一代默认值都记下来**，迁移靠它判断「这个值到底是当年默认，还是用户自己设的」。
+ *
+ * 不记这个就只能靠一个布尔量 `groupLimitsMigrated` 表示「迁过了」，而它有两个致命问题：
+ *   1. 一个 flag 只能迁一次 —— 之后再改默认值，老 state 纹丝不动，**改了等于没改**；
+ *   2. 它认不出「值等于某代默认值」和「用户手动设成了同一个数」的区别。
+ */
+const GROUP_LIMITS_HISTORY = {
+  leadTurns: [4],
+  memberTurns: [2],
+  maxRuns: [10, 20, 100],
+  maxSteps: [],
+  turnMaxMs: [300_000],
+};
+
+/**
+ * 上界：超过就 clamp。
+ *
+ * `positiveIntOrDefault` 只有下界（>0），所以 `maxSteps: 1500` 这种值能一路进到
+ * 会话预算里 —— 闸门形同虚设，一条消息能跑一整夜。
+ *
+ * `maxSteps` 的上界定在 120，依据是线上 203 个 bot 段的实测分布：
+ *   · 群聊 p50=22 / p95=71 / max=93，120 留了约 30% 余量；
+ *   · 再高就失去意义：每步平均重读 94k token 上下文，300 步 = 28M token。
+ * 它是「物理上界」，不是推荐值 —— 推荐值看 `GROUP_LIMITS_DEFAULT`。
+ */
+const GROUP_LIMITS_BOUNDS = {
+  leadTurns: [1, 50],
+  memberTurns: [1, 50],
+  maxRuns: [1, 50],
+  maxSteps: [1, 120],
+  turnMaxMs: [60_000, 3_600_000],
+};
+
+/** 预算 schema 版本。每次默认值有变就 +1，迁移按版本号判断，可重复演进。 */
+const GROUP_LIMITS_SCHEMA = 1;
+
+/**
  * 部门规矩（行为约束，和上面的预算分开）。
  *
  * 预算管的是"能跑多久/几轮"；规矩管的是"能不能拆家"。
@@ -823,6 +860,8 @@ export class Store {
       mcpServers: normalizeBotMcpNames(patch.mcpServers),
       // 群聊轮次预算（全局一份，用户可在设置里改）
       groupLimits: { ...GROUP_LIMITS_DEFAULT },
+      // 新装的 state 直接标成当前 schema，不需要再跑迁移
+      groupLimitsSchema: GROUP_LIMITS_SCHEMA,
       // 用户自己是谁（bot 要知道在跟谁说话）
       userName: this.config.userName,
       // 上下文预算：null = 用全局默认（config.reserveTokens / keepRecentTokens），
@@ -1233,35 +1272,90 @@ export class Store {
     for (const [k, def] of Object.entries(GROUP_LIMITS_DEFAULT)) {
       out[k] = positiveIntOrDefault(saved[k], def);
     }
-    // ★ 老默认值（4 / 2 / 10）自动升级，避免成员经常跑不完就被预算跳过。
-    //   只迁移一次（groupLimitsMigrated）—— 之后用户就算自己改回 4/2 也不再动它。
-    if (
-      this.state.groupLimitsMigrated !== true &&
-      saved.leadTurns === 4 &&
-      saved.memberTurns === 2
-    ) {
-      out.leadTurns = GROUP_LIMITS_DEFAULT.leadTurns;
-      out.memberTurns = GROUP_LIMITS_DEFAULT.memberTurns;
-      if (saved.maxRuns === 10) out.maxRuns = GROUP_LIMITS_DEFAULT.maxRuns;
+    if (this.#migrateGroupLimits(out, saved)) {
       this.state.groupLimits = { ...out };
-      this.state.groupLimitsMigrated = true;
-      this.scheduleSave();
-      this.bus.emit('event', { t: 'groupLimits.updated', limits: { ...out } });
-    }
-    // ★ 上一版默认 maxRuns = 20：7 人部门跑 3~4 波就撞顶，看着像「半路停死」。
-    //   用户没显式改过、值也仍是旧默认 20 → 平滑升到 40（只迁一次）。
-    if (
-      this.state.groupLimitsMaxRunsMigrated !== true &&
-      saved.maxRuns === 20 &&
-      this.state.groupLimitsExplicit?.maxRuns !== true
-    ) {
-      out.maxRuns = GROUP_LIMITS_DEFAULT.maxRuns;
-      this.state.groupLimits = { ...out };
-      this.state.groupLimitsMaxRunsMigrated = true;
       this.scheduleSave();
       this.bus.emit('event', { t: 'groupLimits.updated', limits: { ...out } });
     }
     return out;
+  }
+
+  /**
+   * 把老 state 里的预算迁到当前默认值，并 clamp 越界值。
+   *
+   * 三件事，按顺序：
+   *   ① **clamp**：超过 `GROUP_LIMITS_BOUNDS` 的一律收到上界并记日志。
+   *      这一步不看 schema 版本 —— 越界值在任何时候都不该生效；
+   *   ② **按值迁移**：值等于某代历史默认值、且用户没显式改过 → 升到当前默认值。
+   *      只认「值」不认 flag，所以默认值改几次就能迁几次；
+   *   ③ **兜底留痕**：越界值 clamp 后把原值记进 `groupLimitsUnknown`，
+   *      别让它无声无息地生效半年。
+   *
+   * @param {object} out  已填好默认值的可写副本（本函数就地改它）
+   * @param {object} saved state 里原样存的那份
+   * @returns {boolean} 是否发生了改动（true 让调用方落盘）
+   */
+  #migrateGroupLimits(out, saved) {
+    let changed = false;
+    const explicit = this.state.groupLimitsExplicit ?? {};
+
+    // ① clamp：越界收边（不看 schema，越界值任何时候都不该生效）
+    for (const [k, [lo, hi]] of Object.entries(GROUP_LIMITS_BOUNDS)) {
+      const v = out[k];
+      if (!Number.isFinite(v)) continue;
+      if (v > hi) {
+        out[k] = hi;
+        changed = true;
+        log(`⚠️  群聊预算 ${k}=${v} 超过上界 ${hi}，已收到 ${hi}（来源不明，见 groupLimitsUnknown）`);
+        this.#noteUnknownLimit(k, v);
+      } else if (v < lo) {
+        out[k] = lo;
+        changed = true;
+      }
+    }
+
+    // ② 按值迁移（每个 schema 版本跑一次，之后靠版本号跳过）
+    const schema = Number(this.state.groupLimitsSchema ?? 0);
+    if (schema < GROUP_LIMITS_SCHEMA) {
+      for (const k of Object.keys(GROUP_LIMITS_DEFAULT)) {
+        // 用户真改过就不动 —— 哪怕他改成的正好是某代旧默认值
+        if (explicit[k] === true) continue;
+        const history = GROUP_LIMITS_HISTORY[k] ?? [];
+        if (!history.length) continue;
+        const cur = positiveIntOrDefault(saved[k], NaN);
+        if (!Number.isFinite(cur)) continue;
+        if (!history.includes(cur)) continue;
+        const next = GROUP_LIMITS_DEFAULT[k];
+        if (next === cur) continue;
+        out[k] = next;
+        changed = true;
+        log(`🔧 群聊预算 ${k}: ${cur} → ${next}（等于历史默认值，用户没显式改过）`);
+      }
+      this.state.groupLimitsSchema = GROUP_LIMITS_SCHEMA;
+      changed = true;
+    }
+
+    // 上界放开了以后，之前被 clamp 记下的值就不再算异常
+    if (this.state.groupLimitsUnknown) {
+      const still = {};
+      for (const [k, v] of Object.entries(this.state.groupLimitsUnknown)) {
+        const hi = GROUP_LIMITS_BOUNDS[k]?.[1];
+        if (Number.isFinite(hi) && Number(v) > hi) still[k] = v;
+      }
+      if (Object.keys(still).length !== Object.keys(this.state.groupLimitsUnknown).length) {
+        this.state.groupLimitsUnknown = still;
+        changed = true;
+      }
+    }
+
+    return changed;
+  }
+
+  /** 记住一个「越界」的原值，供 App/排查使用 */
+  #noteUnknownLimit(key, value) {
+    const prev = this.state.groupLimitsUnknown ?? {};
+    if (prev[key] === value) return;
+    this.state.groupLimitsUnknown = { ...prev, [key]: value };
   }
 
   /** 改轮次预算。只认已知的键，值必须是正数，否则保持原样。 */
@@ -1272,6 +1366,14 @@ export class Store {
     for (const k of Object.keys(GROUP_LIMITS_DEFAULT)) {
       if (patch[k] === undefined) continue;
       next[k] = positiveIntOrDefault(patch[k], next[k]);
+      // 写入口也 clamp：别等读到才发现越界（App 面板 / 主控 set_limits 都走这里）
+      const [lo, hi] = GROUP_LIMITS_BOUNDS[k] ?? [1, Number.MAX_SAFE_INTEGER];
+      if (next[k] > hi) {
+        log(`⚠️  群聊预算 ${k}=${next[k]} 超过上界 ${hi}，已收到 ${hi}`);
+        next[k] = hi;
+      } else if (next[k] < lo) {
+        next[k] = lo;
+      }
       // ★ 只有「真的改了值」才算用户显式设置。
       //
       //   App 的「部门预算」面板保存时会把五个数**整表**提交，
