@@ -45,6 +45,15 @@ dev_dependencies:
   flutter_lints: ^5.0.0
 
 flutter:
+  # ★ 关掉 Swift Package Manager，走 CocoaPods：flutter_inappwebview_macos 1.2.0-beta.3
+  #   的 Package.swift 声明 .macOS("10.14")，而 WebAuthenticationSession.swift 里的
+  #   presentationAnchor(for:) 是 @available(macOS 10.15, *) —— 走 SPM 编译时部署目标停在
+  #   10.14，Swift 直接报 "requires ... to be available in macOS 10.14 and newer"，
+  #   CI 的 flutter build macos 就是这样红的（SPM 的部署目标不受 Podfile 影响）。
+  #   走 CocoaPods 时由 macos/Podfile 的 post_install 统一抬到 12.0，可以编过。
+  #   等插件修好 Package.swift（或换成正式版）再删掉这三行。
+  config:
+    enable-swift-package-manager: false
   uses-material-design: true
   assets:
     - assets/icon/
