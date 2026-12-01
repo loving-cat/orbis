@@ -219,6 +219,81 @@ await test('2c. 草稿机保段顺序与防重入账 + @ 前缀含 - 的 emoji �
 });
 
 // ---------------------------------------------------------------------------
+// 2d. 复读机根治：同一批人二次派发 / 换词复读只留最新一份
+// ---------------------------------------------------------------------------
+
+const SIX = [['甲', 'a'], ['乙', 'b'], ['丙', 'c'], ['丁', 'd'], ['戊', 'e'], ['己', 'f']];
+const targetsOfText = (seg) => SIX.filter(([name]) => seg.includes(`@${name}`)).map(([, id]) => id);
+const intermediate = (name = 'read') => ({ content: [{ type: 'toolCall', name }], stopReason: 'toolUse' });
+
+await test('2d-1. 负责人对同一批 6 人二次派发（中间夹普通工具）：只保留最新 1 份', () => {
+  const draft = createTurnDraft({ bufferUntilDone: true, segmentTargets: targetsOfText });
+  const first = '@甲 @乙 @丙 @丁 @戊 @己 分别认领 A~F 六块，各自做完把结论贴回群里';
+  draft.onMessageStart();
+  draft.onTextDelta(first);
+  draft.onMessageEnd({ text: first, message: intermediate('read') });
+  // 中间夹一个普通工具：重建 kept 时不能把这段丢掉、也不能因为二次派发而堆两份
+  draft.onToolStart('read');
+  const second = '@甲 @乙 @丙 @丁 @戊 @己 统一口径重发：A~F 六块各自做完贴回结论，注意验收标准';
+  draft.onMessageStart();
+  draft.onTextDelta(second);
+  draft.onMessageEnd({ text: second, message: intermediate('bash') });
+
+  const final = draft.finalText();
+  assert.ok(final.includes('统一口径重发'), final);
+  assert.equal(final.split('@甲').length - 1, 1, '同一批人只保留最新一份派发');
+  assert.ok(!final.includes(first), '旧的那份必须被换掉，不能拼接');
+});
+
+await test('2d-2. 成员向 @负责人 交卷后又换词再交一遍：只保留最新 1 份', () => {
+  const toLead = (seg) => (seg.includes('@负责人') ? ['lead'] : []);
+  const draft = createTurnDraft({ bufferUntilDone: true, segmentTargets: toLead });
+  const report1 = '@负责人 交卷：首页改版已完成，指标看板联调通过，三个空状态都补了文案，截图见附件。';
+  const report2 = '@负责人 交卷（终版）：首页改版已完成，指标看板联调通过，三个空状态都补了文案，截图见附件，另补了深色模式。';
+  // 先写结论再调 task_report（交付类工具会把 pending 收进最终正文）
+  draft.onMessageStart();
+  draft.onTextDelta(report1);
+  draft.onToolStart('task_report');
+  draft.onMessageEnd({ text: report1, message: { content: [{ type: 'toolCall', name: 'task_report' }] } });
+  // 之后又换词复读一遍，还带着 @负责人
+  draft.onMessageStart();
+  draft.onTextDelta(report2);
+  draft.onMessageEnd({ text: report2, message: intermediate('read') });
+
+  const final = draft.finalText();
+  assert.ok(final.includes('终版'), final);
+  assert.ok(!final.includes('截图见附件。'), '第一次那份不该留下');
+  assert.equal(final.split('@负责人').length - 1, 1, '只保留最新一份交卷');
+});
+
+await test('2d-3. 前段带 @负责人 的完整报告 + 后段换词复读但忘了 @：保住带 @ 的那段', () => {
+  const toLead = (seg) => (seg.includes('@负责人') ? ['lead'] : []);
+  const draft = createTurnDraft({ bufferUntilDone: true, segmentTargets: toLead });
+  const withMention = '@负责人 这批页面我已经全部走通：注册、登录、下单、支付四条主链路各点了一遍，没有阻塞问题，异常分支也覆盖到了。';
+  const noMention = '这批页面我已经全部走通：注册、登录、下单、支付四条主链路各点了一遍，没有阻塞问题，异常分支也覆盖到了，可以验收。';
+  draft.onMessageStart();
+  draft.onTextDelta(withMention);
+  draft.onMessageEnd({ text: withMention, message: intermediate('read') });
+  draft.onMessageStart();
+  draft.onTextDelta(noMention);
+  draft.onMessageEnd({ text: noMention, message: intermediate('write') });
+
+  const final = draft.finalText();
+  assert.equal(final, withMention, 'must keep the @-carrying copy, and only one copy');
+});
+
+await test('2d-4. 前段 @甲、后段 @乙：互不覆盖，两段都留（绝不丢活）', () => {
+  const draft = createTurnDraft({ bufferUntilDone: true, segmentTargets: targetsOfText });
+  draft.onMessageStart();
+  draft.onTextDelta('@甲 做 A');
+  draft.onMessageEnd({ text: '@甲 做 A', message: intermediate('read') });
+  draft.onMessageStart();
+  draft.onTextDelta('@乙 做 B');
+  draft.onMessageEnd({ text: '@乙 做 B', message: intermediate('write') });
+  assert.equal(draft.finalText(), '@甲 做 A\n\n@乙 做 B');
+});
+
+// ---------------------------------------------------------------------------
 // 3. 续跑守卫区分负责人
 // ---------------------------------------------------------------------------
 

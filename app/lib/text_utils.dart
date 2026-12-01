@@ -1,3 +1,5 @@
+import 'package:characters/characters.dart';
+
 /// 把 Markdown 压成纯文本，给「列表预览 / 通知 / 单行摘要」这类地方用。
 ///
 /// 列表里出现 `**结论：…` 或者 `| 交付物 | 谁做的 |` 这种裸标记非常难看，
@@ -89,10 +91,17 @@ String firstLine(String input) {
   return '';
 }
 
-/// 截断到 max 个字符，超出加省略号
+/// 截断到 max 个**字素簇**（grapheme cluster），超出加省略号。
+///
+/// ★ 绝不能按 `String.length` / `substring` 切：Dart 的 String 是 UTF-16，
+///   emoji 往往占 2 个 code unit（代理对），`👨‍👩‍👧` 这种 ZWJ 组合更是十几个。
+///   按 code unit 切会把代理对劈成孤立代理，列表预览里就显示成「」。
+///   1.4+ 的 `characters` 包按用户感知的「一个字」切，emoji / 组合 emoji 都安全。
 String truncate(String input, int max) {
-  if (input.length <= max) return input;
-  return '${input.substring(0, max)}…';
+  if (max <= 0) return '';
+  final chars = input.characters;
+  if (chars.length <= max) return input;
+  return '${chars.take(max)}…';
 }
 
 /// 列表/通知用的一行摘要：先去 markdown，再截断

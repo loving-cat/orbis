@@ -15,7 +15,7 @@ import { resolveOpeningDispatch } from './group-mode.js';
 import { parseMentions, rosterLine } from './mentions.js';
 import { clipMessage, trimTranscript } from './transcript-budget.js';
 import { isLeadOfRoom, isDelegatingLead } from './role-tools.js';
-import { formatReactionsForContext } from './reactions.js';
+import { formatReactionsForContext, normalizeReactionsMap } from './reactions.js';
 
 /** 部门成员（含老大）+ 老大 id。老大的 id 不在名单里时退回第一个 */
 export function departmentOf(room, store = defaultStore) {
@@ -230,6 +230,80 @@ export function lastMessageId(roomId, store = defaultStore) {
   return list[list.length - 1]?.id ?? null;
 }
 
+/** 摘录：先按字素簇切，别把 emoji 劈成孤立代理（Node 里是按码点） */
+function excerpt(text, max) {
+  const chars = [...String(text ?? '').replace(/\s+/g, ' ').trim()];
+  if (chars.length <= max) return chars.join('');
+  return `${chars.slice(0, max).join('')}…`;
+}
+
+/**
+ * 用户最新那条消息上的**表态现状**（一行客观事实，给负责人的游标盲区用）。
+ *
+ * ★ 为什么需要它
+ *
+ *   成员对用户的话只想表示「收到 / 好笑」时，正确做法是**只点表情、不发文字**
+ *   （纯表态会静默收口，气泡都不留）。可这让负责人产生了**游标盲区**：它的
+ *   未读游标停在用户那条之前，`fresh` 里看不到用户那条、也看不到谁点过 ——
+ *   于是它以为「用户说了没人理」，转头又把全员催一遍。
+ *
+ *   这里不看游标，直接从房间里捞用户最新那条的 `reactions`，说清“谁点了几个”。
+ *   哪怕 fresh 是空的，这行也会出现。用户那条已经在 fresh 里时返回 `''`
+ *   ——那一行本来就带了 `[表态: …]`，不重复输出。
+ *
+ * @param {{messages?:Array<object>|null, roomId?:string|null, fresh?:Array<object>, members?:Array<object>, store?:object}} p
+ * @returns {string}
+ */
+export function latestUserReactionSummary({
+  messages = null,
+  roomId = null,
+  fresh = [],
+  members = [],
+  store = defaultStore,
+} = {}) {
+  const list = Array.isArray(messages)
+    ? messages
+    : (roomId ? store.listMessages(roomId, { limit: 50 }) : []);
+  // 「有内容」= 有正文，或有附件（纯附件消息也是用户说的话，不能跳过）
+  const hasBody = (m) => Boolean(String(m?.text ?? '').trim())
+    || (Array.isArray(m?.attachments) && m.attachments.length > 0);
+  let latestUser = null;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const msg = list[i];
+    if (msg?.authorType !== 'user') continue;
+    if (!hasBody(msg)) continue;
+    latestUser = msg;
+    break;
+  }
+  if (!latestUser) return '';
+  const reactions = normalizeReactionsMap(latestUser.reactions);
+  const emojis = Object.keys(reactions);
+  if (!emojis.length) return '';
+  // 已经在这批未读里了：那一行自带 [表态: …]，不再重复
+  if (Array.isArray(fresh) && fresh.some((m) => m?.id === latestUser.id)) return '';
+
+  const nameById = new Map();
+  for (const member of members) {
+    const id = String(member?.id ?? '').trim();
+    const name = String(member?.name ?? '').trim();
+    if (id && name) nameById.set(id, name);
+  }
+  const resolveActorName = (actorId) => {
+    if (actorId === 'user') return '用户';
+    const id = String(actorId).replace(/^bot:/, '');
+    return nameById.get(id) || store.getBot?.(id)?.name || '';
+  };
+  const note = formatReactionsForContext(reactions, resolveActorName);
+  if (!note) return '';
+  const actors = new Set();
+  for (const emoji of emojis) {
+    for (const actorId of reactions[emoji]) actors.add(actorId);
+  }
+  // 纯附件消息没有正文：摘录用一句固定说明，别显示成空引号
+  const body = String(latestUser.text ?? '').trim() ? excerpt(latestUser.text, 40) : '（附件消息）';
+  return `【用户最新消息的表态现状】「${body}」 ${note}（共 ${actors.size} 人）`;
+}
+
 /** 给某个成员看的提示词：我是谁、同事是谁、老大是谁、现在轮到我了 */
 export function composeGroupPrompt(
   room,
@@ -297,6 +371,15 @@ export function composeGroupPrompt(
   ].filter(Boolean);
 
   const parts = [head.join('\n')];
+
+  // ★ 负责人游标盲区：成员只是纯表态（没发文字气泡）时，负责人的未读游标
+  //   停在更早的位置，fresh 里根本没有这条、也没有谁点过 —— 它会以为
+  //   “用户说了没人理”再把全员催一遍。这里不看游标，无条件补一行客观现状；
+  //   fresh 为空时也看得到。
+  const userReactionSummary = latestUserReactionSummary({
+    roomId: room.id, fresh, members, store: defaultStore,
+  });
+  if (userReactionSummary) parts.push('', userReactionSummary);
 
   if (fresh?.length) {
     // ★ 发言人名字按 authorId 现查最新花名册：Bot 刚改完名时，未读记录里的
@@ -379,6 +462,7 @@ export function composeGroupPrompt(
         '   像真人在工作群里带团队那样沟通：自然、简练、有对话感，对每个被 @ 的同事用一两句自然的话交代清要做什么、交回什么和验收标准就行。',
         '   ★ 不要给每个人复制粘贴「做什么：/ 交回：/ 验收标准：」这种填表模板，也不要提及任何系统内部术语、工具名或底层调度细节。',
         '   需要自己先查资料就静静查完，想清楚了再一次发出来。',
+        '   ★ 一旦在正文里 @ 同事派完活，就**立刻结束本轮发言**、不要再继续调工具自转——只有你结束本轮，这条派活消息才会发到群里并唤醒被 @ 的同事。',
         '   ★ 必须用 @ 在群里派，**不要用 message_bot 私信派活**：用户要看得见谁领了什么活。',
         '   message_bot 只用于「跨部门找人」；私信本部门同事会被拒绝。',
         '   ★ 你缺信息（数据、代码、文件内容、口径）时 —— 能派就先派给该查的人，',

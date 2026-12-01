@@ -1033,9 +1033,11 @@ export async function executeGroupRound(
           // ★ 整条回复只有一个表情 = 表态（不落废气泡、也不触发下一跳 @）
           const solo = !isPass && res.ok && !res.silentContinue && !managedContext
             && !(res.artifacts?.length) ? parseSingleEmojiReaction(passText) : null;
-          if (solo && reactToTriggerMessage({ store: runner.store, bus: runner.bus, roomId, botId: bot.id, emoji: solo, item })) {
+          if (solo && reactToTriggerMessage({ store: runner.store, bus: runner.bus, roomId, botId: bot.id, emoji: solo, item, targetKind: !openerBotId ? 'user' : 'latest' })) {
             if (res.messageId) runner.store.deleteMessage(roomId, res.messageId);
             log(`【${room.name}】${bot.name} 只回了 ${solo} → 记为表态`);
+            // ★ 单表情回复也要推进游标：否则下一轮还会读到同一条用户消息，重复表态
+            if (!overrideModel) runner.store.setCursor(roomId, bot.id, lastMessageId(roomId, runner.store));
             return;
           }
           // 纯表态不写私聊进度回执：那会变成一条「已完成。」的假消息

@@ -43,18 +43,33 @@ export function isBlockingAsk(toolName, args = null) {
  *   但受管子任务的普通成员必须靠 task_report 交付（不能仅靠 @ 负责人跳过交卷）。
  */
 /**
+ * 这段正文里 @ 到了**哪些**同事（纯函数、零 IO）。
+ *
+ * 返回值是稳定 id 数组：`['__all__']` 表示 @all，否则是去重后的成员 id。
+ * 没有群聊、或除了自己没有别人、或一个都没 @ 到 → `[]`。
+ *
+ * ★ 单独抽出来是因为「@ 了谁」除了判真假（`mentionsPeerMember`），
+ *   还要用来做**分段去重**：负责人重发同一批人时要能认出"同一批"，
+ *   只判 true/false 是不够的。
+ */
+export function mentionedPeerTargets({ store, roomId, botId, text = '' } = {}) {
+  const room = store?.getRoom?.(roomId);
+  if (!room || room.kind !== 'group') return [];
+  const members = (room.botIds ?? []).map((id) => store.getBot?.(id)).filter(Boolean);
+  if (!members.some((m) => m.id !== botId)) return [];
+  const { all, found } = parseMentions(text, members, { selfId: botId });
+  if (all) return ['__all__'];
+  return [...new Set(found ?? [])];
+}
+
+/**
  * 这段正文里有没有 @ 到除自己以外的群成员（@all 也算）。
  *
  * 和 `hasGroupHandOff` 的区别：那条还带"受管轮次只有负责人算交棒"的语义，
  * 这里只回答"**有没有点名叫同事**"这个事实 —— 静默续段要按它决定气泡能不能删。
  */
 export function mentionsPeerMember({ store, roomId, botId, text = '' } = {}) {
-  const room = store?.getRoom?.(roomId);
-  if (!room || room.kind !== 'group') return false;
-  const members = (room.botIds ?? []).map((id) => store.getBot?.(id)).filter(Boolean);
-  if (!members.some((m) => m.id !== botId)) return false;
-  const { all, found } = parseMentions(text, members, { selfId: botId });
-  return Boolean(found.length || all);
+  return mentionedPeerTargets({ store, roomId, botId, text }).length > 0;
 }
 
 export function hasGroupHandOff({
@@ -258,4 +273,49 @@ export function scheduleDmContinuation(runner, roomId, botId, {
   }, Math.max(0, Number(delayMs) || 0));
   timer.unref?.();
   return true;
+}
+
+/**
+ * 负责人「正文里已经 @ 派活，却继续调工具自转」的守卫（纯逻辑，零 IO）。
+ *
+ * ★ 真机故障（11:44 → 11:52）：负责人写完「@甲 @乙 …」的派活正文后没有结束回合，
+ *   又去调 read/grep 等工具，一自转就是 8 分钟；气泡在 `bufferUntilDone` 里
+ *   憋着不出，被 @ 的人根本没被唤醒。用户看到的是「它一直在转、什么都没发生」。
+ *
+ * 三道闸：
+ *   1. 第一次发现「中间回合里 @ 了同事」→ steer 一句：结束本轮，别再调工具；
+ *   2. 已经 steer 过还继续自转（再走 2 个回合）→ 主动 abort，让它把这轮收住；
+ *   3. `isSettled()` 给执行器的收口分支用：按「派活收口」结算，不拼步数上限尾巴。
+ *
+ * @param {{enabled:boolean, hasPeerMention:(t:string)=>boolean, steer:(t:string)=>void, abort:()=>void, log:Function, botName:string}} p
+ */
+export function createLeadDispatchGuard({
+  enabled = false, hasPeerMention = () => false, steer = () => {}, abort = () => {}, log = () => {}, botName = '',
+} = {}) {
+  let dispatchedAtTurn = 0;
+  let steered = false;
+  let settled = false;
+  return {
+    onAssistantEnd({ turn = 0, isIntermediate = false, text = '' } = {}) {
+      if (!enabled || settled || !isIntermediate) return false;
+      if (!hasPeerMention(text)) return false;
+      if (!dispatchedAtTurn) dispatchedAtTurn = turn;
+      if (steered) return false;
+      steered = true;
+      log(`${botName} 正文里已经 @ 同事派活，却没结束本轮 → 提醒它收尾`);
+      steer('你刚才已经在正文里 @ 同事派活了：在群聊里只有结束当前回复，这条派活消息才会发到群里并真正唤醒被 @ 的同事。请立刻停止调用工具、不要重复再派一遍，直接简短收尾结束本轮，等待同事交回结果。');
+      return true;
+    },
+    onNextMessageStart({ turn = 0 } = {}) {
+      if (!enabled || settled) return false;
+      if (!dispatchedAtTurn || turn < dispatchedAtTurn + 2) return false;
+      settled = true;
+      log(`${botName} 派活后仍连续自转 → 主动收口，先把派活消息发出去`);
+      abort();
+      return true;
+    },
+    isSettled() {
+      return settled;
+    },
+  };
 }

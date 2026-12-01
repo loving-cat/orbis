@@ -3,6 +3,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import 'text_utils.dart';
+
 /// 本地通知：机器人干完活时推给你，不用一直盯着 App。
 ///
 /// 不走 FCM（国内不稳），靠常驻前台服务保住 WebSocket，收到消息自己弹通知。
@@ -71,7 +73,8 @@ class Notifier {
       await _plugin.show(
         roomId.hashCode & 0x7fffffff,
         title,
-        body.length > 160 ? '${body.substring(0, 160)}…' : body,
+        // ★ 按字素簇截（走 truncate）：正文里的 emoji 不能被 substring 劈成孤立代理
+        truncate(body, 160),
         urgent
             ? const NotificationDetails(
                 android: _androidUrgent,

@@ -47,17 +47,108 @@ export function isToolUseAssistantMessage(message) {
   return message.stopReason === 'toolUse';
 }
 
+/** 归一化：去掉空白与中英文标点，只留"实义字符"（比较用） */
+function normalizeSegment(text) {
+  return String(text ?? '').replace(/[\s\p{P}\p{S}]/gu, '');
+}
+
+/**
+ * 两段正文是不是**近重复**（同一份报告换个说法又写一遍）。
+ *
+ * 判据：归一化后都够长（>= 40 字）才比 —— 短句（「已同步」「@甲 做 A」）
+ * 长度天然不够，绝不误伤；再按字符 2-gram 的重合率算，
+ * `|A ∩ B| / min(|A|, |B|) >= 0.65` 视为同一段。
+ */
+export function isNearDuplicateSegment(a, b) {
+  const A = normalizeSegment(a);
+  const B = normalizeSegment(b);
+  if (A.length < 40 || B.length < 40) return false;
+  const grams = (s) => {
+    const out = new Set();
+    for (let i = 0; i < s.length - 1; i += 1) out.add(s.slice(i, i + 2));
+    return out;
+  };
+  const ga = grams(A);
+  const gb = grams(B);
+  if (!ga.size || !gb.size) return false;
+  let hit = 0;
+  for (const g of ga) if (gb.has(g)) hit += 1;
+  return hit / Math.min(ga.size, gb.size) >= 0.65;
+}
+
+/**
+ * 往「最终正文」列表里入账一段，并做三层去重（三处调用点共用）。
+ *
+ *   · 层 1 完全相同：末尾已经是这段就不重复推；
+ *   · 层 2 @ 目标被覆盖：负责人把同一批人又派一遍、成员对负责人二次交卷时，
+ *     旧段被新段**完整覆盖**（新段 @ 了旧段 @ 的全部人，或新段是 @all）就换掉它；
+ *     ★ 只覆盖一部分（前段 @甲、后段 @乙）时两段都留 —— 否则会丢活；
+ *   · 层 3 近重复兜底：换词复读同一段报告时用新段替换旧段（保留最新润色版）；
+ *     ★ 例外：旧段带 @ 而新段没带 @ → 保住旧段（那份 @ 是唤醒同事用的）。
+ *
+ * @param {string[]} list 会被原地修改
+ * @param {string} next
+ * @param {{segmentTargets?:(t:string)=>string[]|null, preserveSegment?:(t:string)=>boolean|null}} [opts]
+ * @returns {boolean} 是否真的推入了一段
+ */
+export function pushDedupedSegment(list, next, { segmentTargets = null, preserveSegment = null } = {}) {
+  const text = String(next ?? '').trim();
+  if (!text) return false;
+  if (list.length && list[list.length - 1] === text) return false;
+  const targetsOf = (seg) => {
+    if (typeof segmentTargets !== 'function') return [];
+    const hit = segmentTargets(seg);
+    return Array.isArray(hit) ? hit : [];
+  };
+  // 「这段有必须发出去的东西」：@ 了同事，或者调用方要求保留
+  const sticky = (seg) => targetsOf(seg).length > 0 || preserveSegment?.(seg) === true;
+  const nextTargets = targetsOf(text);
+  if (nextTargets.length) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const prevTargets = targetsOf(list[i]);
+      if (!prevTargets.length) continue;
+      const covered = nextTargets.includes('__all__')
+        || prevTargets.every((id) => nextTargets.includes(id));
+      if (covered) list.splice(i, 1);
+    }
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const prev = list[i];
+    if (!isNearDuplicateSegment(prev, text)) continue;
+    if (sticky(prev) && !sticky(text)) return false;
+    list.splice(i, 1);
+    break;
+  }
+  list.push(text);
+  return true;
+}
+
 /**
  * 追踪单轮内「过程念白」与「最终正文」的草稿管理器。
  *
- * @param {{bufferUntilDone?:boolean, preserveSegment?:(text:string)=>boolean}} [opts]
+ * @param {{bufferUntilDone?:boolean, preserveSegment?:(text:string)=>boolean,
+ *   segmentTargets?:(text:string)=>string[]|null}} [opts]
  *   bufferUntilDone=true（群聊）：过程中对前端隐藏文本增量，只在收尾或被用户打断时释放。
    preserveSegment：这一段文字要不要在「普通工具调用」后仍保留（群聊里 @ 了同事 = 派活，
    删掉等于把活丢了）。默认 null = 旧行为，100% 兼容。
+   segmentTargets：这段文字 @ 到了谁（返回 id 数组）。传了它、又没显式传
+   preserveSegment 时，默认「@ 了人就算要保留」；它同时是分段去重（同一批人二次派发、
+   换词复读）的判据。默认 null = 不做这些，100% 兼容。
  */
-export function createTurnDraft({ bufferUntilDone = false, preserveSegment = null } = {}) {
+export function createTurnDraft({
+  bufferUntilDone = false, preserveSegment = null, segmentTargets = null,
+} = {}) {
   const finalSegments = [];
   const allSegments = [];
+  const keepSegment = typeof preserveSegment === 'function'
+    ? preserveSegment
+    : (typeof segmentTargets === 'function'
+      ? (seg) => (segmentTargets(seg)?.length ?? 0) > 0
+      : null);
+  /** 最终正文的唯一入账口：三层去重都在 pushDedupedSegment 里 */
+  const pushFinal = (seg) => pushDedupedSegment(finalSegments, seg, {
+    segmentTargets, preserveSegment: keepSegment,
+  });
   let buffer = '';
   /** 交付类工具先于 message_end 到达时，从 buffer 收进最终正文的那段（防重复入账） */
   let absorbedText = '';
@@ -94,12 +185,10 @@ export function createTurnDraft({ bufferUntilDone = false, preserveSegment = nul
       absorbedText = '';
       allSegments.push(trimmed);
       const isIntermediate = isToolUseAssistantMessage(message);
-      const keepIntermediate = isIntermediate && typeof preserveSegment === 'function'
-        && preserveSegment(trimmed) === true;
-      if (!isIntermediate) finalSegments.push(trimmed);
-      else if (keepIntermediate && finalSegments[finalSegments.length - 1] !== trimmed) {
-        finalSegments.push(trimmed);
-      }
+      const keepIntermediate = isIntermediate && typeof keepSegment === 'function'
+        && keepSegment(trimmed) === true;
+      if (!isIntermediate) pushFinal(trimmed);
+      else if (keepIntermediate) pushFinal(trimmed);
       return { isIntermediate, text: trimmed };
     },
     /**
@@ -116,7 +205,7 @@ export function createTurnDraft({ bufferUntilDone = false, preserveSegment = nul
       if (PRESERVE_TEXT_TOOLS.has(name)) {
         if (pending) {
           allSegments.push(pending);
-          finalSegments.push(pending);
+          pushFinal(pending);
           absorbedText = pending;
           buffer = '';
         }
@@ -125,15 +214,18 @@ export function createTurnDraft({ bufferUntilDone = false, preserveSegment = nul
       absorbedText = '';
       const hadVisible = finalSegments.length > 0 || pending.length > 0;
       if (pending) allSegments.push(pending);
-      if (typeof preserveSegment === 'function') {
+      if (typeof keepSegment === 'function') {
         // 群聊：@ 同事的那段是派活，普通工具（read/write…）不能把它冲掉。
         // ★ 顺序：先按时间收已落定的 finalSegments，再补 pending（它是最新的）。
+        //   两端都走 pushDedupedSegment：同一批人二次派发 / 换词复读在这里被合并。
         const kept = [];
         for (const seg of finalSegments) {
-          if (preserveSegment(seg) === true && !kept.includes(seg)) kept.push(seg);
+          if (keepSegment(seg) === true && !kept.includes(seg)) {
+            pushDedupedSegment(kept, seg, { segmentTargets, preserveSegment: keepSegment });
+          }
         }
-        if (pending && preserveSegment(pending) === true && !kept.includes(pending)) {
-          kept.push(pending);
+        if (pending && keepSegment(pending) === true && !kept.includes(pending)) {
+          pushDedupedSegment(kept, pending, { segmentTargets, preserveSegment: keepSegment });
           // 与 PRESERVE_TEXT_TOOLS 同口径：mock 可能先发 tool start 再补 message_end，
           // 记住这段防止随后重复入账。
           absorbedText = pending;

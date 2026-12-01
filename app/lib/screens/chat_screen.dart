@@ -3396,6 +3396,36 @@ Future<void> openLocalFileWithSystem(
   }
 }
 
+/// 本地目录（`页面流程熟悉/`、`~/work/x`）交给 Finder / 资源管理器打开。
+///
+/// ★ 目录没有扩展名，绝不走 [isSafeSystemOpenLocalFile] 那套文件白名单：
+///   先确认它此刻还在（旧路径不该弹一个系统错误框），再用 `Uri.directory`。
+Future<void> openLocalDirectoryWithSystem(
+  BuildContext context,
+  String path,
+  String name,
+) async {
+  var opened = false;
+  try {
+    if (Directory(path).existsSync()) {
+      opened = await launchUrl(
+        Uri.directory(path),
+        mode: LaunchMode.externalApplication,
+      );
+    }
+  } catch (_) {
+    opened = false;
+  }
+  if (!context.mounted) return;
+  if (!opened) {
+    toast(
+      context,
+      L10n.s(context).tf('link.openFailedFile', {'name': name}),
+      kind: ToastKind.error,
+    );
+  }
+}
+
 /// 聊天里的链接点一下：网页 / 系统应用 / 附件 / 本地 HTML。
 ///
 /// ★ 不能再把一切交给 `normalizeUrl()`：本地路径（`./report.html`、`D:\work\x.html`）
@@ -3439,6 +3469,8 @@ Future<void> handleChatLinkTap(
       );
     case ChatLinkLocalSystemOpen(:final path, :final name):
       await openLocalFileWithSystem(context, path, name);
+    case ChatLinkLocalDirectory(:final path, :final name):
+      await openLocalDirectoryWithSystem(context, path, name);
     case ChatLinkMissingLocalFile(:final label):
       toast(
         context,

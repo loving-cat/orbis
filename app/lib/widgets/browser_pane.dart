@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show Directory;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -34,6 +35,10 @@ class _LocalFileTarget {
     : size = 0,
       mode = _LocalTargetMode.system;
 
+  const _LocalFileTarget.directory({required this.path, required this.name})
+    : size = 0,
+      mode = _LocalTargetMode.directory;
+
   const _LocalFileTarget.missing(this.name)
     : path = null,
       size = 0,
@@ -52,7 +57,7 @@ class _LocalFileTarget {
   final _LocalTargetMode mode;
 }
 
-enum _LocalTargetMode { preview, system, missing, blocked }
+enum _LocalTargetMode { preview, system, directory, missing, blocked }
 
 /// 只拦「本地文件」：真网址、域名、搜索词照旧走 normalizeUrl。
 _LocalFileTarget? _localFileTarget(String raw, String? workspace) {
@@ -64,6 +69,8 @@ _LocalFileTarget? _localFileTarget(String raw, String? workspace) {
       _LocalFileTarget.preview(path: path, name: name, size: size),
     ChatLinkLocalSystemOpen(:final path, :final name) =>
       _LocalFileTarget.system(path: path, name: name),
+    ChatLinkLocalDirectory(:final path, :final name) =>
+      _LocalFileTarget.directory(path: path, name: name),
     ChatLinkMissingLocalFile(:final label) => _LocalFileTarget.missing(label),
     ChatLinkRejected() => const _LocalFileTarget.blocked(),
     _ => null,
@@ -486,6 +493,29 @@ class _BrowserPaneState extends State<BrowserPane> {
               L10n.s(context).tf('link.openFailedFile', {
                 'name': localFile.name,
               }),
+              kind: ToastKind.error,
+            );
+          }
+        case _LocalTargetMode.directory:
+          // ★ 目录没有扩展名，不走 isSafeSystemOpenLocalFile 那套文件白名单：
+          //   直接交给 Finder / 资源管理器（先确认它现在还在，别拿旧路径弹错）。
+          final path = localFile.path!;
+          final exists = (() {
+            try {
+              return Directory(path).existsSync();
+            } catch (_) {
+              return false;
+            }
+          })();
+          final opened = exists &&
+              await launchUrl(
+                Uri.directory(path),
+                mode: LaunchMode.externalApplication,
+              ).catchError((Object _) => false);
+          if (!opened && mounted) {
+            toast(
+              context,
+              L10n.s(context).tf('link.openFailedFile', {'name': localFile.name}),
               kind: ToastKind.error,
             );
           }

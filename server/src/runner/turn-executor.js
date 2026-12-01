@@ -36,11 +36,11 @@ import {
   extractContinuation, wantsAskFirst, wrapUpPrompt,
 } from '../turn-continuation.js';
 import {
-  STEP_CAP_GRACE, hasGroupHandOff, isBlockingAsk, managedIsAutonomous, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout, syncManagedTools,
+  STEP_CAP_GRACE, createLeadDispatchGuard, hasGroupHandOff, isBlockingAsk, managedIsAutonomous,
+  mentionedPeerTargets, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout, syncManagedTools,
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
-import { mentionsPeerMember } from './turn-slicing.js';
 import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { isDelegatingLead } from '../role-tools.js';
@@ -204,10 +204,7 @@ async function runWithLease(
   const effectiveTimeout = groupTurn ? Math.min(timeoutMs || capMs, capMs) : timeoutMs;
   const deadline = effectiveTimeout > 0 ? started + effectiveTimeout : 0;
   let timedOut = false;
-  // ★ 软截止（长任务）：单轮到点不再直接砍断，而是先请模型收尾、写进度，
-  //   宽限期内自己收住就算「这一段让出」，由推进器/续段接着跑下一段。
-  //   以前到点即 abort，记成「失败」只重试一次 —— 跑了 71 步的活被拦腰截断、
-  //   半截成果没有检查点，重试又要在同样的 10 分钟里从头做。
+  // ★ 软截止：到点先请模型收尾、写进度，宽限期内收住 = 「这一段让出」；以前到点即 abort，跑了几十步的活被拦腰截断。
   const graceMs = Math.max(0, Number(runner.config.turnGraceMs ?? 180_000) || 0);
   const hardCapMs = effectiveTimeout > 0
     ? Math.max(effectiveTimeout + graceMs, Number(runner.config.turnHardMaxMs) || effectiveTimeout * 3)
@@ -364,12 +361,16 @@ async function runWithLease(
   beat();
   runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: true, lane: 'work', msgId: botMsg.id });
 
-  // ★ 群聊：正文里 @ 了同事 = 派活，普通工具调用不能把这一段清掉。
-  const draft = createTurnDraft({
-    bufferUntilDone: groupTurn,
-    preserveSegment: groupTurn
-      ? (seg) => mentionsPeerMember({ store: runner.store, roomId, botId, text: seg })
-      : null,
+  // ★ 群聊：正文里 @ 了同事 = 派活 —— 普通工具不能冲掉这段，同一批人二次派发要合并。
+  const peerTargets = (text) => mentionedPeerTargets({ store: runner.store, roomId, botId, text });
+  const draft = createTurnDraft({ bufferUntilDone: groupTurn, segmentTargets: groupTurn ? peerTargets : null });
+  // ★ 负责人派活后自转（正文已 @ 同事却不结束本轮）：先 steer、再主动收口。
+  const leadDispatch = createLeadDispatchGuard({
+    enabled: groupTurn && !isManaged && isDelegatingLead(room, bot),
+    hasPeerMention: (text) => peerTargets(text).length > 0,
+    steer: (text) => { if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') void Promise.resolve(entry.session.steer(text)).catch(() => {}); },
+    abort: () => { entry.session.abort().catch(() => {}); },
+    log, botName: bot.name,
   });
   let usage = null;
   const meter = new RunUsage();
@@ -412,11 +413,8 @@ async function runWithLease(
 
   /**
    * 本轮是否已经出过可见正文。
-   *
-   * ★ 并发群聊的顺序问题：bot 在思考/跑工具阶段就提前建了空 `botMsg`，它会占住
-   *   更早的数组位置。如果另一个 bot 先开口、而这个 bot 后来才吐首字，它就会
-   *   插到别人头上 —— 用户看到上面在长高、下面也在流式，整屏上下抽搐。
-   *   所以首字落位时把它挪到**当前并发波次的末尾**（谁先开口谁在上）。
+   * ★ 并发群聊：bot 思考阶段就建了空 `botMsg`、占住更早的数组位置，后来才吐首字就会
+   *   插到别人头上（整屏上下抽搐）—— 首字落位时挪到**当前并发波次末尾**（谁先开口谁在上）。
    */
   let hasEmittedVisibleText = false;
 
@@ -544,6 +542,7 @@ async function runWithLease(
           reseatAtBoundary(true);
           draft.onMessageStart();
           turns++;
+          leadDispatch.onNextMessageStart({ turn: turns });
           // ★ 步数上限也按软截止处理：到上限先请它收尾，再多给几轮宽限，
           //   宽限也用完才硬收住。以前一到上限当场 abort，正在写的东西直接断掉。
           if (turnCap > 0 && turns >= turnCap && !sliceEnding && !stepCapHit) {
@@ -607,6 +606,7 @@ async function runWithLease(
             if (input + cacheRead > 0) lastPromptTokens = input + cacheRead;
           }
           const { isIntermediate } = draft.onMessageEnd({ text: finalText, message: event.message });
+          leadDispatch.onAssistantEnd({ turn: turns, isIntermediate, text: finalText });
           if (!groupTurn) {
             if (!isIntermediate && finalText.trim()) claimOrder();
             pushDelta.flush();
@@ -635,9 +635,7 @@ async function runWithLease(
         break;
       }
       case 'tool_execution_update':
-        // ★ 工具还在跑、并且在出输出（bash 的 stdout/stderr 流）：这就是"活着"。
-        //   以前不处理这个事件：一条持续打印日志的构建跑过 6 分钟，
-        //   在看门狗眼里就是"6 分钟没动静"，被判心跳断了、整轮中断。
+        // ★ 工具在出输出（bash 的 stdout/stderr）= 活着：以前不处理，一条跑 6 分钟的构建被判心跳断、整轮中断。
         //   只刷新进展时间，不推界面（输出可能非常频繁）。
         beat();
         break;
@@ -760,10 +758,8 @@ async function runWithLease(
     const withLessons = (text) => {
       try {
         if (bot?.role !== 'main') return text;
-        // ★ 经验库整体关掉时（ORBIS_LESSON_REFLECT=0）**不注入、也不 touchLessons**。
-        //
-        //   以前只关了"收尾复盘"，注入和 hit 计数照旧落盘：用户把开关关了，
-        //   提示词里还有经验、磁盘还每秒被写 —— 那个开关等于没关。
+        // ★ 经验库整体关掉时（ORBIS_LESSON_REFLECT=0）**不注入、也不 touchLessons**：
+        //   以前只关了"收尾复盘"，注入与 hit 计数照旧落盘 —— 那个开关等于没关。
         if (typeof runner.store.lessonsEnabled === 'function' && !runner.store.lessonsEnabled()) return text;
         const library = runner.store.lessonLibrary();
         if (!library.length) return text;
@@ -825,11 +821,9 @@ async function runWithLease(
     };
     if (deadline && Date.now() >= deadline) throw new Error('本轮等待超时，尚未发起模型请求');
 
-    // ---- 续跑守卫（回合收尾处的 Stop hook，判定见 turn-continuation.js）
-    //
-    //   模型常用一句「需要我继续吗？」「接下来我会改 X。」收尾，这一轮就结束了 ——
-    //   用户不在旁边，长任务就停在那里。提示词压不住这个习惯，所以在收尾处判一次：
-    //   是「半路停下来问」就在同一会话里追加「继续执行」（有上限、有退出条件）。
+    // ---- 续跑守卫（收尾处的 Stop hook，判定见 turn-continuation.js）
+    //   模型常以「需要我继续吗？」收尾，用户不在旁边长任务就停住了；提示词压不住，
+    //   所以在收尾处判一次：是「半路停下来问」就追加「继续执行」（有上限、有退出条件）。
     const guardOn = !noContinueGuard && !isSummaryTurn && !meta?.opening
       && runner.config.continueGuard !== false;
     const guardMax = Math.max(0, Number(runner.config.continueGuardMax ?? 2) || 0);
@@ -842,7 +836,7 @@ async function runWithLease(
       if (!guardOn || guardMax <= 0 || !guardAutonomous) return;
       await runContinuationGuard({
         max: guardMax,
-        isStopped: () => cancelled() || sliceEnding || stepCapHit || Boolean(responseFailure) || timedOut,
+        isStopped: () => cancelled() || sliceEnding || stepCapHit || leadDispatch.isSettled() || Boolean(responseFailure) || timedOut,
         readInput: () => ({
           text: lastAssistantText,
           managed: isManaged,
@@ -1124,10 +1118,13 @@ async function runWithLease(
     // ★ 已保留正文（meta.interrupted）或用户取消时已有正文：绝不覆写回 aborted；硬超时/心跳断/报错必须保持 error
     const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && interruptPartial !== ''));
     const keepAborted = cancelled() && current?.status === 'aborted';
-    if (stepCapHit) {
-      settleRunningSteps(steps, '步数到上限，这一步没有返回结果');
+    if (stepCapHit || leadDispatch.isSettled()) {
+      // ★ 步数到上限 / 负责人派活后又自转到被打断（dispatch-settle）共用这段：
+      //   派活收口必须立刻以 done 落进群聊，编排器才能解析 @ 唤醒被派的同事。
+      const dispatchSettle = leadDispatch.isSettled();
+      settleRunningSteps(steps, dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
       // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
-      const capContinue = !isManaged && autoContinueOn && !cancelled();
+      const capContinue = !dispatchSettle && !isManaged && autoContinueOn && !cancelled();
       if (capContinue) continuationPlan = { reason: 'steps' };
       const capChanged = changes();
       const capPartial = extractContinuation(partial).text;
@@ -1135,13 +1132,14 @@ async function runWithLease(
         store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
         continuing: isManaged || capContinue, artifacts: collectedArtifacts.length, steps, usage,
         hasVisibleText: Boolean(capPartial),
-        text: (isManaged || capContinue) ? capPartial : `${capPartial || '（这一轮先收住）'}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
+        text: (isManaged || capContinue || dispatchSettle) ? capPartial : `${capPartial || '（这一轮先收住）'}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
         claimOrder: capPartial ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
         meta: { ...(botMsg.meta ?? {}), ...(capChanged ? { changed: capChanged } : {}) },
       });
       nextBeforeFiles = capSettled.nextBeforeFiles;
       runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
-        taskRunId, attemptIndex, sdkRetries: meter.retries, kind: 'step-cap', timing, modelOverride,
+        taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride,
+        kind: dispatchSettle ? 'dispatch-settle' : 'step-cap',
       });
       // 轮数到上限也算"跑完了"（真实落出了回复），只是被收住 —— 照样可以评估
       turnSucceeded = true;
@@ -1150,7 +1148,7 @@ async function runWithLease(
         ...capSettled.tail,
         work: { files: Number(capChanged?.total ?? 0), tools: toolCalls },
       }, {
-        usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), stepCapHit: true,
+        usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), stepCapHit: !dispatchSettle,
       });
     }
     const changedOnce = changes();
@@ -1187,12 +1185,9 @@ async function runWithLease(
       error: message,
       msg,
     });
-    // ★ 真实上游原因优先取 responseFailure 上的 detail。
-    //
-    //   `message_end` 报 `{ stopReason: 'error', errorMessage: '400 invalid_request_error:
-    //   thinking budget too low' }` 时，抛出来的只是 `new Error(给人看的那句话)` ——
-    //   里面没有上游原文。以前因此 detail 只剩「接口详情已隐藏」，server.log 也是同一句：
-    //   用户照提示去看日志，看到的还是「请看日志」。现在两条路都带上脱敏 detail。
+    // ★ 真实上游原因优先取 responseFailure 上的 detail：`message_end` 报 error 时抛出的
+    //   只是给人看的那句话，没有上游原文 —— 以前 detail/log 都只剩「接口详情已隐藏」，
+    //   用户照提示去看日志还是那句。现在两条路都带脱敏 detail。
     const diagDetail = responseFailure?.detail || failure.detail || formatFailureDetail(err);
     const diagCode = responseFailure?.code || err?.code || err?.cause?.code || '';
     log(`模型本轮出错：${message}${diagDetail ? ` [${diagDetail}]` : ''}`);

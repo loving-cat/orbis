@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_state.dart';
 import 'models.dart';
+import 'text_utils.dart';
 
 /// 用 InheritedNotifier 把 AppState 发给整棵树，避免引 provider 依赖。
 ///
@@ -126,7 +127,8 @@ String formatTime(int millis) {
 
 String shortText(String text, int max) {
   final flat = text.replaceAll('\n', ' ').trim();
-  return flat.length <= max ? flat : '${flat.substring(0, max)}…';
+  // ★ 走 truncate：它按字素簇切，emoji 不会被劈成孤立代理
+  return truncate(flat, max);
 }
 
 /// `provider/model-id` → `model-id`

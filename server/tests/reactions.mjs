@@ -262,7 +262,7 @@ await test('react_message：选目标（不指向自己）并广播', async () =
   assert.match(tool.description, /👍/);
 
   const target = resolveReactionTarget({ store, roomId: room.id, botId: chief.id });
-  assert.equal(target.id, userMsg.id, '默认选最新一条别人的消息');
+  assert.equal(target.id, userMsg.id, '默认指向用户最新那条（这里是房间里唯一一条别人的消息）');
 
   // 显式 messageId
   const result = await tool.execute('call-1', { emoji: '🔥', messageId: userMsg.id });
@@ -284,7 +284,7 @@ await test('react_message：选目标（不指向自己）并广播', async () =
   );
 });
 
-await test("★ target='user'：表情点给用户那条，而不是房间里最新的同事消息", async () => {
+await test("★ 默认 target='user'：表情点给用户那条，绝不误点负责人/同事", async () => {
   const events = [];
   const bus = { emit: (kind, payload) => events.push(payload) };
   const lead2 = store.createBot({ name: '表态负责人', persona: 't' });
@@ -292,40 +292,166 @@ await test("★ target='user'：表情点给用户那条，而不是房间里最
   const userMsg = store.appendMessage({
     roomId: room.id, authorType: 'user', authorName: '我', text: '这版我觉得挺好',
   });
-  // 之后同事又说了一句：默认 target 会点给同事
+  // 用户说完之后负责人又接了一句：房间最新一条已经不是用户的
   const peerMsg = store.appendMessage({
     roomId: room.id, authorType: 'bot', authorId: lead2.id, authorName: lead2.name, text: '我也觉得',
   });
   const mine = store.createBot({ name: '旁观成员', persona: 't' });
 
+  // ★ 默认（省略 target）必须是用户那条 —— 这正是真机上“点歪到负责人气泡”的根因
   assert.equal(
     resolveReactionTarget({ store, roomId: room.id, botId: mine.id }).id,
-    peerMsg.id,
-    '默认取房间最新一条"别人发的"（这里恰好是同事那条）',
+    userMsg.id,
+    '省略 target 时默认必须命中用户那条，而不是最新的负责人/同事消息',
   );
-  // 让最新一条变成别人（另一个 bot）的，默认就会指向它，而 'user' 仍指向用户
+  // 显式 peer 才指向同事/负责人
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id, target: 'peer' }).id,
+    peerMsg.id,
+    "显式 target='peer' 命中负责人那条",
+  );
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id, target: 'latest' }).id,
+    peerMsg.id,
+    "'latest' 与 'peer' 等价（兼容旧写法）",
+  );
+  // 认不出来的 target 也回落到用户（宁可点用户，不可点歪负责人）
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id, target: 'nonsense' }).id,
+    userMsg.id,
+  );
+  // peer 时 item.sourceMessageId 优先于“最新一条”
   const other = store.createBot({ name: '另一个同事', persona: 't' });
   const otherMsg = store.appendMessage({
     roomId: room.id, authorType: 'bot', authorId: other.id, authorName: other.name, text: '我这边也 ok',
   });
   assert.equal(
-    resolveReactionTarget({ store, roomId: room.id, botId: mine.id }).id !== userMsg.id,
-    true,
-    '默认目标已经变成同事那条',
+    resolveReactionTarget({
+      store, roomId: room.id, botId: mine.id, target: 'peer', item: { sourceMessageId: peerMsg.id },
+    }).id,
+    peerMsg.id,
+    'peer 优先用本轮来源消息',
   );
   assert.equal(
-    resolveReactionTarget({ store, roomId: room.id, botId: mine.id, target: 'user' }).id,
-    userMsg.id,
-    '★ target=user 必须精准命中用户那条',
+    resolveReactionTarget({ store, roomId: room.id, botId: mine.id, target: 'peer' }).id,
+    otherMsg.id,
+    'peer 没有来源消息时退到最新一条别人的消息',
   );
 
   const tools = buildReactionTools({ runner: {}, roomId: room.id, botId: mine.id, store, bus });
   const tool = tools.find((t) => t.name === 'react_message');
-  const res = await tool.execute('call-user', { emoji: '👍', target: 'user' });
+  assert.match(tool.description, /默认/);
+  assert.match(tool.description, /peer/);
+
+  // 不传 target → 点给用户
+  const res = await tool.execute('call-user', { emoji: '👍' });
   assert.equal(res.isError, undefined);
   assert.match(res.content[0].text, /用户那条消息/);
   assert.deepEqual(store.getMessage(room.id, userMsg.id).reactions, { '👍': [`bot:${mine.id}`] });
   assert.equal(store.getMessage(room.id, otherMsg.id).reactions, undefined, '不能点到同事身上');
+
+  // 重复点同一条同一个表情：明确告知“点过了”，不当成成功
+  const again = await tool.execute('call-user-2', { emoji: '👍' });
+  assert.equal(again.isError, undefined);
+  assert.match(again.content[0].text, /点过/);
+  assert.match(again.content[0].text, /不重复点/);
+
+  // 显式 peer → 点给同事
+  const peerRes = await tool.execute('call-peer', { emoji: '🔥', target: 'peer' });
+  assert.equal(peerRes.isError, undefined);
+  assert.match(peerRes.content[0].text, /另一个同事/);
+  assert.deepEqual(store.getMessage(room.id, otherMsg.id).reactions, { '🔥': [`bot:${mine.id}`] });
+  assert.equal(events.filter((e) => e.t === 'msg.reactions').length, 2, '两次都是新增，各广播一次');
+});
+
+await test('房间还没有用户消息时：默认安全回落到同事消息（不是报错，也不是点歪）', async () => {
+  const lead3 = store.createBot({ name: '无用户负责人', persona: 't' });
+  const room = store.createGroup({ name: '空房间组', botIds: [lead3.id], leadBotId: lead3.id });
+  const botMsg = store.appendMessage({
+    roomId: room.id, authorType: 'bot', authorId: lead3.id, authorName: lead3.name, text: '我先起个头',
+  });
+  const me = store.createBot({ name: '后到成员', persona: 't' });
+  assert.equal(
+    resolveReactionTarget({ store, roomId: room.id, botId: me.id }).id,
+    botMsg.id,
+    '没有用户消息可点时才回落到最新的别人消息',
+  );
+  const id = reactToTriggerMessage({ store, roomId: room.id, botId: me.id, emoji: '👍' });
+  assert.equal(id, botMsg.id);
+
+  // ★ 回执必须按**实际命中的消息**说话：回落点到同事身上时不能谎称「已对用户那条消息点了」
+  const tools = buildReactionTools({ runner: {}, roomId: room.id, botId: me.id, store, bus: { emit: () => {} } });
+  const tool = tools.find((t) => t.name === 'react_message');
+  const res = await tool.execute('call-fallback', { emoji: '🔥' });
+  assert.equal(res.isError, undefined);
+  assert.ok(res.content[0].text.includes(lead3.name), res.content[0].text);
+  assert.ok(!res.content[0].text.includes('用户那条消息'), '回落时不能误报命中用户消息');
+});
+
+await test('★ 负责人游标盲区：成员纯表态（无新气泡）后，群上下文必须看得见用户最新消息的表态现状', async () => {
+  const { composeGroupPrompt, latestUserReactionSummary } = await import(src('group-prompt.js'));
+  const lead = store.createBot({ name: '游标负责人', persona: 't' });
+  const a = store.createBot({ name: '游标成员一', persona: 't' });
+  const b = store.createBot({ name: '游标成员二', persona: 't' });
+  const room = store.createGroup({
+    name: '游标盲区组', botIds: [lead.id, a.id, b.id], leadBotId: lead.id,
+  });
+  const userMsg = store.appendMessage({
+    roomId: room.id, authorType: 'user', authorName: '我', text: '大家觉得这版怎么样',
+  });
+  // 成员纯表态：只写 reactions，不产生任何消息气泡
+  store.toggleReaction(room.id, userMsg.id, { emoji: '👍', actorId: `bot:${a.id}`, mode: 'add' });
+  store.toggleReaction(room.id, userMsg.id, { emoji: '🔥', actorId: `bot:${b.id}`, mode: 'add' });
+
+  const members = [lead, a, b];
+  // ① 纯辅助函数本身
+  const summary = latestUserReactionSummary({ roomId: room.id, fresh: [], members, store });
+  assert.match(summary, /【用户最新消息的表态现状】/);
+  assert.ok(summary.includes('游标成员一👍'), summary);
+  assert.ok(summary.includes('游标成员二🔥'), summary);
+  assert.match(summary, /共 2 人/);
+  assert.match(summary, /大家觉得这版怎么样/);
+
+  // ② 负责人的 fresh 是空的（游标还没过用户那条）—— 也必须看得到
+  const prompt = composeGroupPrompt(room, lead, [], { isLead: true, members, leadId: lead.id });
+  assert.match(prompt, /【用户最新消息的表态现状】/);
+  assert.ok(prompt.includes('游标成员一👍'));
+  assert.ok(prompt.includes('游标成员二🔥'));
+  assert.match(prompt, /共 2 人/);
+  // 附在【群里刚刚发生的事】之前
+  assert.ok(
+    prompt.indexOf('【用户最新消息的表态现状】') < prompt.indexOf('【群里刚刚发生的事')
+      || !prompt.includes('【群里刚刚发生的事'),
+  );
+
+  // ③ 用户那条已经在 fresh 里时：不重复输出（那一行自带 [表态: …]）
+  const freshMsg = { ...store.getMessage(room.id, userMsg.id) };
+  const withFresh = composeGroupPrompt(room, lead, [freshMsg], { isLead: true, members, leadId: lead.id });
+  assert.equal(withFresh.includes('【用户最新消息的表态现状】'), false, '已在 fresh 里就不重复');
+  assert.match(withFresh, /\[表态: .*\]/);
+
+  // ④ 用户只发附件（正文为空）也算「有内容」：摘要回退成（附件消息）
+  const attachRoom = store.createGroup({ name: '附件组', botIds: [lead.id, a.id], leadBotId: lead.id });
+  const attachMsg = store.appendMessage({
+    roomId: attachRoom.id,
+    authorType: 'user',
+    authorName: '我',
+    text: '',
+    attachments: [{ id: 'f1', name: '页面流程熟悉.png', size: 12, mime: 'image/png' }],
+  });
+  store.toggleReaction(attachRoom.id, attachMsg.id, { emoji: '👍', actorId: `bot:${a.id}`, mode: 'add' });
+  const attachSummary = latestUserReactionSummary({
+    roomId: attachRoom.id, fresh: [], members: [lead, a], store,
+  });
+  assert.match(attachSummary, /【用户最新消息的表态现状】/);
+  assert.match(attachSummary, /（附件消息）/);
+  assert.ok(attachSummary.includes('游标成员一👍'), attachSummary);
+  assert.match(attachSummary, /共 1 人/);
+
+  // ⑤ 没人表态时零噪音
+  const quiet = store.createGroup({ name: '安静组', botIds: [lead.id], leadBotId: lead.id });
+  store.appendMessage({ roomId: quiet.id, authorType: 'user', authorName: '我', text: '随便说说' });
+  assert.equal(latestUserReactionSummary({ roomId: quiet.id, fresh: [], members: [lead], store }), '');
 });
 
 await test('isReactionOnlySteps：只有成功的 react_message 才算纯表态', () => {

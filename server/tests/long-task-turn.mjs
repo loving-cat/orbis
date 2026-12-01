@@ -1029,6 +1029,43 @@ await test('★ 受管轮次：先写完整结论再 task_report（无后续正�
   assert.equal(lastBotText(room), conclusion, '气泡里必须是完整结论（不能被清空或换成短话）');
 });
 
+// ---------------------------------------------------------------------------
+// 6. 负责人「正文 @ 完同事还继续自转」：先提醒收尾，仍自转就主动收口
+// ---------------------------------------------------------------------------
+
+await test('d. 负责人派活后自转：第 1 次 steer 收尾提醒，第 3 轮主动收口（ok=true / stepCapHit=false）', async () => {
+  const toolReply = (emit, text, name = 'read') => emit({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text }, { type: 'toolCall', name }], stopReason: 'toolUse' },
+  });
+  let mention = '';
+  const { runner, lead, fe, room, leadSession } = setupGroup([
+    // 一次 prompt 内连走三拍：① 正文 @ 同事 + 调工具，② 收到提醒仍自转，③ 被主动收口
+    async ({ emit, session }) => {
+      mention = `@${fe.name} 先做登录页的 UI`;
+      begin(emit);
+      toolReply(emit, mention);
+      begin(emit);
+      toolReply(emit, '再看一眼接口文档', 'read');
+      begin(emit);
+      // 第 3 拍 message_start 时守卫已主动收口并 abort → 模拟 SDK 抛 AbortError
+      if (session.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      toolReply(emit, '再改一处', 'edit');
+    },
+  ]);
+  const res = await runner.run(room.id, lead.id, '把登录页改一下', { groupTurn: true, meta: { text: '把登录页改一下' } });
+
+  assert.equal(leadSession.steers.length >= 1, true, '第一次必须 steer 提醒它收尾');
+  assert.match(leadSession.steers[0], /立刻停止调用工具/);
+  assert.equal(leadSession.aborted, true, '连续自转必须主动 abort 收口');
+  assert.equal(res.ok, true, '派活收口按成功结算');
+  // stepCapHit 这个事实只在受管尝试里由 adaptRunOutcome 透出；非受管轮次不上报 ——
+  // 这里守的是「不能被当成步数上限」：既没有该标志，也没有那条尾巴。
+  assert.notEqual(res.stepCapHit, true, '不是步数上限，不能带 step-cap 语义');
+  const body = lastBotText(room);
+  assert.ok(body.includes(mention), `派活正文必须发出去：${body}`);
+  assert.ok(!body.includes('已达到本轮步数上限'), '派活收口不能拼步数上限尾巴');
+});
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
 }

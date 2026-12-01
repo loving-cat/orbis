@@ -280,6 +280,107 @@ void main() {
     });
   });
 
+
+
+  group('解析：本地目录（Mac 真机「页面流程熟悉」误报找不到文件）', () {
+    /// 目录判定用例的统一入口：文件一律不存在，目录由 dirExists 说了算。
+    ChatLinkResolution dirOf(
+      String raw, {
+      required bool windows,
+      String? workspace,
+      String? home,
+      bool Function(String)? dirExists,
+    }) =>
+        resolveChatLink(
+          raw,
+          workspace: workspace,
+          isDesktop: true,
+          isWindows: windows,
+          homeDir: home,
+          fileExists: (_) => false,
+          dirExists: dirExists ?? (_) => true,
+        );
+
+    test('POSIX（isWindows: false）：绝对 / 相对 / 尾斜杠 / ~ / file:// 都认', () {
+      const ws = '/Users/example/workspace';
+      const home = '/Users/example';
+      const target = '$ws/页面流程熟悉';
+      ChatLinkResolution posix(String raw, {bool Function(String)? dirExists}) =>
+          dirOf(raw, windows: false, workspace: ws, home: home, dirExists: dirExists);
+
+      final cases = <String, String>{
+        // 真机里被点的那条（绝对路径）
+        target: target,
+        // 相对路径（带 ./）
+        './页面流程熟悉': target,
+        // 尾部多一个斜杠：同一目录，不该判成「找不到」
+        '页面流程熟悉/': target,
+        // 家目录相对路径
+        '~/work/页面流程熟悉': '$home/work/页面流程熟悉',
+        // 家目录里带空格（以前会掉进「像目录」兜底那条路）
+        '~/My Docs/页面流程熟悉': '$home/My Docs/页面流程熟悉',
+        // file:// URI
+        'file://$target': target,
+      };
+      cases.forEach((raw, expected) {
+        final hit = posix(raw);
+        expect(hit, isA<ChatLinkLocalDirectory>(), reason: raw);
+        final dir = hit as ChatLinkLocalDirectory;
+        expect(dir.path, expected, reason: raw);
+        expect(dir.name, '页面流程熟悉', reason: raw);
+      });
+    });
+
+    test('Windows（isWindows: true）：盘符绝对路径与反斜杠都对', () {
+      ChatLinkResolution win(String raw, {bool Function(String)? dirExists}) => dirOf(
+            raw,
+            windows: true,
+            workspace: r'C:\fake-workspace',
+            dirExists: dirExists,
+          );
+
+      final hit = win(r'D:\work\页面流程熟悉');
+      expect(hit, isA<ChatLinkLocalDirectory>());
+      expect((hit as ChatLinkLocalDirectory).path, r'D:\work\页面流程熟悉');
+      expect(hit.name, '页面流程熟悉');
+
+      // 相对目录 + 尾部反斜杠：拼到 workspace 下，分隔符用 Windows 的
+      final rel = win(r'./页面流程熟悉\');
+      expect(rel, isA<ChatLinkLocalDirectory>());
+      expect((rel as ChatLinkLocalDirectory).path, r'C:\fake-workspace\页面流程熟悉');
+    });
+
+    test('磁盘上真不存在的目录仍报「找不到本地文件」', () {
+      final miss = dirOf(
+        './不存在目录',
+        windows: false,
+        workspace: '/Users/example/workspace',
+        dirExists: (_) => false,
+      );
+      expect(miss, isA<ChatLinkMissingLocalFile>());
+      expect((miss as ChatLinkMissingLocalFile).label, '不存在目录');
+    });
+
+    test('安全红线不放宽：敏感系统路径与可执行文件仍是 rejected', () {
+      // 不是目录、也不在白名单扩展名里 → 必须拒绝（绝不能因为「看起来像目录」就放行）
+      for (final raw in [
+        'file:///etc/passwd',
+        'file:///C:/Windows/System32/drivers/etc/hosts',
+      ]) {
+        expect(
+          dirOf(raw, windows: true, dirExists: (_) => false),
+          isA<ChatLinkRejected>(),
+          reason: raw,
+        );
+      }
+      // 可执行文件优先级最高：即使同名的目录真的存在，也不许交给系统
+      expect(
+        dirOf('./setup.exe', windows: false, workspace: '/Users/example/workspace'),
+        isA<ChatLinkRejected>(),
+      );
+    });
+  });
+
   group('解析：安全红线', () {
     test('敏感系统路径与危险协议 rejected', () {
       for (final raw in [

@@ -85,6 +85,10 @@ await test('hasNaturalGroupCall：明确的呼唤才算，定语一律不算', (
     '全员上线了吗',
     '所有人注意下',
     '你们几个先看看',
+    // ★ 真机原句：lead 模式下这几种也是明确的群呼（以前判不出来，只叫负责人）
+    '你们能给我差评吗',
+    '你们可以看看吗',
+    '统一给我这条点赞',
     'Hello everyone, quick sync',
     'hey team, standup',
     '大家。',
@@ -98,6 +102,9 @@ await test('hasNaturalGroupCall：明确的呼唤才算，定语一律不算', (
     '各位的文档我整理好了',
     '大伙儿的意见有分歧',
     '我把这件事说清楚了',
+    // 「你们的 X」还是定语，不能当群呼（否则整组人同时开口 = 刷屏）
+    '你们的报告我收到了',
+    '统一的标准我先发群里',
     '',
   ]) {
     assert.equal(hasNaturalGroupCall(text), false, `不该判为群呼：${text}`);

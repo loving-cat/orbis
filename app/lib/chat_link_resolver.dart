@@ -16,7 +16,7 @@
 //   Orbis 自己的离线预览通道（HTML → OfflineHtmlView，文本/图片 → 原生组件），
 //   可执行文件根本不进这条路。
 
-import 'dart:io' show File, Platform;
+import 'dart:io' show Directory, File, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 
@@ -65,6 +65,17 @@ final class ChatLinkLocalPreview extends ChatLinkResolution {
 /// 本机存在、只能交给系统默认程序打开的文件：PDF / Office / 音视频…
 final class ChatLinkLocalSystemOpen extends ChatLinkResolution {
   const ChatLinkLocalSystemOpen({required this.path, required this.name});
+
+  final String path;
+  final String name;
+}
+
+/// 本机存在的**目录**：在 Finder / 资源管理器里打开。
+///
+/// ★ 目录没有扩展名，所以它既不进预览通道，也不走 `isSafeSystemOpenLocalFile`
+///   那套白名单 —— 单独一种结果，由调用方用 `Uri.directory` 交给系统。
+final class ChatLinkLocalDirectory extends ChatLinkResolution {
+  const ChatLinkLocalDirectory({required this.path, required this.name});
 
   final String path;
   final String name;
@@ -249,11 +260,32 @@ final _fileUri = RegExp(r'^file:', caseSensitive: false);
 final _winAbsPath = RegExp(r'^[A-Za-z]:[\\/]');
 final _posixAbsPath = RegExp(r'^/(?!/)');
 final _dotRelative = RegExp(r'^\.{1,2}[\\/]');
+/// `~/…`：家目录相对路径（macOS / Linux 上 bot 常这样写）。
+final _homeRelative = RegExp(r'^~[\\/]');
 final _schemePrefix = RegExp(r'^([A-Za-z][A-Za-z0-9+.\-]*):');
 final _queryOrFragment = RegExp(r'[?#]');
 final _trailingLocation = RegExp(r'^(.*?)(?::\d+)(?::\d+)?$');
 final _singleLetter = RegExp(r'^[A-Za-z]$');
 final _bareHostWithPort = RegExp(r'^[A-Za-z0-9.\-]+:\d+$');
+
+/// 当前用户的家目录（`~/…` 展开用）。Web 上没有这个概念，返回 null。
+String? _hostHomeDir() {
+  if (kIsWeb) return null;
+  final env = Platform.environment;
+  final home = env['HOME'] ?? env['USERPROFILE'];
+  return (home == null || home.trim().isEmpty) ? null : home.trim();
+}
+
+/// 去掉尾部多余的 `/` 或反斜杠：`a/b/` → `a/b`。
+/// 根路径（`/`、`C:\`）保持原样 —— 要在资源管理器里打开的正是根。
+String _trimTrailingSeparator(String path) {
+  var p = path;
+  while (p.length > 1 && (p.endsWith('/') || p.endsWith('\\'))) {
+    if (RegExp(r'^[A-Za-z]:[\\/]$').hasMatch(p)) break;
+    p = p.substring(0, p.length - 1);
+  }
+  return p;
+}
 
 bool get _isWindowsHost => !kIsWeb && Platform.isWindows;
 
@@ -465,10 +497,13 @@ String? _toLocalPath(
   String text,
   String? workspace, {
   required bool isWindows,
+  String? homeDir,
 }) {
-  if (_fileUri.hasMatch(text)) {
+  // 尾部多余的 `/` / `\` 先剥掉：`页面流程熟悉/` 与 `页面流程熟悉` 是同一个目录
+  final value = _trimTrailingSeparator(text);
+  if (_fileUri.hasMatch(value)) {
     try {
-      return Uri.parse(text).toFilePath(windows: isWindows);
+      return _trimTrailingSeparator(Uri.parse(value).toFilePath(windows: isWindows));
     } catch (_) {
       return null;
     }
@@ -476,16 +511,22 @@ String? _toLocalPath(
   final windows = isWindows;
   String normalize(String path) =>
       windows ? path.replaceAll('/', '\\') : path;
-  if (_winAbsPath.hasMatch(text) || _posixAbsPath.hasMatch(text)) {
-    return normalize(text);
+  final separator = windows ? '\\' : '/';
+  // `~/work/x`：家目录相对路径（macOS / Linux 上很常见，以前被当搜词）
+  if (_homeRelative.hasMatch(value)) {
+    final home = homeDir?.trim() ?? '';
+    if (home.isEmpty) return null;
+    return normalize('$home$separator${value.substring(2)}');
+  }
+  if (_winAbsPath.hasMatch(value) || _posixAbsPath.hasMatch(value)) {
+    return normalize(value);
   }
   final base = workspace?.trim() ?? '';
   if (base.isEmpty) return null;
-  final separator = windows ? '\\' : '/';
-  if (text.startsWith('./') || text.startsWith('.\\')) {
-    return normalize('$base$separator${text.substring(2)}');
+  if (value.startsWith('./') || value.startsWith('.\\')) {
+    return normalize('$base$separator${value.substring(2)}');
   }
-  return normalize('$base$separator$text');
+  return normalize('$base$separator$value');
 }
 
 ChatLinkAttachment? _matchAttachmentByName(
@@ -532,7 +573,8 @@ ChatLinkAttachment? _matchAttachmentByName(
 ///      b. 可执行文件 → [ChatLinkRejected]（绝不 ShellExecute）
 ///      c. 可站内预览（HTML / Markdown / 图片 / 文本 / 代码）→ [ChatLinkLocalPreview]
 ///      d. 系统程序白名单（PDF / Office / 音视频）→ [ChatLinkLocalSystemOpen]
-///      e. 其它 → [ChatLinkMissingLocalFile]（绝不走搜索引擎）
+///      e. 本机存在同名**目录** → [ChatLinkLocalDirectory]（Finder / 资源管理器打开）
+///      f. 其它 → [ChatLinkMissingLocalFile]（绝不走搜索引擎）
 ///   6. 其余 → [ChatLinkWebUrl]（裸域名 / 搜词仍按 `normalizeUrl` 的老规矩处理）
 ///
 /// [fileExists] / [fileSize] 可在单测里注入，避免依赖真实磁盘路径。
@@ -550,6 +592,10 @@ ChatLinkResolution resolveChatLink(
   //   否则「Windows 路径」用例只能在 Windows runner 上绿，macOS/Linux 上
   //   拼出来的分隔符不同（甚至 file:///D:/… 会变成 /D:/…）必然红。
   bool? isWindows,
+  // ★ 目录判定也走注入：单测不碰真实磁盘；默认用 dart:io 的 Directory。
+  bool Function(String path)? dirExists,
+  // `~/…` 展开用的家目录；默认取 HOME / USERPROFILE。
+  String? homeDir,
 }) {
   final text = _unwrap(raw);
   if (text.isEmpty) return const ChatLinkRejected();
@@ -580,6 +626,8 @@ ChatLinkResolution resolveChatLink(
   final windowsAbsolute = _winAbsPath.hasMatch(text);
   final posixAbsolute = _posixAbsPath.hasMatch(text);
   final dotRelative = _dotRelative.hasMatch(text);
+  // `~/My Docs/x`：家目录相对路径（路径里可能有空格，不能等它掉进「像目录」兜底）
+  final homeRelative = _homeRelative.hasMatch(text);
   final relative = _looksRelative(text);
 
   // `README.md#安装`、`demo.html?v=1`、`app.js:42`：先剥掉锚点/查询/行号再判裸文件名
@@ -591,7 +639,7 @@ ChatLinkResolution resolveChatLink(
 
 
   // 5) 文件 / 本地路径引用
-  if (isFileUri || windowsAbsolute || posixAbsolute || relative || bareFile) {
+  if (isFileUri || windowsAbsolute || posixAbsolute || homeRelative || relative || bareFile) {
     final name = _basename(text);
     if (name.isEmpty) return const ChatLinkRejected();
 
@@ -607,6 +655,20 @@ ChatLinkResolution resolveChatLink(
     if (isExecutableFile(name)) return const ChatLinkRejected();
 
     final desktop = isDesktop ?? _isDesktopHost;
+    final platformWindows = isWindows ?? _isWindowsHost;
+    final home = homeDir ?? _hostHomeDir();
+    final isDir = dirExists ?? _dirExists;
+    final localPath = desktop
+        ? _toLocalPath(_stripLocationSuffix(text), workspace, isWindows: platformWindows, homeDir: home)
+        : null;
+    // ★ 目录（`页面流程熟悉/`、`~/work/x`、`file:///…/dir`）：
+    //   没有扩展名，既不该进预览、也不该被当「找不到的文件」——
+    //   在 Finder / 资源管理器里打开才对。必须排在 file:// 白名单拒绝之前。
+    final directoryPath = localPath == null ? null : _existingDirectory(localPath, isDir);
+    if (directoryPath != null) {
+      return ChatLinkLocalDirectory(path: directoryPath, name: name);
+    }
+
     final previewable = isPreviewableFile(name);
     final systemOpenable = isSystemOpenFile(name);
     // file:// 只放行认得的文件类型 —— `file:///etc/passwd`、hosts 这类必须拒绝
@@ -615,11 +677,7 @@ ChatLinkResolution resolveChatLink(
     }
 
     if (desktop && (previewable || systemOpenable)) {
-      final path = _toLocalPath(
-        _stripLocationSuffix(text),
-        workspace,
-        isWindows: isWindows ?? _isWindowsHost,
-      );
+      final path = localPath;
       if (path != null) {
         final exists = fileExists ?? _fileExists;
         var resolved = path;
@@ -646,13 +704,40 @@ ChatLinkResolution resolveChatLink(
     return ChatLinkMissingLocalFile(name);
   }
 
-  // `output/demo`（目录引用，没有扩展名）也不该掉进搜索
+  // `output/demo`、`页面流程熟悉/`（目录引用，没有扩展名）也不该掉进搜索
   if (dotRelative || _looksLikeBareDirectoryPath(text)) {
-    return ChatLinkMissingLocalFile(_basename(text));
+    final name = _basename(text);
+    if (isDesktop ?? _isDesktopHost) {
+      final path = _toLocalPath(
+        _stripLocationSuffix(text),
+        workspace,
+        isWindows: isWindows ?? _isWindowsHost,
+        homeDir: homeDir ?? _hostHomeDir(),
+      );
+      final directoryPath = path == null ? null : _existingDirectory(path, dirExists ?? _dirExists);
+      if (directoryPath != null) return ChatLinkLocalDirectory(path: directoryPath, name: name);
+    }
+    return ChatLinkMissingLocalFile(name);
   }
 
   // 6) 其余交回老逻辑：裸域名补 https，普通词照旧搜索
   return ChatLinkWebUrl(text);
+}
+
+bool _dirExists(String path) {
+  try {
+    return Directory(path).existsSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 路径本身或它的 URI 解码版是不是一个存在的目录；返回最终可用的那个路径。
+String? _existingDirectory(String path, bool Function(String) isDir) {
+  if (isDir(path)) return path;
+  final decoded = _safeDecodePath(path);
+  if (decoded != path && isDir(decoded)) return decoded;
+  return null;
 }
 
 bool _fileExists(String path) {

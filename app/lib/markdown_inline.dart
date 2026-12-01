@@ -171,9 +171,11 @@ const int _previewScanLimit = 500;
 ///
 /// 只剥常见的行内/块级标记，目标是「读起来干净」，不是完整 Markdown 解析。
 String markdownPreviewText(String source, {int maxChars = 60}) {
-  // 先截一段再处理：引用条最多显示一行，后面上千字剥不剥都一样看不见
-  var s = source.length > _previewScanLimit
-      ? source.substring(0, _previewScanLimit)
+  // 先截一段再处理：引用条最多显示一行，后面上千字剥不剥都一样看不见。
+  // ★ 按字素簇取前 N 个：substring 按 UTF-16 code unit 切，正好落在
+  //   代理对/ZWJ 组合中间时会留下一个孤立代理，剥完标记再渲染就是「�」。
+  var s = source.characters.length > _previewScanLimit
+      ? source.characters.take(_previewScanLimit).toString()
       : source;
 
   // 1) 围栏代码块整体塌成一行（内容保留首行，后面用省略号）
