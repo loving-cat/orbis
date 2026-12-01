@@ -38,7 +38,7 @@ esac
 
 COMMON_FLAGS=(-O -whole-module-optimization -framework CoreGraphics -framework ApplicationServices -framework AppKit)
 
-echo "== 编译（$MODE） =="
+echo "== 编译（${MODE}） =="
 if [[ "$MODE" == "--native" ]]; then
   swiftc "${COMMON_FLAGS[@]}" -o "$OUT" "$SRC"
 else
@@ -48,7 +48,7 @@ else
   if swiftc "${COMMON_FLAGS[@]}" -target "${HOST_ARCH}-apple-macos12.0" -o "$TMP_HOST/host" "$SRC" 2>"$TMP_HOST/host.log" \
      && swiftc "${COMMON_FLAGS[@]}" -target "${OTHER_ARCH}-apple-macos12.0" -o "$TMP_HOST/other" "$SRC" 2>"$TMP_HOST/other.log"; then
     lipo -create -output "$OUT" "$TMP_HOST/host" "$TMP_HOST/other"
-    echo "   universal（$HOST_ARCH + $OTHER_ARCH）"
+    echo "   universal（$HOST_ARCH + ${OTHER_ARCH}）"
   else
     echo "   ⚠ 另一个架构编不过（多半是缺 SDK），只出当前架构 $HOST_ARCH"
     sed -n "1,4p" "$TMP_HOST/other.log" || true

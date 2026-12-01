@@ -221,17 +221,33 @@ jobs:
         working-directory: app
         timeout-minutes: 20
         run: flutter build windows --release --no-pub
-      # ★ 构建不许污染工作区：生成物进了 git 跟踪路径，说明某处把「产物」当成了源文件
-      #   （以前踩过：构建把文件写进仓库、本地不报、下一个人 pull 就冲突）。
+      # ★ 构建不许污染工作区。但有两种「假脏」要放过，否则守卫会天天狼来了：
+      #   · 只有换行符不同（runner 的 autocrlf 与构建写文件的换行不一致）；
+      #   · 只有 mtime 变了（先 git update-index --refresh 刷掉 stat 抖动）。
+      #   真脏（内容变了 / 新增 / 删除）照样拦，并把 diff 打出来，省得下次再猜。
       - name: Build must not dirty the tree (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          if [[ -n "$(git status --porcelain)" ]]; then
-            git status --porcelain
-            echo "::error::flutter build windows 之后工作区变脏了（构建产物写进了仓库）"
-            exit 1
-          fi
+          git update-index -q --refresh >/dev/null 2>&1 || true
+          dirty="$(git status --porcelain)"
+          [[ -z "$dirty" ]] && exit 0
+          real=()
+          while IFS= read -r line; do
+            [[ -z "$line" ]] && continue
+            path="${line:3}"
+            # 已跟踪文件只有换行差异 → 放过
+            if [[ "${line:0:2}" == " M" ]] && git diff --quiet --ignore-cr-at-eol -- "$path"; then
+              continue
+            fi
+            real+=("$line")
+          done <<< "$dirty"
+          if [[ ${#real[@]} -eq 0 ]]; then exit 0; fi
+          printf '%s\n' "${real[@]}"
+          git diff --ignore-cr-at-eol
+          echo "::error::flutter build windows 之后工作区变脏了（见上面的 diff）"
+          exit 1
+
       # ★ macOS 原生编译 + 真打包一次：这两件事必须走**同一条中性构建路径**。
       #   以前是先原地 `flutter build macos`、再 `pack-macos.sh --no-build` 复用那份
       #   原地产物 —— 原地构建发生在 /Users/runner/work/... 下，家目录会被写进
@@ -249,18 +265,32 @@ jobs:
         run: |
           ./scripts/pack-macos.sh
           node server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js server/resources/orbis-desktop-mac
-      # ★ 打包不许把仓库变脏：真正的脏点只有被跟踪的锁文件
-      #   （Podfile.lock / Package.resolved）—— app/build、macos/Flutter/ephemeral
-      #   都在 .gitignore 里，git status 看不到，不会误报。
+      # ★ 构建不许污染工作区。但有两种「假脏」要放过，否则守卫会天天狼来了：
+      #   · 只有换行符不同（runner 的 autocrlf 与构建写文件的换行不一致）；
+      #   · 只有 mtime 变了（先 git update-index --refresh 刷掉 stat 抖动）。
+      #   真脏（内容变了 / 新增 / 删除）照样拦，并把 diff 打出来，省得下次再猜。
       - name: Build must not dirty the tree (macOS)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          if [[ -n "$(git status --porcelain)" ]]; then
-            git status --porcelain
-            echo "::error::macOS 构建打包之后工作区变脏了"
-            exit 1
-          fi
+          git update-index -q --refresh >/dev/null 2>&1 || true
+          dirty="$(git status --porcelain)"
+          [[ -z "$dirty" ]] && exit 0
+          real=()
+          while IFS= read -r line; do
+            [[ -z "$line" ]] && continue
+            path="${line:3}"
+            # 已跟踪文件只有换行差异 → 放过
+            if [[ "${line:0:2}" == " M" ]] && git diff --quiet --ignore-cr-at-eol -- "$path"; then
+              continue
+            fi
+            real+=("$line")
+          done <<< "$dirty"
+          if [[ ${#real[@]} -eq 0 ]]; then exit 0; fi
+          printf '%s\n' "${real[@]}"
+          git diff --ignore-cr-at-eol
+          echo "::error::macOS 构建打包之后工作区变脏了（见上面的 diff）"
+          exit 1
 
   android:
     name: android apk build
