@@ -141,7 +141,13 @@ export function prepareMacosBundle(appPath, { home = os.homedir(), run = command
   }
   const nativeAssets = validateNativeAssets(app, files, run);
   const privateFiles = files.filter((file) => containsLocalHome(file, home));
-  if (privateFiles.length) throw new Error(`应用包仍有 ${privateFiles.length} 个文件包含本机目录；请重新构建并分离调试信息`);
+  if (privateFiles.length) {
+    // ★ 只说「有 1 个文件」等于没说：CI 上第一眼看到这条的人得自己 grep 整个 .app
+    //   才知道是哪个。把相对路径列出来（最多 5 个），下一次直接就知道该改哪里。
+    const names = privateFiles.slice(0, 5).map((file) => `  ${path.relative(app, file)}`).join('\n');
+    const more = privateFiles.length > 5 ? `\n  …另外 ${privateFiles.length - 5} 个` : '';
+    throw new Error(`应用包仍有 ${privateFiles.length} 个文件包含本机目录；请重新构建并分离调试信息\n${names}${more}`);
+  }
   return { files: files.length, frontendMachO: frontendMachO.length, removedRpaths, nativeAssets };
 }
 
