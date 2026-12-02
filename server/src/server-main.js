@@ -12,6 +12,7 @@ import { createSiteRuntime } from './site-runtime.js';
 import { loadOrCreateKey } from './secrets.js';
 import { issueLocalToken, clearLocalToken } from './local-token.js';
 import { stopDesktopHelper } from './desktop-helper-win.js';
+import { stopMacDesktopHelper } from './desktop-helper-mac.js';
 import { markRetiredPresets } from './mcp-presets.js';
 import { attachWs } from './ws.js';
 import { log } from './util.js';
@@ -478,8 +479,11 @@ async function main() {
     // ★ 桌面助手常驻进程必须跟着收掉：它是 spawn 出来的子进程，
     //   我们退了它还在等 stdin，就成了孤儿（§5.4「服务端退出时随之结束」）。
     try {
+      // ★ 两个平台的助手**并行**收，整体给 1s 兜底：
+      //   串行 race 会让第一个把 1s 用完、第二个根本没机会跑；
+      //   而 allSettled 保证任何一边失败都不影响另一边收尾。
       await Promise.race([
-        stopDesktopHelper(),
+        Promise.allSettled([stopDesktopHelper(), stopMacDesktopHelper()]),
         new Promise((resolve) => setTimeout(resolve, 1000)),
       ]);
     } catch { /* 收不掉也照常退出 */ }

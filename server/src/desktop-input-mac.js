@@ -39,7 +39,6 @@
  * `not_authorized` 并说清去哪个设置页开。**不自动弹授权窗、不重试** ——
  * 规格要求「不请求绕过系统保护，明确交还用户」。
  */
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,19 +46,20 @@ import { fileURLToPath } from 'node:url';
 import { INPUT_FAIL, classifyInputNoise } from './desktop-input.js';
 import { readBrandEnv } from './brand.js';
 import { normalizeProbe } from './desktop-takeover.js';
+import { callHelperResident } from './desktop-helper-mac.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** 助手协议版本。助手 `version` 子命令会回这个数。 */
-export const HELPER_PROTOCOL = 1;
+export const HELPER_PROTOCOL = 2;
 
 /**
  * 助手**功能版本**，必须与 `native/orbis-desktop-mac/main.swift` 里
- * `version` 子命令输出的 `"version": "1.0.0"` 一致 —— 由
+ * `version` 子命令输出的 `"version": "1.1.0"` 一致 —— 由
  * `server/tools/check-desktop-helper-version.mjs --module=desktop-input-mac.js`
  * 在 CI 与打包脚本里校验（真源只有这两处，改一边就要改另一边）。
  */
-export const DESKTOP_HELPER_VERSION = '1.0.0';
+export const DESKTOP_HELPER_VERSION = '1.1.0';
 
 /** 助手可能的位置，按优先级。 */
 export function helperCandidates() {
@@ -87,6 +87,10 @@ export function resolveHelper() {
   return null;
 }
 
+// 常驻进程的停机/复位由 desktop-helper-mac.js 提供；这里原样转出，
+// 让 server-main 只需要认识「mac 桌面助手」这一个模块。
+export { stopMacDesktopHelper, resetMacResidentHelper, macResidentInfo } from './desktop-helper-mac.js';
+
 /** 这个模块在当前平台能不能用：必须是 darwin，且助手二进制在。 */
 export function isSupported() {
   if (process.platform !== 'darwin') return false;
@@ -107,34 +111,38 @@ function notPlatform(what) {
  * [run] 可注入，方便在 Windows / Linux CI 上覆盖参数拼装与错误码映射 ——
  * 那两个平台没有助手二进制，但**参数怎么拼、返回值怎么翻译**是可以测的。
  */
-function callHelper(command, payload = {}, { run = defaultRun, timeoutMs = 15000 } = {}) {
-  // ★ 注入了 runner 就**不要求真实二进制存在**：那是在测"参数怎么拼、
-  //   返回值怎么翻译"，不是测助手本身。CI（ubuntu / windows / macos 的干净
-  //   clone）上没有构建产物，若这里硬要文件，所有注入用例都会退化成
+/** 单次调用的默认超时（`noise` 采样要多留时间，见调用点）。 */
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+async function callHelper(command, payload = {}, { run = null, spawn = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  // ★ 注入了 runner / spawn 就**不要求真实二进制存在**：那是在测"参数怎么拼、
+  //   返回值怎么翻译"或"常驻协议"，不是测助手本身。CI（ubuntu / windows 的
+  //   干净 clone）上没有构建产物，若这里硬要文件，所有注入用例都会退化成
   //   not_platform，看起来像"平台守卫生效"，实际什么都没验到。
-  const injected = run !== defaultRun;
-  const helper = resolveHelper() ?? (injected ? 'orbis-desktop-mac' : null);
+  const hasRun = typeof run === 'function';
+  const hasSpawn = typeof spawn === 'function';
+  const helper = resolveHelper() ?? (hasRun || hasSpawn ? 'orbis-desktop-mac' : null);
   if (!helper) {
     return { ok: false, code: INPUT_FAIL.notPlatform, text: '找不到 orbis-desktop-mac（先跑 npm run build:desktop-mac）' };
   }
-  let raw;
-  try {
-    raw = run(helper, [command], JSON.stringify(payload ?? {}), { timeoutMs });
-  } catch (err) {
-    return { ok: false, code: INPUT_FAIL.callFailed, text: `助手调用失败：${String(err?.message || err).slice(0, 300)}` };
+  if (hasRun) {
+    let raw;
+    try {
+      raw = await run(helper, [command], JSON.stringify(payload ?? {}), { timeoutMs });
+    } catch (err) {
+      return { ok: false, code: INPUT_FAIL.callFailed, text: `助手调用失败：${String(err?.message || err).slice(0, 300)}` };
+    }
+    return parseHelperOutput(raw);
   }
-  return parseHelperOutput(raw);
-}
-
-/** 默认 runner：同步执行，stdin 写 JSON，stdout 收 JSON。 */
-function defaultRun(helper, args, input, { timeoutMs }) {
-  return execFileSync(helper, args, {
-    input,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 4 * 1024 * 1024,
-    stdio: ['pipe', 'pipe', 'pipe'],
+  // 生产路径：常驻进程（`serve`）；起不来内部自动退回**异步**一次性进程。
+  const out = await callHelperResident(command, payload, {
+    exe: helper,
+    ...(hasSpawn ? { spawn } : {}),
+    timeoutMs,
   });
+  if (out.source === 'one-shot') return parseHelperOutput(out.raw);
+  if (out.source === 'error') return out.value;
+  return normalizeHelperValue(out.value);
 }
 
 /** 把助手的 stdout 解析成统一返回；解析不出来就是 call_failed，绝不猜。 */
@@ -143,13 +151,24 @@ export function parseHelperOutput(raw) {
   if (!text) {
     return { ok: false, code: INPUT_FAIL.callFailed, text: '助手没有输出（可能被系统杀掉或崩溃）' };
   }
-  const lastLine = text.split('\n').filter(Boolean).pop() || '';
+  const nl = String.fromCharCode(10);
+  const lastLine = text.split(nl).filter(Boolean).pop() || '';
   let value;
   try {
     value = JSON.parse(lastLine);
   } catch {
     return { ok: false, code: INPUT_FAIL.callFailed, text: `助手输出不是 JSON：${lastLine.slice(0, 200)}` };
   }
+  return normalizeHelperValue(value);
+}
+
+/**
+ * 把助手回的对象归一成统一形状（`{ok:true,...}` / `{ok:false,code,text}`）。
+ *
+ * 单独抽出来是为了**常驻路径直接复用**：常驻模式拿到的已经是 parse 过的对象，
+ * 再 `JSON.stringify` + `JSON.parse` 走一遍纯属浪费。
+ */
+export function normalizeHelperValue(value) {
   if (!value || typeof value !== 'object') {
     return { ok: false, code: INPUT_FAIL.callFailed, text: '助手返回的不是对象' };
   }
@@ -172,9 +191,9 @@ export function parseHelperOutput(raw) {
  * @returns {{ok:true, screen:{x:number,y:number,width:number,height:number}, dpi:number, session:boolean}
  *   | {ok:false, code:string, text:string}}
  */
-export function probeEnvironment({ run } = {}) {
+export async function probeEnvironment({ run, spawn } = {}) {
   if (process.platform !== 'darwin') return notPlatform('屏幕环境探测');
-  const r = callHelper('probe', {}, { run });
+  const r = await callHelper('probe', {}, { run, spawn });
   if (!r.ok) return r;
   const screen = r.screen;
   if (!screen || !(Number(screen.width) > 0) || !(Number(screen.height) > 0)) {
@@ -209,9 +228,9 @@ export function probeEnvironment({ run } = {}) {
  *
  * @returns {{ok:true, lastInputAt:number, idleMs:number} | {ok:false, code:string, text:string}}
  */
-export function lastInputAt({ run, now = Date.now() } = {}) {
+export async function lastInputAt({ run, spawn, now = Date.now() } = {}) {
   if (process.platform !== 'darwin') return notPlatform('输入探针');
-  const r = callHelper('last-input', {}, { run });
+  const r = await callHelper('last-input', {}, { run, spawn });
   if (!r.ok) return r;
   const ago = Number(r.agoSeconds);
   if (!Number.isFinite(ago) || ago < 0) {
@@ -282,7 +301,7 @@ export function toHelperRequest(plan) {
  *
  * @returns {{ok:true, at:object|null, foreground:string} | {ok:false, code:string, text:string}}
  */
-export function perform({ plan, verifyCursor = true, run } = {}) {
+export async function perform({ plan, verifyCursor = true, run, spawn } = {}) {
   if (process.platform !== 'darwin') return notPlatform('桌面输入');
   const req = toHelperRequest(plan);
   if (!req) return { ok: false, code: INPUT_FAIL.invalid, text: '没有可执行的输入计划' };
@@ -296,7 +315,7 @@ export function perform({ plan, verifyCursor = true, run } = {}) {
       text: 'macOS 的拖拽还没有完整实现（按下—移动—抬起的中断恢复未验证），本轮明确不支持',
     };
   }
-  const r = callHelper('perform', req, { run });
+  const r = await callHelper('perform', req, { run, spawn });
   if (!r.ok) return r;
   return {
     ok: true,
@@ -312,9 +331,9 @@ export function perform({ plan, verifyCursor = true, run } = {}) {
  * `CGEventCreateMouseEvent` 同一套坐标。**不用** `NSEvent.mouseLocation`
  * （左下原点，y 轴镜像：点窗口顶部会点到同一位置的底部）。
  */
-export function cursorPosition({ run } = {}) {
+export async function cursorPosition({ run, spawn } = {}) {
   if (process.platform !== 'darwin') return notPlatform('光标位置读取');
-  const r = callHelper('cursor', {}, { run });
+  const r = await callHelper('cursor', {}, { run, spawn });
   if (!r.ok) return r;
   const x = Number(r.x);
   const y = Number(r.y);
@@ -334,11 +353,11 @@ export function cursorPosition({ run } = {}) {
  * 为什么需要：装着远程控制 / 虚拟显示驱动时，探针会一直报"刚刚有人动"，
  * 接管检测于是永远让开 —— macOS 上同类程序（TeamViewer、AnyDesk）一样可能这样。
  */
-export function sampleInputNoise({ samples = 5, intervalMs = 120, quietMs = 250, run } = {}) {
+export async function sampleInputNoise({ samples = 5, intervalMs = 120, quietMs = 250, run, spawn } = {}) {
   if (process.platform !== 'darwin') return notPlatform('输入噪声采样');
   const n = Math.max(2, Math.min(20, Math.trunc(Number(samples) || 5)));
   const gap = Math.max(20, Math.min(2000, Math.trunc(Number(intervalMs) || 120)));
-  const r = callHelper('noise', { samples: n, intervalMs: gap }, { run, timeoutMs: 15000 });
+  const r = await callHelper('noise', { samples: n, intervalMs: gap }, { run, spawn, timeoutMs: 15000 });
   if (!r.ok) return r;
   const list = Array.isArray(r.samples) ? r.samples : [];
   if (!list.length) {
@@ -368,9 +387,9 @@ export function sampleInputNoise({ samples = 5, intervalMs = 120, quietMs = 250,
  *
  * 没有辅助功能授权时助手只报应用名、不报错 —— 审计允许没有窗口标题。
  */
-export function foregroundTitle({ run } = {}) {
+export async function foregroundTitle({ run, spawn } = {}) {
   if (process.platform !== 'darwin') return notPlatform('前台窗口标题读取');
-  const r = callHelper('foreground', {}, { run });
+  const r = await callHelper('foreground', {}, { run, spawn });
   if (!r.ok) return r;
   const title = typeof r.title === 'string' ? r.title : '';
   return { ok: true, title: title.slice(0, 200) };
@@ -395,7 +414,7 @@ export async function performAction({ action, point = null, button = 'left', cli
     action, point, screen: env.screen, button, clicks, delta, key, keyCombo, text,
   });
   if (!planned.ok) return planned;
-  const sent = perform({ plan: planned.plan });
+  const sent = await perform({ plan: planned.plan });
   if (!sent.ok) return sent;
   return { ok: true, at: sent.at, foreground: sent.foreground, plan: planned.plan, screen: env.screen };
 }

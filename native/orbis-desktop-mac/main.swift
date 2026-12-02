@@ -24,6 +24,13 @@ import Foundation
 import CoreGraphics
 import ApplicationServices
 import AppKit
+// fflush(stdout) 来自 C 运行时：stdout 接管道时是**块缓冲**，
+// 不显式 flush 的话对端（Node 客户端）永远等不到这一行（serve 模式必须）。
+import Darwin
+
+/// 单行请求的字节上限（1 MiB）。超过就整行丢弃并回一条错误，进程继续服务。
+let maxLineBytes = 1024 * 1024
+let lineFeed = Data([0x0A])
 
 // MARK: - 协议层
 
@@ -35,14 +42,28 @@ func readRequest() -> [String: Any] {
     return dict
 }
 
-func emit(_ dict: [String: Any]) {
-    let payload: [String: Any] = dict
-    guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
-          let text = String(data: data, encoding: .utf8) else {
-        print("{\"ok\":false,\"code\":\"call_failed\",\"text\":\"JSON 编码失败\"}")
-        return
+/// 往 stdout 写一整行 JSON 并**立即 flush**。
+///
+/// ★ 这一步是 serve 模式的命门：stdout 接的是管道，C stdio 在管道上是块缓冲
+///   （默认 4 KiB）。不 flush 的话，一行 200 字节的响应会一直躺在缓冲区里，
+///   对端只能等到超时 —— 而我们这边"明明发出去了"。
+func writeLine(_ dict: [String: Any]) {
+    let body: Data
+    if JSONSerialization.isValidJSONObject(dict),
+       let encoded = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) {
+        body = encoded
+    } else {
+        body = (try? JSONSerialization.data(
+            withJSONObject: ["id": NSNull(), "ok": false, "code": "call_failed", "text": "JSON 编码失败"] as [String: Any],
+            options: [.sortedKeys]
+        )) ?? Data()
     }
-    print(text)
+    FileHandle.standardOutput.write(body + lineFeed)
+    fflush(stdout)
+}
+
+func emit(_ dict: [String: Any]) {
+    writeLine(dict)
 }
 
 func fail(_ code: String, _ text: String) -> [String: Any] {
@@ -506,37 +527,160 @@ func doNoise(_ req: [String: Any]) -> [String: Any] {
     return ["ok": true, "samples": out]
 }
 
+// MARK: - 命令分发（一次性子命令与常驻 serve 共用同一套实现）
+
+/// 未知命令用一个内部标记返回：一次性模式翻成 `invalid`（保持旧行为），
+/// serve 模式翻成 `bad_command`（协议约定），两边文案一致。
+let unknownCommandCode = "__unknown_command__"
+
+/// 执行一条命令。**每次调用都现查**：显示器布局、会话/锁屏态、
+/// AXIsProcessTrusted()、前台窗口标题一律不缓存 —— 外接屏热插拔、
+/// 用户在系统设置里撤销授权之后，下一条请求必须立刻反映新状态。
+func runCommand(_ command: String, _ req: [String: Any]) -> [String: Any] {
+    switch command {
+    case "probe":
+        return probeEnvironment()
+    case "last-input", "lastinput":
+        let ago = lastInputAgoSeconds()
+        if !ago.isFinite || ago < 0 {
+            return fail("probe_unavailable", "CGEventSourceSecondsSinceLastEventType 返回了不可用的值（\(ago)）")
+        }
+        return ["ok": true, "agoSeconds": ago, "authorized": authorized()]
+    case "cursor":
+        if let p = cursorPosition() {
+            return ["ok": true, "x": p.x, "y": p.y]
+        }
+        return fail("call_failed", "读不到光标位置")
+    case "foreground":
+        return ["ok": true, "title": focusedAppTitle(), "authorized": authorized()]
+    case "perform":
+        return doPerform(req)
+    case "noise":
+        return doNoise(req)
+    case "version":
+        return ["ok": true, "version": "1.1.0", "protocol": 2]
+    default:
+        return fail(unknownCommandCode, "不认识的命令「\(command)」（支持 probe / last-input / cursor / foreground / perform / noise / version / serve）")
+    }
+}
+
+// MARK: - 常驻模式（serve）：一行一个 JSON 请求 / 一行一个 JSON 响应
+//
+// 协议与 Windows 侧 `orbis-desktop-win serve` 完全一致：
+//   stdin : {"id":1,"cmd":"probe","payload":{}}
+
+//   stdout: {"id":1,"ok":true,...}
+
+//
+// 三条硬要求：
+//   1. 每行写完立刻 fflush（见 writeLine）；
+//   2. 单行超过 maxLineBytes 就整行丢弃并回 line_too_long，进程继续服务；
+//   3. stdin EOF 干净退出，不留孤儿。
+
+func handleLine(_ line: Data) {
+    guard let obj = try? JSONSerialization.jsonObject(with: line),
+          let dict = obj as? [String: Any] else {
+        writeLine(["id": NSNull(), "ok": false, "code": "bad_json", "text": "请求不是合法的 JSON 对象"])
+        return
+    }
+    let rawId = dict["id"] ?? NSNull()
+    let command = (dict["cmd"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    if command.isEmpty {
+        writeLine(["id": rawId, "ok": false, "code": "bad_command", "text": "缺少 cmd"])
+        return
+    }
+    let payload = (dict["payload"] as? [String: Any]) ?? [:]
+    var result = runCommand(command, payload)
+    if (result["code"] as? String) == unknownCommandCode {
+        result = fail("bad_command", (result["text"] as? String) ?? "不认识的命令")
+    }
+    result["id"] = rawId
+    writeLine(result)
+}
+
+/// 去掉行尾的 CR（Windows 侧管道 / 手写测试会带 CRLF）。
+func stripTrailingCR(_ data: Data) -> Data {
+    guard let last = data.last, last == 0x0D else { return data }
+    // ★ 造一份新的 Data 而不是切片：切片的下标不是从 0 开始，
+    //   交给 JSONSerialization 时行为依赖 NSData 桥接细节，没必要冒这个险。
+    return Data(data.dropLast())
+}
+
+/// 这一行是不是纯空白（空格 / 制表 / 换行 / 回车）。
+func isBlankLine(_ data: Data) -> Bool {
+    for byte in data {
+        if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D { continue }
+        return false
+    }
+    return true
+}
+
+/// 一条"单行超长"的回报（超长时立即回一次，EOF 时补一次）。
+func emitLineTooLong() {
+    writeLine(["id": NSNull(), "ok": false, "code": "line_too_long", "text": "单行请求超过上限，已丢弃"])
+}
+
+func serveLoop() {
+    var buffer = Data()
+    /// 正在丢弃超长行的剩余部分（直到下一个换行）
+    var discarding = false
+    while true {
+        let chunk = FileHandle.standardInput.availableData
+        if chunk.isEmpty { break } // EOF：对端关了 stdin，干净退出
+        for byte in chunk {
+            if byte == 0x0A {
+                let line = stripTrailingCR(buffer)
+                buffer.removeAll(keepingCapacity: true)
+                if discarding {
+                    discarding = false
+                    emitLineTooLong()
+                    continue
+                }
+                if isBlankLine(line) { continue } // 空行 / 纯空白行不是请求，也不是 bad_json
+                // ★ 每条请求都要有自己的 autoreleasepool：
+                //   常驻循环里 NSWorkspace / NSPasteboard / CGSession / JSONSerialization
+                //   会造大量自动释放对象，而 CLI 进程的主线程 run loop 根本不跑 ——
+                //   没有 pool 它们就一路涨到退出（跑一天的服务端助手不能这样）。
+                autoreleasepool { handleLine(line) }
+                continue
+            }
+            if discarding { continue }
+            if buffer.count >= maxLineBytes {
+                // 超长行：先丢光已经收到的，再吞掉剩下的直到换行
+                buffer.removeAll(keepingCapacity: true)
+                discarding = true
+                continue
+            }
+            buffer.append(byte)
+        }
+    }
+    // ---- EOF：把最后一截处理干净 ----
+    if discarding {
+        // 超长行一直到 EOF 都没等到换行：这条也要如实回一次
+        emitLineTooLong()
+        return
+    }
+    let tailLine = stripTrailingCR(buffer)
+    if isBlankLine(tailLine) { return }
+    // 最后一行没带换行也照常处理（手写测试 / 管道里 printf 的情况）
+    autoreleasepool { handleLine(tailLine) }
+}
+
 // MARK: - main
 
 let argv = CommandLine.arguments
 let command = argv.count > 1 ? argv[1].lowercased() : ""
-let req = readRequest()
 
-switch command {
-case "probe":
-    emit(probeEnvironment())
-case "last-input", "lastinput":
-    let ago = lastInputAgoSeconds()
-    if !ago.isFinite || ago < 0 {
-        emit(fail("probe_unavailable", "CGEventSourceSecondsSinceLastEventType 返回了不可用的值（\(ago)）"))
-    } else {
-        emit(["ok": true, "agoSeconds": ago, "authorized": authorized()])
+if command == "serve" {
+    // 常驻模式不需要 argv 里的请求体，也不读 stdin 到 EOF
+    serveLoop()
+} else {
+    let req = readRequest()
+    var result = command.isEmpty
+        ? fail("invalid", "缺少子命令（probe / last-input / cursor / foreground / perform / noise / version / serve）")
+        : runCommand(command, req)
+    if (result["code"] as? String) == unknownCommandCode {
+        result["code"] = "invalid"
     }
-case "cursor":
-    if let p = cursorPosition() {
-        emit(["ok": true, "x": p.x, "y": p.y])
-    } else {
-        emit(fail("call_failed", "读不到光标位置"))
-    }
-case "foreground":
-    emit(["ok": true, "title": focusedAppTitle(), "authorized": authorized()])
-case "perform":
-    emit(doPerform(req))
-case "noise":
-    emit(doNoise(req))
-case "version":
-    emit(["ok": true, "version": "1.0.0", "protocol": 1])
-default:
-    emit(fail("invalid", "不认识的命令「\(command)」（支持 probe / last-input / cursor / foreground / perform / noise / version）"))
+    emit(result)
 }
-

@@ -492,5 +492,91 @@ cd .. && node scripts/check-secrets.mjs # 别把本机路径写进提交
 
 ---
 
-*本文档只描述待办。macOS 实现为空壳，`describePlatform('darwin').supported === false`，
-`server/tests/desktop-input-mac.mjs` 的 13 项测试守着这一点。*
+## 11. 常驻模式（v2.1.2，对齐 Windows 阶段 B）
+
+一次性 spawn 每次 40–80ms；一轮"移过去 → 复核 → 点击"，再加 5 次噪声采样，
+延迟都在进程启动上。现在助手支持 `serve` 子命令，Node 侧按 NDJSON 复用同一个进程。
+
+### 11.1 协议（与 `native/orbis-desktop-win` 完全一致）
+
+```
+stdin : {"id":1,"cmd":"probe","payload":{}}
+
+stdout: {"id":1,"ok":true,...}
+
+```
+
+- 版本 `1.1.0` / 协议 `2`（`DESKTOP_HELPER_VERSION` / `HELPER_PROTOCOL` 与
+  `main.swift` 的 `version` 输出同源，改一边必须改另一边）。
+- **每行写完必须 `fflush(stdout)`**：stdout 接管道时 C stdio 是块缓冲，
+  不 flush 对端只能等到超时（`main.swift` 的 `writeLine`）。
+- 单行上限 1 MiB，超长整行丢弃并回 `{"id":null,"ok":false,"code":"line_too_long"}`，进程继续服务。
+- 非法 JSON / 缺 cmd / 未知 cmd 只回一条错误，**不退出进程**。
+- 响应里**绝不缓存**显示器布局、锁屏态、`AXIsProcessTrusted()`、前台窗口标题 —— 每次请求现查。
+- stdin EOF 干净退出，不留孤儿进程。
+- 原有一次性子命令（probe / last-input / cursor / foreground / perform / noise / version）100% 保留。
+
+### 11.2 Node 侧（`server/src/desktop-helper-mac.js`）
+
+| 机制 | 取值 | 为什么要 |
+|---|---|---|
+| id 匹配 | 自增 id | 管道串行复用，超时/重试交错时"谁的回包"只能靠 id |
+| 单请求超时 | 15s（默认） | 超时 kill 进程，下次请求自动重启 |
+| 崩溃退避 | 200ms → 1s → 5s | 只打日志不算退避 |
+| 风暴熔断 | 60s 窗口内 >5 次 → `broken` | 连着崩就停，不许无限重启 |
+| unref | child + stdin/stdout/stderr | 常驻进程不能成为"进程退不出去"的原因（否则 `tests/all.mjs` 挂死） |
+| 兜底 | 异步 `execFile` | **不许** `execFileSync`：同步阻塞最长 15s，整个服务端不响应只为一个点击 |
+
+停机：`server-main.js` 的停机钩子调用 `stopMacDesktopHelper()`，模块内另有
+`process.once('exit')` 兜底。
+
+---
+
+## 12. Mac 端实机验收清单（v2.1.2 起）
+
+> 本机是 Windows，下面每一条都必须在真 Mac 上跑一遍再把结果填回本节。
+
+1. **编译 universal 助手**
+   ```bash
+   ./scripts/build-desktop-mac.sh          # arm64 + x86_64，lipout 成一个二进制
+   ./scripts/build-desktop-mac.sh --native # 只编当前架构（快，日常开发用）
+   lipo -info native/orbis-desktop-mac/build/orbis-desktop-mac   # 期望：arm64 x86_64
+   node server/tools/check-desktop-helper-version.mjs      --module=desktop-input-mac.js native/orbis-desktop-mac/build/orbis-desktop-mac
+   # 期望：version ok: 1.1.0 (protocol 2)
+   ```
+2. **常驻模式延迟抽测**（对比一次性进程）
+   ```bash
+   node -e "import('./server/src/desktop-input-mac.js').then(async (M) => {
+     for (const tag of ['一次性', '常驻']) {
+       const t = Date.now();
+       for (let i = 0; i < 10; i += 1) await M.cursorPosition();
+       console.log(tag, (Date.now() - t) / 10, 'ms/次');
+     }
+     await M.stopMacDesktopHelper();
+   })"
+   ```
+   期望：常驻单次 < 5ms，一次性 40–80ms；两者结果一致。
+3. **常驻崩溃自查**：`kill -9` 掉 `orbis-desktop-mac serve`，再调一次 `cursorPosition()`
+   —— 必须自动重启并成功（日志里能看到"异常退出，Nms 后重启"）。
+4. **行上限**：`printf '{"id":1,"cmd":"probe","payload":{"x":"<1.5MiB 的 a>"}}
+{"id":2,"cmd":"cursor"}
+' | ./orbis-desktop-mac serve`
+   —— 第一条回 `line_too_long`，第二条照常回 `{"id":2,...}`（进程没死）。
+5. **EOF 干净退出**：`echo '{"id":1,"cmd":"version"}' | ./orbis-desktop-mac serve` 之后
+   `echo $?` 必须是 0，且 `pgrep orbis-desktop-mac` 无残留。
+6. **【原挂账第 12 项】辅助功能撤权降级实机验收**
+   1. 系统设置 → 隐私与安全性 → 辅助功能：先把助手加入并勾选（授权态）；
+   2. 调一次 `perform`（移动光标）→ 期望成功；
+   3. **在同一会话里**取消勾选（不重启 server、不重启助手）；
+   4. 再调一次 `perform` → 期望 `not_authorized`，并且**一个事件都不许发出去**
+      （观察光标不移动、焦点不变化）；
+   5. `probeEnvironment()` 仍返回 `ok:true`（探测不看授权），但 `authorized:false` ——
+      界面据此把"可操作"标成否；
+   6. 重新勾选后**不需要重启**，下一次 `perform` 立刻恢复（每次请求现查授权态）；
+   7. 把结果（含 macOS 版本、硬件、日期）填回本节。
+
+---
+
+*本节随 v2.1.2 加入。实现已从"空壳"升级为原生助手 + 常驻 NDJSON；
+`describePlatform('darwin').supported === true`，`server/tests/desktop-input-mac.mjs`
+的 34 项测试守着协议、退避、兜底与版本同源。*

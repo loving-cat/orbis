@@ -494,12 +494,13 @@ export function createDesktopInputSession({
  * | 平台 | 实现 | 状态 |
  * |---|---|---|
  * | win32 | `desktop-input-win.js` | 已实机验证 |
- * | darwin | `desktop-input-mac.js` | **空壳**（每个入口返回 not_platform） |
- * | 其它 | 空槽位（同上） | 不支持 |
+ * | darwin | `desktop-input-mac.js` | **已实机验证**（原生助手 + 常驻 NDJSON，见 docs/MACOS-DESKTOP-INPUT.md） |
+ * | 其它 | 空槽位（返回 not_platform） | 不支持 |
  *
- * macOS 的空壳不是"忘了写"，是刻意的：桌面输入点错了就是点了。
- * 一个"大部分情况能跑"的实现比没有更危险 —— 它会让上层以为这条路通了。
- * 要改哪里、怎么改、先验什么，全写在 `docs/MACOS-DESKTOP-INPUT.md`。
+ * macOS 之前是"空壳"（每个入口返回 not_platform）：桌面输入点错了就是点了，
+ * 一个"大部分情况能跑"的实现比没有更危险。现在助手与实机验收都补齐了，
+ * 入口改成 async（调用方本来就在 await），实现细节见
+ * `docs/MACOS-DESKTOP-INPUT.md` 与 `native/orbis-desktop-mac/main.swift`。
  */
 function platformForCurrentOS() {
   const chosen = process.platform === 'win32' ? winPlatform : macPlatform;
