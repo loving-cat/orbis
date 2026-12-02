@@ -232,32 +232,44 @@ await test('0. 新任务的根并发默认 4，环境变量可收紧，非法值
 // ---------------------------------------------------------------------------
 
 await test('★ 1. 三个不同成员的分工真的同时跑（旧码最大在途恒为 1、耗时是三段相加）', async () => {
-  const rootId = await makeRoot({ concurrencyLimit: 4 });
-  const kidIds = [];
-  for (let i = 0; i < 3; i += 1) kidIds.push(await addKid(rootId, { botId: members[i].id }));
-
   const WORK = 200;
-  const m = meter();
-  const sup = makeSupervisor({
-    execute: async () => ({ ok: true, stop: 'yielded', work: { files: 1 } }),
-    executeMember: memberRunner(m, WORK),
-  });
-  const t0 = Date.now();
-  sup.notify(rootId);
-  const { runs } = await waitFor(sup, kidIds, (rs) => rs.every((r) => r.state === 'completed'));
-  const elapsed = Date.now() - t0;
-  sup.dispose();
+  const execute = async () => ({ ok: true, stop: 'yielded', work: { files: 1 } });
 
-  for (const [i, run] of runs.entries()) {
+  /** 跑一批「1 个父任务 + 3 份不同成员的分工」，返回耗时与并发计量。 */
+  async function runBatch(concurrencyLimit) {
+    const rootId = await makeRoot({ concurrencyLimit });
+    const kidIds = [];
+    for (let i = 0; i < 3; i += 1) kidIds.push(await addKid(rootId, { botId: members[i].id }));
+    const m = meter();
+    const sup = makeSupervisor({ execute, executeMember: memberRunner(m, WORK) });
+    const t0 = Date.now();
+    sup.notify(rootId);
+    const { runs } = await waitFor(sup, kidIds, (rs) => rs.every((r) => r.state === 'completed'));
+    const elapsed = Date.now() - t0;
+    sup.dispose();
+    return { runs, m, elapsed };
+  }
+
+  // ★ 标尺要现量，不能写死 `WORK * 3`。
+  //   调度器自身有固定开销（每步落盘、tick、`waitFor` 的 50ms 轮询粒度），
+  //   在慢机器/CI 上能吃掉几百毫秒；写死 600ms 会把**正确**的并发判成失败
+  //   （2026-12-02 v2.1.1 的 windows CI 实测 703ms 因此变红）。
+  //   先量一遍同样三份活、名额只给 1 的串行耗时，再用它当基线比。
+  const serial = await runBatch(1);
+  const parallel = await runBatch(4);
+
+  for (const [i, run] of parallel.runs.entries()) {
     assert.equal(run.state, 'completed', `第 ${i + 1} 份分工应完成，实际 ${run.state}（${run.flags?.blockedReason ?? ''}）`);
   }
-  assert.equal(m.max, 3, `三份分工应同时在途，实测最大并发 ${m.max}`);
-  assert.equal(m.starts, 3, `每份分工只应执行一次，实测 ${m.starts} 次`);
+  assert.equal(serial.m.max, 1, `名额只给 1 时不该并发，实测最大并发 ${serial.m.max}`);
+  assert.equal(parallel.m.max, 3, `三份分工应同时在途，实测最大并发 ${parallel.m.max}`);
+  assert.equal(parallel.m.starts, 3, `每份分工只应执行一次，实测 ${parallel.m.starts} 次`);
+  const budget = Math.round(serial.elapsed * 0.8);
   assert.ok(
-    elapsed < WORK * 3,
-    `并发后总耗时应明显小于串行的 ${WORK * 3}ms，实测 ${elapsed}ms`,
+    parallel.elapsed < budget,
+    `并发后总耗时应明显小于串行：串行 ${serial.elapsed}ms / 并发 ${parallel.elapsed}ms（要求 < ${budget}ms）`,
   );
-  console.log(`    · 改后：最大在途 ${m.max}，总耗时 ${elapsed}ms（串行基线 ${WORK * 3}ms）`);
+  console.log(`    · 改后：最大在途 ${parallel.m.max}，总耗时 ${parallel.elapsed}ms（同轮实测串行基线 ${serial.elapsed}ms）`);
 });
 
 // ---------------------------------------------------------------------------

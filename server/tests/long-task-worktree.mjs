@@ -1138,7 +1138,13 @@ await test('28. ★ gitEnv 动态生效 + 超时强杀兜底不锁死仓库队�
 
   // 去掉阻塞 hook 后，同一仓库队列与锁必须依然可用，立刻重试能成功合入
   fs.rmSync(hookPath, { force: true });
-  const retried = await timeoutMgr.mergeWorktree({
+  // ★ 重试要用**正常超时**的管理器：250ms 的预算只是用来逼出第一次的超时路径，
+  //   而一台忙的机器上一次合法的 `git merge --no-ff`（尤其在被强杀过、要修索引
+  //   之后）本身就可能超过 250ms。拿它衡量「队列/锁是否死住」会误报。
+  //   `repoQueues`（serialized）与 repo-lock 都是按 commonDir 的**进程级**状态，
+  //   换一个管理器实例照样共用同一套队列与写锁，守的不变量不变。
+  const retryMgr = createWorktreeManager({ workspace: timeoutRepo, gitTimeoutMs: 30_000, log: () => {} });
+  const retried = await retryMgr.mergeWorktree({
     taskRun: taskRuns.read(kid).taskRun, taskRuns, shortTitle: 'recover',
   });
   assert.equal(retried.ok, true, `仓库队列与写锁不能锁死：${retried.text ?? retried.code ?? ''}`);

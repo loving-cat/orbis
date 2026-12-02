@@ -406,6 +406,7 @@ await test('5. 受管任务：只登记了 task_plan 也要排续推（不静死
 
   const rootId = await makeRoot();
   let executions = 0;
+  const logs = [];
   const sup = createTaskSupervisor({
     taskRuns,
     maxSteps: 3,
@@ -424,17 +425,32 @@ await test('5. 受管任务：只登记了 task_plan 也要排续推（不静死
     verify: async () => ({ passed: false, unmet: ['还没好'], needsReview: [], blocked: [] }),
     access: { stat: async () => ({ ok: false }), readText: async () => ({ ok: false }), resolveRef: () => null },
     clock: () => Date.now(),
-    log: () => {},
+    log: (...args) => logs.push(args.map((a) => String(a)).join(' ')),
     botNameOf: (id) => store.getBot(id)?.name ?? '',
   });
   sup.notify(rootId);
-  const deadline = Date.now() + 8000;
+  // ★ 窗口必须长于调度器自己的让出节奏（BUSY_RETRY_MS = 15s）。
+  //   会话/名额被占时，调度器按 15 秒排一次重派 —— 那是**合法**的排队，
+  //   既不是静死也不该判失败；8 秒的窗口会在慢速 CI 上把排队误判成静死
+  //   （2026-12-02 v2.1.1 的 CI 就是这么红的）。真静死依然会失败：
+  //   既没第二次执行、也没有任何排期。
+  const deadline = Date.now() + 20_000;
   while (Date.now() < deadline && executions < 2) {
     await Promise.race([sup.idle(), sleep(80)]);
     await sleep(60);
   }
   sup.dispose();
-  assert.ok(executions >= 2, `只写计划也必须续推（实际执行 ${executions} 次）`);
+  if (executions < 2) {
+    // 红的时候要能自证：状态、排期与调度日志全带上，省得下次只能靠猜。
+    const left = taskRuns.read(rootId)?.taskRun;
+    const wait = left?.retryAt ? `${left.retryAt - Date.now()}ms 后重派` : 'retryAt=null（没排任何续推）';
+    assert.fail([
+      `只写计划也必须续推（实际执行 ${executions} 次）`,
+      `state=${left?.state} ${wait} next=${JSON.stringify(left?.nextAction ?? null)}`,
+      `flags=${JSON.stringify(left?.flags ?? null)}`,
+      `调度日志尾部：${logs.slice(-8).join(' | ') || '（无）'}`,
+    ].join('\n'));
+  }
 });
 
 // ---------------------------------------------------------------------------
