@@ -158,25 +158,59 @@ export function containsRawToolCallMarkup(text) {
 }
 
 /**
- * 流式遮罩：一旦末尾（其实任何位置）出现**未闭合**的 DSML 起始标记，
- * 就把该位置之后的内容截掉 —— 防止原始标签在前端闪一下。
+ * 文本末尾正在**逐字流出**的半截 DSML 起始前缀。
  *
- * 已经闭合的块不动（完整块会由最终消息的 strip/parse 处理）；这样
- * "正常文本 + 完整块 + 正常文本" 在流式阶段也能保持前半段可见。
+ * `<` → `<｜` → `<｜D` → `<｜DS` → `<｜DSM` → `<｜DSML` → `<｜DSML｜` …
+ * 任何一步都还没有完整的 `>`，`scanTags` 认不出来；不单独切掉的话，
+ * 流式输出期间会先闪出 `<｜DS` 这种残缺片段，用户当场看到"这是什么鬼"。
+ *
+ * 只匹配**行尾**（`$`），所以正文中间的正常文本不受影响。
+ */
+const TRAILING_PARTIAL_PREFIX = /<[ \t]*[|｜](?:[|｜]?[ \t]*D(?:S(?:M(?:L)?)?)?)?$/;
+
+/**
+ * 流式遮罩：把**所有** DSML 区间（已闭合 / 未闭合的容器块 + 游离标签）
+ * 与末尾半截前缀都从当前文本里切掉。
+ *
+ * ## 为什么"闭合的块"也要切
+ *
+ * 只切未闭合块的话，闭合标签到达的那一瞬间 `containerSpans` 会认为这个块
+ * 已经完成、不再切它 —— 于是前面一直被压住的整段 DSML 会**一次性重新出现**
+ * 在增量里（真机：用户看到半秒的原始标签闪一下就消失）。所以这里不区分
+ * 闭合与否，一律切；真正的正文由最终消息的 `stripRawToolCallMarkup` 负责。
+ *
+ * ## 不做什么
+ *
+ *   · 不 `trim()`：流式拼接靠空格/换行的位置，trim 会把正文吃出一个洞；
+ *   · 不动 Markdown 围栏代码块里的示例（`scanTags` 已经跳过围栏内区间）；
+ *   · 不动普通文本（没有竖线的文本直接原样返回）。
  *
  * @param {string} text
  * @returns {string}
  */
 export function maskStreamingRawToolCall(text) {
   const body = String(text ?? '');
-  if (!body.includes('DSML')) return body;
+  if (!body) return body;
+  // 快路径：DSML 标记和半截前缀都必然含竖线（全角或半角）
+  if (!/[|｜]/.test(body)) return body;
+
+  let cut = body;
   const tags = scanTags(body);
-  if (!tags.length) return body;
-  const spans = containerSpans(body, tags);
-  // 只有"未闭合"的才需要截断：闭合块的内容不属于要隐藏的增量
-  const open = spans.find((s) => !s.complete);
-  if (!open) return body;
-  return body.slice(0, open.start);
+  if (tags.length) {
+    const spans = containerSpans(body, tags);
+    const covered = (pos) => spans.some((s) => pos >= s.start && pos < s.end);
+    const extras = tags
+      .filter((tag) => !covered(tag.start))
+      .map((tag) => ({ start: tag.start, end: tag.end }));
+    cut = cutRanges(body, [...spans, ...extras]);
+  }
+
+  const tail = TRAILING_PARTIAL_PREFIX.exec(cut);
+  if (tail) {
+    // 围栏代码块里的 `<｜` 是教学内容，不切
+    if (!inRanges(fencedRanges(cut), tail.index)) cut = cut.slice(0, tail.index);
+  }
+  return cut;
 }
 
 /** 把多个要删的区间按起点排序后一次性重建（重叠自动合并）。 */
@@ -292,6 +326,9 @@ export function parseRawDsmlToolCalls(text) {
       // 参数值 = 开标签 `>` 之后到闭合标签之前
       const valueEnd = (() => {
         for (let q = k + 1; q < tags.length; q += 1) {
+          // ★ 不许跨过本 invoke 的边界：上一个 invoke 里未闭合的 parameter
+          //   否则会一路吞到下一个 invoke 的 </parameter>，把别人的参数抢走。
+          if (tags[q].start >= bodyEnd) break;
           if (tags[q].isClose && tags[q].name === 'parameter') return tags[q].start;
         }
         return -1;

@@ -113,9 +113,15 @@ export function rescueFinishedMessage(message, { allowed = new Set(), onRescued,
 
   if (!parsed.hadMarkup) return message;
   // 不能挽救：至少保证原文不落盘。剥离后若正文为空，会自然进入现有空回复兜底。
-  const cleanText = parsed.cleanText ?? stripRawToolCallMarkup(joined).cleanText;
+  const stripped = stripRawToolCallMarkup(joined);
+  const cleanText = parsed.cleanText ?? stripped.cleanText;
   try {
-    onStripped?.(parsed.calls.map((call) => call.name));
+    // ★ 半截标签（没有完整 invoke）时 parsed.calls 是空的 —— 直接报空数组
+    //   等于什么都没观测到。退回 strip 扫出来的 attemptedTools，日志才说得清
+    //   "它到底想调什么"。
+    onStripped?.(parsed.calls.length
+      ? parsed.calls.map((call) => call.name)
+      : (stripped.attemptedTools ?? []));
   } catch { /* 同上 */ }
   return { ...message, content: withCleanedText(message, cleanText) };
 }

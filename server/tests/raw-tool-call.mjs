@@ -114,13 +114,36 @@ await test('★ 未闭合的半截块：strip 清掉，parse 不报 complete', (
   assert.equal(parseRawDsmlToolCalls(half).complete, false);
 });
 
-await test('★ 流式遮罩：出现未闭合起始标记就截断其后内容，已闭合块不影响前半段', () => {
+await test('★ 流式遮罩：未闭合块切掉，闭合块**也**切（否则闭合瞬间整段反吐）', () => {
   assert.equal(maskStreamingRawToolCall(`前半段 ${t('function_calls')}${t('invoke name="bash"')}`), '前半段 ');
   // 普通文本原样返回
   assert.equal(maskStreamingRawToolCall('正常输出'), '正常输出');
-  // 完整块（闭合）不触发流式截断：最终由 strip/parse 处理
-  const complete = `前半段 ${t('calls')}${t('invoke name="list_bots"')}${c('invoke')}${c('calls')}`;
-  assert.equal(maskStreamingRawToolCall(complete), complete);
+  // ★ 完整闭合块同样要切：闭合标签到达时若不再切，前面一直压住的整段 DSML
+  //   会在这一帧一次性重新出现（真机：闪一下原始标签）。
+  const complete = `前半段 ${t('calls')}${t('invoke name="list_bots"')}${c('invoke')}${c('calls')}后半段`;
+  assert.equal(maskStreamingRawToolCall(complete), '前半段 后半段');
+  assert.equal(maskStreamingRawToolCall(complete).includes('DSML'), false);
+});
+
+await test('★ 流式遮罩：末尾逐字流出的半截前缀也要切（<｜ / <| / <｜D / <｜DSML）', () => {
+  for (const tail of ['<｜', '<|', '<｜D', '<｜DS', '<｜DSM', '<｜DSML', '<｜DSML｜', '< | DS']) {
+    assert.equal(maskStreamingRawToolCall(`正在输出${tail}`), '正在输出', `半截前缀 ${tail} 不该漏出去`);
+  }
+  // 不误伤：普通竖线文本、末尾空格、围栏代码块里的示例
+  assert.equal(maskStreamingRawToolCall('a | b'), 'a | b');
+  assert.equal(maskStreamingRawToolCall('结尾有空格 '), '结尾有空格 ', '不做 trim');
+  assert.equal(maskStreamingRawToolCall('```\n<｜DS\n```'), '```\n<｜DS\n```', '代码块里的示例不动');
+});
+
+await test('★ 跨 invoke 边界：前一个 invoke 的未闭合参数不吞后一个的闭合标签', () => {
+  const text = t('calls')
+    + t('invoke name="bad"') + t('parameter name="x"') + 'leaked'
+    + c('invoke')
+    + t('invoke name="good"') + t('parameter name="y"') + 'ok' + c('parameter') + c('invoke')
+    + c('calls');
+  const parsed = parseRawDsmlToolCalls(text);
+  assert.deepEqual(parsed.calls, [{ name: 'good', arguments: { y: 'ok' } }],
+    '坏的那条丢掉，好的那条参数必须完整');
 });
 
 await test('★ sanitizeContextMessages：清掉历史污染，干净消息零拷贝', () => {

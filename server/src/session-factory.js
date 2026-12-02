@@ -114,6 +114,34 @@ function buildTeamRosterSnapshot(store) {
   }
 }
 
+/**
+ * 会话历史净化扩展（context 钩子）。
+ *
+ * ★ 解决"自我模仿"：老 .jsonl 里那条带原始 `<｜DSML｜…` 的回复如果不清理，
+ *   模型下一轮看见自己的上一轮就会照着再来一遍 —— 只改解析逻辑救不回来。
+ *   这里每次请求前洗一遍（纯函数、无泄露时零拷贝）。
+ *
+ * ★ 必须是**命名扩展对象**（和 `createPolicyExtension(...)` 的返回值同形），
+ *   不能写成 `() => ({ name, factory })`：DefaultResourceLoader 里是
+ *   `const factory = isNamed ? input.factory : input;` —— 传函数时它把**那个函数
+ *   本身**当 factory 调，我们返回的对象被整块丢掉，`pi.on('context')` 永远
+ *   不注册（扩展变成死代码，历史清洗静默失效）。
+ *
+ * 提成常量而不是内联：这样它能被单测直接拿真 `DefaultResourceLoader` 加载验证。
+ */
+export const DSML_CONTEXT_EXTENSION = Object.freeze({
+  name: 'dsml-context-sanitizer',
+  hidden: true,
+  factory: (pi) => {
+    pi.on('context', (event) => {
+      const messages = event?.messages;
+      if (!Array.isArray(messages)) return undefined;
+      const cleaned = sanitizeContextMessages(messages);
+      return cleaned === messages ? undefined : { messages: cleaned };
+    });
+  },
+});
+
 export function createSessionBuilder({
   runner, health, resolveModel, modelLabel,
   config: scopedConfig = null,
@@ -475,25 +503,7 @@ export function createSessionBuilder({
       agentDir: getAgentDir(),
       // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
       extensionFactories: [
-        /**
-         * 会话历史净化（context 钩子）。
-         *
-         * ★ 解决"自我模仿"：老 .jsonl 里那条带原始 `<｜DSML｜…` 的回复如果不清理，
-         *   模型下一轮看见自己的上一轮就会照着再来一遍 —— 只改解析逻辑救不回来。
-         *   这里每次请求前洗一遍（纯函数、无泄露时零拷贝）。
-         */
-        () => ({
-          name: 'dsml-context-sanitizer',
-          hidden: true,
-          factory: (pi) => {
-            pi.on('context', (event) => {
-              const messages = event?.messages;
-              if (!Array.isArray(messages)) return undefined;
-              const cleaned = sanitizeContextMessages(messages);
-              return cleaned === messages ? undefined : { messages: cleaned };
-            });
-          },
-        }),
+        DSML_CONTEXT_EXTENSION,
         createPolicyExtension({
           roomId,
           bot,
