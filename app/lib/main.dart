@@ -28,7 +28,6 @@ import 'window_chrome.dart';
 import 'screens/home_shell.dart';
 import 'screens/host_connect_screen.dart';
 import 'theme.dart';
-import 'widgets/toast.dart';
 import 'update_info.dart';
 import 'widgets/pair_request_dialog.dart';
 import 'widgets/update_prompt.dart';
@@ -507,32 +506,18 @@ class _OrbisAppState extends State<OrbisApp>
     if (!mounted || info == null) return;
     if (!shouldPromptUpdate(info, _state.skippedUpdateVersion)) return;
 
-    // 同上：要用 Navigator 的 context，否则 showDialog 找不到 Navigator
-    final navContext = _navKey.currentContext;
+    // ★ 必须用 **Navigator 的** context（`_navKey.currentContext`）：
+    //   `_OrbisAppState` 自己位于 MaterialApp **之上**，拿它去 showDialog /
+    //   Navigator.of 会抛 "Navigator not found" —— 真机表现就是首页弹窗里
+    //   点「下载」什么都不会发生（异常被吞进 app_log）。
+    //   每次 await 之后重新取一次并校验 mounted：弹窗期间用户可能已经关掉页面。
+    var navContext = _navKey.currentContext;
     if (navContext == null || !navContext.mounted) return;
-    final choice = await showUpdateDialog(navContext, info);
-    if (!mounted) return;
-
-    switch (choice) {
-      case UpdateChoice.later:
-        await _state.skipUpdateVersion(info.latest);
-      case UpdateChoice.openPage:
-        if (info.pageUrl.isNotEmpty) {
-          try {
-            await Process.run(Platform.isWindows ? 'explorer' : 'open', [
-              info.pageUrl,
-            ]);
-          } catch (_) {}
-        }
-      case UpdateChoice.download:
-        final result = await downloadUpdate(context, info);
-        if (!mounted) return;
-        if (result.ok) {
-          await showDownloadDoneDialog(context, path: result.path!, info: info);
-        } else if (result.error != null && result.error != '已取消') {
-          toast(context, '下载失败：${result.error}');
-        }
-    }
+    await runUpdatePromptFlow(
+      navContext,
+      info,
+      onSkip: (version) => _state.skipUpdateVersion(version),
+    );
   }
 
   @override

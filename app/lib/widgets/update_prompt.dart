@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../l10n/l10n.dart';
 import '../save_file.dart';
 import '../theme.dart';
 import '../update_info.dart';
+import 'toast.dart';
 
 /// 更新提示：问用户要不要下载，确认后才真正开始下载。
 ///
@@ -139,10 +141,16 @@ Future<UpdateChoice> showUpdateDialog(
 
 /// 下载进度对话框的结果
 class DownloadResult {
-  const DownloadResult({this.path, this.error});
+  const DownloadResult({this.path, this.error, this.cancelled = false});
 
   final String? path;
   final String? error;
+
+  /// 用户主动取消（取消保存 / 取消下载）。
+  ///
+  /// ★ 以前调用方靠 `error != '已取消'` 判断 —— 那是拿**中文文案**当契约：
+  ///   英文界面下永远不成立，取消会被当成"下载失败"弹一个红 toast。
+  final bool cancelled;
 
   bool get ok => path != null;
 }
@@ -177,6 +185,13 @@ Future<DownloadResult> downloadUpdate(
   final progress = ValueNotifier<double>(0);
   final cancel = Completer<void>();
   final navigator = Navigator.of(context, rootNavigator: true);
+
+  /// 进度对话框还开着吗？
+  ///
+  /// ★ 取消按钮会自己 pop；`finally` 里再 pop 一次就会把**下层页面**关掉
+  ///   （真机：点取消 → 整个设置页跟着消失）。所以两边共用这个守卫，
+  ///   谁先关谁负责把它置 false。
+  var dialogOpen = true;
 
   // 进度对话框：只能点"取消"关，或者下载结束由我们关
   unawaited(
@@ -232,15 +247,18 @@ Future<DownloadResult> downloadUpdate(
         actions: [
           TextButton(
             onPressed: () {
-              // 先发取消信号（让下载循环断开），再关这个弹窗
+              // 先发取消信号（让下载循环断开），再关这个弹窗。
+              // ★ 置 dialogOpen=false 必须在 pop 之前：否则 finally 会再 pop 一次，
+              //   把下面的页面一起关掉。
               if (!cancel.isCompleted) cancel.complete();
+              dialogOpen = false;
               Navigator.of(ctx).pop();
             },
             child: Text(strings.t('common.cancel')),
           ),
         ],
       ),
-    ),
+    ).whenComplete(() => dialogOpen = false),
   );
 
   try {
@@ -257,20 +275,28 @@ Future<DownloadResult> downloadUpdate(
         ? info.assetName
         : 'Orbis-${info.latest}${_extOf(info.assetUrl)}';
     final path = await saveAttachment(name: name, bytes: bytes);
-    if (path == null)
-      return DownloadResult(error: strings.t('update.cancelled'));
+    if (path == null) {
+      return DownloadResult(error: strings.t('update.cancelled'), cancelled: true);
+    }
     return DownloadResult(path: path);
   } on _DownloadCancelled {
-    return DownloadResult(error: strings.t('update.cancelled'));
+    return DownloadResult(error: strings.t('update.cancelled'), cancelled: true);
   } on _UpdateHttpStatus catch (err) {
     return DownloadResult(
       error: strings.tf('update.downloadFailed', {'status': err.status}),
     );
   } catch (err) {
+    // ★ 用户点过取消时，任何异常都算"取消"，不算失败。
+    //   真实下载器抛的是内部信号 `_DownloadCancelled`，但注入的 fetch
+    //   （测试 / 别的实现）可能抛别的东西 —— 判据要落在"用户是否按了取消"上。
+    if (cancel.isCompleted) {
+      return DownloadResult(error: strings.t('update.cancelled'), cancelled: true);
+    }
     return DownloadResult(error: '$err');
   } finally {
-    // 只关我们自己弹的那个：用 canPop 判会误关别的路由
-    if (navigator.mounted) {
+    // 只关我们自己弹的那个，且**只关一次**：取消按钮已经关过就别再 pop。
+    if (dialogOpen && navigator.mounted) {
+      dialogOpen = false;
       try {
         navigator.pop();
       } catch (_) {}
@@ -448,5 +474,82 @@ Future<void> revealInFileManager(String path) async {
     }
   } catch (_) {
     // 打不开目录无伤大雅：文件已经落盘，用户知道自己存的哪里
+  }
+}
+
+
+/// 「检查到更新 → 问用户 → 下载 / 打开页面 / 以后再说」的**唯一**流程。
+///
+/// ## 为什么必须收口成一个函数
+///
+/// 首页启动弹窗和设置页手动检查各写过一遍，两份都在自己处理
+/// 「打开页面要不要校验」「取消算不算失败」——于是两份都踩过同一个坑：
+/// 拿中文字符串 `!= '已取消'` 当契约（英文界面取消会弹红 toast）。
+///
+/// 现在两条入口都调它，安全校验与文案只有一处。
+///
+/// @param onSkip 用户点「以后再说」时调用（记住这个版本，下次不再问）
+Future<void> runUpdatePromptFlow(
+  BuildContext context,
+  UpdateInfo info, {
+  required Future<void> Function(String version) onSkip,
+  /// 注入点：单测换掉真实下载（不联网、不走保存对话框）。
+  Future<List<int>> Function(
+    String url,
+    void Function(double progress), {
+    Future<void>? cancelSignal,
+  })? fetch,
+}) async {
+  final strings = L10n.s(context);
+  final choice = await showUpdateDialog(context, info);
+  if (!context.mounted) return;
+
+  switch (choice) {
+    case UpdateChoice.later:
+      await onSkip(info.latest);
+      return;
+
+    case UpdateChoice.openPage:
+      if (!isSafeWebUrl(info.pageUrl)) {
+        toast(context, strings.t('update.insecureUrl'), kind: ToastKind.error);
+        return;
+      }
+      var opened = false;
+      try {
+        if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+          await Process.run(
+            Platform.isWindows ? 'explorer' : 'open',
+            [info.pageUrl],
+          );
+          opened = true;
+        } else {
+          opened = await launchUrl(
+            Uri.parse(info.pageUrl),
+            mode: LaunchMode.externalApplication,
+          );
+        }
+      } catch (_) {
+        opened = false;
+      }
+      if (!opened && context.mounted) {
+        toast(context, strings.t('update.openUrlFailed'), kind: ToastKind.error);
+      }
+      return;
+
+    case UpdateChoice.download:
+      final result = await downloadUpdate(context, info, fetch: fetch);
+      if (!context.mounted) return;
+      if (result.ok) {
+        await showDownloadDoneDialog(context, path: result.path!, info: info);
+        return;
+      }
+      // ★ 取消不是失败：不再拿中文字符串去比，英文界面也不会误报
+      if (result.cancelled) return;
+      toast(
+        context,
+        strings.tf('settings.update.downloadFailed', {'error': result.error ?? ''}),
+        kind: ToastKind.error,
+      );
+      return;
   }
 }

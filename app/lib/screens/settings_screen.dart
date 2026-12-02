@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -800,34 +799,14 @@ class _UpdateRowState extends State<_UpdateRow> {
       toast(context, s.tf('settings.update.latest', {'version': info.current}));
       return;
     }
-    // 有新版本：走同一个提示流程，用户确认后下载
+    // 有新版本：走与首页启动弹窗**完全相同**的那一套流程
+    // （安全校验、取消语义、文案只有一处；这里不再自己拼一份）。
     if (!mounted) return;
-    final choice = await showUpdateDialog(context, info);
-    if (!mounted) return;
-    if (choice == UpdateChoice.later) {
-      await widget.state.skipUpdateVersion(info.latest);
-      return;
-    }
-    if (choice == UpdateChoice.openPage && info.pageUrl.isNotEmpty) {
-      try {
-        await Process.run(Platform.isWindows ? 'explorer' : 'open', [
-          info.pageUrl,
-        ]);
-      } catch (_) {}
-      return;
-    }
-    if (choice == UpdateChoice.download) {
-      final result = await downloadUpdate(context, info);
-      if (!mounted) return;
-      if (result.ok) {
-        await showDownloadDoneDialog(context, path: result.path!, info: info);
-      } else if (result.error != null && result.error != '已取消') {
-        toast(
-          context,
-          s.tf('settings.update.downloadFailed', {'error': result.error}),
-        );
-      }
-    }
+    await runUpdatePromptFlow(
+      context,
+      info,
+      onSkip: (version) => widget.state.skipUpdateVersion(version),
+    );
   }
 
   @override
