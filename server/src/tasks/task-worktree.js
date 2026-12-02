@@ -34,7 +34,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { locateGit, resolveRepoLayout } from '../git-ops.js';
-import { repoTrustVerdict, insideRoot } from '../repo-trust.js';
+import { repoTrustVerdict, insideRoot, insideRealRoot } from '../repo-trust.js';
 import { acquireRepoWrite, releaseRepoWrite } from '../repo-lock.js';
 import {
   WORKTREE_DIR_NAME, worktreeBranchOf, worktreeRelPathOf,
@@ -332,6 +332,16 @@ export function createWorktreeManager({
     if (abs !== root && !abs.startsWith(normalizedRoot)) {
       return { ok: false, code: 'outside_workspace', text: `worktreeRepo「${rel}」跑到 workspace 外面了，拒绝` };
     }
+    // ★ (#16) 词法在根内不等于真的在根内：workspace 里放一个指向外面的软链接
+    //   （`proj -> /tmp/other`），按词法判明明合法，git 却会在那个外部仓里建 worktree
+    //   —— 每个成员提交的东西直接落到别人的目录。所以再按真实路径判一次。
+    const real = insideRealRoot(root, abs);
+    if (!real.ok) {
+      return {
+        ok: false, code: 'outside_workspace',
+        text: `worktreeRepo「${rel}」解析后的真实路径 ${real.path} 已经在 workspace 外面（软链接指向外部），拒绝`,
+      };
+    }
     return { ok: true, dir: abs };
   }
 
@@ -365,6 +375,15 @@ export function createWorktreeManager({
       return {
         ok: false, code: 'outside_trust',
         text: `worktree 落点 ${worktreePath} 不在 workspace 内，拒绝（沙箱与信任域都要求它在里面）`,
+      };
+    }
+    // ★ (#16) 落点的父目录可能是个软链接（`.worktrees -> /tmp/shared`）：
+    //   词法上还在 workspace 里，实际写出去的就是别人的目录。按真实路径再判。
+    const realDrop = insideRealRoot(root, worktreePath);
+    if (!realDrop.ok) {
+      return {
+        ok: false, code: 'outside_trust',
+        text: `worktree 落点 ${worktreePath} 的真实路径 ${realDrop.path} 已跑到 workspace 外面（软链接），拒绝`,
       };
     }
 

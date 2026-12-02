@@ -229,6 +229,8 @@ const TESTS = [
   'long-task-worktree',
   // 集群全景投影 + 候选经验通知（2.0 集群 C5）
   'long-task-waterfall-lessons',
+  // v2.1.2 安全与稳定性加固（MCP/沙箱、软链接逃逸、抓取上限、队列有界、口令脱敏）
+  'v212-hardening',
   // 长度上限截断止血 + 高水位压缩补盲 + 小窗口技能预算（真机 3b）
   'turn-length-truncation',
   // 技能注入真的接线（复审 P0：skillBudget 未声明导致静默 ReferenceError）

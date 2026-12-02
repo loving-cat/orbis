@@ -37,14 +37,18 @@ export const MAX_WORKERS = 2;
 let seq = 0;
 
 /** 单条任务的结果形状：`{ok:true, value}` 或 `{ok:false, error}`。 */
+/** 队列上限：再多的任务就明确拒绝，避免一次拖进上千个附件把内存/句柄吃光。 */
+const MAX_QUEUE = 16;
+
 function fail(error, code = 'extract_failed') {
   return { ok: false, code, error: String(error ?? '解析失败').slice(0, 400) };
 }
 
 export class ExtractPool {
   /**
-   * @param {{size?:number, timeoutMs?:number, heapMb?:number, workerFile?:string, createWorker?:Function}} [opts]
-   *   `createWorker` 可注入（单测造"起不来"与"超时"两种现场）。
+   * @param {{size?:number, timeoutMs?:number, heapMb?:number, workerFile?:string, createWorker?:Function, maxQueue?:number}} [opts]
+   *   `createWorker` 可注入（单测造"起不来"与"超时"两种现场）；
+   *   `maxQueue` 是排队上限（默认 16，单测注入小值验证 `pool_busy`）。
    */
   constructor({
     size = DEFAULT_WORKERS,
@@ -52,6 +56,7 @@ export class ExtractPool {
     heapMb = WORKER_HEAP_MB,
     workerFile = WORKER_FILE,
     createWorker = null,
+    maxQueue = MAX_QUEUE,
   } = {}) {
     this.size = Math.max(1, Math.min(Number(size) || DEFAULT_WORKERS, MAX_WORKERS));
     this.timeoutMs = Math.max(1_000, Number(timeoutMs) || TASK_TIMEOUT_MS);
@@ -61,6 +66,12 @@ export class ExtractPool {
     /** @type {Array<{worker:Worker, busy:boolean}>} */
     this.slots = [];
     this.queue = [];
+    /**
+     * ★ 队列有界（#18）：一次拖进几百个附件时，无界队列会把每个任务的
+     *   路径/选项都攒在内存里，并且永远排在后面（前端看到的是"点了没反应"）。
+     *   满了就直接告诉调用方 `pool_busy`，由它回退主线程或提示稍后重试。
+     */
+    this.maxQueue = Math.max(1, Number(maxQueue) || MAX_QUEUE);
     this.dead = false;
     this.fallbackLogged = false;
     this.stats = { tasks: 0, timeouts: 0, crashes: 0, fallbacks: 0 };
@@ -127,6 +138,13 @@ export class ExtractPool {
    */
   run({ op = 'text', filePath, options = {} }) {
     if (!this.#ensure()) return Promise.resolve({ ok: false, code: 'pool_unavailable', error: '线程池不可用' });
+    if (this.queue.length >= this.maxQueue) {
+      return Promise.resolve({
+        ok: false,
+        code: 'pool_busy',
+        error: '附件解析队列已满，请稍后重试',
+      });
+    }
     return new Promise((resolve) => {
       this.queue.push({ op, filePath, options, resolve });
       this.#pump();

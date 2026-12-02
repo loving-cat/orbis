@@ -3911,7 +3911,7 @@ export class Store {
    * 扫描并原地打码房间最近若干条消息中的明文 API Key / Token。
    * 通过 updateMessage 触发 msg.updated，使桌面/手机客户端气泡同步变成掩码。
    */
-  redactRoomSecrets(roomId, extraSecrets = [], { limit = 20 } = {}) {
+  redactRoomSecrets(roomId, extraSecrets = [], { limit = 20, minExtraLength = 8 } = {}) {
     const list = this.messages.get(roomId);
     if (!Array.isArray(list) || !list.length) return 0;
     const cap = Math.max(1, Math.min(Number(limit) || 20, 200));
@@ -3919,7 +3919,8 @@ export class Store {
     let updated = 0;
     for (const msg of slice) {
       if (!msg || typeof msg.text !== 'string' || !msg.text) continue;
-      const nextText = redactChatSecrets(msg.text, extraSecrets);
+      // ★ 阈值透传：站点口令这种用户明确写进聊天的值，6 位也要打码（#13）
+      const nextText = redactChatSecrets(msg.text, extraSecrets, { minExtraLength });
       if (nextText === msg.text) continue;
       this.updateMessage(roomId, msg.id, {
         text: nextText,

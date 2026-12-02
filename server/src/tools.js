@@ -25,6 +25,8 @@ import { webSearch, webFetch } from './web.js';
 import { runEgoScript, formatEgoError } from './ego-browser.js';
 import { isSupported as islandSupported } from './desktop-island-win.js';
 import { shells } from './shells.js';
+import { redactChatSecrets } from './chat-redact.js';
+import { insideRealRoot } from './repo-trust.js';
 import { listWindows, captureScreenshot, screenshotPath, describeWindow } from './desktop-observe.js';
 import {
   desktopInputSession, desktopInputPlatform, REFUSE,
@@ -156,10 +158,20 @@ const ok = (text, details = {}) => ({ content: [{ type: 'text', text }], details
 const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], details, isError: true });
 
 /** 相对工作目录解析路径，越界就拒绝 */
+/**
+ * 把模型给的路径解析成工作目录里的绝对路径；越界（含**软链接逃逸**）返回 null。
+ *
+ * ★ 只做词法校验是不够的（#6 / #16）：工作目录里放一个指向用户主目录下
+ *   `.ssh` 的软链接（`notes -> <家目录>/.ssh`），`notes/id_rsa` 词法上明明在根内，
+ *   实际读写的是外面。所以词法过了之后还要按**真实路径**再判一次；目标尚未
+ *   创建时用最近的存在祖先 + 剩余段拼回，避免"新文件先建软链接目录再写"这种绕过。
+ */
 function insideWorkspace(input, cfg = defaultConfig) {
   const full = path.resolve(cfg.workspace, String(input ?? ''));
   const rel = path.relative(cfg.workspace, full);
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  const verdict = insideRealRoot(cfg.workspace, full);
+  if (!verdict.ok) return null;
   return full;
 }
 
@@ -1575,6 +1587,13 @@ export function buildChiefTools({
         const r = siteDrafts.upsert({ roomId, botId, data: params });
         if (r.error) return fail(r.error);
         const d = r.draft;
+        // ★ (#13) 用户把同一个口令直接说在群里时，那一句会留在消息里明文可见。
+        //   一收到口令就**立刻**把本房间最近的明文打码（阈值放到 6 位），
+        //   不必等入库 —— 口令在草稿阶段就已经是敏感数据了。
+        const staged = String(params?.password ?? '').trim();
+        if (staged) {
+          try { store.redactRoomSecrets?.(roomId, [staged], { minExtraLength: 6 }); } catch { /* 打码失败不影响记录 */ }
+        }
         return ok(
           `已记下「${d.name}」的结构：${d.modules.length} 个模块。\n` +
             `还没入库 —— 抓齐后调 confirm_site 让用户确认。\n` +
@@ -1597,7 +1616,13 @@ export function buildChiefTools({
         if (!draft) {
           return fail('还没有草稿。先用 stage_site 记下摸到的结构。');
         }
-        const text = describeDraftForConfirm(draft);
+        // ★ (#13) 卡片文案再过一道脱敏：口令绝不能出现在由我们主动发出的卡片里
+        //   （草稿的 summary / 模块 note 是模型自由文本，可能把口令原样抄进去）。
+        const text = redactChatSecrets(
+          describeDraftForConfirm(draft),
+          [String(draft?.password ?? '').trim()].filter(Boolean),
+          { minExtraLength: 6 },
+        );
         const options = draftConfirmOptions(draft);
         // 主控本身不带 ask_user（它直接跟用户说话），所以这里自己写一条卡片。
         // 这是**唯一**允许主控发卡片的场景：接入一个外部系统是长期契约，
@@ -1648,6 +1673,12 @@ export function buildChiefTools({
         });
         if (added.error) return fail(added.error);
         const site = added.site;
+        // ★ (#13) 入库成功这一刻再把口令相关明文清一遍：用户可能在确认前后
+        //   又复述过一次口令，那几条消息同样要打码（6 位阈值）。
+        const committed = String(draft?.password ?? '').trim();
+        if (committed) {
+          try { store.redactRoomSecrets?.(roomId, [committed], { minExtraLength: 6 }); } catch { /* 打码失败不影响入库 */ }
+        }
 
         // 建团队：沿用现成的"一个系统一个团队"逻辑（与设置页按钮完全一致）
         const teamName = String(params.teamName ?? `${site.name} 团队`).slice(0, 40);

@@ -35,6 +35,22 @@ const MAX_TEXT_CHARS = Number(readBrandEnv(process.env, 'WEB_MAX_CHARS') || 8000
 const MAX_BYTES = 4 * 1024 * 1024;
 
 /**
+ * 不读 body 就放弃这次响应时，**先把 body 关掉**。
+ *
+ * ★ 为什么要显式做：`publicFetch` 把"这次抓取的超时"绑到了 body 读完之后
+ *   （见 net-guard 的 holdTimeoutUntilBodyEnds）。拿到 404 就 throw 的话，
+ *   那个 ref 住的定时器没人释放 —— 它会把进程额外压住一个超时时长（默认 15s），
+ *   长跑的服务端会攒一堆这样的定时器。
+ */
+async function discardBody(res) {
+  try {
+    await res?.body?.cancel?.();
+  } catch {
+    // 已经读完 / 已经取消：不需要处理
+  }
+}
+
+/**
  * 搜索用的抓取。web_fetch 自己调 publicFetch，同样逐跳校验。
  * 没代理时直连并钉住已解析地址；开了代理则交给 proxyFetch。
  */
@@ -103,12 +119,60 @@ function explainFetchError(err, url) {
   return `${host} 抓取失败：${msg.slice(0, 160)}`;
 }
 
-/** 读响应体，但设上限 */
-async function readCapped(res) {
-  const buf = await res.arrayBuffer();
-  const bytes = Buffer.from(buf);
-  if (bytes.length <= MAX_BYTES) return bytes.toString('utf8');
-  return bytes.subarray(0, MAX_BYTES).toString('utf8');
+/**
+ * 读响应体，但**在流上**设上限，并且整个读取过程受超时约束。
+ *
+ * ★ 以前是 `await res.arrayBuffer()` 然后再截：上限只有在**全部读进内存之后**
+ *   才生效，等于没有上限 —— 对面回一个 500 MB 的页面，进程先 OOM 再谈截断。
+ *   而且 arrayBuffer 没有超时：body 卡住就永远挂着（`publicFetch` 那边已经
+ *   把超时绑到 body 结束，这里再兜一道自己的截止时间）。
+ *
+ * @param {Response} res
+ * @param {{maxBytes?:number, timeoutMs?:number}} [opts]
+ * @returns {Promise<string>}
+ */
+async function readCapped(res, { maxBytes = MAX_BYTES, timeoutMs = 0 } = {}) {
+  const body = res?.body;
+  if (!body || typeof body.getReader !== 'function') {
+    // 测试 stub / 老实现：没有流就退回一次性读取，行为与以前一致
+    const bytes = Buffer.from(await res.arrayBuffer());
+    return bytes.subarray(0, maxBytes).toString('utf8');
+  }
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    if (!(timeoutMs > 0)) return;
+    timer = setTimeout(() => {
+      reject(new Error('读取响应体超时'));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), timeout]);
+      if (done) break;
+      const chunk = Buffer.from(value ?? []);
+      const room = maxBytes - size;
+      if (chunk.length >= room) {
+        chunks.push(chunk.subarray(0, Math.max(0, room)));
+        size = maxBytes;
+        // 读满上限就收手：不再等对面把剩下的吐完
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(chunk);
+      size += chunk.length;
+    }
+  } catch (err) {
+    // 超时 / 读挂：把流关掉，别留一个半开的连接
+    await reader.cancel().catch(() => {});
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 /** HTML → 可读文本。去掉脚本/样式/导航那些噪音，块级元素之间补换行。 */
@@ -176,7 +240,10 @@ async function searchConfigured(query, limit) {
   const res = await fetchWithTimeout(url, {
     headers: key ? { authorization: `Bearer ${key}` } : {},
   });
-  if (!res.ok) throw new Error(`搜索接口 ${res.status}`);
+  if (!res.ok) {
+    await discardBody(res);
+    throw new Error(`搜索接口 ${res.status}`);
+  }
   const json = await res.json();
   // 常见几种返回形状都认一下（brave / tavily / serper / 自建）
   const rows =
@@ -195,7 +262,10 @@ async function searchDuckDuckGo(query, limit) {
   const res = await fetchWithTimeout(url.toString(), {
     headers: { referer: 'https://duckduckgo.com/', accept: 'text/html' },
   });
-  if (!res.ok) throw new Error(`DuckDuckGo ${res.status}`);
+  if (!res.ok) {
+    await discardBody(res);
+    throw new Error(`DuckDuckGo ${res.status}`);
+  }
   const $ = cheerio.load(await readCapped(res));
   const out = [];
   $('.result, .web-result').each((_, el) => {
@@ -219,7 +289,10 @@ async function searchBing(query, limit) {
   const res = await fetchWithTimeout(url.toString(), {
     headers: { referer: 'https://www.bing.com/', accept: 'text/html' },
   });
-  if (!res.ok) throw new Error(`Bing ${res.status}`);
+  if (!res.ok) {
+    await discardBody(res);
+    throw new Error(`Bing ${res.status}`);
+  }
   const $ = cheerio.load(await readCapped(res));
   const out = [];
   $('li.b_algo').each((_, el) => {
@@ -285,11 +358,21 @@ export async function webFetch(url, { maxChars = MAX_TEXT_CHARS, fetchImpl, look
 
   let res;
   let finalUrl = target;
+  const budgetMs = timeoutMs ?? FETCH_TIMEOUT_MS;
+  const deadline = budgetMs > 0 ? Date.now() + budgetMs : 0;
   try {
     const out = await publicFetch(
       target,
       { headers: { 'user-agent': UA, accept: 'text/html,*/*' } },
-      { fetchImpl, lookup, timeoutMs: timeoutMs ?? FETCH_TIMEOUT_MS, scope: 'untrusted' },
+      {
+        fetchImpl,
+        lookup,
+        timeoutMs: budgetMs,
+        scope: 'untrusted',
+        // ★ 流式截断：拿到前 4 MiB 就够做可读化了，剩下的不必读进内存（#20）
+        maxBytes: MAX_BYTES,
+        truncateOnMaxBytes: true,
+      },
     );
     res = out.res;
     finalUrl = out.url;
@@ -301,10 +384,15 @@ export async function webFetch(url, { maxChars = MAX_TEXT_CHARS, fetchImpl, look
     // 把底层异常翻成人话 —— 模型据此换路，而不是自己去 curl 十几遍
     throw new Error(explainFetchError(err, target.toString()));
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+  if (!res.ok) {
+    await discardBody(res);
+    throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+  }
 
   const type = (res.headers.get('content-type') || '').toLowerCase();
-  const raw = await readCapped(res);
+  // 读 body 用**剩余**预算：建连已经花掉的那部分不能重复给。
+  const remainingMs = deadline > 0 ? Math.max(1, deadline - Date.now()) : 0;
+  const raw = await readCapped(res, { maxBytes: MAX_BYTES, timeoutMs: remainingMs });
   const pageUrl = finalUrl.toString();
 
   if (type.includes('json')) {

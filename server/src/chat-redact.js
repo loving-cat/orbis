@@ -33,14 +33,18 @@ const BEARER_PATTERN = /\bBearer\s+([A-Za-z0-9._~+/=-]{20,})\b/gi;
  * @param {string[]} [extraSecrets]
  * @returns {string}
  */
-export function redactChatSecrets(text, extraSecrets = []) {
+export function redactChatSecrets(text, extraSecrets = [], { minExtraLength = 8 } = {}) {
   let out = String(text ?? '');
   if (!out) return out;
 
+  // ★ 阈值可调（#13）：默认 8 是为了不误伤 "files"/"token" 这类正常词；
+  //   但站点口令这种**用户明确写进聊天**的值，6 位也必须打码 ——
+  //   stage_site / commit_site 传入时就带 `minExtraLength: 6`。
+  const minLen = Number.isFinite(Number(minExtraLength)) ? Math.max(1, Math.floor(Number(minExtraLength))) : 8;
   const extras = [...new Set(
     (Array.isArray(extraSecrets) ? extraSecrets : [])
       .map((v) => String(v ?? '').trim())
-      .filter((v) => v.length >= 8),
+      .filter((v) => v.length >= minLen),
   )].sort((a, b) => b.length - a.length);
 
   for (const sec of extras) {

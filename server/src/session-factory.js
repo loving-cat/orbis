@@ -341,6 +341,13 @@ export function createSessionBuilder({
     //   “授权上写了 mode、运行时根本不看”，§8 整节形同虚设。
     const execMode = executionModeOf({ bot, sandboxedToolNames: shellTools.map((t) => t.name) });
 
+    // ★ 这个会话建的时候 Bot 有没有挂外部 MCP。与「现在」不一致 = 会话过期，
+    //   必须重建一版（见 configurationCurrent）。
+    const hasMcpNow = () => {
+      try { return store.mcpServersFor(botId).length > 0; } catch { return false; }
+    };
+    const initialHasMcp = hasMcpNow();
+
     const baseAppendPrompt = buildAppendSystemPrompt(bot, {
       userName: store.userName(),
       // ★ 用户的习惯（规格 spec-intent-and-habits-v1.md §3）：只放 strong、最多 5 条。
@@ -436,6 +443,9 @@ export function createSessionBuilder({
           bot,
           grantGate: runner.grantGate ?? null,
           mode: execMode,
+          // 这个会话这一版到底有没有沙箱命令工具：policy-hook 用它判断
+          // 「会话是没沙箱建的、但 Bot 现在挂了 MCP」这种后门场景（#1）。
+          sandboxedShell: shellTools.length > 0,
           talkLane: isolatedLane,
           config,
           store,
@@ -516,7 +526,11 @@ export function createSessionBuilder({
       session,
       bot,
       configurationCurrent: () => roleKey ===
-        roleConfigurationKey(store.getRoom(roomId), store.getBot(botId)),
+        roleConfigurationKey(store.getRoom(roomId), store.getBot(botId))
+        // ★ MCP 挂载状态也是"这份会话够不够新"的一部分：
+        //   会话建好后用户才给 Bot 挂上 MCP → 这版会话里没有沙箱命令工具，
+        //   再复用它就是「有外部能力却没沙箱」。判成过期，让它重建。
+        && initialHasMcp === hasMcpNow(),
     };
   };
 }

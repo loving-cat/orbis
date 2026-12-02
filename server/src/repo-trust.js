@@ -30,6 +30,7 @@
  *     而不是我们替他决定"反正只是读对象"。
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -111,4 +112,64 @@ export function __setPathForTest(mod, sep) {
   pathRelative = (from, to) => mod.relative(from, to);
   isAbsolutePath = (p) => mod.isAbsolute(p);
   pathSep = sep;
+}
+
+/**
+ * 把一条路径解析成**真实**路径（跟随符号链接）；目标还不存在时，退到最近的
+ * 存在祖先，再把剩下的相对段原样拼回去。
+ *
+ * ★ 为什么不能直接 `realpathSync(target)`：用户完全可能写一个还没创建的文件
+ *   （`write` / `extract` 的落点）。目标不存在就判定"不可校验"而放行，
+ *   等于给「先建软链接目录 → 再往里写」留了后门。
+ *
+ * @param {string} target 绝对路径
+ * @param {object} [deps] `{ realpathSync, existsSync }`（单测注入）
+ * @returns {string} 尽量解析过的绝对路径（解析失败时退回 path.resolve）
+ */
+export function realpathish(target, deps = {}) {
+  const realpathSync = deps.realpathSync ?? fs.realpathSync.native ?? fs.realpathSync;
+  let current = path.resolve(String(target ?? ''));
+  const rest = [];
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      const real = realpathSync(current);
+      return rest.length ? path.resolve(real, ...rest.reverse()) : path.resolve(real);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
+  return path.resolve(String(target ?? ''));
+}
+
+/**
+ * 真实路径包含判定：`candidate` 解析后是否仍落在 `root` 之内。
+ *
+ * 三条都要过：
+ *   1. 词法上在根内（`insideRoot`）—— 快速排掉 `../../etc/passwd`；
+ *   2. 根的真实路径与原路径一致（根本身可以是软链接，但我们按真实路径比）；
+ *   3. 目标的真实路径（含"最近存在祖先 + 剩余段"）仍在真实根之内。
+ *
+ * Windows 上比较前统一小写（`C:\Work` 与 `c:\work` 是同一个目录），
+ * 其它平台保持大小写敏感 —— 与文件系统语义一致。
+ *
+ * @param {string} root 授权根（工作目录）
+ * @param {string} candidate 待校验路径（可为尚未创建的文件）
+ * @param {object} [deps] `{ realpathSync, platform }`
+ * @returns {{ ok:boolean, path:string, reason:string }}
+ */
+export function insideRealRoot(root, candidate, deps = {}) {
+  const platform = deps.platform ?? process.platform;
+  const norm = (p) => (platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const rawRoot = path.resolve(String(root ?? ''));
+  const rawTarget = path.resolve(String(candidate ?? ''));
+  if (!insideRoot(rawRoot, rawTarget)) return { ok: false, path: rawTarget, reason: 'lexical_outside' };
+  const realRoot = realpathish(rawRoot, deps);
+  const realTarget = realpathish(rawTarget, deps);
+  if (!insideRoot(norm(realRoot), norm(realTarget))) {
+    return { ok: false, path: realTarget, reason: 'symlink_outside' };
+  }
+  return { ok: true, path: rawTarget, reason: '' };
 }

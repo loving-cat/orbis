@@ -348,7 +348,9 @@ export async function renderFileAsHtmlInline(filePath, { displayName, theme } = 
 
   if (kind === 'sheet') {
     if (ext === '.csv' || ext === '.tsv') {
-      const text = fs.readFileSync(filePath, 'utf8');
+      // ★ 读入也有硬上限（#18）：一个 500 MB 的 csv 读成字符串就是几 GB 的堆，
+      //   主线程直接 OOM。上限之内按原样解析，超了就只解析前一段并标注。
+      const text = readTextCapped(filePath, CSV_INLINE_MAX_BYTES);
       return {
         kind,
         html: pageShell({
@@ -372,6 +374,61 @@ export async function renderFileAsHtmlInline(filePath, { displayName, theme } = 
 }
 
 
+/** 小于这个字节数的 CSV/TSV 留在主线程直出（省一次 worker 往返）。 */
+const CSV_INLINE_DIRECT_BYTES = 256 * 1024;
+/**
+ * CSV/TSV 内联解析的读入上限（16 MiB）。
+ *
+ * 只有"直接调 `renderFileAsHtmlInline`"的路径才会碰到（正常入口已经按
+ * 256 KiB 分流），这里是防手滑/新调用方的兜底：绝不让一次预览吃掉整个堆。
+ */
+const CSV_INLINE_MAX_BYTES = 16 * 1024 * 1024;
+
+/** 文件大小；拿不到（不存在/无权限）返回 -1，让调用方按"大文件"处理。 */
+function fileSizeOf(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * 有界读文本：超过 `maxBytes` 只读前 `maxBytes` 字节（按整行切，避免半个字符）。
+ *
+ * 用字符码构造换行与替换符，免得源码里出现难读的转义。
+ */
+function readTextCapped(filePath, maxBytes) {
+  const size = fileSizeOf(filePath);
+  if (size >= 0 && size <= maxBytes) return fs.readFileSync(filePath, 'utf8');
+  const nl = String.fromCharCode(10);
+  const replacement = String.fromCharCode(0xFFFD);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    // ★ 循环读满上限，而不是"一次 readSync 拿回多少算多少"。
+    //   POSIX 上 read(2) 允许**短读**（管道 / 大文件 / 部分文件系统上很常见）：
+    //   单次读可能只回几十 KB，于是 "只解析前 16 MiB" 实际只解析了前一点点，
+    //   而且不报错 —— 用户看到的是"表格少了一大截"。
+    const chunks = [];
+    let read = 0;
+    while (read < maxBytes) {
+      const buf = Buffer.alloc(Math.min(1024 * 1024, maxBytes - read));
+      const n = fs.readSync(fd, buf, 0, buf.length, read);
+      if (n <= 0) break; // EOF
+      chunks.push(buf.subarray(0, n));
+      read += n;
+    }
+    let text = Buffer.concat(chunks).toString('utf8');
+    const lastBreak = text.lastIndexOf(nl);
+    if (lastBreak > 0) text = text.slice(0, lastBreak + 1);
+    // 多字节字符可能在边界被切断：丢掉末尾那个替换符
+    if (text.endsWith(replacement)) text = text.slice(0, -1);
+    return text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * 对外入口：把附件渲染成可在 webview 里看的 HTML。
  *
@@ -379,15 +436,26 @@ export async function renderFileAsHtmlInline(filePath, { displayName, theme } = 
  * 交给线程池；csv/tsv 只是读文本 + 拼表格，留在主线程更快。
  * 池不可用就退回内联，并记一次日志。
  */
-export async function renderFileAsHtml(filePath, { displayName, theme } = {}) {
+export async function renderFileAsHtml(filePath, { displayName, theme, pool: injectedPool = null } = {}) {
   const ext = path.extname(filePath).toLowerCase();
   const kind = htmlRenderKind(ext);
   if (!kind) throw new Error(`${ext || '该格式'} 不支持转换成网页查看`);
-  // 小表格留在主线程：读文本 + 拼 HTML 是微秒级，worker 往返反而更慢
+  // ★ 小表格留在主线程，大表格**必须**交给线程池（#18）。
+  //
+  //   以前 CSV/TSV 一律在主线程解析：小文件确实更快（读文本 + 拼 HTML 是微秒级），
+  //   但用户拖进来一个 200 MB 的导出表时，解析 + 拼 DOM 字符串会把主线程钉住几十秒，
+  //   服务端在此期间不回任何请求（前端表现为"整个部门卡住"）。
+  //   256 KiB 是分水岭：小文件走内联（无 worker 往返开销），大文件走池。
   if (kind === 'sheet' && (ext === '.csv' || ext === '.tsv')) {
-    return renderFileAsHtmlInline(filePath, { displayName, theme });
+    const size = fileSizeOf(filePath);
+    if (size >= 0 && size <= CSV_INLINE_DIRECT_BYTES) {
+      return renderFileAsHtmlInline(filePath, { displayName, theme });
+    }
   }
-  const pool = getExtractPool();
+  // `pool` 可注入：单测不想为了验证"大文件走线程池"真的起一条 worker 线程
+  // （Windows + Node 24 上 worker 的 terminate 偶发让进程段错误，属于环境问题，
+  //  不该让一个路由判定的单测跟着抖）。
+  const pool = injectedPool ?? getExtractPool();
   const out = await pool.run({ op: 'html', filePath, options: { displayName, theme } });
   if (out.ok) return out.value;
   if (out.code === 'pool_unavailable' || out.code === 'pool_closed') {

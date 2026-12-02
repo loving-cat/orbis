@@ -241,6 +241,13 @@ export function createPolicyExtension({
    * 不给时（测试环境）传 null，与原来行为一致（不按模式过滤）。
    */
   mode = null,
+  /**
+   * 这个会话**启动时**到底有没有挂上沙箱命令工具（`shellTools.length > 0`）。
+   *
+   * —— `null` 表示调用方没给（测试/旧版本），此时行为与以前一致，不做额外拦截。
+   * `false` 时才可能触发下面的「挂 MCP 却无沙箱」硬拦（#1）。
+   */
+  sandboxedShell = null,
 }) {
   const config = scopedConfig ?? defaultConfig;
   const store = scopedStore ?? defaultStore;
@@ -443,6 +450,20 @@ export function createPolicyExtension({
         //   挂 MCP 时，**所有能执行/注入命令的工具**都逐次审批 ——
         //   包括 write_stdin（往已批准的后台 shell 里灌命令）。
         const shellWithMcp = !externalMcp && SHELL_LIKE.has(tool) && botHasMcp(currentBot, store);
+
+        // ★ (#1) 「忙时挂 MCP」：这个会话诞生时**还没挂沙箱命令工具**
+        //   （典型：用户在启用 MCP 前就开了会话，或者会话正在重载），
+        //   而 Bot 此刻已经接入了外部 MCP。
+        //   这种情况下执行命令 = 既没有沙箱、又绕过了 MCP 那一层管控，
+        //   等于把加了锁的门从后墙绕过去。直接拒绝，等这一轮结束、
+        //   沙箱会话自动重载后再试（`configurationCurrent` 会把它判成过期）。
+        if (sandboxedShell === false && !isJarvisHost && shellWithMcp) {
+          return {
+            block: true,
+            reason: '当前会话启动时尚未挂载沙箱，但 Bot 已接入外部 MCP；'
+              + '本轮拒绝无沙箱执行命令，请等本轮结束自动重载沙箱会话后再试。',
+          };
+        }
         // 启用 MCP 时用来判断「这个 server 是不是本来就开着」（幂等调用不该弹卡）
         const mcpEnableOpts = {
           isMcpAlreadyEnabled: (inp) => {
