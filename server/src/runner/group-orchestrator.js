@@ -31,7 +31,6 @@ import {
 } from '../circuit-breaker.js';
 import { parseMentions } from '../mentions.js';
 import { mentionsPeerMember } from './turn-slicing.js';
-import { decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev } from '../decision-router.js';
 import { planItem, shouldStopRound, isUserInitiatedRound } from '../group-round.js';
 import { shouldRunLeadFollowUp } from '../group-mode.js';
 
@@ -44,6 +43,11 @@ import {
   markGroupEpoch,
   clearGroupEpoch,
   isStaleGroupSession,
+  formatTurnBudgetSkipNotice,
+  interruptRoundForUser,
+  awaitPendingGroupSettles,
+  shouldBotReplySync,
+  askShouldReply,
 } from './group-dispatch.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
 import { STOP } from '../tasks/task-contract.js';
@@ -60,69 +64,16 @@ import {
 import { parseSingleEmojiReaction } from '../reactions.js';
 import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
-import { sessionLaneKey, baseBotIdOfKey } from './session-lanes.js';
+import { sessionLaneKey } from './session-lanes.js';
 
 // 供外观层（`pi-runner.js` 的 abort / disposeAll）直接取消挂起的续派，不必再造入口
 export { cancelGroupRetries, cancelAllGroupRetries } from './group-retry.js';
+// 用户插话打断已搬到 group-dispatch（编排器行预算贴着上限）：这里只原样转出，
+// 保持外层与既有测试的导入路径不变。
+export { interruptRoundForUser };
 
 export function roundEpoch(runner, roomId) {
   return runner.roundEpochs.get(roomId) ?? 0;
-}
-
-/** 用户在群里插话：代数 +1，打断本轮在跑会话，当场把正在写消息标成 aborted。 */
-export function interruptRoundForUser(runner, roomId) {
-  runner.roundEpochs.set(roomId, roundEpoch(runner, roomId) + 1);
-  // 用户插话 = 旧要求作废：挂着的上游续派必须跟着取消，否则会发「幽灵续派」
-  cancelGroupRetries(runner, roomId, '用户插话');
-  // 排队的群轮接力也一起清掉：它们属于旧要求，插话后继续派就是幽灵派发
-  clearPendingGroupDispatches(runner, roomId);
-
-  let n = 0;
-  const botIds = [];
-  for (const [key, entry] of runner.sessions) {
-    if (!key.startsWith(`${roomId}:`)) continue;
-    if (!entry.session || !entry.busy) continue;
-    // ★ 分身/临时模型的键带 `#clone_…` / `#fb` 后缀：直接用会得到不存在的 authorId
-    const botId = baseBotIdOfKey(roomId, key);
-    botIds.push(botId);
-    if (entry.compactingOnly) {
-      entry.turnController?.abort();
-      n++;
-      continue;
-    }
-    try {
-      entry.turnController?.abort();
-      entry.session.abort?.().catch(() => {});
-      n++;
-    } catch {}
-  }
-
-  if (botIds.length) {
-    for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
-      if (msg.status !== 'streaming') continue;
-      if (!botIds.includes(msg.authorId)) continue;
-      const steps = (msg.steps ?? []).map((s) =>
-        s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-      );
-      // ★ 已经吐出来的正文不许跟着气泡一起消失（真机：用户插话后整条回复当场不见）。
-      //   从会话拿 liveDraft：pushDelta 有 80ms 节流，最后几个字可能还没落库。
-      // ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的 liveDraft（缺 liveMsgId 且仅一条会话时才兜底兼容旧单测）。
-      const botLanes = [...runner.sessions].filter(([key]) =>
-        key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
-      const lane = botLanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
-        ?? (botLanes.length === 1 && !botLanes[0][1]?.liveMsgId ? botLanes[0][1] : null);
-      const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
-      const savedText = String(draft || msg.text || '').trim();
-      runner.store.updateMessage(roomId, msg.id, savedText
-        ? { text: savedText, status: 'done', error: null, steps, meta: { ...(msg.meta ?? {}), interrupted: true } }
-        : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
-    }
-    for (const id of botIds) {
-      runner.bus.emit('event', { t: 'typing', roomId, botId: id, active: false });
-    }
-  }
-
-  if (n) log(`已打断 ${n} 个正在跑的会话（用户插话，旧轮作废）`);
 }
 
 export async function dispatchGroupRound(
@@ -183,91 +134,6 @@ export async function dispatchGroupRound(
 
 
 
-
-async function awaitPending(pending, stale, { graceMs = 5000, pollMs = 100 } = {}) {
-  if (!pending.length) return;
-  let settled = false;
-  const all = Promise.allSettled(pending).then(() => {
-    settled = true;
-  });
-  const watch = (async () => {
-    while (!settled) {
-      if (stale()) return true;
-      await new Promise((r) => setTimeout(r, pollMs));
-    }
-    return false;
-  })();
-  const wentStale = await Promise.race([watch, all.then(() => false)]);
-  if (!wentStale || settled) return;
-  await Promise.race([all, new Promise((r) => setTimeout(r, graceMs))]);
-  if (!settled) {
-    log(`用户已插话/终止：旧轮还有 ${pending.length} 个会话没退出，先释放房间锁`);
-  }
-}
-
-function shouldBotReplySync(runner, { room, roomId, item, bot, isOpening = false }) {
-  if (runner.aborting.has(roomId)) return false;
-  // 波次复盘：成员刚交回结果，负责人必须说话（不走 Jev 过滤）
-  if (Boolean(item?.waveReview)) return true;
-  // 续段：它上一段自己说了还没做完，不需要再判「该不该发言」
-  if (Boolean(item?.fromId) || isOpening || Number(item?.continuation) > 0) return true;
-
-  const settings = (() => {
-    try { return runner.store.decisionRoute(); } catch { return {}; }
-  })();
-  const gate = shouldUseJev('should-reply', settings);
-  const throttleKey = `${roomId}:${bot.id}:${item?.sourceMessageId ?? ''}`;
-
-  const { ask, why } = shouldAskShouldReply({
-    addressed: false,
-    enabled: gate.use,
-    alreadyAsked: runner.shouldReplyAsked.has(throttleKey),
-  });
-  if (!ask) {
-    const cached = runner.shouldReplyAsked.get(throttleKey);
-    if (cached === false) {
-      log(`【${room.name}】${bot.name} 不发言：${why}`);
-      return false;
-    }
-    return true;
-  }
-  return null;
-}
-
-function rememberShouldReply(runner, key, value) {
-  if (runner.shouldReplyAsked.size > 500) {
-    const keys = [...runner.shouldReplyAsked.keys()].slice(0, 250);
-    for (const k of keys) runner.shouldReplyAsked.delete(k);
-  }
-  runner.shouldReplyAsked.set(key, value);
-}
-
-async function askShouldReply(runner, { room, roomId, item, bot }) {
-  const throttleKey = `${roomId}:${bot.id}:${item?.sourceMessageId ?? ''}`;
-  const settings = (() => {
-    try { return runner.store.decisionRoute(); } catch { return {}; }
-  })();
-
-  let decision;
-  try {
-    decision = await decidePoint('should-reply', {
-      message: String(item?.fromText || item?.reason || '').slice(0, 2000),
-      recent: runner.store.listMessages(roomId, { limit: 8 })
-        .filter((m) => m.authorType !== 'system')
-        .map((m) => `${m.authorName || '用户'}：${String(m.text ?? '').slice(0, 300)}`),
-      botName: bot.name,
-    }, settings, { timeoutMs: 4000 });
-  } catch (err) {
-    log(`【${room.name}】${bot.name} 的 should-reply 判断抛错：`, err?.message || err);
-    rememberShouldReply(runner, throttleKey, false);
-    return false;
-  }
-
-  const { run, why: verdict } = interpretShouldReply(decision);
-  rememberShouldReply(runner, throttleKey, run);
-  log(`【${room.name}】${bot.name} should-reply=${run}：${verdict}`);
-  return run;
-}
 
 async function runManagedOnce(runner, {
   room,
@@ -507,7 +373,7 @@ export async function executeGroupRound(
       break;
     }
     if (!queue.length) {
-      await awaitPending(pending.splice(0), stale);
+      await awaitPendingGroupSettles(pending.splice(0), stale);
       continue;
     }
     const item = queue.shift();
@@ -533,18 +399,28 @@ export async function executeGroupRound(
     });
     if (plan.kind === 'skip') {
       log(`【${room.name}】${plan.why} → 不再叫它`);
-      const byUser = !item.fromId;
+      // ★ 续段撞上限与「@ 没派发」必须分开说（真机：连跑 15 段静默续段、
+      //   气泡全被删，第 16 段弹「这条 @ 没有派发」，可用户根本没发 @）。
+      const isContinuation = Number(item.continuation) > 0;
       runner.store.appendMessage({
         roomId,
         authorType: 'system',
         authorName: '调度提示',
-        text: byUser
-          ? `${bot.name} 本轮已发言 ${done} 次（上限 ${budget(bot.id)} 次），` +
-            '这次没有派发。发一条新消息可重置本轮预算，或在「部门预算」里调高每轮发言次数。'
-          : `${bot.name} 本轮已发言 ${done} 次（上限 ${budget(bot.id)} 次），` +
-            '这条 @ 没有派发。发一条新消息可重置本轮预算，或在「部门预算」里调高每轮发言次数。',
+        text: formatTurnBudgetSkipNotice({
+          botName: bot.name,
+          done,
+          budget: budget(bot.id),
+          isUser: !item.fromId,
+          isContinuation,
+        }),
         status: 'done',
-        meta: { via: 'turn_budget_skip', botId: bot.id, fromId: item.fromId ?? null },
+        meta: {
+          via: 'turn_budget_skip',
+          botId: bot.id,
+          fromId: item.fromId ?? null,
+          // 续段计数（0 = 一次真实发言/@）：界面与排查据此区分两种耗尽
+          continuation: Number(item.continuation ?? 0),
+        },
       });
       continue;
     }
@@ -710,6 +586,16 @@ export async function executeGroupRound(
     }
     used.set(item.botId, done + 1);
     runs++;
+    /**
+     * 这是不是这个成员「本轮最后一段」。
+     *
+     * ★ 真机现场（P0）：成员在等外部阻塞（未来日期）时连续静默续段 15 次，
+     *   每一段都是"没有 @ 的半成品正文"→ 气泡被删 → 连第 15 段也删掉，
+     *   第 16 段撞上限弹一句「这条 @ 没有派发」。用户什么都没看见，
+     *   以为新消息没重置预算。
+     *   最后一段必须**当正常发言落地**：保留可见气泡、不再自动续段。
+     */
+    const isFinalBudgetTurn = (done + 1 >= budget(bot.id)) || (runs >= limits.maxRuns);
     const dispatchKey = sessionKey(roomId, bot.id);
     runner.dispatching.add(dispatchKey);
     // ★ 记下这一轮属于哪个 epoch（首跑时 session 还不存在，所以走 Map）：
@@ -800,6 +686,7 @@ export async function executeGroupRound(
             res = overrideModel ? await runner.run(roomId, bot.id, prompt, {
               groupTurn: true, retryManaged: true, taskRunId, attemptIndex: 1,
               attachments, managedContext: itemManaged, modelOverride: overrideModel,
+              noAutoContinue: isFinalBudgetTurn,
               ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
               meta: { text: item.fromText || openerText },
             }) : {
@@ -820,6 +707,7 @@ export async function executeGroupRound(
               taskRunId, attemptIndex: 1,
               attachments,
               managedContext: itemManaged,
+              noAutoContinue: isFinalBudgetTurn,
               ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
               human: !item.fromId && isUserInitiatedRound({ openerBotId }),
               meta: { text: item.fromText || openerText },
@@ -883,6 +771,7 @@ export async function executeGroupRound(
                     taskRunId, attemptIndex: attempt,
                     attachments,
                     managedContext: itemManaged,
+                    noAutoContinue: isFinalBudgetTurn,
                     ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
                     ...(overrideModel ? { modelOverride: overrideModel } : {}),
                     meta: { text: item.fromText || openerText },
@@ -972,6 +861,7 @@ export async function executeGroupRound(
               taskRunId, attemptIndex: attempt,
               attachments,
               managedContext: itemManaged,
+              noAutoContinue: isFinalBudgetTurn,
               ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
               ...(overrideModel ? { modelOverride: overrideModel } : {}),
               meta: { text: item.fromText || openerText },
@@ -1246,7 +1136,7 @@ export async function executeGroupRound(
       ),
     );
   }
-  await awaitPending(pending, stale);
+  await awaitPendingGroupSettles(pending, stale);
 
   if (stale()) {
     log(`【${room.name}】用户插话 → 旧轮收手，改为按新要求重新开始`);

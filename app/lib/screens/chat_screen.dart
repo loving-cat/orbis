@@ -3306,6 +3306,11 @@ class SystemNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final label = msg.authorName.trim();
     final hasLabel = label.isNotEmpty && label != msg.text.trim();
+    // ★ 系统提示必须带时间（真机：连跑几段后弹一条「本轮到上限」，卡片没时间，
+    //   看起来就像刚发的新消息没重置预算，用户合理怀疑是 bug）。
+    //   复用 formatTime：今天只看 HH:mm，跨天自动带 M/d。
+    final stamp = msg.createdAt > 0 ? formatTime(msg.createdAt) : '';
+    final hasHead = hasLabel || stamp.isNotEmpty;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Align(
@@ -3336,16 +3341,39 @@ class SystemNotice extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (hasLabel)
+                    if (hasHead)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 2),
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: PB.textTertiary,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasLabel)
+                              Flexible(
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: PB.textTertiary,
+                                  ),
+                                ),
+                              ),
+                            if (hasLabel && stamp.isNotEmpty)
+                              const SizedBox(width: 6),
+                            if (stamp.isNotEmpty)
+                              Text(
+                                stamp,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: PB.textQuaternary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     // 可选中复制：系统回执里有任务名、原因，用户经常要往外贴

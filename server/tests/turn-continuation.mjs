@@ -281,6 +281,35 @@ test('★ Phase 2.8：shouldContinueAfterSlice 分支矩阵', () => {
   assert.equal(shouldContinueAfterSlice({ text: '需要你授权删除数据，不可逆', sliceEnding: true }), false);
   assert.equal(shouldContinueAfterSlice({ text: '等你确认后我再派给同事', sliceEnding: true }), false);
 });
+test('★ toolCalls=0 且没撞软截止：写了【未完待续】也不许自动续段（0 工具空转）', () => {
+  // 真机现场：成员等未来日期时每段只写一句【未完待续】，一次工具都没调，
+  // 15 段静默续跑把气泡全删了。它没撞时间也没撞步数 —— 那是空转，不是没干完。
+  const partial = '还在等 12 月 1 日，暂时没有可推进的';
+  assert.equal(
+    shouldContinueAfterSlice({ text: partial, marked: true, sliceEnding: false, toolCalls: 0 }),
+    false,
+    '没撞软截止 + 0 工具 → 纯文字主动停下，不续',
+  );
+  assert.equal(
+    shouldContinueAfterSlice({ text: partial, marked: true, sliceEnding: false, toolCalls: 1 }),
+    true,
+    '同样没撞软截止，但真的调过工具 → 仍按主动标记续',
+  );
+  // 撞了软截止（sliceEnding=true）时维持原判：0 工具也照样按软截止规则判
+  assert.equal(
+    shouldContinueAfterSlice({ text: partial, marked: true, sliceEnding: true, toolCalls: 0 }),
+    true,
+    '撞了时间/步数上限就还是"这一段到点"，要续',
+  );
+  assert.equal(
+    shouldContinueAfterSlice({ text: '全部已完成，结论如下。', marked: true, sliceEnding: true, toolCalls: 0 }),
+    true,
+    '主动标记优先于"完成"判断（旧行为不变）',
+  );
+  // 不传 toolCalls（旧调用方/老单测）保持原行为
+  assert.equal(shouldContinueAfterSlice({ text: partial, marked: true, sliceEnding: false }), true);
+});
+
 test('★ 模型复读的老续段尾巴一律剥掉（2.0.2 上下文残留）', () => {
   const timeTail = extractContinuation('前三步做完了。' + '\n_（这一段时间用完了，接着做下一段…）_');
   assert.equal(timeTail.wanted, true, '时间片尾巴要识别成续段收尾');

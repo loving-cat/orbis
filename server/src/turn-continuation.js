@@ -292,9 +292,19 @@ export function shouldContinueAfterSlice({
   askFirst = false,
   handedOff = false,
   userPrompt = '',
+  toolCalls = null,
 } = {}) {
   if (waiting || askFirst) return false;
-  if (marked === true) return true;
+  if (marked === true) {
+    // ★ 没撞软截止、这一段又一次工具都没调 → 纯文字主动停下，不得自动续跑。
+    //
+    //   真机现场：成员在等未来日期/外部阻塞，每段只写一句「【未完待续】」，
+    //   工具调用为 0。这 15 段静默续段把气泡全删了，最后一撞上限还弹「@ 未派发」。
+    //   它没撞时间也没撞步数，就自己写了暗号——那不是“活没干完”，是“在空转”。
+    //   toolCalls 传 null（旧调用方/单测）时保持原行为：见到暗号就续。
+    if (!sliceEnding && toolCalls === 0) return false;
+    return true;
+  }
   if (!sliceEnding) return false;
   if (handedOff) return false;
   if (isPureQuestion(userPrompt)) return false;
@@ -462,7 +472,11 @@ export function continuationPrompt({ n = 1, max = 0 } = {}) {
     `【系统·续段${max ? ` ${n}/${max}` : ''}】接着上一段继续做。`,
     '你的会话记录里有上一段的完整过程：先花一两步核对现状（文件、进程、做到哪了），然后从断点继续；',
     '不要从头再来，也不要重复已经做完的步骤（尤其是会产生副作用的操作）。',
-    `还没做完、这一段又到点了，就照旧在最后单独一行写「${CONTINUE_MARKER}」；做完了就直接给最终结果。`,
+    // ★ 阻塞场景的出口必须写清楚：否则模型会一直写「【未完待续】」空转，
+    //   每段都不调工具，把发言预算耗光（真机：连续 15 段静默续跑）。
+    '如果你是在**等未来日期、等外部条件、等别人交付**这类阻塞上，不要写续段标记：'
+      + '直接把当前状态、为什么卡住、卡到什么时候说清楚收口，负责人会来安排。',
+    `确实还有活没做完、这一段又到点了，才在最后单独一行写「${CONTINUE_MARKER}」；做完了就直接给最终结果。`,
   ].join('\n');
 }
 

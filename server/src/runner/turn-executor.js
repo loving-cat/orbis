@@ -26,9 +26,8 @@ import { isRecoverableFailure } from '../retry-policy.js';
 import { collectNewImages, snapshotImages } from '../image-watch.js';
 import { snapshotWorkspace, diffSnapshots, summarizeChanges } from '../change-watch.js';
 import { collectDedupedArtifacts } from '../artifact-watch.js';
-import { selectSkillsFor, skillFingerprint, skillsPromptLines, skillsToInject } from '../skills.js';
-import { selectLessonsFor, lessonsPromptLines, resolveModelFamilyForModel } from '../lessons.js';
-import { resolveManagedContext, planAttemptEvent, adaptRunOutcome, MANAGED } from '../tasks/task-progress.js';
+import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
+import { createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
 import { createReportCollector } from '../tasks/task-report.js';
 import { STOP } from '../tasks/task-contract.js';
 import { autonomyByDefault } from '../tasks/task-autonomy.js';
@@ -37,16 +36,17 @@ import {
 } from '../turn-continuation.js';
 import {
   STEP_CAP_GRACE, createLeadDispatchGuard, hasGroupHandOff, isBlockingAsk, managedIsAutonomous,
-  mentionedPeerTargets, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout, syncManagedTools,
+  mentionedPeerTargets, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout,
+  steerWrapUp, syncManagedTools,
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
+import { artifactPathsOf, createLessonSplicer, createSkillSplicer } from './turn-injection.js';
 import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
 import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { isDelegatingLead } from '../role-tools.js';
 import { LENGTH_NOTICE, readContext } from '../context-budget.js';
 import { recoverFromLengthTruncation } from './turn-length-recovery.js';
-import { skillBudgetForContext } from '../skills.js';
 import { releaseTurnLane, sessionLaneKey } from './session-lanes.js';
 
 /** 执行一次 bot 会话回合（带 provider 配置更新租约与受管报告通道作用域） */
@@ -97,6 +97,16 @@ async function runWithLease(
      * 守卫本身还会看：纯聊天回合、用户要求先确认时不催（见 turn-continuation.js）。
      */
     noContinueGuard = false,
+    /**
+     * 这一段是「本轮最后一段」：禁止自动续段，并**强制保留可见气泡**。
+     *
+     * ★ 群聊真机（P0）：成员在等外部阻塞（未来日期）时连续静默续段，
+     *   每一段都是「没 @ 的半成品正文」→ 气泡被删 → 连最后一段也删掉，
+     *   用户什么都没看见，负责人也无法感知它到底交了什么。
+     *   编排器在跑到预算最后一段时传 true：这一段当正常发言落地（保留真实进度/
+     *   阻塞说明），不再静默删气泡、也不再排下一段。
+     */
+    noAutoContinue = false,
   } = {},
 ) {
   const started = Date.now();
@@ -130,75 +140,12 @@ async function runWithLease(
   const isManaged = managed.kind === MANAGED.managed;
   const reports = reportCollector ?? null;
 
-  const firstNewApproval = () => {
-    const pending = (runner.store.state.approvals ?? []).filter(
-      (a) =>
-        a.status === 'pending' &&
-        !approvalsAtStart.has(a.id) &&
-        a.roomId === roomId &&
-        (a.botId === null || a.botId === undefined || a.botId === botId),
-    );
-    return pending.length ? pending[0].id : null;
-  };
-
-  const reportWaiting = (kind) => {
-    const latest = reports?.latest();
-    if (!latest || latest.kind !== kind) return null;
-    const field = {
-      need_approval: 'approvalId',
-      need_input: 'inputKey',
-      waiting_dependency: 'dependencyTaskId',
-    }[kind];
-    const ref = latest.waitFor?.[field];
-    return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
-  };
-
-  const artifactPathsOf = (list) =>
-    (Array.isArray(list) ? list : [])
-      .map((a) => (typeof a === 'string' ? a : (a?.id ?? a?.rel ?? a?.path ?? a?.ref ?? '')))
-      .filter((a) => typeof a === 'string' && a.trim())
-      .slice(0, 200);
-
-  const withAttempt = (payload, facts = {}) => {
-    if (!isManaged) return payload;
-    const adapted = adaptRunOutcome({
-      ok: payload.ok === true,
-      cancelled: facts.cancelled === true,
-      aborted: facts.aborted === true,
-      timedOut: facts.timedOut === true,
-      stepCapHit: facts.stepCapHit === true,
-      empty: facts.empty === true,
-      usage: facts.usage ?? null,
-      artifacts: facts.artifacts ?? [],
-      appliedCompletion: facts.appliedCompletion ?? reports?.appliedCompletion() === true,
-      needsApproval: facts.needsApproval ?? reportWaiting('need_approval') ?? firstNewApproval(),
-      needsInput: facts.needsInput ?? reportWaiting('need_input'),
-      waitingDependency: facts.waitingDependency ?? reportWaiting('waiting_dependency'),
-      report: reports?.latest() ?? null,
-    });
-
-    const plan = planAttemptEvent({
-      stop: adapted.stop,
-      context: managed.context,
-      revision: managed.context.revision,
-      attemptId: managed.context.attemptId,
-      botId: managed.context.botId,
-      at: Date.now(),
-      usage: adapted.usage,
-      artifacts: adapted.artifacts,
-      phase: adapted.phase,
-      waiting: adapted.waiting,
-    });
-
-    return {
-      ...payload,
-      stop: adapted.stop,
-      managed: { context: managed.context },
-      ...(plan.emit ? { attemptEvent: plan.event } : {}),
-      ...(plan.emit ? {} : { attemptEventSkipped: plan.reason }),
-      ...(plan.waiting ? { waiting: plan.waiting } : {}),
-    };
-  };
+  // 受管尝试适配在 turn-attempt.js：这里只留三个入口（新审批 / 报告等待 / 包事件）。
+  const newApproval = () => firstNewApproval({ runner, roomId, botId, approvalsAtStart });
+  const reportWaiting = (kind) => reportWaitingOf(reports, kind);
+  const withAttempt = createAttemptBuilder({
+    runner, managed, reports, roomId, botId, approvalsAtStart,
+  });
 
   const capMs = runner.store.groupLimits().turnMaxMs;
   const effectiveTimeout = groupTurn ? Math.min(timeoutMs || capMs, capMs) : timeoutMs;
@@ -213,8 +160,10 @@ async function runWithLease(
   let sliceEnding = false;
   let sliceReason = 'time';
   /** 非受管会话能不能自动续段（`autoContinueMax` = 0 时关闭，SDK 默认关） */
+  // ★ 最后一段（noAutoContinue）绝不再排下一段：否则这一段到点让出 → 又被删气泡 →
+  //   用户从头到尾没看见任何东西（真机：连删 15 段，第 16 段撞上限弹误导文案）。
   const autoContinueOn = Math.max(0, Number(runner.config.autoContinueMax ?? 12) || 0) > 0
-    && !noContinueGuard && !isSummaryTurn;
+    && !noContinueGuard && !isSummaryTurn && noAutoContinue !== true;
   /** 模型调用（含续跑守卫的追加）已经结束：之后的定时器回调一律不再动会话 */
   let runFinished = false;
 
@@ -473,14 +422,10 @@ async function runWithLease(
     if (sliceEnding || runFinished) return false;
     sliceEnding = true;
     sliceReason = reason === 'steps' ? 'steps' : 'time';
-    try {
-      if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') {
-        const text = wrapUpPrompt({ managed: isManaged, reason, canContinue: autoContinueOn });
-        void Promise.resolve(entry.session.steer(text)).catch(() => {});
-      }
-    } catch {}
-    log(`${bot.name} 这一段${reason === 'steps' ? '步数' : '时间'}快用完了 → 请它收尾、写进度（软截止）`);
-    return true;
+    // 最后一段（noAutoContinue）不说"系统会自动接着跑"：这一段说完就停。
+    return steerWrapUp({
+      entry, managed: isManaged, reason, canContinue: autoContinueOn, botName: bot.name,
+    });
   };
 
   const onEvent = (event) => {
@@ -724,66 +669,16 @@ async function runWithLease(
     }
     checkCancelled();
 
-    let skillsAddedThisTurn = [];
-    const withSkills = (text) => {
-      try {
-        const library = runner.store.skillLibrary();
-        if (!library.length) return text;
-        const task = text + '\n' + String(meta?.text ?? '');
-        // 小窗口模型（≤128k）收紧成 2 条 / 6,000 字：技能是参考，不是必需输入
-        const skillBudget = skillBudgetForContext(entry?.session?.model?.contextWindow);
-        const picked = selectSkillsFor(library, task, { max: skillBudget.max });
-        const already = entry.skillsInjected ?? null;
-        const { skills: fresh } = skillsToInject(picked, {
-          alreadyGiven: already,
-          afterCompaction: Boolean(entry.compactedSinceInjection),
-        });
-        entry.compactedSinceInjection = false;
-        if (!fresh.length) return text;
-        const lines = skillsPromptLines(fresh, { maxChars: skillBudget.maxChars });
-        if (!lines.length) return text;
-        if (!entry.skillsInjected) entry.skillsInjected = new Set();
-        for (const s of fresh) {
-          const fp = skillFingerprint(s);
-          if (!entry.skillsInjected.has(fp)) skillsAddedThisTurn.push(fp);
-          entry.skillsInjected.add(fp);
-        }
-        return lines.join('\n') + '\n\n' + text;
-      } catch (err) {
-        log('技能库匹配失败：', err?.message || err);
-        return text;
-      }
-    };
-
-    const withLessons = (text) => {
-      try {
-        if (bot?.role !== 'main') return text;
-        // ★ 经验库整体关掉时（ORBIS_LESSON_REFLECT=0）**不注入、也不 touchLessons**：
-        //   以前只关了"收尾复盘"，注入与 hit 计数照旧落盘 —— 那个开关等于没关。
-        if (typeof runner.store.lessonsEnabled === 'function' && !runner.store.lessonsEnabled()) return text;
-        const library = runner.store.lessonLibrary();
-        if (!library.length) return text;
-        const task = text + '\n' + String(meta?.text ?? '');
-        // SIM-Lite：把「当前模型的族」与「关系边」一起传进去 —— 不传的话，
-        // 同族加成与矛盾排除在真实注入里等于没做。
-        const modelFamily = resolveModelFamilyForModel(entry.session?.model ?? runner.model);
-        const edges = runner.store.lessonEdges?.() ?? [];
-        const picked = selectLessonsFor(library, task, { roomId, modelFamily, edges });
-        const lines = lessonsPromptLines(picked);
-        if (!lines.length) return text;
-        try {
-          // ★ 只记 `hit`（被注入过一次）。**绝不在这里记 win/fail**：
-          //   本轮 ok 只说明模型没报错（答非所问也是 ok）；429/超时/用户终止也不是 fail。
-          //   真实胜率只来自复盘评估 / 已验收 TaskRun / 用户反馈。
-          runner.store.touchLessons(picked.map((l) => l.id), { modelFamily });
-          entry.lessonsInjected = { ids: picked.map((l) => l.id), modelFamily, at: Date.now() };
-        } catch {}
-        return lines.join('\n') + '\n\n' + text;
-      } catch (err) {
-        log('经验库匹配失败：', err?.message || err);
-        return text;
-      }
-    };
+    // 技能 / 经验注入：拼装在 turn-injection.js，这里只管接线。
+    // 技能指纹记在 holder 里（followUp 兜底失败时要回滚这些指纹）。
+    const skillsAdded = { fps: [] };
+    const metaText = meta?.text ?? '';
+    const withSkills = createSkillSplicer({
+      runner, entry, metaText, onAdded: (fp) => skillsAdded.fps.push(fp),
+    });
+    const withLessons = createLessonSplicer({
+      runner, entry, bot, roomId, metaText, now: () => Date.now(),
+    });
 
     const consumedSide = !isManaged && !meta?.opening
       ? runner.consumeSideContext(roomId, botId)
@@ -810,10 +705,10 @@ async function runWithLease(
             ? await entry.session.followUp(finalPrompt, images)
             : await entry.session.followUp(finalPrompt);
         } catch (followErr) {
-          if (entry.skillsInjected && skillsAddedThisTurn.length) {
-            for (const fp of skillsAddedThisTurn) entry.skillsInjected.delete(fp);
+          if (entry.skillsInjected && skillsAdded.fps.length) {
+            for (const fp of skillsAdded.fps) entry.skillsInjected.delete(fp);
           }
-          skillsAddedThisTurn = [];
+          skillsAdded.fps = [];
           runner.restoreSideContext(roomId, botId, consumedSide.items);
           throw followErr;
         }
@@ -847,7 +742,7 @@ async function runWithLease(
           completed: reports?.appliedCompletion?.() === true,
           waiting: Boolean(
             reportWaiting('need_approval') || reportWaiting('need_input')
-            || reportWaiting('waiting_dependency') || firstNewApproval() || askedUser,
+            || reportWaiting('waiting_dependency') || newApproval() || askedUser,
           ),
           // 插话里说了「先别动 / 等我确认」也算
           askFirst: askFirstAtStart || wantsAskFirst(entry.turnAmends ?? []),
@@ -1069,13 +964,15 @@ async function runWithLease(
     const hasVisibleText = Boolean(marked.wanted ? marked.text : rawFinalText);
     if (marked.wanted) finalText = marked.text || '（这一段先做到这里）';
     // ★ 软截止默认续段：只有「整体完成 / 等授权 / 已交接 / 纯提问」才停，不再要求写暗号。
-    const userWaiting = Boolean(reportWaiting('need_approval') || reportWaiting('need_input') || reportWaiting('waiting_dependency') || firstNewApproval() || askedUser);
+    const userWaiting = Boolean(reportWaiting('need_approval') || reportWaiting('need_input') || reportWaiting('waiting_dependency') || newApproval() || askedUser);
     const handoffNow = hasGroupHandOff({ store: runner.store, roomId, botId, text: finalText, managed: isManaged, delegated });
     const continueWanted = !isManaged && autoContinueOn && guardAutonomous && (stepCapHit
       || shouldContinueAfterSlice({
         text: finalText, marked: marked.wanted, sliceEnding, waiting: userWaiting,
         askFirst: askFirstAtStart || wantsAskFirst(entry.turnAmends ?? []),
         handedOff: handoffNow, userPrompt: String(meta?.text ?? (groupTurn ? '' : prompt)),
+        // ★ 工具调用次数：本段一次都没调、又没撞软截止，就只是纯文字停了（不许自动续段）
+        toolCalls,
       }));
     const continuing = continueWanted || sliceYield || (isManaged && stepCapHit);
     if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : sliceReason };
@@ -1101,7 +998,7 @@ async function runWithLease(
       work: { files: Number(changed?.total ?? 0), tools: toolCalls },
     }, {
       usage: meter.snapshot(), artifacts: artifactPathsOf(produced),
-      stepCapHit: stepCapHit || sliceYield, needsApproval: firstNewApproval(),
+      stepCapHit: stepCapHit || sliceYield, needsApproval: newApproval(),
     });
   } catch (err) {
     let failure = cancelled() ? modelFailure(turnController.signal.reason ?? { name: 'AbortError' })

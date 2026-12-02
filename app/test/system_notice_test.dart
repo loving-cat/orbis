@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/screens/chat_screen.dart';
+import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/widgets/blob_avatar.dart';
 
 /// 系统消息（`authorType == 'system'`）不能冒充 Bot 发言。
@@ -23,6 +24,7 @@ void main() {
     String authorName = '叫停回执',
     String text = '已让评测负责人停下，按你的新要求重来。',
     String? authorId = 'b_lead',
+    int? createdAt,
   }) =>
       Msg(
         id: 'm_sys',
@@ -32,7 +34,7 @@ void main() {
         authorName: authorName,
         text: text,
         status: 'done',
-        createdAt: DateTime.now().millisecondsSinceEpoch,
+        createdAt: createdAt ?? DateTime.now().millisecondsSinceEpoch,
       );
 
   testWidgets('系统消息渲染成轻提示条：显示文本，不画 Bot 头像、不贴「负责人」徽章', (tester) async {
@@ -77,6 +79,47 @@ void main() {
     expect(find.text('系统提示'), findsOneWidget);
     // 只有一条提示条，不是 Bot 气泡（Bot 气泡会带 BlobAvatar / 名字胶囊）
     expect(find.byType(SystemNotice), findsOneWidget);
+  });
+
+  // ★ 系统提示必须带时间（真机：连跑十几段后弹一条「本轮到上限」，卡片没时间，
+  //   看起来就像刚发的新消息没重置预算 —— 用户合理地怀疑是 bug）。
+  testWidgets('系统提示带时间戳：与来源标签同一行显示产生时刻', (tester) async {
+    final at = DateTime(2026, 12, 2, 9, 5).millisecondsSinceEpoch;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 600,
+            child: SystemNotice(msg: systemMsg(createdAt: at)),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('叫停回执'), findsOneWidget);
+    expect(find.text(formatTime(at)), findsOneWidget,
+        reason: '时间戳要复用 formatTime（今天 HH:mm，跨天 M/d HH:mm）');
+  });
+
+  testWidgets('createdAt 缺失（0）的旧消息不画时间戳，也不留空位', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 600,
+            child: SystemNotice(msg: systemMsg(createdAt: 0)),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 正文与标签照常显示，只是没有时间
+    expect(find.text('已让评测负责人停下，按你的新要求重来。'), findsOneWidget);
+    expect(find.text('叫停回执'), findsOneWidget);
+    expect(find.text(''), findsNothing, reason: '没有时间就不该多渲染一个空 Text');
+    expect(find.text(formatTime(0)), findsNothing, reason: 'formatTime(0) 返回空串，不能画出空壳');
   });
 
   test('chat_screen：system 消息走独立分支，且不再用 msg.authorId 直接查 Bot', () {

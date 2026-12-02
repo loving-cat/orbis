@@ -93,15 +93,21 @@ await test('I0-2 渲染函数只有一处定义，注入点唯一；preview 只�
   const callers = srcFiles.filter((f) => /lessonsPromptLines\s*\(/.test(fs.readFileSync(f, 'utf8'))).map(rel);
   assert.deepEqual(
     callers.sort(),
-    ['http.js', 'lessons.js', 'runner/turn-executor.js', 'sdk/index.js'],
+    ['http.js', 'lessons.js', 'runner/turn-injection.js', 'sdk/index.js'],
     '新增调用点就是在新增注入点，必须回来改规格',
   );
 
-  // 真正的"把经验塞进提示词"只有一个地方：turn-executor 的 withLessons
+  // 真正的"把经验塞进提示词"只有一个地方：turn-injection 的 createLessonSplicer
+  // （v2.1.2 从 turn-executor 拆出来：执行器行预算贴上限。注入点依旧唯一）
   const withLessons = srcFiles
-    .filter((f) => /function\s+withLessons\b|const\s+withLessons\s*=/.test(fs.readFileSync(f, 'utf8')))
+    .filter((f) => fs.readFileSync(f, 'utf8').includes('export function createLessonSplicer'))
     .map(rel);
-  assert.deepEqual(withLessons, ['runner/turn-executor.js'], '注入点必须唯一（成员层也不许再开一个）');
+  assert.deepEqual(withLessons, ['runner/turn-injection.js'], '注入点必须唯一（成员层也不许再开一个）');
+  // 执行器只负责接线：漏了这一步等于经验不再注入
+  assert.ok(
+    code('runner/turn-executor.js').includes('const withLessons = createLessonSplicer('),
+    '执行器必须真的接上经验注入器',
+  );
 
   // http 的那一处必须在 preview 路由里（只给人看，不注入）
   assert.match(
@@ -271,9 +277,9 @@ await test('I5-1 lessonReflect=false → 复盘直接 no-op（不调模型、不
 });
 
 await test('★ I5-1b 经验库关掉后，withLessons 既不注入也不 touchLessons 落盘', () => {
-  const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-executor.js');
+  const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-injection.js');
   const src = fs.readFileSync(file, 'utf8');
-  const at = src.indexOf('const withLessons');
+  const at = src.indexOf('export function createLessonSplicer');
   assert.ok(at > 0, '注入点还在（I0-2 已守）；这里看它的开关');
   const block = src.slice(at, at + 1600);
   const gate = block.indexOf('lessonsEnabled()');

@@ -252,16 +252,24 @@ await test('★ turn-executor 接线：message_end 记录 stopReason，收尾调
   const path = await import('node:path');
   const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-executor.js');
   const srcText = fs.readFileSync(file, 'utf8');
+  // ★ 技能/经验注入的提示词拼装在 v2.1.2 拆到了 runner/turn-injection.js
+  //   （执行器行预算贴上限）。预算相关断言跟着搬，但**守的东西没变**：
+  //   一次注入都不许再写死 { max: 5 }。
+  const injectionText = fs.readFileSync(
+    path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-injection.js'), 'utf8',
+  );
   assert.match(srcText, /lastStopReason = event\.message\?\.stopReason/, '要记下最后一条 assistant 的结束原因');
   assert.match(srcText, /lastAssistantHadText/, '要记下这条有没有正文');
   assert.match(srcText, /recoverFromLengthTruncation\(/, '收尾必须接上抢救模块');
   assert.match(srcText, /LENGTH_NOTICE/, '抢救失败时要在正文末尾追加提示');
   // ★ 复审 P0：import 了却没调用、L721 写死 { max: 5 }，导致每次注入都抛
   //   `ReferenceError: skillBudget` 并被 catch 静默吞掉 —— 技能库等于失效。
-  assert.match(srcText, /skillBudgetForContext\(/, '技能注入要真的调用按窗口给预算的函数');
-  assert.match(srcText, /max: skillBudget\.max/, '挑几条要用预算里的 max，不能再写死 5');
-  assert.match(srcText, /maxChars: skillBudget\.maxChars/, '截断字数要用预算里的 maxChars');
-  assert.equal(/selectSkillsFor\(library, task, \{ max: 5 \}\)/.test(srcText), false, '写死 5 的老写法必须消失');
+  assert.match(injectionText, /skillBudgetForContext\(/, '技能注入要真的调用按窗口给预算的函数');
+  assert.match(injectionText, /max: skillBudget\.max/, '挑几条要用预算里的 max，不能再写死 5');
+  assert.match(injectionText, /maxChars: skillBudget\.maxChars/, '截断字数要用预算里的 maxChars');
+  assert.equal(/selectSkillsFor\(library, task, \{ max: 5 \}\)/.test(injectionText), false, '写死 5 的老写法必须消失');
+  assert.match(srcText, /createSkillSplicer\(/, '执行器必须接上技能注入器（拆出去不等于没接）');
+  assert.match(srcText, /createLessonSplicer\(/, '执行器必须接上经验注入器');
   // ★ 真机 UX：偶尔空回复被兜底重试补齐后，以前会往正文末尾拼一句
   //   「_（原模型首次没出内容，已自动重试）_」—— 既违背「中途重试尽量无感」，
   //   又会把这句痕迹写进后续上下文。现在只记日志与 meta。

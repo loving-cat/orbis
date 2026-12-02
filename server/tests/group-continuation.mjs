@@ -77,8 +77,8 @@ function setup({
     completeSimple: () => assert.fail('这一轮不该问模型要不要回复'),
   };
   const calls = [];
-  runner.run = async (roomId, botId, prompt) => {
-    calls.push({ botId, prompt });
+  runner.run = async (roomId, botId, prompt, opts = {}) => {
+    calls.push({ botId, prompt, opts });
     const nth = calls.filter((c) => c.botId === botId).length;
     // 组员第一次只做了一半就撞到时间片上限
     if (botId === member.id && nth === 1) {
@@ -150,11 +150,17 @@ await test('续段占它自己这一轮的发言预算：memberTurns=1 时不再
 
   const mine = calls.filter((c) => c.botId === member.id);
   assert.equal(mine.length, 1, '预算只够一次发言，续段不能再跑');
+  // ★ 最后一段必须当正常发言落地：不再自动续段（否则又被静默删气泡）
+  assert.equal(mine[0].opts.noAutoContinue, true, '预算最后一段必须传 noAutoContinue');
 
   const skipped = (store.messages.get(room.id) ?? [])
     .filter((m) => m?.meta?.via === 'turn_budget_skip' && m?.meta?.botId === member.id);
   assert.equal(skipped.length, 1, '应该留一条「本轮预算用完」的调度提示');
-  assert.match(skipped[0].text, /本轮已发言 1 次（上限 1 次）/);
+  // ★ 续段耗尽 ≠ 「@ 没派发」：用户根本没发 @，说「这条 @ 没有派发」是误导
+  assert.match(skipped[0].text, /本轮已连续自动续跑 1 段（上限 1 段）/);
+  assert.doesNotMatch(skipped[0].text, /这条 @ 没有派发/, '续段耗尽不许说成「@ 没派发」');
+  assert.match(skipped[0].text, /继续/, '要告诉用户回一句「继续」能接着做');
+  assert.equal(skipped[0].meta.continuation, 1, 'meta 要标出这是第几段续跑');
 });
 
 await test('第二段没说「还没做完」→ 不再无限续段', async () => {
@@ -263,6 +269,67 @@ await test('★ P0 回归：续段正文里 @ 了同事 → 编排器不能跳�
   // 这里守编排器这一层：不能因为标记了 silentContinue 就把 @ 解析跳过。
   assert.ok(calls.some((c) => c.botId === lead.id), '正文里的 @ 必须真的叫醒负责人');
   assert.equal(calls.filter((c) => c.botId === member.id).length, 2, '它自己也要接着跑第二段');
+});
+
+await test('★ 真的 @ 撞预算 → 仍然说「这条 @ 没有派发」（两种耗尽不能混）', async () => {
+  store.updateGroupLimits({ memberTurns: 1, leadTurns: 1, maxRuns: 8 });
+  const lead = store.createBot({ name: '甲负责人', role: 'lead', persona: '测试' });
+  const a = store.createBot({ name: '甲组员', role: 'member', persona: '测试' });
+  const b = store.createBot({ name: '乙组员', role: 'member', persona: '测试' });
+  const room = store.createGroup({
+    name: '两种耗尽部门', botIds: [a.id, b.id, lead.id], leadBotId: lead.id,
+  });
+  const runner = new PiRunner();
+  runner.model = model;
+  runner.modelRuntime = { completeSimple: () => assert.fail('这一轮不该问模型要不要回复') };
+  const calls = [];
+  runner.run = async (roomId, botId, prompt, opts = {}) => {
+    calls.push({ botId, prompt, opts });
+    // A 说完自己的预算后把活 @ 给 B；B 做完再 @ 回 A —— A 的预算已经用完
+    const text = botId === a.id ? '@乙组员 这段你来接' : '@甲组员 麻烦你确认一下';
+    const msg = store.appendMessage({
+      roomId,
+      authorType: 'bot',
+      authorId: botId,
+      authorName: botId === a.id ? a.name : b.name,
+      text,
+      status: 'done',
+    });
+    return { ok: true, text, ms: 1, messageId: msg.id };
+  };
+  const openerText = '@甲组员 先把这件事做起来';
+  const opener = say(room, openerText);
+  await executeGroupRound(runner, room.id, {
+    openerText, openerBotId: null, openerMessageId: opener.id,
+  });
+
+  assert.equal(calls.filter((c) => c.botId === a.id).length, 1, 'A 只够说一次');
+  const skipped = (store.messages.get(room.id) ?? [])
+    .filter((m) => m?.meta?.via === 'turn_budget_skip' && m?.meta?.botId === a.id);
+  assert.equal(skipped.length, 1, 'A 被 @ 但预算用完 → 要留一条调度提示');
+  assert.match(skipped[0].text, /本轮已发言 1 次（上限 1 次）/, '真实 @ 撞预算保持原口径');
+  assert.match(skipped[0].text, /这条 @ 没有派发/);
+  assert.doesNotMatch(skipped[0].text, /连续自动续跑/, '真实 @ 不许说成续段耗尽');
+  assert.equal(skipped[0].meta.continuation, 0, 'meta.continuation=0 表示不是续段');
+});
+
+await test('★ 调度提示文案：续段耗尽 / 真实 @ / 用户这次 三种口径', async () => {
+  const { formatTurnBudgetSkipNotice } = await import('../src/runner/group-dispatch.js');
+  const cont = formatTurnBudgetSkipNotice({ botName: '甲', done: 3, budget: 3, isContinuation: true });
+  assert.match(cont, /本轮已连续自动续跑 3 段（上限 3 段）/);
+  assert.doesNotMatch(cont, /这条 @ 没有派发/);
+
+  const at = formatTurnBudgetSkipNotice({ botName: '甲', done: 2, budget: 2, isUser: false });
+  assert.match(at, /本轮已发言 2 次（上限 2 次）[\s\S]*这条 @ 没有派发/);
+
+  const user = formatTurnBudgetSkipNotice({ botName: '甲', done: 1, budget: 1, isUser: true });
+  assert.match(user, /这次没有派发/);
+  assert.doesNotMatch(user, /这条 @ 没有派发/);
+
+  for (const one of [cont, at, user]) {
+    assert.match(one, /发一条新消息/);
+    assert.match(one, /部门预算/);
+  }
 });
 
 console.log(`\n${pass}/${pass + fail} 通过`);

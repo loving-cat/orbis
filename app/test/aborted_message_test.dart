@@ -60,8 +60,12 @@ void main() {
     expect(RegExp(r'if \(msg\.isAborted\) return const SizedBox\.shrink\(\);').hasMatch(app), isFalse,
         reason: '裸判 isAborted 会把有正文的气泡也藏掉');
 
+    // v2.1.2：interruptRoundForUser 从编排器搬到了 group-dispatch（编排器行预算贴上限），
+    // 守的东西不变：用户插话打断时，已经吐出来的正文要保住并标 interrupted。
+    final dispatch = File('../server/src/runner/group-dispatch.js').readAsStringSync();
+    expect(dispatch.contains('interrupted: true'), isTrue, reason: 'interruptRoundForUser 要保住正文');
     final orch = File('../server/src/runner/group-orchestrator.js').readAsStringSync();
-    expect(orch.contains('interrupted: true'), isTrue, reason: 'interruptRoundForUser 要保住正文');
+    expect(orch.contains('interruptRoundForUser'), isTrue, reason: '编排器仍要原样转出这个入口');
     final te = File('../server/src/runner/turn-executor.js').readAsStringSync();
     expect(te.contains('const preserved ='), isTrue, reason: '收尾 catch 不许覆写回 aborted');
   });

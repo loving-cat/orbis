@@ -15,7 +15,7 @@
  *      就接着跑下一段（受管任务由推进器续跑，群聊由编排器重新排队）。
  */
 import { log } from '../util.js';
-import { continuationPrompt, nudgePrompt, shouldNudge } from '../turn-continuation.js';
+import { continuationPrompt, nudgePrompt, shouldNudge, wrapUpPrompt } from '../turn-continuation.js';
 import { parseMentions } from '../mentions.js';
 import { isLeadOfRoom } from '../role-tools.js';
 
@@ -194,6 +194,32 @@ export function softDeadlineTimeout({
  * @param {(text:string) => Promise<any>} p.nudge 真正把话发进会话
  * @returns {Promise<number>} 一共催了几次
  */
+/**
+ * 软截止时把「收尾通知」steer 进会话（在当前工具跑完、下次调模型前送达）。
+ *
+ * 拆出来的理由：执行器里这段只是「判断会话还在不在跑 → 拼文案 → steer」，
+ * 跟分段策略是一类事；而且 `canContinue=false`（最后一段 / 明确不续段）时
+ * 文案必须换成"说完就停"，那正是最容易被写成两处不一致的地方。
+ *
+ * @param {object} p
+ * @param {object} p.entry 会话条目
+ * @param {boolean} p.managed 受管执行
+ * @param {'time'|'steps'} p.reason
+ * @param {boolean} p.canContinue 这一段结束后系统会不会自动续段
+ * @param {string} [p.botName] 只用于日志
+ * @returns {boolean} 是否真的发出了收尾通知
+ */
+export function steerWrapUp({ entry, managed = false, reason = 'time', canContinue = true, botName = '' } = {}) {
+  try {
+    if (entry?.session?.isStreaming !== false && typeof entry.session?.steer === 'function') {
+      const text = wrapUpPrompt({ managed, reason, canContinue });
+      void Promise.resolve(entry.session.steer(text)).catch(() => {});
+    }
+  } catch {}
+  if (botName) log(`${botName} 这一段${reason === 'steps' ? '步数' : '时间'}快用完了 → 请它收尾、写进度（软截止）`);
+  return true;
+}
+
 export async function runContinuationGuard({ max, isStopped, readInput, onNudge, nudge }) {
   let nudges = 0;
   let toolsAtNudge = -1;

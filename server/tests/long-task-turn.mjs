@@ -427,6 +427,35 @@ await test('★ 群聊：软截止写【未完待续】→ 同样静默，群里
   assert.equal(bubbles.length, 0, '静默续段不能在群里留中间态气泡');
 });
 
+await test('★★ 群聊：最后一段（noAutoContinue）→ 保留可见气泡、不静默删除、不再排下一段', async () => {
+  // 真机现场（P0）：成员等外部阻塞时连续静默续段，气泡全被删；最后一段也删掉，
+  // 负责人根本看不到它交了什么。编排器在预算最后一段传 noAutoContinue=true，
+  // 这一段必须当正常发言落地。
+  const { runner, room, bot, session } = setup([
+    async ({ emit, session: s }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'edit', args: {} });
+      await waitFor(() => s.steers.length > 0, 3000);
+      emit({ type: 'tool_execution_end', toolName: 'edit' });
+      begin(emit);
+      reply(emit, `前两步改完了。
+${CONTINUE_MARKER}`);
+    },
+  ], { runTimeoutMs: 150, turnGraceMs: 3000, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '群里把这件事做完', {
+    groupTurn: true, noAutoContinue: true, meta: { text: '群里把这件事做完' },
+  });
+  assert.equal(res.ok, true, res.error);
+  // 收尾通知不再教它"系统会自动接着跑"
+  assert.doesNotMatch(session.steers[0], /系统会自动接着跑下一段/, '最后一段不许承诺自动续跑');
+  assert.match(session.steers[0], /用你自己的话/, '最后一段要求它把进度/阻塞说清楚');
+  assert.ok(!res.silentContinue, '最后一段必须保留可见气泡，不能静默删除');
+  assert.ok(!res.continuation, '最后一段不再排下一段');
+  const bubbles = store.listMessages(room.id, { limit: 50 }).filter((m) => m.authorType === 'bot');
+  assert.equal(bubbles.length, 1, '最后一段要落地一条气泡');
+  assert.ok(bubbles[0].text.trim().length > 0, '气泡必须有可见正文（进度或阻塞说明）');
+});
+
 await test('★ 群聊：续段关闭（autoContinueMax=0）→ 真停住，留一条可见气泡', async () => {
   const { runner, room, bot } = setup([
     async ({ emit, session: s }) => {

@@ -17,6 +17,11 @@ import { departmentOf, isStrictlyAfter, lastDoneIdOf } from '../group-prompt.js'
 import { shouldRunLeadFollowUp } from '../group-mode.js';
 import { mirrorProgress, MIRROR_SKIPPED_NO_DM } from '../dm.js';
 import { log } from '../util.js';
+import {
+  decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev,
+} from '../decision-router.js';
+import { cancelGroupRetries } from './group-retry.js';
+import { baseBotIdOfKey } from './session-lanes.js';
 
 /**
  * 波次复盘：成员都交回这一波结果后，负责人还能不能再被叫一轮去派下一波。
@@ -304,4 +309,177 @@ export async function resumeApprovalInRunner(runner, approval) {
     skipUserMessage: true,
     meta: { approvalResume: approval.id },
   });
+}
+
+/**
+ * 「本轮预算用完」的调度提示文案（搬自编排器，纯字符串，无 IO）。
+ *
+ * ★ 两种情形必须分开说（真机现场）：
+ *   · 自动续段撞上限：连跑 15 段全是静默中间态、气泡全被删掉，第 16 段弹一句
+ *     「本轮已发言 15 次（上限 15 次），这条 @ 没有派发」—— 用户根本没发过 @，
+ *     卡片也没有时间，看起来就像「新消息没重置预算」。所以续段要说清
+ *     「连续自动续跑了 N 段」，并给两条出路（发新消息重置 / 调高部门预算）。
+ *   · 用户真的 @ 了、或轮次里被点名但预算已满：才说「这条 @ 没有派发」。
+ *
+ * @param {{botName?:string, done?:number, budget?:number, isUser?:boolean, isContinuation?:boolean}} p
+ * @returns {string} 落进群里的系统提示正文
+ */
+export function formatTurnBudgetSkipNotice({ botName, done, budget, isUser = false, isContinuation = false }) {
+  const name = String(botName ?? '这个成员');
+  const used = Number.isFinite(Number(done)) ? Math.max(0, Math.floor(Number(done))) : 0;
+  const cap = Number.isFinite(Number(budget)) ? Math.max(0, Math.floor(Number(budget))) : 0;
+  const tail = '发一条新消息可重置本轮预算，或在「部门预算」里调高每轮发言次数。';
+  if (isContinuation) {
+    return `${name} 本轮已连续自动续跑 ${used} 段（上限 ${cap} 段），先停在这里。`
+      + `发一条新消息（如「继续」）可重置本轮预算接着做，或在「部门预算」里调高每轮发言次数。`;
+  }
+  return isUser
+    ? `${name} 本轮已发言 ${used} 次（上限 ${cap} 次），这次没有派发。${tail}`
+    : `${name} 本轮已发言 ${used} 次（上限 ${cap} 次），这条 @ 没有派发。${tail}`;
+}
+
+/**
+ * 用户在群里插话：代数 +1，打断本轮在跑会话，当场把正在写消息标成 aborted。
+ *
+ * 搬到这里（编排器行预算贴着上限），语义与调用方完全不变：
+ * `group-orchestrator` 仍原样导出它，外层与测试的导入路径不用改。
+ */
+export function interruptRoundForUser(runner, roomId) {
+  runner.roundEpochs.set(roomId, (runner.roundEpochs.get(roomId) ?? 0) + 1);
+  // 用户插话 = 旧要求作废：挂着的上游续派必须跟着取消，否则会发「幽灵续派」
+  cancelGroupRetries(runner, roomId, '用户插话');
+  // 排队的群轮接力也一起清掉：它们属于旧要求，插话后继续派就是幽灵派发
+  clearPendingGroupDispatches(runner, roomId);
+
+  let n = 0;
+  const botIds = [];
+  for (const [key, entry] of runner.sessions) {
+    if (!key.startsWith(`${roomId}:`)) continue;
+    if (!entry.session || !entry.busy) continue;
+    // ★ 分身/临时模型的键带 `#clone_…` / `#fb` 后缀：直接用会得到不存在的 authorId
+    const botId = baseBotIdOfKey(roomId, key);
+    botIds.push(botId);
+    if (entry.compactingOnly) {
+      entry.turnController?.abort();
+      n++;
+      continue;
+    }
+    try {
+      entry.turnController?.abort();
+      entry.session.abort?.().catch(() => {});
+      n++;
+    } catch {}
+  }
+
+  if (botIds.length) {
+    for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
+      if (msg.status !== 'streaming') continue;
+      if (!botIds.includes(msg.authorId)) continue;
+      const steps = (msg.steps ?? []).map((s) =>
+        s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
+      );
+      // ★ 已经吐出来的正文不许跟着气泡一起消失（真机：用户插话后整条回复当场不见）。
+      //   从会话拿 liveDraft：pushDelta 有 80ms 节流，最后几个字可能还没落库。
+      // ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的 liveDraft（缺 liveMsgId 且仅一条会话时才兜底兼容旧单测）。
+      const botLanes = [...runner.sessions].filter(([key]) =>
+        key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
+      const lane = botLanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
+        ?? (botLanes.length === 1 && !botLanes[0][1]?.liveMsgId ? botLanes[0][1] : null);
+      const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
+      const savedText = String(draft || msg.text || '').trim();
+      runner.store.updateMessage(roomId, msg.id, savedText
+        ? { text: savedText, status: 'done', error: null, steps, meta: { ...(msg.meta ?? {}), interrupted: true } }
+        : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
+    }
+    for (const id of botIds) {
+      runner.bus.emit('event', { t: 'typing', roomId, botId: id, active: false });
+    }
+  }
+
+  if (n) log(`已打断 ${n} 个正在跑的会话（用户插话，旧轮作废）`);
+}
+
+export async function awaitPendingGroupSettles(pending, stale, { graceMs = 5000, pollMs = 100 } = {}) {
+  if (!pending.length) return;
+  let settled = false;
+  const all = Promise.allSettled(pending).then(() => {
+    settled = true;
+  });
+  const watch = (async () => {
+    while (!settled) {
+      if (stale()) return true;
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+    return false;
+  })();
+  const wentStale = await Promise.race([watch, all.then(() => false)]);
+  if (!wentStale || settled) return;
+  await Promise.race([all, new Promise((r) => setTimeout(r, graceMs))]);
+  if (!settled) {
+    log(`用户已插话/终止：旧轮还有 ${pending.length} 个会话没退出，先释放房间锁`);
+  }
+}
+
+export function shouldBotReplySync(runner, { room, roomId, item, bot, isOpening = false }) {
+  if (runner.aborting.has(roomId)) return false;
+  // 波次复盘：成员刚交回结果，负责人必须说话（不走 Jev 过滤）
+  if (Boolean(item?.waveReview)) return true;
+  // 续段：它上一段自己说了还没做完，不需要再判「该不该发言」
+  if (Boolean(item?.fromId) || isOpening || Number(item?.continuation) > 0) return true;
+
+  const settings = (() => {
+    try { return runner.store.decisionRoute(); } catch { return {}; }
+  })();
+  const gate = shouldUseJev('should-reply', settings);
+  const throttleKey = `${roomId}:${bot.id}:${item?.sourceMessageId ?? ''}`;
+
+  const { ask, why } = shouldAskShouldReply({
+    addressed: false,
+    enabled: gate.use,
+    alreadyAsked: runner.shouldReplyAsked.has(throttleKey),
+  });
+  if (!ask) {
+    const cached = runner.shouldReplyAsked.get(throttleKey);
+    if (cached === false) {
+      log(`【${room.name}】${bot.name} 不发言：${why}`);
+      return false;
+    }
+    return true;
+  }
+  return null;
+}
+
+function rememberShouldReply(runner, key, value) {
+  if (runner.shouldReplyAsked.size > 500) {
+    const keys = [...runner.shouldReplyAsked.keys()].slice(0, 250);
+    for (const k of keys) runner.shouldReplyAsked.delete(k);
+  }
+  runner.shouldReplyAsked.set(key, value);
+}
+
+export async function askShouldReply(runner, { room, roomId, item, bot }) {
+  const throttleKey = `${roomId}:${bot.id}:${item?.sourceMessageId ?? ''}`;
+  const settings = (() => {
+    try { return runner.store.decisionRoute(); } catch { return {}; }
+  })();
+
+  let decision;
+  try {
+    decision = await decidePoint('should-reply', {
+      message: String(item?.fromText || item?.reason || '').slice(0, 2000),
+      recent: runner.store.listMessages(roomId, { limit: 8 })
+        .filter((m) => m.authorType !== 'system')
+        .map((m) => `${m.authorName || '用户'}：${String(m.text ?? '').slice(0, 300)}`),
+      botName: bot.name,
+    }, settings, { timeoutMs: 4000 });
+  } catch (err) {
+    log(`【${room.name}】${bot.name} 的 should-reply 判断抛错：`, err?.message || err);
+    rememberShouldReply(runner, throttleKey, false);
+    return false;
+  }
+
+  const { run, why: verdict } = interpretShouldReply(decision);
+  rememberShouldReply(runner, throttleKey, run);
+  log(`【${room.name}】${bot.name} should-reply=${run}：${verdict}`);
+  return run;
 }
