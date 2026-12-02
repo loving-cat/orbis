@@ -134,7 +134,51 @@ await test('compat 在不思考时关掉 supportsReasoningEffort', () => {
   });
   assert.deepEqual(
     thinkingCompat({ reasoning: true, thinkingFormat: 'deepseek' }),
-    { supportsReasoningEffort: true, thinkingFormat: 'deepseek' },
+    {
+      supportsReasoningEffort: true,
+      thinkingFormat: 'deepseek',
+      // ★ DeepSeek 必须把上一轮的 reasoning_content 原样带回，否则多轮工具调用会退化
+      requiresReasoningContentOnAssistantMessages: true,
+    },
+  );
+});
+
+await test('★ 没填 thinkingFormat 的 deepseek 推理模型自动补格式 + 回传 reasoning_content', () => {
+  // 真机现场：用户自建中转站（baseUrl 不含 deepseek.com），pi 于是按通用 openai 处理，
+  // 既不带 thinkingFormat、也不回传 reasoning_content —— 第一轮好好的，第三轮开始跑偏。
+  assert.deepEqual(
+    thinkingCompat({ reasoning: true, modelId: 'deepseek-v3.2' }),
+    {
+      supportsReasoningEffort: true,
+      thinkingFormat: 'deepseek',
+      requiresReasoningContentOnAssistantMessages: true,
+    },
+  );
+  // 大小写不敏感
+  assert.equal(
+    thinkingCompat({ reasoning: true, modelId: 'DeepSeek-R1' }).thinkingFormat,
+    'deepseek',
+  );
+  // 显式填了别的格式：尊重用户的选择，不偷偷改
+  assert.deepEqual(
+    thinkingCompat({ reasoning: true, thinkingFormat: 'openai', modelId: 'deepseek-r1' }),
+    { supportsReasoningEffort: true, thinkingFormat: 'openai' },
+  );
+});
+
+await test('非 deepseek 的推理模型不受影响（不多带字段、不改格式）', () => {
+  assert.deepEqual(
+    thinkingCompat({ reasoning: true, thinkingFormat: 'openai', modelId: 'gpt-5' }),
+    { supportsReasoningEffort: true, thinkingFormat: 'openai' },
+  );
+  assert.deepEqual(
+    thinkingCompat({ reasoning: true, modelId: 'qwen3-235b' }),
+    { supportsReasoningEffort: true },
+  );
+  // 不开 reasoning 就一律只有 supportsReasoningEffort:false
+  assert.deepEqual(
+    thinkingCompat({ reasoning: false, modelId: 'deepseek-v3.2' }),
+    { supportsReasoningEffort: false },
   );
 });
 

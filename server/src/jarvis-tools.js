@@ -52,6 +52,7 @@ export function buildJarvisTools({
     defineTool({
       name: 'list_automations',
       label: '看定时任务',
+      promptSnippet: '列出定时任务（id / 名字 / 触发时间 / 状态）。',
       description: '列出已配置的定时任务（id、标题、触发周期/时间、启用状态、所属会话）。',
       parameters: Type.Object({
         roomId: Type.Optional(Type.String({ description: '只看某个会话的定时任务；不填列全部' })),
@@ -71,6 +72,7 @@ export function buildJarvisTools({
     defineTool({
       name: 'manage_automation',
       label: '管理定时任务',
+      promptSnippet: '定时任务管理（新建 / 启停 / 改时间 / 删除）。',
       description:
         '创建、修改、启停、删除或立即执行一条定时任务。\n' +
         '排期二选一：everyMinutes（至少 5 分钟）或 dailyAt（"HH:MM" 24 小时制）。',
@@ -217,6 +219,7 @@ export function buildJarvisTools({
     defineTool({
       name: 'manage_department',
       label: '管部门与轮次预算',
+      promptSnippet: '部门管理（增删成员、换负责人、改名字/规矩）；删除部门不可撤销。',
       description:
         '改部门名字/主题/置顶/隐藏、解散部门、保存部门模板，或调整全局群聊轮次预算与单轮超时（groupLimits）。',
       parameters: Type.Object({
@@ -291,6 +294,7 @@ export function buildJarvisTools({
     defineTool({
       name: 'manage_knowledge',
       label: '管技能库与经验库',
+      promptSnippet: '管理技能与经验库（新增 / 更新 / 删除 / 启停）。',
       description: '修改/删除全局技能（skill），以及查看/增/改/删经验库条目（lesson）。',
       parameters: Type.Object({
         op: Type.Union([

@@ -160,14 +160,40 @@ export function normalizeThinking(src = {}, previous = {}) {
  *
  * 注意：pi 的 `getApiKeyAndHeaders` 依据**模型级** compat 决定怎么附带凭据和思考参数，
  * provider 级写了不生效（model-groups.js 里也提到这一点）。
+ *
+ * ## DeepSeek 必须回传 `reasoning_content`（否则多轮退化）
+ *
+ * DeepSeek 的思考模型要求把上一轮的 `reasoning_content` **原样带回**到后续请求的
+ * assistant 消息里。pi 只有在 provider 被判定成 deepseek 时才会这么做；而它的判定
+ * 依赖 baseUrl 里出现 `deepseek`。用户自定义的中转站（`https://my-gw.example.com/v1`）
+ * 恰好绕过了这条判定 → 表现就是「第一轮好好的，第三轮开始答非所问/工具调不动」。
+ *
+ * 所以这里按**显式格式或模型名**兜底：
+ *   · 显式填了 `thinkingFormat: 'deepseek'`，或
+ *   · 没填格式但模型 id 里带 deepseek（且开着 reasoning）
+ * 时，补上 `requiresReasoningContentOnAssistantMessages: true`；
+ * 后者还会顺手把 `thinkingFormat` 也定成 `'deepseek'`，免得 pi 按通用 openai 处理。
+ *
+ * @param {{reasoning?:boolean, thinkingFormat?:string, modelId?:string}} [thinking]
  */
 export function thinkingCompat(thinking = {}) {
   if (!thinking.reasoning) {
     return { supportsReasoningEffort: false };
   }
+  const explicitFormat = String(thinking.thinkingFormat ?? '').trim();
+  const looksDeepseek = /deepseek/i.test(String(thinking.modelId ?? ''));
+  const isDeepseek = explicitFormat === 'deepseek' || (!explicitFormat && looksDeepseek);
+  if (!isDeepseek) {
+    return {
+      supportsReasoningEffort: true,
+      ...(explicitFormat ? { thinkingFormat: explicitFormat } : {}),
+    };
+  }
   return {
     supportsReasoningEffort: true,
-    ...(thinking.thinkingFormat ? { thinkingFormat: thinking.thinkingFormat } : {}),
+    // 显式填了别的格式就不覆盖它；只有"没填但看着是 deepseek"才补成 deepseek
+    thinkingFormat: explicitFormat || 'deepseek',
+    requiresReasoningContentOnAssistantMessages: true,
   };
 }
 

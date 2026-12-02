@@ -338,6 +338,81 @@ try {
     assert.equal(multi.tools.includes('bash'), true, '多人部门里负责人也要能动手');
     assert.equal(f.captures.length, 2);
   });
+  await test('★ 主控的服务端系统提示：花名册/聊天记录指引 + 建会话团队快照', async () => {
+    // 真机事故：主控声称「我看不到花名册」，要读今天的聊天记录时去 bash 翻磁盘。
+    const f = fixture();
+    const chief = store.getBot('chief') ?? store.mainBot();
+    const dept = store.createGroup({
+      name: '快照验证组',
+      botIds: [store.createBot({ name: '快照甲' }).id],
+    });
+    const dm = store.ensureDm(chief.id);
+    const o = (await f.builder(dm.id, chief.id)).session.options;
+    const prompt = (o.resourceLoader.options.appendSystemPrompt ?? []).join(String.fromCharCode(10));
+    for (const tool of ['list_bots', 'list_departments', 'read_department']) {
+      assert.ok(prompt.includes(tool), `主控系统提示里要提到 ${tool}`);
+    }
+    assert.match(prompt, /groupId="here"/, '要教它查本会话传 here');
+    assert.match(prompt, /不要用 bash 翻磁盘/);
+    assert.ok(prompt.includes('快照验证组'), '要带建会话时的团队快照');
+    assert.match(prompt, /最新以 list_bots \/ list_departments 为准/);
+    assert.ok(store.getRoom(dept.id), '（快照来源部门应当存在）');
+  });
+
+  await test('★ 工具自带 promptSnippet（否则在系统提示的 <tools> 区块里隐身）', async () => {
+    const f = fixture();
+    const chief = store.getBot('chief') ?? store.mainBot();
+    const dm = store.ensureDm(chief.id);
+    const o = (await f.builder(dm.id, chief.id)).session.options;
+    const byName = new Map(o.customTools.map((tool) => [tool.name, tool]));
+    for (const name of [
+      'list_bots', 'list_departments', 'read_department', 'message_bot', 'dispatch_bot',
+      'dispatch_to_department', 'create_bot', 'create_department', 'update_bot', 'delete_bot',
+      'list_models', 'list_skills',
+    ]) {
+      const tool = byName.get(name);
+      assert.ok(tool, `主控应当有 ${name} 工具`);
+      assert.equal(typeof tool.promptSnippet, 'string', `${name} 必须有 promptSnippet`);
+      assert.ok(tool.promptSnippet.length >= 8, `${name} 的 promptSnippet 不能是空壳`);
+    }
+  });
+
+  await test('★ read_department：groupId="here"、按部门名、带时间戳', async () => {
+    const f = fixture();
+    const chief = store.getBot('chief') ?? store.mainBot();
+    const room = store.createGroup({ name: '  广告投放组  ', botIds: [] });
+    const now = Date.now();
+    store.appendMessage({
+      roomId: room.id, authorType: 'user', authorName: '用户',
+      text: '今天先跑投放', status: 'done', createdAt: now,
+    });
+    store.appendMessage({
+      roomId: room.id, authorType: 'bot', authorName: '投放助手',
+      text: '收到，先出素材', status: 'done', createdAt: now + 1000,
+    });
+
+    const o = (await f.builder(room.id, chief.id)).session.options;
+    const tool = o.customTools.find((t) => t.name === 'read_department');
+    assert.ok(tool, '必须有 read_department');
+
+    // ① here：当前会话
+    const here = await tool.execute('c1', { groupId: 'here' });
+    assert.notEqual(here.isError, true, JSON.stringify(here.content));
+    const hereText = here.content[0].text;
+    assert.ok(hereText.includes('今天先跑投放'), 'here 必须读到当前会话的消息');
+    assert.match(hereText, /\[\d{2}-\d{2} \d{2}:\d{2}\]|\[\d{2}:\d{2}\]/, '每条消息要带时间前缀');
+
+    // ② 按名字（首尾空格忽略）——真机见过模型传名字而不是 id
+    const byName = await tool.execute('c2', { groupId: '广告投放组' });
+    assert.notEqual(byName.isError, true, JSON.stringify(byName.content));
+    assert.ok(byName.content[0].text.includes('先出素材'));
+
+    // ③ 找不到时要说清怎么找，而不是空白
+    const missing = await tool.execute('c3', { groupId: '不存在的部门' });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /here/);
+  });
+
 } finally {
   for (const runner of runners) for (const entry of runner.sessions.values()) entry.session?.dispose();
   clearTimeout(store.saveTimer);

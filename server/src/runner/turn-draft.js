@@ -7,6 +7,8 @@
  *   3. 私聊保留流式，但同样只流最终回复本身，把「我先查一下…」关在门外。
  */
 
+import { maskStreamingRawToolCall, stripRawToolCallMarkup } from '../raw-tool-call.js';
+
 /**
  * 交付 / 交棒类工具：模型**先写完整结论再去调它们交卷**是常态。
  * 这类工具前的文字不能按「过程念白」清掉，否则结论会从气泡里消失，
@@ -242,20 +244,25 @@ export function createTurnDraft({
       return hadVisible;
     },
     visibleDeltaText() {
-      return bufferUntilDone ? '' : liveText();
+      // ★ 双重保险：流式阶段一旦出现未闭合的原始 DSML 起始标记就截断，
+      //   绝不让 `<｜DSML｜…` 在聊天窗里闪一下（上游网关漏吐时真机见过）。
+      return bufferUntilDone ? '' : maskStreamingRawToolCall(liveText());
     },
     finalText() {
-      return liveText().trim();
+      return stripRawToolCallMarkup(liveText()).cleanText.trim();
     },
     fallbackText() {
-      return [...allSegments, ...(buffer ? [buffer] : [])].join('\n\n').trim();
+      return stripRawToolCallMarkup([...allSegments, ...(buffer ? [buffer] : [])].join('\n\n'))
+        .cleanText.trim();
     },
     partialText() {
-      return liveText().trim() || [...allSegments, ...(buffer ? [buffer] : [])].join('\n\n').trim();
+      return stripRawToolCallMarkup(liveText()).cleanText.trim()
+        || stripRawToolCallMarkup([...allSegments, ...(buffer ? [buffer] : [])].join('\n\n'))
+          .cleanText.trim();
     },
     /** 用户打断时只保留正在输出的最终回答；若还在工具阶段只有过程念白，不往窗里倒草稿。 */
     interruptText() {
-      return liveText().trim();
+      return stripRawToolCallMarkup(liveText()).cleanText.trim();
     },
     reset() {
       finalSegments.length = 0;

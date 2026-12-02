@@ -78,6 +78,8 @@ const PURE_MODULES = [
   'tasks/task-waterfall.js',
   // 单轮回复草稿状态机：过程念白 / 最终正文拆分、群聊 bufferUntilDone、交付类工具保留正文
   'runner/turn-draft.js',
+  // 上游原始 DSML 工具调用泄露：识别 / 剥离 / 流式遮罩 / 解析成标准调用（纯字符串处理）
+  'raw-tool-call.js',
 ];
 
 const TEST_OVERRIDES = new Map([

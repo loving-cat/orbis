@@ -44,6 +44,14 @@ export function buildAppendSystemPrompt(
     isDeptLead = false,
     /** 平台：只有 Windows 有独立桌面（CreateDesktop）。测试可注入。 */
     platform = process.platform,
+    /**
+     * 团队花名册快照（仅主控用，建会话时生成一次）。
+     *
+     * ★ 为什么是快照而不是每条提示都重算：系统提示是提示词缓存的前缀，
+     *   每轮变一次就等于把缓存全打掉（成本 ×10）。所以只列部门名 + 成员名，
+     *   并明确写「建会话时快照，最新以 list_bots / list_departments 为准」。
+     */
+    teamRoster = '',
   } = {},
 ) {
   const skills = Array.isArray(bot.skills) ? bot.skills.filter((s) => s?.title) : [];
@@ -202,7 +210,22 @@ export function buildAppendSystemPrompt(
             '部门名称与轮次预算、用户称呼与偏好、技能与经验库、本机能力导入、模型组/API Key/默认模型/决策路由、部门规矩 —— 直接调工具立刻办妥，不要推给用户去设置页手点。\n' +
             '· 涉及 API Key 时：入库自动加密并自动对聊天消息打码，回复中严禁复述明文密钥，只说掩码或确认结果。\n' +
             '· 注意：只有首次启用未启用的 MCP 或破坏性 Git 仍会在聊天里弹一次确认卡；下属团队仍然严格按既定规矩受控。',
+          // ★ 真机事故：主控声称「我看不到花名册」、要读今天的聊天记录时去 bash 翻磁盘。
+          //   工具明明有，但系统提示里没提，模型就不认为自己有 —— 于是瞎猜。
+          '【团队花名册与聊天记录】你随时拥有完整花名册与查记录能力：' +
+            '查所有成员用 list_bots，查所有部门用 list_departments，' +
+            '查某个部门或本会话的聊天记录用 read_department（查本会话传 groupId="here"）。' +
+            '用户提到任何部门/同事或询问团队现状时，先调用工具核实，' +
+            '绝不要凭记忆声称看不到花名册，也不要重复创建已存在的部门或成员；' +
+            '用户要求回看聊天记录时直接调 read_department，不要用 bash 翻磁盘。',
+          ...(teamRoster ? [teamRoster] : []),
         ]
+      : []),
+    // ★ 非主控也要知道「有花名册、能查本群记录」：成员经常被问"咱们组还有谁"，
+    //   没有这句它就会答"我看不到成员列表"（其实工具就在手边）。
+    ...(bot.role !== 'main'
+      ? ['【同事与聊天记录】查同事/部门用 list_bots / list_departments；'
+        + '查本群最近的聊天记录用 read_department(groupId="here")，不要用 bash 翻磁盘。']
       : []),
     // ★ MCP 清单只给主控。
     //   为什么不给所有 bot：MCP 真会起子进程，几十个 bot 各连一份就把机器拖死了。

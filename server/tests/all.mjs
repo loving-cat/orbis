@@ -93,6 +93,8 @@ const TESTS = [
   'http-health',
   'readonly-regress',
   'role-tools',
+  // 上游原始 DSML 工具调用泄露：识别/剥离/流式遮罩/解析/挽救（纯逻辑 + 薄代理）
+  'raw-tool-call',
   'reactions',
   'group-delegation',
   'unread',

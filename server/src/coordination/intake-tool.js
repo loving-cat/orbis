@@ -90,6 +90,7 @@ export function buildIntakeTools({
   const wanted = [
     defineTool({
       name: 'accept_task',
+      promptSnippet: '接单：把用户这次的要求登记成任务并交给合适的执行者（普通问答/澄清也走这里）。',
       description:
         '把用户这次的要求登记成任务并交给合适的执行者。' +
         '\n\n' +

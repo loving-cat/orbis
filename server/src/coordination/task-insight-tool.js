@@ -91,6 +91,7 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
   const statusTool = defineTool({
     name: 'task_status',
     label: '查看任务进度',
+    promptSnippet: '查看任务板状态（谁在做什么 / 卡在哪 / 需要你拍板的）。',
     description: '用户问“进度怎样/做到哪了”时，读取这个会话里原任务的权威状态。只读，不取消、不重建、不追加预算。',
     parameters: Type.Object({
       taskRunId: Type.Optional(Type.String({ description: '明确指定的任务 id；不填且会话只有一个目标时自动定位' })),

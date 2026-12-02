@@ -904,6 +904,7 @@ export function buildCommonTools({
     defineTool({
       name: 'list_bots',
       label: '看花名册',
+      promptSnippet: '列出所有成员（id / 名字 / 角色 / 所在部门）。用户提到同事或要核对花名册时先调它。',
       description:
         '列出所有 bot（名字、职责、所在部门、谁是老大、用的什么模型）。想知道有哪些同事、该找谁协作时用它。',
       parameters: Type.Object({}),
@@ -916,6 +917,7 @@ export function buildCommonTools({
     defineTool({
       name: 'list_departments',
       label: '看部门',
+      promptSnippet: '列出所有部门（id / 名字 / 成员数 / 负责人）。用户提到部门或要核对团队结构时先调它。',
       description: '列出所有部门（群）：谁在里面、谁是部门老大、这个部门负责什么。',
       parameters: Type.Object({}),
       execute: async () => {
@@ -928,29 +930,74 @@ export function buildCommonTools({
     defineTool({
       name: 'read_department',
       label: '看部门聊天记录',
-      description: '读某个部门（群）最近的消息，了解他们在做什么、进展到哪了。',
+      promptSnippet: '读某个部门或当前会话最近的聊天记录（带时间标签）。查本会话传 groupId="here"；用户问「今天聊了什么/回看一下」时直接用它，不要用 bash 翻磁盘。',
+      description:
+        '读某个部门（群）或当前会话（含私聊）最近的聊天记录（带时间标签）。\n'
+        + '用户让你回看今天/近期的聊天记录、问「刚才谁说了什么」时直接用它，'
+        + '不要用 bash 去翻磁盘上的会话文件 —— 那些文件模型看不到，还容易改坏。\n'
+        + 'groupId 可以传：① "here"（当前会话，无论私聊还是群聊）；② 真实 roomId；'
+        + '③ 部门/会话名称（按名字精确匹配，首尾空格忽略）。',
       parameters: Type.Object({
-        groupId: Type.String({ description: '部门 id；传 "here" 表示当前所在部门' }),
-        limit: Type.Optional(Type.Number({ description: '读最近多少条，默认 30' })),
+        groupId: Type.String({
+          description: '部门/会话：传 "here" 表示当前会话；也可以给 roomId 或部门名称',
+        }),
+        limit: Type.Optional(Type.Number({ description: '读最近多少条，默认 30（上限 120）' })),
       }),
       execute: async (_toolCallId, { groupId, limit }) => {
-        const target = groupId === 'here' ? roomId : groupId;
-        const room = store.getRoom(target);
-        if (!room) return fail(`找不到部门 ${groupId}`);
-        const msgs = store.listMessages(room.id, { limit: Math.min(limit ?? 30, 80) });
+        // ★ 三种定位方式，覆盖模型最常见的三种写法："here"（它以为这是占位符）、
+        //   真实 id、以及部门名字（真机见过模型传「广告投放组」而不是 grp_xxx，
+        //   然后系统回一句"找不到部门"，它就改用 bash 翻磁盘了）。
+        const raw = String(groupId ?? '').trim();
+        let room = null;
+        if (raw === 'here' || raw === '' || raw === '当前会话' || raw === '本会话') {
+          room = roomId ? store.getRoom(roomId) : null;
+        } else {
+          room = store.getRoom(raw) ?? null;
+          if (!room) {
+            const wanted = raw.toLowerCase();
+            room = store.listRooms().find(
+              (r) => String(r.name ?? '').trim().toLowerCase() === wanted,
+            ) ?? null;
+          }
+        }
+        if (!room) {
+          return fail(
+            `找不到会话「${groupId}」。可以传 "here" 表示当前会话，`
+              + '或先用 list_departments 看部门名。',
+          );
+        }
+        const cap = Math.min(Math.max(Number(limit) || 30, 1), 120);
+        const msgs = store.listMessages(room.id, { limit: cap });
         if (!msgs.length) return ok(`「${room.name}」还没有消息`);
-        const lines = msgs.map((m) => {
+        // 时间前缀：今天只给 [HH:mm]，跨天带 [MM-DD HH:mm] —— 模型据此判断"今天"。
+        const stamp = (atRaw) => {
+          const at = Number(atRaw) || 0;
+          if (!at) return '';
+          const d = new Date(at);
+          const hh = String(d.getHours()).padStart(2, '0');
+          const mi = String(d.getMinutes()).padStart(2, '0');
+          const today = new Date();
+          const sameDay = d.getFullYear() === today.getFullYear()
+            && d.getMonth() === today.getMonth()
+            && d.getDate() === today.getDate();
+          if (sameDay) return `[${hh}:${mi}]`;
+          const mm = String(d.getMonth() + 1).padStart(2, '0');
+          const dd = String(d.getDate()).padStart(2, '0');
+          return `[${mm}-${dd} ${hh}:${mi}]`;
+        };
+        const linesOut = msgs.map((m) => {
           const who = m.authorType === 'user' ? '用户' : m.authorName;
           const body = (m.text ?? '').trim();
-          return `${who}: ${body.length > 700 ? `${body.slice(0, 700)}…` : body}`;
+          const short = body.length > 700 ? `${body.slice(0, 700)}…` : body;
+          return `${stamp(m.createdAt)}${who}: ${short}`;
         });
-        return ok(`「${room.name}」最近 ${msgs.length} 条：\n${lines.join('\n')}`);
+        return ok(`「${room.name}」最近 ${msgs.length} 条：\n${linesOut.join('\n')}`);
       },
     }),
-
     defineTool({
       name: 'message_bot',
       label: '私信某个 bot',
+      promptSnippet: '私信某个 bot 让它独立干活（跨部门协作、私聊里找人帮忙）。部门内派活请用正文 @名字。',
       description:
         '直接给某个 bot 发一条私信，让它独立干一件事并把结果回给你。\n' +
         '★ 在部门里派活请**直接用 @名字**（用户要看得到谁领了什么活）；群里私信同部门同事会被拒绝。\n' +
@@ -1000,6 +1047,7 @@ export function buildCommonTools({
     defineTool({
       name: 'dispatch_bot',
       label: '异步派活给某个 bot',
+      promptSnippet: '把一件耗时的事派给某个 bot 后台跑，派完你继续和用户聊；结果稍后回。',
       description:
         '把耗时活异步派给某个跨部门同事并**立即返回**（不阻塞你继续陪用户聊天）。\n' +
         '对方在后台跑完后，成果与附件会自动投递回当前会话。同部门请直接在群里 @名字。',
@@ -1736,6 +1784,7 @@ export function buildChiefTools({
     defineTool({
       name: 'create_bot',
       label: '招一个人',
+      promptSnippet: '新建一个 bot（成员）。只在确实缺人时用，不要重复创建已存在的人。',
       description:
         '创建一个 bot。按任务特点自己决定 model 和 thinking。人设要写具体：负责什么、什么风格、有什么约束。' +
         '只是要一个能干活的专才时用它；要一整个部门用 create_department。',
@@ -1807,6 +1856,7 @@ export function buildChiefTools({
     defineTool({
       name: 'update_bot',
       label: '调整某人',
+      promptSnippet: '改某个 bot 的名字 / 人设 / 模型 / 思考档位等属性。',
       description:
         '改某个 bot 的名字/人设/模型/思考等级/emoji/几何形象/颜色/专属技能，以及给它配 MCP 服务。' +
         '换了模型或改了 MCP 会自动重开会话。',
@@ -1919,6 +1969,7 @@ export function buildChiefTools({
     defineTool({
       name: 'delete_bot',
       label: '开掉一个人',
+      promptSnippet: '删除一个 bot（高危、不可撤销，需要用户确认）。',
       description: '删除一个成员 bot（总经理删不掉）。',
       parameters: Type.Object({ botId: Type.String() }),
       execute: async (_toolCallId, { botId: target }) => {
@@ -1932,6 +1983,7 @@ export function buildChiefTools({
     defineTool({
       name: 'list_models',
       label: '模型菜单',
+      promptSnippet: '列出可用模型（含分组、思考档位、是否健康）。',
       description:
         '可用模型来自用户自己配的模型组（App 的「模型」页里配）。' +
         '只能从这里选，写别名或完整 slug 都行。' +
@@ -2040,6 +2092,7 @@ export function buildChiefTools({
     defineTool({
       name: 'create_department',
       label: '★ 建一个部门',
+      promptSnippet: '新建一个部门。**先 list_departments 核对**，不要重复创建已存在的部门。',
       description:
         '★ 用户说「建个团队 / 拉几个人 / 做个多角色协作」时用这个，一次搞定：' +
         '造 N 个人 + 建部门 + 指定部门老大 + 发开工说明。\n' +
@@ -2186,6 +2239,7 @@ export function buildChiefTools({
     defineTool({
       name: 'dispatch_to_department',
       label: '★ 给部门下达任务',
+      promptSnippet: '把一件活派给某个部门整体，由该部门负责人分配。',
       description:
         '★ 总经理往某个部门下达任务。发出去之后**部门老大会接着接单**，把活拆开 @ 给成员。' +
         '用户让你推进某个部门的事，就用这个。',
@@ -2370,6 +2424,7 @@ export function buildChiefTools({
     defineTool({
       name: 'list_skills',
       label: '看技能库',
+      promptSnippet: '列出技能库里的技能（id / 名字 / 一句话说明）。',
       description:
         '看技能库里有哪些现成的做法（用户整理或导入的 SOP）。' +
         '派活前先看一眼，能把合适的技能交给新人或直接拿来做。',

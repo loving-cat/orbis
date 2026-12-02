@@ -41,6 +41,8 @@ import { buildGitTools } from './git-tools.js';
 import { buildExpertReviewTool } from './tasks/task-expert-tool.js';
 import { buildTaskInsightTools } from './coordination/task-insight-tool.js';
 import { createPolicyExtension } from './policy-hook.js';
+import { wrapModelRuntimeForDsml } from './dsml-stream-rescue.js';
+import { sanitizeContextMessages } from './raw-tool-call.js';
 import { createMcpExtension, mcpSectionForPrompt } from './mcp-hook.js';
 import { capabilityGuideForPrompt } from './mcp-capability.js';
 import { log } from './util.js';
@@ -79,6 +81,39 @@ export function pickModelAndThinking({
  * @param {()=>string} deps.modelLabel
  * @param {object} [deps.sessionApi] 会话SDK适配器，默认使用生产实现。
  */
+/**
+ * 团队花名册快照（只给主控，建会话时生成一次）。
+ *
+ * 格式刻意**紧凑单行**：`- 广告投放组：甲、乙、丙（负责人 甲）`。
+ * 最多 30 行 —— 系统提示是提示词缓存的前缀，塞太长既贵又容易把别的规矩挤掉。
+ *
+ * @param {object} store
+ * @returns {string}
+ */
+function buildTeamRosterSnapshot(store) {
+  try {
+    const rooms = (store.listRooms?.() ?? []).filter((r) => r && r.kind === 'group');
+    if (!rooms.length) return '';
+    const lines = rooms.slice(0, 30).map((room) => {
+      const members = (room.botIds ?? [])
+        .map((id) => store.getBot(id))
+        .filter(Boolean)
+        .map((bot) => bot.name || bot.id);
+      const lead = room.leadBotId ? store.getBot(room.leadBotId)?.name ?? '' : '';
+      const head = room.name || room.id;
+      const list = members.length ? members.join('、') : '（暂无成员）';
+      return `- ${head}：${list}${lead ? `（负责人 ${lead}）` : ''}`;
+    });
+    return [
+      '【建会话时的团队快照】',
+      ...lines,
+      '（这是建会话时的快照，最新以 list_bots / list_departments 为准）',
+    ].join(String.fromCharCode(10));
+  } catch {
+    return '';
+  }
+}
+
 export function createSessionBuilder({
   runner, health, resolveModel, modelLabel,
   config: scopedConfig = null,
@@ -364,6 +399,8 @@ export function createSessionBuilder({
       modelLines: !isolatedLane && isChief ? modelCatalogSection(menuEntries(modelGroups ?? undefined), health) : '',
       // 多人部门负责人：不注入「简单的事自己做，别派」（派活边界由 group-prompt 说）
       isDeptLead,
+      // 主控：建会话时生成一次团队快照（不是每轮 —— 系统提示是缓存前缀）
+      teamRoster: !isolatedLane && isChief ? buildTeamRosterSnapshot(store) : '',
     });
 
     /**
@@ -438,6 +475,25 @@ export function createSessionBuilder({
       agentDir: getAgentDir(),
       // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
       extensionFactories: [
+        /**
+         * 会话历史净化（context 钩子）。
+         *
+         * ★ 解决"自我模仿"：老 .jsonl 里那条带原始 `<｜DSML｜…` 的回复如果不清理，
+         *   模型下一轮看见自己的上一轮就会照着再来一遍 —— 只改解析逻辑救不回来。
+         *   这里每次请求前洗一遍（纯函数、无泄露时零拷贝）。
+         */
+        () => ({
+          name: 'dsml-context-sanitizer',
+          hidden: true,
+          factory: (pi) => {
+            pi.on('context', (event) => {
+              const messages = event?.messages;
+              if (!Array.isArray(messages)) return undefined;
+              const cleaned = sanitizeContextMessages(messages);
+              return cleaned === messages ? undefined : { messages: cleaned };
+            });
+          },
+        }),
         createPolicyExtension({
           roomId,
           bot,
@@ -494,6 +550,14 @@ export function createSessionBuilder({
       if (talkThinking) picked.thinking = talkThinking;
     }
 
+    /**
+     * 这个会话建好之后回填的 session 引用。
+     *
+     * ★ 为什么要"回填"而不是直接传：DSML 挽救要知道**当前会话允许哪些工具**
+     *   （只读通道 / talkLane / criticLane 下一律不许挽救执行），而白名单
+     *   只有 session 自己知道。建会话时还没有 session，所以先留一个可变量。
+     */
+    let activeSession = null;
     const options = {
       cwd: effectiveWorkDir,
       sessionManager,
@@ -502,13 +566,32 @@ export function createSessionBuilder({
       tools: [...baseTools, ...customTools.map((t) => t.name), ...shellTools.map((t) => t.name)],
       customTools: [...customTools, ...shellTools],
       // ★★★ 把 runner 的 model runtime 传进去。
-      modelRuntime: runner.modelRuntime,
+      //
+      // ★ DSML 挽救：有些上游把工具调用当正文吐出来（`<｜DSML｜...`）。
+      //   包一层 streamSimple 之后，这种回复会被改写成标准 toolCall，
+      //   从而**照常走** policy-hook / grant-gate / 沙箱 shell —— 不是绕过，
+      //   而是把"模型其实想调工具"这件事还原成框架能理解的形式。
+      modelRuntime: wrapModelRuntimeForDsml(runner.modelRuntime, {
+        getAllowedTools: () => (activeSession?.getActiveToolNames?.() ?? []),
+        onRescued: (calls) => {
+          log(
+            `[${bot.name}] 上游漏吐的原始工具调用已挽救 ${calls.length} 个：`
+              + calls.map((c) => c.name).join('、'),
+          );
+        },
+        onStripped: (names) => {
+          if (names?.length) {
+            log(`[${bot.name}] 无法挽救的原始工具标记已剥离：${names.join('、')}`);
+          }
+        },
+      }),
     };
     // 容量覆盖：bot 上设过的 contextWindow / maxTokens 盖在模型自带值之上
     if (picked.model) options.model = withCapacity(picked.model, bot);
     if (picked.thinking) options.thinkingLevel = picked.thinking;
 
     const { session, modelFallbackMessage } = await createAgentSession(options);
+    activeSession = session;
     if (modelFallbackMessage) log(`[${bot.name}] 模型回退：${modelFallbackMessage}`);
 
     applyCompactionBudget(session, bot);

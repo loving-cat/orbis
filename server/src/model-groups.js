@@ -218,7 +218,7 @@ export class ModelGroup {
           ...(levelMap ? { thinkingLevelMap: levelMap } : {}),
           compat: {
             supportsDeveloperRole: false,
-            ...thinkingCompat({ reasoning, thinkingFormat: m.thinkingFormat }),
+            ...thinkingCompat({ reasoning, thinkingFormat: m.thinkingFormat, modelId: m.id }),
           },
         };
       }),
