@@ -363,7 +363,10 @@ class _OrbisAppState extends State<OrbisApp>
     try {
       final bounds = await windowManager.getBounds();
       final prefs = await SharedPreferences.getInstance();
-      if (bounds.width >= kWindowMinSize.width &&
+      // ★ 全屏时不记尺寸：全屏的 bounds 是整块屏幕，记下来下次启动就是
+      //   "一开就铺满"（和 _WindowSaver._save 同一口径）。
+      if (!(await windowManager.isFullScreen()) &&
+          bounds.width >= kWindowMinSize.width &&
           bounds.height >= kWindowMinSize.height) {
         await prefs.setString(
           _kWindowBounds,
@@ -404,7 +407,9 @@ class _OrbisAppState extends State<OrbisApp>
         if (await windowManager.isVisible()) {
           final bounds = await windowManager.getBounds();
           final prefs = await SharedPreferences.getInstance();
-          if (bounds.width >= kWindowMinSize.width &&
+          // 全屏退出同样不记尺寸（否则下次启动直接铺满屏幕，很突兀）
+          if (!(await windowManager.isFullScreen()) &&
+              bounds.width >= kWindowMinSize.width &&
               bounds.height >= kWindowMinSize.height) {
             await prefs.setString(
               _kWindowBounds,

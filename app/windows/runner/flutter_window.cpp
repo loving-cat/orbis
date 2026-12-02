@@ -205,11 +205,22 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // 资源管理器（重新）创建任务栏按钮：补画当前角标 + 重挂托盘图标。
+  // 资源管理器（重新）创建**任务栏按钮**：只补画角标。
+  //
+  // ★ 托盘图标不能挂在这条消息上：窗口藏在托盘里时**没有任务栏按钮**，
+  //   Explorer 重启只会广播 `TaskbarCreated`（下面那条），这条根本不发 ——
+  //   挂在这里就会出现"藏在托盘里的窗口，Explorer 一重启图标就没了"。
   static const UINT kTaskbarButtonCreated =
       RegisterWindowMessageW(L"TaskbarButtonCreated");
   if (message == kTaskbarButtonCreated) {
     taskbar_badge_.OnTaskbarButtonCreated(hwnd);
+    return 0;
+  }
+
+  // 资源管理器（重新）启动：通知区被清空，托盘图标要重挂。
+  static const UINT kTaskbarCreated =
+      RegisterWindowMessageW(L"TaskbarCreated");
+  if (message == kTaskbarCreated) {
     system_tray_.OnTaskbarCreated(hwnd);
     return 0;
   }

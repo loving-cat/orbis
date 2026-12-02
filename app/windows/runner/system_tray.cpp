@@ -103,6 +103,13 @@ void SystemTrayController::OnTaskbarCreated(HWND hwnd) {
   if (!installed_) return;
   // 资源管理器重启后旧图标已经不在通知区里了：直接重挂一次。
   if (hwnd) nid_.hWnd = hwnd;
+  // ★ 必须重置**完整**标志位再 NIM_ADD。
+  //   UpdateLabels 会把 uFlags 改成 NIF_TIP、ShowHint 会改成 NIF_INFO ——
+  //   如果带着那个残留去重挂，Shell 只认到"要 tip"或"要气泡"，
+  //   重挂出来的图标既没有图像、也收不到点击（用户看到的是"无图无响应"）。
+  nid_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  nid_.uCallbackMessage = kCallbackMessage;
+  CopyTruncated(nid_.szTip, tooltip_);
   if (!Shell_NotifyIconW(NIM_ADD, &nid_)) {
     // 重挂失败也别丢 installed_：状态是对的，只是这次没成功。
     return;

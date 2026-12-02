@@ -63,16 +63,25 @@ class MainFlutterWindow: NSWindow, NSMenuDelegate {
         quit: args["quitLabel"] as? String ?? quitLabel)
       result(ok)
     case "updateLabels":
-      openLabel = args["openLabel"] as? String ?? openLabel
-      quitLabel = args["quitLabel"] as? String ?? quitLabel
-      statusItem?.button?.toolTip = args["tooltip"] as? String ?? "Orbis"
-      rebuildMenu()
+      let tooltip = args["tooltip"] as? String ?? "Orbis"
+      let nextOpen = args["openLabel"] as? String ?? openLabel
+      let nextQuit = args["quitLabel"] as? String ?? quitLabel
+      // AppKit 状态一律在主线程改（与 applyBadge 同一套约定）
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.openLabel = nextOpen
+        self.quitLabel = nextQuit
+        self.statusItem?.button?.toolTip = tooltip
+        self.rebuildMenu()
+      }
       result(nil)
     case "showHint":
       // macOS 的通知中心需要用户授权，气泡提示反而会弹授权窗 —— 静默 no-op。
       result(nil)
     case "showWindow":
-      showMainWindow()
+      DispatchQueue.main.async { [weak self] in
+        self?.showMainWindow()
+      }
       result(nil)
     case "quit":
       // ★ 先回话再异步退出：在 MethodChannel 回调里同步 terminate 会把
@@ -144,9 +153,10 @@ class MainFlutterWindow: NSWindow, NSMenuDelegate {
   }
 
   @objc private func menuQuit() {
-    trayChannel?.invokeMethod("onQuitRequested", arguments: nil)
-    // Dart 侧会走统一退出流程（停托管服务端 → 回一条 quit）；
-    // 这里不直接 terminate，给它机会收尾。
+    // ★ 走 NSApp.terminate：它会进入 AppDelegate.applicationShouldTerminate →
+    //   发 onQuitRequested + .terminateLater + 4 秒兜底计时器。
+    //   自己 invokeMethod 的话，Dart 侧卡住时菜单栏「退出」就永远没反应了。
+    NSApp.terminate(nil)
   }
 
   /// 左键 = 直接唤起窗口；右键 / Ctrl+左键 = 弹菜单。

@@ -64,7 +64,9 @@ class WindowEscapeGuard extends StatelessWidget {
               quit();
               return;
             }
-            windowManager.close().catchError((_) {});
+            // ★ 没有上层回调时也必须"真退出"：托盘接管之后 close() 只会把窗口
+            //   藏起来 —— 那这条逃命通道就变成了"点一下消失"，比没有更糟。
+            windowManager.destroy().catchError((_) {});
           },
       },
       child: child,

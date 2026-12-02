@@ -52,7 +52,10 @@ PendingRoomAction? detectRoomPendingAction(AppState state, Room room) {
       //   ② 本地就能判出过期（服务端清单可能还没刷新）；
       //   ③ 服务端权威清单里已经没有它（被别处处理掉 / 记录被裁掉）。
       final expiresAt = m.meta?['expiresAt'];
+      // ★ 必须 expiresAt > 0 才参与判定：异常/缺省写进来的 0 会被算成
+      //   "1970 年就过期了"，于是本该显示待确认的卡片直接被吞掉。
       final expiredLocally = expiresAt is num &&
+          expiresAt.toInt() > 0 &&
           DateTime.now().millisecondsSinceEpoch >= expiresAt.toInt();
       if (decision.isEmpty &&
           !expiredLocally &&
