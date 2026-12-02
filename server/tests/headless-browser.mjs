@@ -22,6 +22,7 @@ const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f))
 const {
   locateBrowser, headlessArgs, openHeadless, closeHeadless, listHeadless, BROWSER_APPS,
   prepareProfileDir, killBrowserProc, isProcExited,
+  isProcessGroupAlive, removeDirWithRetry, __registerHeadlessSessionForTest,
   openBrowser,
 } = await import(src('headless-browser.js'));
 
@@ -163,6 +164,111 @@ await test('★ isProcExited：POSIX 上被信号杀掉（signalCode）也算退
   assert.equal(isProcExited({ exitCode: null, signalCode: 'SIGKILL' }), true, 'SIGKILL 也是退出');
   assert.equal(isProcExited({ exitCode: null, signalCode: null }), false, '还活着');
   assert.equal(isProcExited(null), false, '没有进程对象');
+});
+
+await test('★ 启动参数关掉崩溃上报（crashpad 会在主进程退出后继续写 profile）', () => {
+  const args = headlessArgs({ port: 1234, userDataDir: '/tmp/prof' });
+  assert.ok(args.includes('--disable-crash-reporter'), '不关掉的话 crashpad 会拉起常驻 handler');
+  assert.ok(args.includes('--disable-breakpad'), 'breakpad 同理（老开关，两个都要）');
+  // 两个模式都要带：岛模式也是同一个 one-profile-one-process 设计
+  const island = headlessArgs({ port: 1, userDataDir: '/tmp/prof', mode: 'island' });
+  assert.ok(island.includes('--disable-crash-reporter'));
+  assert.ok(island.includes('--disable-breakpad'));
+});
+
+await test('★ isProcessGroupAlive：EPERM 也算活着，ESRCH / 非法 pid 算清空', () => {
+  const thrower = (code) => () => {
+    const err = new Error(code);
+    err.code = code;
+    throw err;
+  };
+  let probed = [];
+  const okKill = (...args) => { probed.push(args); return true; };
+
+  assert.equal(isProcessGroupAlive(4242, { kill: okKill }), true, '探测不抛错 → 组里有活口');
+  assert.deepEqual(probed[0], [-4242, 0], '必须探测**整组**（-pid）且信号为 0（只探测不发）');
+  // ★ EPERM：组存在，只是没权限发信号 —— 当“不存在”就会提前删目录
+  assert.equal(isProcessGroupAlive(4242, { kill: thrower('EPERM') }), true);
+  assert.equal(isProcessGroupAlive(4242, { kill: thrower('ESRCH') }), false);
+  assert.equal(isProcessGroupAlive(4242, { kill: thrower('EINVAL') }), false, '其它错误也当已清空');
+  for (const bad of [0, -7, 'abc', null, undefined, NaN]) {
+    assert.equal(isProcessGroupAlive(bad, { kill: okKill }), false, `非法 pid ${String(bad)} 不许探测`);
+  }
+});
+
+await test('★ POSIX 关闭：父进程已退但进程组还有活口 → 必须补发 SIGKILL 并等整组清空再删目录', async () => {
+  // 真机：chrome 主进程收到 SIGTERM 就退了，但渲染 / GPU 子进程还在组里写
+  // `--user-data-dir`。旧代码只等父进程就删目录 → 偶发残留临时 profile。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-reap-'));
+  fs.writeFileSync(path.join(dir, 'SingletonLock'), 'x');
+  const calls = [];
+  let groupAlive = true;
+  const originalKill = process.kill;
+  process.kill = (pid, sig) => {
+    calls.push(`${pid}:${sig}`);
+    if (pid === -5150 && sig === 0) {
+      if (groupAlive) return true;
+      const err = new Error('ESRCH');
+      err.code = 'ESRCH';
+      throw err;
+    }
+    if (pid === -5150 && sig === 'SIGKILL') groupAlive = false;
+    return true;
+  };
+  const key = __registerHeadlessSessionForTest({
+    key: 'reap-test',
+    mode: 'headless',
+    app: 'chrome.exe',
+    platform: 'linux',
+    // 父进程**已经退了**（exitCode + signalCode 都有）：只有进程组还活着
+    proc: { pid: 5150, exitCode: 0, signalCode: 'SIGTERM', kill: (sig) => calls.push(`proc:${sig}`) },
+    profileDir: dir,
+    ephemeralProfile: true,
+    login: null,
+    page: null,
+    closed: false,
+    lastUsed: Date.now(),
+  });
+  const startedAt = Date.now();
+  try {
+    const r = await closeHeadless({ key });
+    assert.equal(r.ok, true);
+  } finally {
+    process.kill = originalKill;
+  }
+  const elapsed = Date.now() - startedAt;
+
+  assert.equal(groupAlive, false, '残活的进程组必须被清掉（否则 profile 删不掉）');
+  assert.ok(calls.includes('-5150:SIGTERM'), '先给整组发 SIGTERM');
+  assert.ok(calls.includes('-5150:SIGKILL'), '★ 父进程已退但组还活着 → 必须向 -pid 补发 SIGKILL');
+  assert.ok(
+    calls.indexOf('-5150:SIGTERM') < calls.indexOf('-5150:SIGKILL'),
+    '顺序：先温和后强硬',
+  );
+  assert.ok(elapsed >= 700, `必须真的等过进程组（实测 ${elapsed}ms），而不是父进程一退就删`);
+  assert.equal(fs.existsSync(dir), false, '整组清空之后临时 profile 必须删掉');
+  assert.equal(listHeadless().some((s) => s.key === 'reap-test'), false, '会话要出注册表');
+});
+
+await test('★ removeDirWithRetry：能删就第一次就退（不多等），删不掉才重试', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-rm-'));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
+  const startedAt = Date.now();
+  assert.equal(await removeDirWithRetry(dir), true);
+  assert.ok(Date.now() - startedAt < 200, '正常目录必须一次删掉、不额外等待');
+  assert.equal(fs.existsSync(dir), false);
+  // 已经不存在：再调一次也必须是 true（幂等）
+  assert.equal(await removeDirWithRetry(dir), true, '不存在的目录算删掉了');
+  // 一直删不掉的场景：耗尽 attempts 后返回 false（不假装成功）
+  const stubborn = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-rm2-'));
+  const realRm = fs.rmSync;
+  fs.rmSync = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+  try {
+    assert.equal(await removeDirWithRetry(stubborn, { attempts: 3, delayMs: 10 }), false);
+  } finally {
+    fs.rmSync = realRm;
+    fs.rmSync(stubborn, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------- 真机

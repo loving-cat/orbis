@@ -160,6 +160,14 @@ export function headlessArgs({
     '--disable-extensions',
     '--mute-audio',
     '--hide-scrollbars',
+    // ★ 关掉崩溃上报（macOS 上最容易踩）：Chrome 会拉起 `chrome_crashpad_handler`
+    //   子进程，它**不属于**我们那个 detached 进程组之外世界里的普通子进程 ——
+    //   主进程被 SIGTERM/SIGKILL 之后它还会活一会儿，继续往 `--user-data-dir`
+    //   里写 `Crashpad/` 下的文件。结果就是：进程都收干净了，临时 profile 还是
+    //   删不掉（下一轮关浏览器时偶发报“目录还在”）。这两个开关是官方开关，
+    //   直接不启 crashpad，从根上断掉这条“尾写”。
+    '--disable-crash-reporter',
+    '--disable-breakpad',
   ];
   if (userDataDir) args.push(`--user-data-dir=${userDataDir}`);
   return args;
@@ -216,6 +224,63 @@ export function killBrowserProc(proc, platform = process.platform, { force = fal
   } catch {
     // 已经退了
   }
+}
+
+/**
+ * 那个（以 pid 为组长的）**进程组**里还有没有活口。
+ *
+ * ★ 为什么不能只看父进程：Chrome 主进程退出 ≠ 整棵树的渲染/GPU/crashpad 子进程退出。
+ *   macOS/Linux 上它们是同一个进程组的成员，主进程被 SIGTERM 收掉之后，
+ *   组里可能还有人在写 `--user-data-dir` —— 那时候删目录就是“文件还被占着”。
+ *
+ * `kill(-pid, 0)` 是 POSIX 的“只探测不发送”：能发就会抛错。
+ * 但 **EPERM 也要当“活着”**：那说明组存在、只是我们没权限给它发信号 ——
+ *   把它当“不存在”就会在受限环境里提前删目录，接着第二轮解压就撞锁。
+ *
+ * @param {number|string} pid 进程组组长 pid（传正数；内部取负）
+ * @param {{kill?:Function}} [deps] 单测注入
+ * @returns {boolean}
+ */
+export function isProcessGroupAlive(pid, { kill = process.kill } = {}) {
+  const target = Number(pid);
+  if (!(target > 0)) return false;
+  try {
+    kill(-target, 0);
+    return true;
+  } catch (err) {
+    if (err?.code === 'EPERM') return true;
+    // ESRCH（组不存在）/ EINVAL 等：当作已清空
+    return false;
+  }
+}
+
+/**
+ * 删目录，删不掉就等一会儿再删（进程刚退、内核还占着句柄是常态）。
+ *
+ * ★ 语义：**正常情况第一次就成功，不多等**（`!fs.existsSync` 立刻返回）；
+ *   真占着才进入重试，退完 `attempts` 次说实话“没删掉”（由调用方维持
+ *   “占着就下次再删”的原语义，不假装成功）。
+ *
+ * @param {string} dir
+ * @param {{attempts?:number, delayMs?:number}} [opts]
+ * @returns {Promise<boolean>} 目录是否已经不存在
+ */
+export async function removeDirWithRetry(dir, { attempts = 20, delayMs = 100 } = {}) {
+  const target = String(dir ?? '').trim();
+  if (!target) return true;
+  const limit = Math.max(1, Math.floor(Number(attempts) || 1));
+  const wait = Math.max(0, Number(delayMs) || 0);
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      // 还被占着：下面看 existsSync 决定要不要再等一轮
+    }
+    if (!fs.existsSync(target)) return true;
+    // 最后一轮不用再等（等了也不会再试）
+    if (i < limit - 1 && wait > 0) await new Promise((r) => setTimeout(r, wait));
+  }
+  return !fs.existsSync(target);
 }
 
 /** 清掉 profile 目录里的三个 Chromium 单实例锁（不存在就跳过）。 */
@@ -317,6 +382,19 @@ function pickPageTarget(list) {
 
 /** 进程级会话表：botKey → session */
 const sessions = new Map();
+
+/**
+ * 单测用：把一条**假会话**直接放进注册表（不真起浏览器）。
+ *
+ * 只为了能验 `closeHeadless` 的进程组回收顺序 —— 那一段的正确性
+ * （父进程已退但组里还有活口时必须补发 SIGKILL）只有在"能构造出这种会话"
+ * 时才测得到，而真起一个 Chrome 再让它留下孤儿渲染进程是不可控的。
+ */
+export function __registerHeadlessSessionForTest(session) {
+  if (!session?.key) throw new Error('会话必须带 key');
+  sessions.set(String(session.key), session);
+  return String(session.key);
+}
 
 async function fetchJson(url, { timeout = 1000 } = {}) {
   const ctrl = new AbortController();
@@ -433,7 +511,8 @@ export async function openHeadless({
     sessions.delete(id);
     killBrowserProc(child, platform, { force: true });
     if (prepared.ephemeralProfile) {
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
+      // 进程刚退、内核可能还占着句柄：重试到删掉为止（正常一次就成）
+      await removeDirWithRetry(profileDir);
     } else {
       clearProfileLocks(profileDir);
     }
@@ -478,7 +557,8 @@ export async function openHeadless({
     sessions.delete(id);
     killBrowserProc(child, platform, { force: true });
     if (prepared.ephemeralProfile) {
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
+      // 进程刚退、内核可能还占着句柄：重试到删掉为止（正常一次就成）
+      await removeDirWithRetry(profileDir);
     } else {
       clearProfileLocks(profileDir);
     }
@@ -640,25 +720,30 @@ export async function closeHeadless({ key } = {}) {
     await new Promise((r) => setTimeout(r, 200));
   } else if (session.proc?.pid) {
     // ★ Windows：taskkill /T /F 杀整棵树（渲染进程是孤儿时 profile 删不掉）。
-    // ★ macOS/Linux：detached 起的新进程组，先 SIGTERM 整组并等最多 500ms，
-    //   没退再 SIGKILL 整组 —— 不留孤儿占着 profile（SingletonLock 的根源）。
+    // ★ macOS/Linux：detached 起来的是一个**进程组**。只等父进程是不够的 ——
+    //   主进程退掉之后，组里的渲染/GPU/crashpad 子进程可能还在写
+    //   `--user-data-dir`，那时候删目录就会撞“文件还被占着”，
+    //   表现就是关闭后偶发残留临时 profile（CI 上就是那条间歇性红）。
+    //   所以判据是「**整组**都没了」：父进程已退 **且** 组里没有活口。
+    const groupGone = () => isProcExited(session.proc) && !isProcessGroupAlive(session.proc.pid);
+    const waitGroupGone = async (ms) => {
+      const until = Date.now() + ms;
+      while (Date.now() < until) {
+        if (groupGone()) return true;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return groupGone();
+    };
     killBrowserProc(session.proc, platform);
     if (platform === 'win32') {
       await new Promise((r) => setTimeout(r, 300));
-    } else {
-      const deadline = Date.now() + 500;
-      while (Date.now() < deadline && !isProcExited(session.proc)) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      if (!isProcExited(session.proc)) {
-        killBrowserProc(session.proc, platform, { force: true });
-        // ★ 补刀之后还要等内核把它收掉（最多 500ms）再删 profileDir ——
-        //   抢在回收前删会撞上"文件还被占着"，下一次启动就报 profile 锁冲突。
-        const killBy = Date.now() + 500;
-        while (Date.now() < killBy && !isProcExited(session.proc)) {
-          await new Promise((r) => setTimeout(r, 50));
-        }
-      }
+    } else if (!(await waitGroupGone(800))) {
+      // ★ 父进程可能已经退了，只要组里还有活口就得**向整组**补发 SIGKILL：
+      //   `proc.kill()` 对已退的父进程是空操作，残留的那个子进程要等 800ms 才被收。
+      killBrowserProc(session.proc, platform, { force: true });
+      // 补刀之后还要等内核实把它收干净（最多 800ms）再删 profileDir ——
+      // 抢在回收前删就是同一个坑换了个壳。
+      await waitGroupGone(800);
     }
   }
   // 临时目录（含唯一隔离 profile）删干净；登录态快照留着复用，只清锁文件。
@@ -668,12 +753,8 @@ export async function closeHeadless({ key } = {}) {
       // ★ 删不掉 ≠ 删掉了：进程刚退、内核还占着句柄时 rmSync 会失败（Windows 上
       //   渲染进程是孤儿时更常见）。以前这里把异常一吞就走人，临时 profile 就留在
       //   os.tmpdir() 里越堆越多，CI 上还表现为「关掉了但目录还在」的偶发红。
-      //   重试几次再放弃：真占着就维持原语义（下次再删），正常情况第一次就成功。
-      for (let i = 0; i < 10; i += 1) {
-        try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
-        if (!fs.existsSync(profileDir)) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      //   统一走 removeDirWithRetry：正常一次就成，真占着才退让重试。
+      await removeDirWithRetry(profileDir);
     } else {
       clearProfileLocks(profileDir);
     }
