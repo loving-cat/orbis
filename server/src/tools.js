@@ -12,6 +12,7 @@
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { isToolBlockedInSummaryTurn, SUMMARY_TURN_BLOCK_MESSAGE } from './chief-summary.js';
+import { isMainChatBusy } from './runner/chief-summary-runner.js';
 import { Type } from 'typebox';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,7 +37,7 @@ import { buildIslandTools } from './desktop-island-tools.js';
 import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
 import { buildReactionTools } from './reaction-tool.js';
-import { mirrorDelegatedResult } from './delegated-delivery.js';
+import { collectDelegatedArtifacts, mirrorDelegatedResult } from './delegated-delivery.js';
 import { verdictForTool, commitStdin, resetStdin } from './shell-policy.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, isLeadOfRoom } from './role-tools.js';
 import { log, now, newId, isBusyError, planDispatchRetry } from './util.js';
@@ -287,7 +288,26 @@ export function buildCommonTools({
     return { target, dm };
   }
 
-  async function executeDelegatedRun({ target, dm, task, timeoutMs, via, extraMeta = {} }) {
+  /**
+   * 当前这次调用是不是「**主控在自己私聊里**派活」。
+   *
+   * ★ 只有这一种场景要进"统一汇总批次"：
+   *   主控私聊 = 用户与它的主对话，一轮里派给几个部门/几个人，
+   *   应该**一次性**给出汇总，而不是派一个冒一条。
+   *   用户在部门群里直接派活、或成员之间互相派活，都不进批次。
+   */
+  function isChiefInMainDm() {
+    try {
+      const chief = store.mainBot?.();
+      if (!chief || botId !== chief.id) return false;
+      const dm = store.ensureDm?.(chief.id);
+      return Boolean(dm?.id) && roomId === dm.id;
+    } catch {
+      return false;
+    }
+  }
+
+  async function executeDelegatedRun({ target, dm, task, timeoutMs, via, extraMeta = {}, mirror = true }) {
     let result = null;
     let waitedMs = 0;
     let lastWhy = '';
@@ -333,6 +353,32 @@ export function buildCommonTools({
       return { ok: false, reason, lastWhy, attempts: attemptsTried };
     }
 
+    // ★ mirror=false：不进"直投一条 delegated 气泡"的路径。
+    //   主控私聊里派活要的是「一轮一条汇总」，直投会把同一件事劈成两段。
+    //   这里仍然算一次产出（附件要被主控本轮回复带上），只是不落盘成独立消息，
+    //   也不把成员私聊原稿标 internal（用户点 refs 要能看到完整原稿）。
+    if (mirror === false) {
+      let artifacts = { text: '', attachments: [] };
+      try {
+        artifacts = collectDelegatedArtifacts({
+          messages: store.listMessages?.(dm.id, { limit: 500 }) ?? [],
+          workerId: target.id,
+          since: startedAt,
+          finalText: result.text,
+        });
+      } catch (err) {
+        log('收集派活产物失败：', err?.message || err);
+      }
+      return {
+        ok: true,
+        result,
+        mirrored: {
+          messageId: null, attachments: artifacts.attachments.length, marked: 0, text: artifacts.text,
+        },
+        artifacts,
+      };
+    }
+
     const mirrored = mirrorDelegatedResult({
       store,
       callerRoomId: roomId,
@@ -342,7 +388,7 @@ export function buildCommonTools({
       since: startedAt,
       finalText: result.text,
     });
-    return { ok: true, result, mirrored };
+    return { ok: true, result, mirrored, artifacts: null };
   }
 
   return [
@@ -1021,18 +1067,43 @@ export function buildCommonTools({
         if (checked.error) return fail(checked.error);
         const { target, dm } = checked;
 
+        // ★ 主控在主控私聊里同步派单人：不直投「消息来自 XX」原文气泡。
+        //   它这一轮的回复会直接整理成结论；再插一条原文就把同一件事劈成两段。
+        //   子 Bot 产出的附件改挂到主控**本轮回复气泡**上（不能丢图/丢文件）。
+        const chiefDirect = isChiefInMainDm();
         const out = await executeDelegatedRun({
           target,
           dm,
           task: params.task,
           timeoutMs: params.timeoutMs,
           via: 'message_bot',
+          mirror: !chiefDirect,
         });
         if (!out.ok) {
           return fail(
             `${target.name} 没跑成：${out.reason}（试了 ${out.attempts} 次：${out.lastWhy}）。` +
               '我已经把这件事报给主控了，**你不用自己上手** —— 主控会重新派人。',
           );
+        }
+        if (chiefDirect) {
+          // 轻量挂载点：turn-executor 收尾时会把这些并进本轮回复的 attachments
+          const entry = runner?.sessions?.get?.(`${roomId}:${botId}`) ?? null;
+          const borrowed = out.artifacts?.attachments ?? [];
+          if (entry && borrowed.length) {
+            try {
+              if (!Array.isArray(entry.sentMetas)) entry.sentMetas = [];
+              entry.sentMetas.push(...borrowed);
+            } catch {
+              // 挂不上最多是少一张图，不能让这一轮失败
+            }
+          }
+          return ok(`【${target.name} 的回复】\n${out.result.text}`, {
+            botId: target.id,
+            ms: out.result.ms,
+            deliveredRoomId: roomId,
+            mergedIntoReply: true,
+            attachments: borrowed.length,
+          });
         }
         return ok(`【${target.name} 的回复】\n${out.result.text}`, {
           botId: target.id,
@@ -1059,10 +1130,48 @@ export function buildCommonTools({
         timeoutMs: Type.Optional(Type.Number({ description: '后台运行超时毫秒，默认 300000' })),
       }),
       execute: async (_toolCallId, params) => {
+        // ★ 汇总交卷轮里不许再异步派人：那等于把已经交卷的一批又拖一轮，
+        //   用户看到的是"说好汇总了它又去派人"（和 dispatch_to_department 同一道门）。
+        if (isToolBlockedInSummaryTurn('dispatch_bot', { summaryTurn: runner.isSummaryTurn?.(roomId, botId) })) {
+          return fail(SUMMARY_TURN_BLOCK_MESSAGE);
+        }
         const checked = validateDelegationTarget({ targetId: params.botId, task: params.task });
         if (checked.error) return fail(checked.error);
         const { target, dm } = checked;
         const dispatchId = newId('dsp_');
+
+        // ★ 主控在自己私聊里异步派单人 → 和 dispatch_to_department 走**同一个批次**：
+        //   同一轮派给部门和单人，最后由主控一次性汇总，而不是派一个冒一条。
+        let summary = null;
+        let targetKey = null;
+        if (isChiefInMainDm() && typeof store.ensureChiefSummaryBatch === 'function') {
+          const inTurn = Boolean(runner.currentTurnKey?.(roomId, botId));
+          const turnKey = runner.currentTurnKey?.(roomId, botId) || `bot:${roomId}:${dispatchId}`;
+          targetKey = `bot:${target.id}:${dispatchId}`;
+          try {
+            const reg = store.ensureChiefSummaryBatch({
+              turnKey,
+              originRoomId: roomId,
+              taskTitle: params.task,
+              target: {
+                key: targetKey,
+                // 单人目标的"部门"就是它的私聊房间：点 refs 能直达完整原稿
+                departmentId: dm.id,
+                departmentName: target.name,
+                kind: 'bot',
+                status: 'running',
+              },
+            });
+            if (reg?.batch) summary = { batchId: reg.batch.id, targetKey, turnKey };
+            // ★ 不在活跃回合里（例如从某个工具回调里起的）→ 立刻封口，
+            //   否则批次永远停在 collecting，汇总永远不会发。
+            if (summary && !inTurn) {
+              store.sealChiefSummariesForTurn?.(turnKey, { mainBusy: false });
+            }
+          } catch (err) {
+            log('登记主控汇总失败（不影响派活）：', err?.message || err);
+          }
+        }
 
         void executeDelegatedRun({
           target,
@@ -1071,9 +1180,49 @@ export function buildCommonTools({
           timeoutMs: params.timeoutMs,
           via: 'dispatch_bot',
           extraMeta: { dispatchId },
+          // 进了汇总批次就不直投（否则又会多出一条"消息来自 XX"把事劈成两段）
+          mirror: !summary,
+        }).then((out) => {
+          if (!summary) return;
+          try {
+            const okRun = out?.ok === true;
+            const text = String((okRun ? out.result?.text : out?.reason) ?? '').slice(0, 1200);
+            const artifacts = (out?.artifacts?.attachments ?? []).map(
+              (a) => String(a?.name ?? a?.filename ?? a?.id ?? '').trim(),
+            ).filter(Boolean);
+            const mainBusy = isMainChatBusy(runner, roomId, store.mainBot()?.id ?? botId);
+            store.noteChiefSummaryTarget(
+              summary.batchId,
+              {
+                key: summary.targetKey,
+                departmentId: dm.id,
+                departmentName: target.name,
+                kind: 'bot',
+                status: okRun ? 'done' : 'failed',
+                ...(okRun ? {} : { error: String(out?.reason ?? '没跑成').slice(0, 400) }),
+                leadSummary: text,
+                artifacts,
+                sourceMsgId: out?.result?.messageId ?? null,
+                finishedAt: Date.now(),
+              },
+              { mainBusy },
+            );
+            void runner.drainChiefSummaries?.().catch?.(() => {});
+          } catch (err) {
+            log('回填主控汇总失败：', err?.message || err);
+          }
         }).catch((err) => {
           log(`异步派活失败（${target.name} / ${dispatchId}）：`, err?.message || err);
         });
+
+        if (summary) {
+          return ok(
+            `已把这件事并入主控的统一汇总：` +
+              `「${target.name}」在后台跑（单号 ${dispatchId}），` +
+              '它和其他部门/同事的结果会一起汇报给用户 —— 你现在可以继续处理别的事，不用等它。',
+            { dispatchId, botId: target.id, status: 'dispatched', summaryBatchId: summary.batchId },
+          );
+        }
 
         return ok(
           `已异步派给「${target.name}」（单号 ${dispatchId}），对方完成后会把结果直接发回当前会话；你现在可以继续和用户交流。`,

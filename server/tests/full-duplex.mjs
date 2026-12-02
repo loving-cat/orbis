@@ -383,17 +383,57 @@ await test('FD-2 群聊成员忙碌时问进度：只唤醒负责人走 Talk 秒
   runner.roundQueue.delete(group.id);
 });
 
-await test('FD-2 dispatch_bot 异步派活立刻返回，后台完成后交付物镜像回来源房间', async () => {
-  const chief = store.mainBot();
+await test('FD-2 非主控跨部门 dispatch_bot：后台完成后仍然直投来源房间', async () => {
+  // 普通成员/部门负责人跨部门派活：维持原行为 —— 完成后把交付物投回**来源房间**。
+  const lead = store.createBot({ name: '负责人D', role: 'lead', persona: '协调' });
   const worker = store.createBot({ name: '助理D', persona: '写文档' });
-  const dmChief = store.ensureDm(chief.id);
+  const group = store.createGroup({ name: 'D 部门', botIds: [lead.id], leadBotId: lead.id });
   const runner = makeRunner();
   const workerGate = deferred();
-  const originalRunBotOnce = runner.runBotOnce.bind(runner);
-  runner.runBotOnce = async ({ roomId, botId }) => {
+  runner.runBotOnce = async () => {
     await workerGate.promise;
     return { ok: true, text: 'worker async delivered!', ms: 12 };
   };
+
+  const dispatchTool = buildCommonTools({
+    runner,
+    roomId: group.id,
+    botId: lead.id,
+    isMain: false,
+  }).find((t) => t.name === 'dispatch_bot');
+  assert.ok(dispatchTool, '必须注册 dispatch_bot 工具');
+
+  const toolRes = await dispatchTool.execute('call_dsp', { botId: worker.id, task: '整理一份总结' });
+  assert.equal(toolRes.details.status, 'dispatched', 'dispatch_bot 必须立即返回不阻塞');
+  assert.ok(toolRes.details.dispatchId);
+  assert.equal(
+    store.listMessages(group.id).some((m) => m.text.includes('worker async delivered!')),
+    false,
+    '成员尚未跑完前不应提前交付',
+  );
+
+  workerGate.resolve();
+  for (let i = 0; i < 40; i++) {
+    if (store.listMessages(group.id).some((m) => m.text.includes('worker async delivered!'))) break;
+    await drain();
+    await sleep(10);
+  }
+  assert.ok(
+    store.listMessages(group.id).some((m) => m.authorId === worker.id && m.text.includes('worker async delivered!')),
+    '异步完成后应通过 mirrorDelegatedResult 把结果送回来源房间',
+  );
+});
+
+await test('★ FD-2c 主控私聊 dispatch_bot：进统一汇总批次，不直接插 delegated 气泡', async () => {
+  // 真机现场：主控同一轮里派了部门和两个人，结果冒出三条约会式的"消息来自 XX"，
+  // 用户看到的是"说好一起汇总，结果一条条往外冒"。现在单人派活也并入同一批次。
+  const chief = store.mainBot();
+  const worker = store.createBot({ name: '助理E', persona: '写文档' });
+  const dmChief = store.ensureDm(chief.id);
+  const runner = makeRunner();
+  let drained = 0;
+  runner.drainChiefSummaries = () => { drained += 1; return Promise.resolve(); };
+  runner.runBotOnce = async () => ({ ok: true, text: 'worker summarized!', ms: 12 });
 
   const dispatchTool = buildCommonTools({
     runner,
@@ -404,26 +444,67 @@ await test('FD-2 dispatch_bot 异步派活立刻返回，后台完成后交付�
   assert.ok(dispatchTool, '必须注册 dispatch_bot 工具');
 
   const toolRes = await dispatchTool.execute('call_dsp', { botId: worker.id, task: '整理一份总结' });
-  assert.equal(toolRes.details.status, 'dispatched', 'dispatch_bot 必须立即返回不阻塞');
-  assert.ok(toolRes.details.dispatchId);
-  assert.equal(
-    store.listMessages(dmChief.id).some((m) => m.text.includes('worker async delivered!')),
-    false,
-    '成员尚未跑完前不应提前交付',
-  );
+  assert.equal(toolRes.details.status, 'dispatched');
+  assert.ok(toolRes.details.summaryBatchId, '应当登记进主控统一汇总批次');
+  assert.match(toolRes.content[0].text, /统一汇总/);
 
-  workerGate.resolve();
-  for (let i = 0; i < 40; i++) {
-    if (store.listMessages(dmChief.id).some((m) => m.text.includes('worker async delivered!'))) break;
-    await drain();
-    await sleep(10);
-  }
-  assert.ok(
-    store.listMessages(dmChief.id).some((m) => m.authorId === worker.id && m.text.includes('worker async delivered!')),
-    '异步完成后应通过 mirrorDelegatedResult 把结果送回来源房间',
-  );
-  runner.runBotOnce = originalRunBotOnce;
+  await drain();
+  await sleep(30);
+  const delegated = store.listMessages(dmChief.id).filter((m) => m.kind === 'delegated');
+  assert.equal(delegated.length, 0, '进了汇总批次就不该再直投 delegated 气泡');
+  assert.equal(drained, 1, '后端完成后要叫醒汇总发送器');
+
+  // 批次里那个目标应当是 bot 类型且已收口
+  const batch = store.chiefSummary(toolRes.details.summaryBatchId);
+  assert.ok(batch, '批次应当存在');
+  const target = (batch.targets ?? []).find((t) => t.kind === 'bot');
+  assert.ok(target, '批次里要有一个 kind=bot 的目标');
+  assert.equal(target.departmentName, worker.name, '单人目标的显示名就是成员名');
+  assert.equal(target.departmentId, store.ensureDm(worker.id).id, '指向它的私聊房间（点 refs 可直达原稿）');
+  assert.equal(target.status, 'done');
+  assert.match(target.leadSummary, /worker summarized!/);
 });
+
+await test('★ FD-2d 主控同步 message_bot：不重复插 delegated 气泡，附件并入本轮回复', async () => {
+  const chief = store.mainBot();
+  const worker = store.createBot({ name: '助理F', persona: '写文档' });
+  const dmChief = store.ensureDm(chief.id);
+  const runner = makeRunner();
+  // 造一个"当前这一轮的 session entry"：附件挂载点就在它上面
+  const entry = { bot: chief, sentMetas: [] };
+  runner.sessions.set(`${dmChief.id}:${chief.id}`, entry);
+  runner.runBotOnce = async () => {
+    // 子 Bot 在自己的私聊里发了一张图（收尾产物扫描会把它算成交付物）
+    store.appendMessage({
+      roomId: store.ensureDm(worker.id).id,
+      authorType: 'bot',
+      authorId: worker.id,
+      authorName: worker.name,
+      text: '',
+      status: 'done',
+      attachments: [{
+        id: 'att_fd2c', name: 'report.png', kind: 'image', size: 12, mime: 'image/png',
+      }],
+    });
+    return { ok: true, text: '文档写好了', ms: 9 };
+  };
+
+  const msgTool = buildCommonTools({
+    runner,
+    roomId: dmChief.id,
+    botId: chief.id,
+    isMain: true,
+  }).find((t) => t.name === 'message_bot');
+  assert.ok(msgTool, '必须注册 message_bot 工具');
+
+  const res = await msgTool.execute('call_msg', { botId: worker.id, task: '写一份文档' });
+  assert.notEqual(res.isError, true, JSON.stringify(res.content));
+  assert.equal(res.details.mergedIntoReply, true, '主控私聊里同步派活：结论并进本轮回复');
+  assert.equal(store.listMessages(dmChief.id).filter((m) => m.kind === 'delegated').length, 0,
+    '不该再额外插一条"消息来自 XX"的原文气泡');
+  assert.equal(entry.sentMetas.length, 1, '子 Bot 的附件要挂到主控本轮回复气泡上');
+});
+
 
 await test('FD-2b 派活第 1 次非排队失败就退出：回执次数必须写 1，不能写死 3', async () => {
   // 现场：`executeDelegatedRun` 里超时/终止在第一轮就 break，但上报时硬编码 `attempts: 3`，

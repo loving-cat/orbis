@@ -39,6 +39,9 @@ export const SUMMARY_STATES = Object.freeze([
  */
 export const SUMMARY_TURN_BLOCKED_TOOLS = Object.freeze([
   'dispatch_to_department',
+  // ★ 单人异步派活同样要拦：汇总轮里再派一个人，等于把"已经交卷"的那批
+  //   又往下拖一轮，用户看到的是"说好了汇总，它又去派人"。
+  'dispatch_bot',
   'create_department',
   'accept_task',
 ]);
@@ -110,7 +113,9 @@ function normalizeArtifacts(list) {
 export function normalizeSummaryTarget(raw = {}) {
   const departmentId = str(raw.departmentId, CHIEF_SUMMARY_LIMITS.id);
   const refId = str(raw.refId, CHIEF_SUMMARY_LIMITS.id);
-  const kind = raw.kind === 'taskRun' ? 'taskRun' : 'group';
+  // ★ 三种目标：受管任务 / **单个 bot**（主控私聊里异步派单人） / 部门。
+  //   除了这两个白名单值，其余一律按 'group' 处理（老数据只有 group）。
+  const kind = raw.kind === 'taskRun' ? 'taskRun' : (raw.kind === 'bot' ? 'bot' : 'group');
   if (!departmentId && !refId) return null;
   const status = TARGET_STATUSES.includes(raw.status) ? raw.status : 'running';
   return {

@@ -111,9 +111,11 @@ function blockedBatch(store, { id = 'sum_1', title = '重构行情抓取并发�
 // ---------------------------------------------------------------------------
 // 1. 硬防循环护栏
 // ---------------------------------------------------------------------------
-await test('汇总轮里三个入口工具被硬拦，其它工具不受影响', () => {
+await test('汇总轮里四个入口工具被硬拦（含单人异步派活），其它工具不受影响', () => {
   assert.deepEqual([...SUMMARY_TURN_BLOCKED_TOOLS], [
     'dispatch_to_department',
+    // ★ 单人异步派活也要拦：汇总轮里再派人等于把交卷的一批又拖一轮
+    'dispatch_bot',
     'create_department',
     'accept_task',
   ]);
@@ -501,6 +503,65 @@ await test('★ 同一轮的多次派活落在同一个批次里（同轮聚合�
     target: { key: 'group:room_c', departmentId: 'room_c', status: 'running' },
   });
   assert.notEqual(c.batch.id, a.batch.id);
+});
+
+await test('★ 同轮混派部门 + 单人：同一批次里两种 kind 都在，忙时不插队、空闲后统一就绪', () => {
+  const store = makeStore('mixed');
+  const roomId = mainDm(store);
+  const reg = store.ensureChiefSummaryBatch({
+    turnKey: 'msg:mixed',
+    originRoomId: roomId,
+    taskTitle: '两个人一起做',
+    target: { key: 'group:room_a:dsp_1', departmentId: 'room_a', departmentName: '研发组', kind: 'group', status: 'running' },
+  });
+  const batchId = reg.batch.id;
+  store.ensureChiefSummaryBatch({
+    turnKey: 'msg:mixed',
+    originRoomId: roomId,
+    // 单人派活：kind=bot，departmentId 是它的私聊房间（点 refs 能直达原稿）
+    target: { key: 'bot:b_x:dsp_2', departmentId: 'dm_b_x', departmentName: '助理X', kind: 'bot', status: 'running' },
+  });
+  const mixed = store.chiefSummary(batchId);
+  assert.equal(mixed.targets.length, 2, '混派必须落在同一批');
+  assert.deepEqual(mixed.targets.map((t) => t.kind).sort(), ['bot', 'group']);
+
+  // 派活轮封口
+  store.sealChiefSummariesForTurn('msg:mixed', { mainBusy: false });
+  // 部门交卷
+  store.noteChiefSummaryTarget(batchId, {
+    key: 'group:room_a:dsp_1',
+    departmentId: 'room_a',
+    departmentName: '研发组',
+    kind: 'group',
+    status: 'done',
+    leadSummary: '研发组做完了',
+  }, { mainBusy: false });
+  assert.equal(store.chiefSummary(batchId).state, 'collecting', '还有一个人的没回，不该就绪');
+
+  // 单人交卷，但主控正在跟用户聊别的事 → 不许半路插队
+  store.noteChiefSummaryTarget(batchId, {
+    key: 'bot:b_x:dsp_2',
+    departmentId: 'dm_b_x',
+    departmentName: '助理X',
+    kind: 'bot',
+    status: 'done',
+    leadSummary: '助理也做完了',
+    sourceMsgId: 'm_src',
+  }, { mainBusy: true });
+  const blocked = store.chiefSummary(batchId);
+  assert.equal(blocked.state, 'ready_blocked', '主控忙着聊别的：汇总要等它空下来');
+
+  // 主控空闲了 → 下一次 note 直接把它推进 sending（调用方负责真发）
+  store.noteChiefSummaryTarget(batchId, {
+    key: 'bot:b_x:dsp_2',
+    departmentId: 'dm_b_x',
+    departmentName: '助理X',
+    kind: 'bot',
+    status: 'done',
+  }, { mainBusy: false });
+  assert.equal(store.chiefSummary(batchId).state, 'sending', '空闲后统一就绪、直接可发');
+  // 正在发的批次不该再被排进 "等发送" 队列
+  assert.equal(store.queuedChiefSummaries().some((b) => b.id === batchId), false);
 });
 
 await test('★ 回传 + 封口：两个部门都回填后批次就绪；撞忙则 ready_blocked', () => {

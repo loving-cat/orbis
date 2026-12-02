@@ -138,7 +138,10 @@ export function mirrorDelegatedResult({
     attachments: art.attachments,
     status: 'done',
     meta: { via: 'message_bot', delegated: true, from: callerId },
-  });
+  },
+  // ★ 直投的这条**必须落在当前流式气泡之前**。
+  //   否则它会插到主控正在流式的那个空「|」光标下面，一条回复被劈成两段。
+  { beforeStreaming: true });
   return {
     messageId: msg?.id ?? null,
     attachments: art.attachments.length,

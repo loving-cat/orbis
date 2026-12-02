@@ -100,6 +100,8 @@ test('ref / compact 这类内部消息不搬', () => {
 function fakeStore({ workerMessages = [] } = {}) {
   const rooms = new Map([['dm_worker', workerMessages.map((m) => ({ ...m }))], ['dm_caller', []]]);
   const updated = [];
+  /** 每次 appendMessage 的第二个参数（用来断言 beforeStreaming） */
+  const appendedOptions = [];
   return {
     rooms,
     updated,
@@ -110,11 +112,14 @@ function fakeStore({ workerMessages = [] } = {}) {
       if (m) Object.assign(m, patch);
       return m;
     },
-    appendMessage: (partial) => {
+    appendMessage: (partial, options = {}) => {
+      // 记下第二参：直投消息必须落在"当前流式气泡之前"
+      appendedOptions.push(options);
       const m = { id: 'm_mirror', createdAt: START + 5000, ...partial };
       (rooms.get(partial.roomId) ?? []).push(m);
       return m;
     },
+    appendedOptions,
   };
 }
 
@@ -131,6 +136,9 @@ test('★ 交付物搬到派活房间；成员那边标 internal', () => {
     worker, callerId: 'b_main', since: START, finalText: '播放成功',
   });
   assert.equal(r.messageId, 'm_mirror');
+  // ★ 直投必须带 { beforeStreaming: true }：否则它会插到正在流式的空「|」光标下面，
+  //   同一条回复被劈成两段（真机见过的"镜像消息出现在气泡中间"）。
+  assert.deepEqual(store.appendedOptions, [{ beforeStreaming: true }]);
   assert.equal(r.attachments, 1);
   assert.equal(r.marked, 2, '两条过程都要标 internal');
 
