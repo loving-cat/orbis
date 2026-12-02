@@ -571,6 +571,8 @@ export function createPolicyExtension({
                 summary,
                 irreversible: true,
                 minChannel: card.minChannel ?? null,
+                // ★ 客户端据此本地判过期（服务端权威清单之外的兜底）
+                expiresAt: card.expiresAt,
               },
             });
             bus.emit('event', { t: 'msg.new', msg });

@@ -3640,6 +3640,10 @@ class _MessageRow extends StatelessWidget {
       return ConfirmationCard(
         msg: msg,
         canApproveHere: isMobilePlatform || allowLocal || minChannel == 'local',
+        // ★ 服务端权威清单说它早就不在待确认里了 → 卡片退成灰态「已过期」，
+        //   不再摆一个点了也只会 404/403 的按钮。
+        stillPending: AppScope.of(context)
+            .isConfirmationStillPending(msg.confirmationId),
         onDecide: (approve) =>
             AppScope.read(context)
                 .decideConfirmation(msg.confirmationId ?? '', approve: approve),

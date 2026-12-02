@@ -469,7 +469,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
           kind: 'confirmation',
           text: `${store.getBot(botId)?.name ?? '它'} 想推代码，等你确认：${summary} —— ${channelNotice(store)}`,
           status: 'done',
-          meta: { confirmationId: saved.id, action: 'git.push' },
+          meta: { confirmationId: saved.id, action: 'git.push', expiresAt: saved.expiresAt },
         });
         log(`🛡 ${store.getBot(botId)?.name ?? botId} 请求 push 确认：${summary}`);
 
@@ -610,7 +610,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
           kind: 'confirmation',
           text: `${store.getBot(botId)?.name ?? '它'} 想改共享分支 / 丢代码，等你确认：${summary} —— ${channelNotice(store)}`,
           status: 'done',
-          meta: { confirmationId: saved.id, action: 'git.destructive' },
+          meta: { confirmationId: saved.id, action: 'git.destructive', expiresAt: saved.expiresAt },
         });
         log(`🛡 ${store.getBot(botId)?.name ?? botId} 请求 ${key} 确认：${summary}`);
 

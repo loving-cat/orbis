@@ -47,7 +47,16 @@ PendingRoomAction? detectRoomPendingAction(AppState state, Room room) {
     final m = msgs[i];
     if (m.isConfirmation) {
       final decision = (m.meta?['decision'] as String?) ?? '';
-      if (decision.isEmpty) {
+      // 三道兜底（与 isApproval 完全对称），缺一条就会挂出僵尸「待确认」：
+      //   ① 已经有结论（批准/拒绝/过期）；
+      //   ② 本地就能判出过期（服务端清单可能还没刷新）；
+      //   ③ 服务端权威清单里已经没有它（被别处处理掉 / 记录被裁掉）。
+      final expiresAt = m.meta?['expiresAt'];
+      final expiredLocally = expiresAt is num &&
+          DateTime.now().millisecondsSinceEpoch >= expiresAt.toInt();
+      if (decision.isEmpty &&
+          !expiredLocally &&
+          state.isConfirmationStillPending(m.confirmationId)) {
         final raw = (m.meta?['summary'] as String?) ?? m.text;
         return PendingRoomAction(
           room: room,

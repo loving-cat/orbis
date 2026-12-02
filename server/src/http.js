@@ -697,6 +697,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           pendingApprovalIds: store
             .listApprovals({ status: 'pending', limit: 200 })
             .map((a) => a.id),
+          // 真正还在等用户点的确认（已批准未消费、已过期、已拒绝都不算）。
+          // 和 pendingApprovalIds 同一个道理：角标要覆盖没打开过的房间，
+          // 本地消息扫描做不到；反过来历史卡片又需要服务端说“这条早结了”。
+          pendingConfirmationIds: store.pendingConfirmationIds(),
           // 任务板（房间页会按 roomId 过滤）
           tasks: store.listTasks({ limit: 200 }),
           // 定时任务（房间页按 roomId 过滤）
@@ -961,6 +965,9 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         const existing = store.getConfirmation(id);
         if (!existing) return fail(res, 404, 'CONFIRMATION_NOT_FOUND', '没有这条确认');
         if (existing.decision !== null) {
+          // ★ 幂等重放顺手补一次卡片同步：老版本决议时没写回消息，
+          //   客户端再点一次正好能把历史僵尸卡修好（不需要重启服务端）。
+          store.syncConfirmationMessages(existing.id, existing.decision);
           return send(res, 200, { confirmation: existing, replayed: true });
         }
         const approved = body?.approve === true;
@@ -1021,6 +1028,9 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           store.consumeConfirmation(c.id);   // 一次一用
           log(`🔑 授权申请已批准：${created.length} 条（${(req.actions ?? []).join(',')}）`);
           bus.emit('event', { t: 'grants.issued', grantIds: created });
+          // ★ 这个分支提前 return，不会走到下面那条统一的 confirmation.updated，
+          //   而客户端要靠它把「待确认」集合里的这条摘掉（否则角标永远亮着）。
+          bus.emit('event', { t: 'confirmation.updated', confirmation: c });
           return send(res, 200, { confirmation: c, granted: created });
         }
 
@@ -1031,14 +1041,9 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         //   为什么值得自动续跑：批准发生在手机上，用户批完通常已经离开会话 ——
         //   不续跑的话，模型会一直卡在“等用户批准”那句话上。
         if (SECOND_FACTOR_TOOLS.includes(c.action) && c.roomId) {
-          const card = (store.listMessages(c.roomId, { limit: 200 }) ?? []).find(
-            (m) => m?.meta?.confirmationId === c.id,
-          );
-          if (card) {
-            store.updateMessage(c.roomId, card.id, {
-              meta: { ...(card.meta ?? {}), decision: approved ? 'approved' : 'denied' },
-            });
-          }
+          // ★ 卡片结论的回写已经统一收进 `store.decideConfirmation()`
+          //   （它还会覆盖转呈到主控私聊的副本与权限申请，且不分动作类型）。
+          //   这里只留“批准后让会话继续”这一件事。
           if (approved && c.requestedBy) {
             runner.resumeAfterApproval({
               id: c.id,

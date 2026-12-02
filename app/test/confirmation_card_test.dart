@@ -48,6 +48,7 @@ void main() {
     required bool canApproveHere,
     required void Function(bool) onDecide,
     Msg? msg,
+    bool stillPending = true,
   }) async {
     final state = AppState();
     addTearDown(state.dispose);
@@ -61,6 +62,7 @@ void main() {
               child: ConfirmationCard(
                 msg: msg ?? confirmationMsg(),
                 canApproveHere: canApproveHere,
+                stillPending: stillPending,
                 onDecide: onDecide,
               ),
             ),
@@ -131,6 +133,48 @@ void main() {
     expect(find.byIcon(LucideIcons.smartphone), findsOneWidget);
     expect(find.byIcon(LucideIcons.shieldAlert), findsNothing);
     expect(decisions, isEmpty);
+  });
+
+  testWidgets('★ 已过期（decision == expired）：灰态、无按钮、不标红', (tester) async {
+    final decisions = <bool>[];
+    await pumpCard(
+      tester,
+      canApproveHere: true,
+      onDecide: decisions.add,
+      msg: confirmationMsg(metaExtra: {'decision': 'expired'}),
+    );
+    expect(find.text('已过期'), findsOneWidget);
+    expect(find.text('确认批准'), findsNothing, reason: '过期了不能再点');
+    expect(find.text('拒绝'), findsNothing);
+    expect(find.text('不可撤销'), findsNothing, reason: '过期卡不该继续标红吓人');
+    expect(decisions, isEmpty);
+  });
+
+  testWidgets('★ 本地就能看出过期（expiresAt 已过）：同样灰态、无按钮', (tester) async {
+    await pumpCard(
+      tester,
+      canApproveHere: true,
+      onDecide: (_) {},
+      msg: confirmationMsg(metaExtra: {
+        'expiresAt': DateTime.now().millisecondsSinceEpoch - 1000,
+      }),
+    );
+    expect(find.text('已过期'), findsOneWidget,
+        reason: '服务端清单可能还没刷新，本地也要能判过期');
+    expect(find.text('确认批准'), findsNothing);
+  });
+
+  testWidgets('★ 权威清单说它不在了（stillPending == false）：同样灰态、无按钮', (tester) async {
+    await pumpCard(
+      tester,
+      canApproveHere: true,
+      onDecide: (_) {},
+      stillPending: false,
+      msg: confirmationMsg(),
+    );
+    expect(find.text('已过期'), findsOneWidget,
+        reason: '被别处处理掉的卡片不能再挂在这里诱用户反复点');
+    expect(find.text('确认批准'), findsNothing);
   });
 
   testWidgets('已决的确认：显示结果、不再画按钮', (tester) async {

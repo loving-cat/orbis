@@ -28,6 +28,7 @@ class ConfirmationCard extends StatefulWidget {
     required this.msg,
     required this.onDecide,
     this.canApproveHere = false,
+    this.stillPending = true,
   });
 
   final Msg msg;
@@ -41,6 +42,12 @@ class ConfirmationCard extends StatefulWidget {
   /// 或不可撤销动作要求 device 通道且本机被收紧时，调用方传 false。
   final bool canApproveHere;
 
+  /// 服务端权威清单里这条**还在等用户点**吗？
+  ///
+  /// false = 早就被处理掉了（可能在别的设备上批的，也可能过时被清理），
+  /// 这时卡片要退成灰态「已过期」，不能还摆着按钮让人反复点。
+  final bool stillPending;
+
   @override
   State<ConfirmationCard> createState() => _ConfirmationCardState();
 }
@@ -53,10 +60,18 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
     final s = L10n.s(context);
     final meta = widget.msg.meta ?? const {};
     final decision = (meta['decision'] as String?) ?? '';
-    final decided = decision.isNotEmpty;
     final approved = decision == 'approved' || decision == 'consumed';
     final summary = (meta['summary'] as String?) ?? widget.msg.text;
-    final irreversible = meta['irreversible'] == true;
+    // ★ 过期：显式 expired / 本地时间过了 expiresAt / 权威清单说它不在了。
+    //   三种都要退成灰态 —— 否则用户会对着一个永远点不动的卡片反复点
+    //   （服务端会 404/403，看起来就像“点了没反应”）。
+    final expiresAt = meta['expiresAt'];
+    final expiredByTime = expiresAt is num &&
+        DateTime.now().millisecondsSinceEpoch >= expiresAt.toInt();
+    final expired = decision == 'expired' ||
+        (decision.isEmpty && (expiredByTime || !widget.stillPending));
+    final decided = decision.isNotEmpty || expired;
+    final irreversible = !expired && meta['irreversible'] == true;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -68,13 +83,16 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
             color: PB.bgElevated,
             borderRadius: BorderRadius.circular(PB.rXl),
             border: Border.all(
-              color: decided
-                  ? (approved
-                        ? PB.success.withValues(alpha: 0.25)
-                        : PB.danger.withValues(alpha: 0.3))
-                  // 不可撤销的动作一律用更重的边框色 ——
-                  // 视觉上要先于文字告诉用户"这条不一样"
-                  : (irreversible ? PB.danger : PB.warn).withValues(alpha: 0.45),
+              // 过期是「已经没用的事」，用中性灰 —— 不该再像待处理那样标红
+              color: expired
+                  ? PB.borderSecondary
+                  : decided
+                      ? (approved
+                            ? PB.success.withValues(alpha: 0.25)
+                            : PB.danger.withValues(alpha: 0.3))
+                      // 不可撤销的动作一律用更重的边框色 ——
+                      // 视觉上要先于文字告诉用户"这条不一样"
+                      : (irreversible ? PB.danger : PB.warn).withValues(alpha: 0.45),
             ),
           ),
           child: Column(
@@ -84,37 +102,45 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
               Row(
                 children: [
                   Icon(
-                    decided
-                        ? (approved ? LucideIcons.shieldCheck : LucideIcons.shieldX)
-                        // 能在这里批：用“注意”图标（不是手机图标 —— 那会让人
-                        // 以为“还是得去手机上”，下面明明有批准按钮）
-                        : (widget.canApproveHere
-                              ? LucideIcons.shieldAlert
-                              : LucideIcons.smartphone),
+                    expired
+                        ? LucideIcons.clock
+                        : decided
+                            ? (approved ? LucideIcons.shieldCheck : LucideIcons.shieldX)
+                            // 能在这里批：用“注意”图标（不是手机图标 —— 那会让人
+                            // 以为“还是得去手机上”，下面明明有批准按钮）
+                            : (widget.canApproveHere
+                                  ? LucideIcons.shieldAlert
+                                  : LucideIcons.smartphone),
                     size: 15,
-                    color: decided
-                        ? (approved ? PB.success : PB.danger)
-                        : (irreversible ? PB.danger : PB.warn),
+                    color: expired
+                        ? PB.textQuaternary
+                        : decided
+                            ? (approved ? PB.success : PB.danger)
+                            : (irreversible ? PB.danger : PB.warn),
                   ),
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      decided
-                          ? (approved ? s.t('confirm.approved') : s.t('confirm.rejected'))
-                          : (widget.canApproveHere
-                                // 本机能批：中性文案，不再暗示“必须去手机”
-                                ? (irreversible
-                                      ? s.t('confirm.needConfirmIrreversible')
-                                      : s.t('confirm.needConfirm'))
-                                : (irreversible
-                                      ? s.t('confirm.needPhoneIrreversible')
-                                      : s.t('confirm.needPhone'))),
+                      expired
+                          ? s.t('confirm.expired')
+                          : decided
+                              ? (approved ? s.t('confirm.approved') : s.t('confirm.rejected'))
+                              : (widget.canApproveHere
+                                    // 本机能批：中性文案，不再暗示“必须去手机”
+                                    ? (irreversible
+                                          ? s.t('confirm.needConfirmIrreversible')
+                                          : s.t('confirm.needConfirm'))
+                                    : (irreversible
+                                          ? s.t('confirm.needPhoneIrreversible')
+                                          : s.t('confirm.needPhone'))),
                       style: TextStyle(
                         fontSize: PB.fsXxs,
                         fontWeight: FontWeight.w600,
-                        color: decided
-                            ? (approved ? PB.success : PB.danger)
-                            : (irreversible ? PB.danger : PB.warn),
+                        color: expired
+                            ? PB.textQuaternary
+                            : decided
+                                ? (approved ? PB.success : PB.danger)
+                                : (irreversible ? PB.danger : PB.warn),
                       ),
                     ),
                   ),
@@ -137,7 +163,7 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
                   fontFamily: PB.monoFamily,
                   fontFamilyFallback: PB.monoFallback,
                   fontSize: PB.fsXs,
-                  color: PB.textPrimary,
+                  color: expired ? PB.textTertiary : PB.textPrimary,
                   height: 1.5,
                 ),
               ),

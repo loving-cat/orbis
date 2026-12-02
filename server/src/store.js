@@ -529,6 +529,15 @@ export class Store {
      */
     this.reactionNotes = new Map();
     if (opts.secretsKey) this.useSecretsKey(opts.secretsKey);
+    // ★ 历史僵尸确认卡自愈：历史消息刚加载完，这时才对得起来。
+    //   一次性（启动时）动作，之后新决议走 decideConfirmation 的实时同步路径。
+    //   出错不能挡住启动：确认卡显示不完美，也比服务端起不来强。
+    try {
+      const fixedCards = this.reconcileConfirmationMessages();
+      if (fixedCards > 0) log(`🧹 已修正 ${fixedCards} 张历史确认卡的状态（批准/拒绝/过期）`);
+    } catch (err) {
+      log('历史确认卡对账失败（不影响启动）：', err?.message || err);
+    }
     if (migratedDevices > 0) {
       log(`🔐 已把 ${migratedDevices} 个设备 token 迁移为散列（手机不用重新配对）`);
       this.scheduleSave();
@@ -2468,6 +2477,99 @@ export class Store {
   }
 
   /**
+   * 真正还在等用户点的那批确认 id（**权威清单**，界面角标用它）。
+   *
+   * 和 `pendingConfirmations()` 的区别：
+   *   · 已批准但还没被消费的**不算**（用户已经表过态了，不该再挂角标）；
+   *   · 已过期、已拒绝的**不算**。
+   *
+   * ★ 为什么需要它：App 的角标只能扫本地已加载的消息，没打开过的房间
+   *   （消息根本没拉下来）会被漏算；反过来，本地历史消息里那张早就处理掉的
+   *   卡片又永远挂着「待确认」。一个服务端权威清单能同时解决这两头。
+   *
+   * @param {number} [now]
+   * @returns {string[]}
+   */
+  pendingConfirmationIds(now = Date.now()) {
+    return (this.state.confirmations ?? [])
+      .filter((c) => c && c.decision === null && now < Number(c.expiresAt ?? 0))
+      .map((c) => String(c.id));
+  }
+
+  /**
+   * 把「这条确认已经决议」写回**所有**对应的确认卡片消息。
+   *
+   * ★ 为什么要扫全部房间、而不是只改原房间那张：
+   *   权限申请（grant.request）会被**转呈**到主控私聊里再发一张副本
+   *   （见 grant-request-tools）。只改原房间的话，主控私聊那张会永远停在
+   *   「待确认」—— 用户点过一次，另一处还挂着，怎么点都点不掉。
+   *
+   * @param {string} confirmationId
+   * @param {string} decision 'approved' | 'denied' | 'expired'
+   * @returns {number} 实际更新的消息条数
+   */
+  syncConfirmationMessages(confirmationId, decision) {
+    const id = String(confirmationId ?? '').trim();
+    const next = String(decision ?? '').trim();
+    if (!id || !next) return 0;
+    let updated = 0;
+    for (const roomId of this.messages.keys()) {
+      const list = this.messages.get(roomId);
+      if (!Array.isArray(list) || !list.length) continue;
+      for (const msg of list) {
+        if (msg?.kind !== 'confirmation') continue;
+        if (String(msg.meta?.confirmationId ?? '') !== id) continue;
+        if (msg.meta?.decision === next) continue;
+        this.updateMessage(roomId, msg.id, {
+          meta: { ...(msg.meta ?? {}), decision: next },
+        });
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * 对账：把历史里那些「还显示待确认、但其实早有结论」的卡片就地修好。
+   *
+   * 启动时（历史消息都加载完之后）跑一次，之后不需要反复跑 ——
+   * 新决议走 `decideConfirmation() → syncConfirmationMessages()` 的实时路径。
+   *
+   * 两种僵尸：
+   *   1. 有记录且已决议 → 补写 decision（批准/拒绝）；
+   *   2. 找不到记录，或记录还在等但已过期 → 补写 `expired`。
+   *      （确认记录只留最近 200 条，老卡片对应的记录早被裁掉了。）
+   *
+   * @param {number} [now]
+   * @returns {number} 修好的消息条数
+   */
+  reconcileConfirmationMessages(now = Date.now()) {
+    let fixed = 0;
+    for (const roomId of this.messages.keys()) {
+      const list = this.messages.get(roomId);
+      if (!Array.isArray(list) || !list.length) continue;
+      for (const msg of list) {
+        if (msg?.kind !== 'confirmation') continue;
+        if (msg.meta?.decision) continue;
+        const id = String(msg.meta?.confirmationId ?? '');
+        const record = id ? this.getConfirmation(id) : null;
+        let decision = '';
+        if (record && record.decision !== null) {
+          decision = String(record.decision);
+        } else if (!record || now >= Number(record.expiresAt ?? 0)) {
+          decision = 'expired';
+        }
+        if (!decision) continue;
+        this.updateMessage(roomId, msg.id, {
+          meta: { ...(msg.meta ?? {}), decision },
+        }, { silent: false });
+        fixed += 1;
+      }
+    }
+    return fixed;
+  }
+
+  /**
    * 做决定。
    *
    * ★ 通道校验放在**这里**，不放在 HTTP 层。
@@ -2514,6 +2616,11 @@ export class Store {
     c.decidedByDeviceId = device?.id ?? null;
     c.decidedByDeviceName = device?.name ?? '';
     this.scheduleSave();
+    // ★ 从源头把结论写回**所有**对应卡片（原房间 + 转呈到主控私聊的副本），
+    //   否则那张卡永远停在「待确认」—— 角落的角标会一直亮着，怎么点都点不掉。
+    //   放在这里而不是 HTTP 路由里：所有确认类型（grant/request、git.*、
+    //   二级强确认）与所有入口（HTTP、内部调用、以后的命令行）都会经过这里。
+    this.syncConfirmationMessages(c.id, c.decision);
     this.bus.emit('event', { t: 'confirmation.decided', confirmation: c });
     return c;
   }

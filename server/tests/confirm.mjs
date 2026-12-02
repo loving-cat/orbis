@@ -288,6 +288,79 @@ await test('★ 打开了「允许本机批准」：执行边界也要认这个�
   assert.equal(notWeakened.ok, false, '记录没标 weakened 时不许借这个开关放行');
 });
 
+// ---------------------------------------------------------------- 卡片状态回写 / 历史自愈
+await test('★ pendingConfirmationIds：只算真正还在等人点的那些', () => {
+  const at = Date.now();
+  const room = store.ensureDm(store.mainBot().id);
+  const mk = (id, extra = {}) => store.requestConfirmation({
+    ...buildConfirmation({ action: 'git.push', target: { branches: [id] }, summary: id }),
+    id,
+    roomId: room.id,
+    ...extra,
+  });
+  mk('cf_pending_a', { expiresAt: at + 60_000 });
+  // 已批准但未消费：用户已经表过态，不该再挂角标
+  mk('cf_approved_a', { expiresAt: at + 60_000 });
+  store.decideConfirmation('cf_approved_a', { approved: true, channel: 'device' });
+  // 已过期
+  mk('cf_expired_a', { expiresAt: at - 1_000 });
+  // 已拒绝
+  mk('cf_denied_a', { expiresAt: at + 60_000 });
+  store.decideConfirmation('cf_denied_a', { approved: false, channel: 'device' });
+
+  const ids = store.pendingConfirmationIds(at);
+  assert.deepEqual(ids, ['cf_pending_a'], `只该剩还在等的那条（实际 ${JSON.stringify(ids)}）`);
+});
+
+await test('★ reconcileConfirmationMessages：历史僵尸卡自愈（已拒绝 / 已过期 / 没记录）', () => {
+  const room = store.ensureDm(store.mainBot().id);
+  const put = (id, meta = {}) => store.appendMessage({
+    roomId: room.id,
+    authorType: 'bot',
+    authorName: '助手',
+    kind: 'confirmation',
+    text: `card ${id}`,
+    status: 'done',
+    meta: { confirmationId: id, ...meta },
+  });
+  const at = Date.now();
+
+  // 已拒绝但卡片没写回
+  store.requestConfirmation({
+    ...buildConfirmation({ action: 'git.push', target: { branches: ['deny'] }, summary: 'deny' }),
+    id: 'cf_recon_denied',
+    roomId: room.id,
+    expiresAt: at + 60_000,
+  });
+  store.decideConfirmation('cf_recon_denied', { approved: false, channel: 'device' });
+  const deniedCard = put('cf_recon_denied');
+  // 手动抹掉（模拟老版本没同步）
+  store.updateMessage(room.id, deniedCard.id, { meta: { confirmationId: 'cf_recon_denied' } });
+
+  // 还在等但已过期
+  store.requestConfirmation({
+    ...buildConfirmation({ action: 'git.push', target: { branches: ['stale'] }, summary: 'stale' }),
+    id: 'cf_recon_stale',
+    roomId: room.id,
+    expiresAt: at - 1_000,
+  });
+  const staleCard = put('cf_recon_stale');
+
+  // 记录早被裁掉（只留 200 条）
+  const orphanCard = put('cf_recon_gone');
+
+  // 已经有结论的卡不该被动
+  const doneCard = put('cf_recon_done', { decision: 'approved' });
+
+  const fixed = store.reconcileConfirmationMessages(at);
+  assert.ok(fixed >= 3, `至少要修好 3 张（实际 ${fixed}）`);
+  const metaOf = (id) => store.getMessage(room.id, id).meta;
+  assert.equal(metaOf(deniedCard.id).decision, 'denied', '已拒绝的要补写 denied');
+  assert.equal(metaOf(staleCard.id).decision, 'expired', '过期的要补写 expired');
+  assert.equal(metaOf(orphanCard.id).decision, 'expired', '没有记录的按过期处理');
+  assert.equal(metaOf(doneCard.id).decision, 'approved', '已有结论的不许被改');
+});
+
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);

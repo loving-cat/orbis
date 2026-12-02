@@ -238,6 +238,62 @@ class AppState extends ChangeNotifier {
     return ids.contains(approvalId);
   }
 
+  /// 服务端权威的「还没被点」的确认 id 清单（null = 连的是老服务端）。
+  ///
+  /// ★ 和 `_pendingApprovalIds` 同一个设计：确认卡会**转呈**到主控私聊
+  ///   （grant.request），也可能散在用户从没打开过的房间里 —— 只靠本地
+  ///   消息扫描会两头出错：没加载的房间漏算，历史里那张早就处理掉的又永远挂着。
+  ///   有服务端清单时以它为准；没有（老服务端）时回退到本地扫描。
+  Set<String>? _pendingConfirmationIds;
+
+  /// 这条确认卡现在还需要用户点吗？
+  ///
+  /// 没从服务端拿到清单前返回 true（保持旧行为：至少不会把该显示的藏掉）。
+  bool isConfirmationStillPending(String? confirmationId) {
+    final ids = _pendingConfirmationIds;
+    if (ids == null) return true;
+    final id = confirmationId ?? '';
+    if (id.isEmpty) return true;
+    return ids.contains(id);
+  }
+
+  /// 单测用：直接指定权威清单（null = 模拟“还没从服务端拿到”）。
+  @visibleForTesting
+  void setPendingConfirmationIdsForTest(Set<String>? ids) {
+    _pendingConfirmationIds = ids == null ? null : {...ids};
+  }
+
+  /// 老服务端没有 `pendingConfirmationIds` 时兜底：拉一次确认列表自己算。
+  ///
+  /// 只保留「还没结论、也没过期」的那些（服务端会把过期的也列出来并标 expired）。
+  Future<void> loadPendingConfirmations() async {
+    final client = api;
+    if (client == null) return;
+    try {
+      final json = await client.get('/api/confirmations');
+      final list = (json['confirmations'] as List?) ?? const [];
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _pendingConfirmationIds = list
+          .whereType<Map>()
+          .where((c) {
+            final decision = c['decision'];
+            if (decision != null) return false;
+            if (c['expired'] == true) return false;
+            final expiresAt = c['expiresAt'];
+            if (expiresAt is num && now >= expiresAt.toInt()) return false;
+            return true;
+          })
+          .map((c) => '${c['id'] ?? ''}')
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      _syncBadge();
+      _notify();
+    } catch (err) {
+      // 拉不到就保持 null（继续用本地扫描），不弹错误打扰用户
+      lastError = '$err';
+    }
+  }
+
   /// 还没点的审批卡：有权威清单就用它，否则回退到本地消息扫描。
   int _pendingApprovalCount() {
     final authoritative = _pendingApprovalIds;
@@ -1473,11 +1529,33 @@ class AppState extends ChangeNotifier {
         channel,
       );
       lastError = null;
+      // ★ 乐观更新：先把本地这张卡和权威清单改掉，别等 WS 回包 ——
+      //   否则用户点完要盯着「待确认」角标再亮一两百毫秒，很像没点动。
+      _applyConfirmationDecision(confirmationId, approve ? 'approved' : 'denied');
       _notify();
     } catch (err) {
       lastError = '$err';
       _notify();
     }
+  }
+
+  /// 把「这条确认已结论」落到本地：权威清单 + 所有房间里的卡片 meta。
+  void _applyConfirmationDecision(String confirmationId, String decision) {
+    final id = confirmationId;
+    if (id.isEmpty) return;
+    _pendingConfirmationIds?.remove(id);
+    for (final list in messages.values) {
+      for (final msg in list) {
+        if (!msg.isConfirmation) continue;
+        if (msg.confirmationId != id) continue;
+        final meta = msg.meta;
+        if (meta == null) continue;
+        if (meta['decision'] == decision) continue;
+        // 换一份可变副本：测试/服务端回包里 meta 可能是 const map
+        msg.meta = { ...meta, 'decision': decision };
+      }
+    }
+    _syncBadge();
   }
 
   // ---------------------------------------------------------------- 定时任务
@@ -2193,6 +2271,14 @@ class AppState extends ChangeNotifier {
       final approvalIds = res['pendingApprovalIds'];
       if (approvalIds is List) {
         _pendingApprovalIds = approvalIds.map((e) => '$e').toSet();
+      }
+      // 确认的权威清单（老服务端没有 → 保持 null，用本地扫描兜底）
+      final confirmationIds = res['pendingConfirmationIds'];
+      if (confirmationIds is List) {
+        _pendingConfirmationIds = confirmationIds.map((e) => '$e').toSet();
+      } else if (_pendingConfirmationIds == null) {
+        // 老服务端：异步补一次（不阻塞首屏）
+        unawaited(loadPendingConfirmations());
       }
       final ctx = (res['context'] as Map?)?.cast<String, dynamic>() ?? const {};
       contexts
@@ -3853,6 +3939,39 @@ class AppState extends ChangeNotifier {
         return;
       // 审批清单的权威增减：角标要覆盖「从来没打开过的房间」，
       // 本地消息扫描做不到（那些房间的 messages 是空的）。
+      // 确认清单的权威增减（与下面的审批完全同构，只是数据源不同）。
+      //   created 只在「还没结论且没过期」时进集合；
+      //   decided / updated 一律移除并把卡片 meta 就地改掉
+      //   （转呈到主控私聊的那张副本也会跟着变，不需要再拉消息）。
+      case 'confirmation.created':
+        {
+          final c = (ev['confirmation'] as Map?)?.cast<String, dynamic>();
+          final id = c?['id'] as String?;
+          final ids = _pendingConfirmationIds;
+          if (id != null && ids != null && c?['decision'] == null) {
+            final expiresAt = c?['expiresAt'];
+            final alive = expiresAt is num
+                ? DateTime.now().millisecondsSinceEpoch < expiresAt.toInt()
+                : true;
+            if (alive) ids.add(id);
+          }
+          break;
+        }
+      case 'confirmation.decided':
+      case 'confirmation.updated':
+        {
+          final c = (ev['confirmation'] as Map?)?.cast<String, dynamic>();
+          final id = c?['id'] as String?;
+          if (id != null) {
+            final decision = c?['decision'] as String?;
+            _applyConfirmationDecision(
+              id,
+              (decision == null || decision.isEmpty) ? 'approved' : decision,
+            );
+          }
+          break;
+        }
+
       case 'approval.created':
       case 'approval.decided':
         {

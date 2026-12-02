@@ -122,6 +122,8 @@ export function buildGrantRequestTools({ store, botId, roomId, role = 'member' }
             summary,
             minChannel: minChan,
             irreversible: minChan !== 'local',
+            // ★ 让客户端能本地判过期（服务端权威清单之外的第二道）
+            expiresAt: saved.expiresAt,
           },
         });
 
@@ -154,6 +156,7 @@ export function buildGrantRequestTools({ store, botId, roomId, role = 'member' }
                 summary,
                 minChannel: minChan,
                 irreversible: minChan !== 'local',
+                expiresAt: saved.expiresAt,
               },
             });
             forwardedTo = dm.id;

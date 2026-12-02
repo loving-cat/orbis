@@ -333,6 +333,71 @@ test('★ 负责人发起 → 同时挂到「用户 ↔ 主 Bot」私聊（用�
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('★ 批准/拒绝后：原卡 + 转呈卡一起回写结论，权威待确认清单清零', async () => {
+  // 现场（真机）：用户在主控私聊里点了「批准」，群里那张（以及私聊这张的另一半）
+  // 永远停在「待确认」，侧边栏角标怎么点都不消 —— 因为决议只写了记录，
+  // 没写回任何一条卡片消息。
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-grantreq-sync-'));
+  Object.assign(process.env, {
+    ORBIS_HOME: root, ORBIS_WORKSPACE: path.join(root, 'ws'),
+    PI_CODING_AGENT_DIR: path.join(root, 'agent'), ORBIS_PROBE: '0',
+  });
+  for (const d of [process.env.ORBIS_HOME, process.env.ORBIS_WORKSPACE, process.env.PI_CODING_AGENT_DIR]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  const suffix = `?sync=${Date.now()}`;
+  const storeMod = await import(`${src('store.js').href}${suffix}`);
+  const toolsMod = await import(`${src('grant-request-tools.js').href}${suffix}`);
+  const gMod = await import(`${src('grants.js').href}${suffix}`);
+  const store = storeMod.store;
+
+  const chief = store.mainBot();
+  const lead = store.createBot({ name: '同步负责人', role: 'member' });
+  const dept = store.createGroup({ name: '同步部', botIds: [lead.id], leadBotId: lead.id });
+  const dm = store.ensureDm(chief.id);
+  const tools = toolsMod.buildGrantRequestTools({ store, botId: lead.id, roomId: dept.id, role: 'lead' });
+
+  const cardsOf = () => [
+    ...store.listMessages(dept.id, { limit: 50 }),
+    ...store.listMessages(dm.id, { limit: 50 }),
+  ].filter((m) => m?.kind === 'confirmation' && m?.meta?.action === 'grant.request');
+  const cardsById = (id) => cardsOf().filter((m) => m?.meta?.confirmationId === id);
+
+  // ---- 场景一：批准 ----
+  const made = await tools[0].execute('c1', {
+    actions: [gMod.ACTION.desktopInput], botIds: [lead.id], reason: '要点鼠标',
+  });
+  assert.notEqual(made.isError, true, JSON.stringify(made.content));
+  const first = cardsOf().pop();
+  assert.ok(first, '应当至少有一张确认卡');
+  const id1 = first.meta.confirmationId;
+  assert.equal(cardsById(id1).length, 2, '原房间 + 转呈到主控私聊，共两张');
+  assert.ok(Number(first.meta.expiresAt) > Date.now(), '卡片要带 expiresAt（客户端本地判过期）');
+  assert.deepEqual(store.pendingConfirmationIds(), [id1], '权威清单里应当正好有这一条');
+
+  store.decideConfirmation(id1, { approved: true, channel: 'device', device: { id: 'd1', name: '手机' } });
+  for (const card of cardsById(id1)) {
+    assert.equal(card.meta.decision, 'approved', `${card.roomId} 那张卡必须回写 approved`);
+  }
+  assert.deepEqual(store.pendingConfirmationIds(), [], '决议后权威清单必须清零');
+
+  // ---- 场景二：拒绝 ----
+  await tools[0].execute('c2', {
+    actions: [gMod.ACTION.cmdExec], botIds: [lead.id], reason: '要跑命令',
+  });
+  const second = cardsOf().pop();
+  const id2 = second.meta.confirmationId;
+  assert.equal(cardsById(id2).length, 2);
+  store.decideConfirmation(id2, { approved: false, channel: 'device' });
+  for (const card of cardsById(id2)) {
+    assert.equal(card.meta.decision, 'denied', '拒绝也要回写到每一张卡');
+  }
+  assert.deepEqual(store.pendingConfirmationIds(), [], '拒绝之后同样清零');
+
+  clearTimeout(store.saveTimer);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('主 Bot 自己发起时不再自我转呈（免得同一条出现两遍）', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-grantreq-fwd2-'));
   Object.assign(process.env, {

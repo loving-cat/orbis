@@ -193,13 +193,26 @@ await test('★ 用户显式收紧后：本机批准 403 WEAK_CHANNEL，手机�
   }
 });
 
-await test('已经决过的确认重复提交是幂等的', async () => {
+await test('已经决过的确认重复提交是幂等的（并顺手修复未同步的历史卡片）', async () => {
+  // 模拟老版本留下的僵尸卡：记录已 approved，但消息 meta 里没有 decision
+  const room = store.ensureDm(store.mainBot().id);
+  const card = store.appendMessage({
+    roomId: room.id,
+    authorType: 'bot',
+    authorName: '助手',
+    kind: 'confirmation',
+    text: '旧卡片',
+    status: 'done',
+    meta: { confirmationId: 'cf_view_1' },
+  });
   const r = await req('/api/confirmations/cf_view_1', {
     method: 'POST', body: { approve: false }, channel: 'device',
   });
   assert.equal(r.status, 200);
   assert.equal(r.json.replayed, true);
   assert.equal(store.getConfirmation('cf_view_1').decision, 'approved', '不该被改成拒绝');
+  // ★ 幂等重放顺手补同步：客户端再点一次就能把历史僵尸卡修好
+  assert.equal(store.getMessage(room.id, card.id).meta.decision, 'approved');
 });
 
 await test('★ GET /api/grant-audit 能读出网关的判定记录', async () => {
