@@ -1104,12 +1104,14 @@ await test('28. ★ gitEnv 动态生效 + 超时强杀兜底不锁死仓库队�
       + '  printf "%s" "$ORBIS_WT_ENV_PROBE" > "$ORBIS_WT_ENV_PROBE_FILE"\n'
       + 'fi\n'
       + 'trap "" TERM\n'
-      + 'sleep 5\n',
+      + 'sleep 8\n',
   );
   fs.chmodSync(hookPath, 0o755);
 
   const timeoutMgr = createWorktreeManager({
-    workspace: timeoutRepo, gitTimeoutMs: 250, killGraceMs: 200, log: () => {},
+    // ★ 1200ms（不是 250ms）：Windows CI 负载高时单次 git status/add 就可能几百毫秒；
+    //   稳定的超时点应该是 hook 里的 sleep 8，而不是某个 git命令偶尔慢一点。
+    workspace: timeoutRepo, gitTimeoutMs: 1200, killGraceMs: 200, log: () => {},
   });
   const rootId = await makeRoot();
   const kid = await addKid(rootId, { botId: memberA.id, requirement: '超时兜底不锁死' });
@@ -1133,7 +1135,7 @@ await test('28. ★ gitEnv 动态生效 + 超时强杀兜底不锁死仓库队�
   assert.equal(timedOutMerge.ok, false, '超时不能报告成功');
   assert.equal(timedOutMerge.code, 'commit_failed');
   assert.match(String(timedOutMerge.text ?? ''), /超时/);
-  assert.ok(elapsed < 4000, `超时 + 宽限强杀应在数秒内返回（实测 ${elapsed}ms）`);
+  assert.ok(elapsed < 6000, `超时 + 宽限强杀应在数秒内返回（实测 ${elapsed}ms）`);
   assert.equal(read(probeFile), 'live-env-ok', '模块加载后新增的 process.env 必须对后续 git 调用生效');
 
   // 去掉阻塞 hook 后，同一仓库队列与锁必须依然可用，立刻重试能成功合入
