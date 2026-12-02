@@ -434,22 +434,33 @@ await test('5. 受管任务：只登记了 task_plan 也要排续推（不静死
   //   既不是静死也不该判失败；8 秒的窗口会在慢速 CI 上把排队误判成静死
   //   （2026-12-02 v2.1.1 的 CI 就是这么红的）。真静死依然会失败：
   //   既没第二次执行、也没有任何排期。
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && executions < 2) {
+  //
+  //   ★ 截止时间用**单调钟**量，不用 `Date.now()`：墙钟会被 NTP 校正 / 虚拟机
+  //   休眠恢复整体回拨或前跳（实测这台机器上跳过 ±127 秒），一跳就会把等待
+  //   窗口直接烧完 —— 那时失败的是环境，而不是“任务静死”这件事。
+  const armedAt = Date.now();
+  const monoAt = performance.now();
+  const deadline = monoAt + 20_000;
+  while (performance.now() < deadline && executions < 2) {
     await Promise.race([sup.idle(), sleep(80)]);
     await sleep(60);
   }
+  const waitedMono = Math.round(performance.now() - monoAt);
+  const waitedWall = Date.now() - armedAt;
   sup.dispose();
   if (executions < 2) {
     // 红的时候要能自证：状态、排期与调度日志全带上，省得下次只能靠猜。
+    // ★ 拼成单行：CI 只印断言消息的第一行，多行诊断在 CI 上会丢干净（v2.1.1 发版那次就是）。
     const left = taskRuns.read(rootId)?.taskRun;
-    const wait = left?.retryAt ? `${left.retryAt - Date.now()}ms 后重派` : 'retryAt=null（没排任何续推）';
+    const wait = left?.retryAt ? `retryAt=${left.retryAt}（相对现在 ${left.retryAt - Date.now()}ms）` : 'retryAt=null（没排任何续推）';
     assert.fail([
       `只写计划也必须续推（实际执行 ${executions} 次）`,
-      `state=${left?.state} ${wait} next=${JSON.stringify(left?.nextAction ?? null)}`,
+      `等了单调 ${waitedMono}ms / 墙钟 ${waitedWall}ms`,
+      `state=${left?.state} ${wait}`,
+      `next=${JSON.stringify(left?.nextAction ?? null)}`,
       `flags=${JSON.stringify(left?.flags ?? null)}`,
-      `调度日志尾部：${logs.slice(-8).join(' | ') || '（无）'}`,
-    ].join('\n'));
+      `调度日志尾部=${logs.slice(-8).join(' | ') || '（无）'}`,
+    ].join(' / '));
   }
 });
 

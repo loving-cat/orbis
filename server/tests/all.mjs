@@ -216,6 +216,8 @@ const TESTS = [
   'long-task-turn',
   'long-task-supervisor',
   'long-task-parallel',
+  // 排期唤醒不许被墙钟回拨吞掉（v2.1.1 ubuntu CI 红：静死）
+  'task-clock-step',
   'long-task-guardrails',
   // 受控子任务 DAG（dependsOn + checkpoint）与根任务共享黑板（2.0 集群 C1）
   'long-task-dag-blackboard',

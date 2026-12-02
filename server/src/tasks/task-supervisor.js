@@ -849,7 +849,21 @@ export function createTaskSupervisor({
               //   必须先清出队列再退出，否则 finally 里看到 queue 非空又
               //   立刻 schedule()，形成纯微任务活锁：事件循环永远拿不到
               //   机会，CPU 打满、进程只能 SIGKILL。实测 95% CPU 持续 >60s。
+              // ★ 清出队列可以（避免微任务活锁），但不能丢掉它们的唤醒。
+              //
+              //   这些任务被 canRun 挡住（同 Bot 在跑 / 名额满 / 依赖未就位），
+              //   而它们身上原本的 retryAt 可能已经被烧掉了。只 push 进一个
+              //   没人读的数组等于把它们静死：队列空了、没定时器、没人再叫。
+              //   给每个都排一次 BUSY_RETRY_MS 后的重试，保证一定会被叫醒。
+              const dropped = [...queue];
               for (const keep of [...queue]) queue.delete(keep);
+              for (const id of new Set([...deferred, ...dropped])) {
+                // 真正在飞的不用排：它自己的收口会重排。
+                if (running.has(id)) continue;
+                const dueAt = clock() + BUSY_RETRY_MS;
+                await patch(id, { nextAction: null, retryAt: dueAt }).catch(() => {});
+                setTimer(dueAt, id);
+              }
               blockedByPrecondition.push(...deferred);
               break;
             }
@@ -2125,8 +2139,30 @@ export function createTaskSupervisor({
     const delay = Math.max(0, dueAt - clock());
     const key = taskRunId ? 'retry:' + taskRunId : 'retry:*';
     clearTimeout(timers.get(key));
-    timers.set(key, setTimeout(() => {
+    timers.set(key, setTimeout(async () => {
       timers.delete(key);
+      // ★ 已到点的唤醒不能只看墙钟差。
+      //
+      //   系统时钟会**向后跳**（NTP 校正、虚拟机休眠恢复、WSL 时间同步），
+      //   而这行原来是 `run.retryAt <= clock()`：时钟一回拨，这个明明已经
+      //   到点（定时器都烧完了）的任务就永远「还没到期」，再没有人唤醒它
+      //   —— 正是用户说的「任务一直卡住」，也就把这套防静死的兜底自己废了。
+      //   实测：定时器烧掉时 `clock()` 比挂定时器时还早 128 秒，任务静死。
+      //
+      //   这个定时器本来就是**为这个任务**在它到点时挂上的（同 key 重设会
+      //   clearTimeout 掉前一个），所以排期以定时器为准：把它收回现在再唤醒，
+      //   墙钟只用来落库给界面看。收回要**落完盘再唤醒**—— 先 notify 的话
+      //   新一轮读到的还是那个「未来」的 retryAt，又会被判成没到期。
+      if (taskRunId) {
+        const own = read(taskRunId);
+        // retryAt 已被清掉（到点前又被别的路径唤醒过）就不必再叫一次。
+        if (own?.retryAt) {
+          if (own.retryAt > clock()) {
+            await patch(taskRunId, { retryAt: clock() }).catch(() => {});
+          }
+          notify(taskRunId);
+        }
+      }
       // 到点后统一扫一遍所有到期任务（不用关心是谁的定时器）
       for (const run of allRuns()) {
         if (run.retryAt && run.retryAt <= clock()) notify(run.id);

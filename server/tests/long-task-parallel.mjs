@@ -165,7 +165,9 @@ function makeSupervisor({ execute, executeMember = null, verify = null, upstream
 
 /** 等一段条件成立（期间定期把控制权还给调度器），并把每次观察到的状态记下来。 */
 async function waitFor(sup, ids, predicate, { timeoutMs = 20_000, onTick = null } = {}) {
-  const deadline = Date.now() + timeoutMs;
+  // ★ 截止时间用单调钟：墙钟被 NTP/休眠恢复整体回拨时，`Date.now()` 会把窗口
+  //   算错（甚至直接烧完），失败的就不再是被测行为。
+  const deadline = performance.now() + timeoutMs;
   const seenStates = [];
   for (;;) {
     await Promise.race([sup.idle(), sleep(50)]);
@@ -175,7 +177,7 @@ async function waitFor(sup, ids, predicate, { timeoutMs = 20_000, onTick = null 
       if (onTick) onTick(run);
     }
     if (predicate(runs)) return { runs, seenStates };
-    if (Date.now() > deadline) return { runs, seenStates };
+    if (performance.now() > deadline) return { runs, seenStates };
     await sleep(50);
   }
 }

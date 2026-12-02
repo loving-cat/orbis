@@ -889,3 +889,41 @@ grep -c "pub.flutter-io.cn" app/pubspec.lock   # 应该是 0
 node server/tests/grants.mjs   # 「新 bot 不会“存在但没有任何授权”」等用例守着
 grep -n 'ACTION.desktopObserve' server/src/grant-gate.js
 ```
+
+---
+
+## 48. 排期唤醒拿墙钟比较，系统时钟一回拨就"静死"
+
+**症状**：负责人这一轮只登记了分工计划（`task_plan` 落了库），按理一两秒后
+就该续推第二轮。实际却停在 `state=queued`、`nextAction=null`、`retryAt` 停在
+过去，界面上什么都不会再发生 —— 而这恰好是"防静死兜底"自己失效。
+
+**根因**：续推走的是 `patch(retryAt = now + 1s)` + `setTimer(...)`，而定时器
+回调里判断"到点没"用的是**墙钟**：
+
+```js
+if (run.retryAt && run.retryAt <= clock()) notify(run.id);
+```
+
+`setTimeout` 走的是单调钟，墙钟不是。NTP 校正、虚拟机休眠恢复、WSL 时间
+同步都会把系统时钟整体回拨（实测这台机器上回拨过 127 秒，ubuntu CI 上也
+复现）：定时器照常烧掉，但此刻 `clock()` 比 `retryAt` 还早，这一句永远
+不成立 —— 任务再没有人唤醒。另一处放大器是"一个也起不来、也没有在飞的
+执行"那个分支：它只把队列清空丢进没人读的 `blockedByPrecondition`，等于
+把"让出一轮"变成了"永久丢掉"。
+
+**修法**（`server/src/tasks/task-supervisor.js`）：
+
+1. **排期以定时器为准**：`retry:<id>` 的定时器烧掉时，把该任务的 `retryAt`
+   收回现在（落盘）再唤醒 —— 这个定时器本来就是"它到点"时挂的，墙钟只用来
+   落库给界面看。收回必须**落完盘再 notify**，否则新一轮读到的还是未来时间。
+2. 清空队列时给每个被挡下的任务重排一次 `BUSY_RETRY_MS` 后的定时器，
+   不再只 push 进一个没人读的数组。
+
+**怎么防下次**：进程内**调度/超时**用单调钟（`performance.now()`），墙钟只做
+展示与跨重启持久化；凡是"到点唤醒"的兜底，问一句"墙钟回拨后它还醒得过来吗？"
+
+**自查**：
+```bash
+node server/tests/task-clock-step.mjs    # 把 clock 回拨 5 分钟，续推必须照常唤醒
+```
