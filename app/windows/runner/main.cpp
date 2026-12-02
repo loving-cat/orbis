@@ -17,6 +17,33 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  // ---- 单实例保护 ----
+  //
+  // ★ 为什么按"每用户"命名（Local\）而不是 Global\：Global 需要管理员权限，
+  //   且同一台机器上的另一个 Windows 用户应该能开自己的 Orbis。
+  // ★ Debug 与 Release 用不同名字：本地 `flutter run`（Debug）和已安装的
+  //   正式版可以同时开着，否则一跑就"第二个进程直接退出"，很难调试。
+#ifdef _DEBUG
+  constexpr const wchar_t* kMutexName = L"Local\\OrbisDesktopSingleInstanceMutex_Debug";
+#else
+  constexpr const wchar_t* kMutexName = L"Local\\OrbisDesktopSingleInstanceMutex";
+#endif
+  HANDLE single_instance = ::CreateMutexW(nullptr, TRUE, kMutexName);
+  const DWORD mutex_error = ::GetLastError();
+  if (single_instance && mutex_error == ERROR_ALREADY_EXISTS) {
+    // 已经有一个在跑：把它从托盘/后台拉出来，然后自己安静退出。
+    HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Orbis");
+    if (existing) {
+      // 允许目标窗口抢前台（否则 Windows 只会闪任务栏）
+      ::AllowSetForegroundWindow(ASFW_ANY);
+      ::PostMessageW(existing,
+                     ::RegisterWindowMessageW(L"OrbisActivateExistingWindow"), 0, 0);
+    }
+    ::CloseHandle(single_instance);
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
+
   flutter::DartProject project(L"data");
 
   std::vector<std::string> command_line_arguments =
@@ -28,6 +55,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"Orbis", origin, size)) {
+    if (single_instance) ::CloseHandle(single_instance);
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
@@ -38,6 +66,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  if (single_instance) ::CloseHandle(single_instance);
   ::CoUninitialize();
   return EXIT_SUCCESS;
 }

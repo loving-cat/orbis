@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "taskbar_badge.h"
@@ -87,6 +88,73 @@ bool FlutterWindow::OnCreate() {
         taskbar_badge_.SetBadge(GetHandle(), count, urgent);
         result->Success();
       });
+  // 系统托盘通道：Dart 侧 DesktopTray 只发几个动词 + 三段文案。
+  //
+  // 文案（tooltip / 打开 / 退出）由 Dart 传十六进制 UTF-8 以外的普通字符串，
+  // 走 StandardMethodCodec 的 EncodableValue(std::string)（UTF-8）→ 这里转 UTF-16。
+  tray_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "orbis/system_tray",
+      &flutter::StandardMethodCodec::GetInstance());
+  tray_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+        auto arg_string = [args](const char* key) -> std::string {
+          if (!args) return std::string();
+          auto it = args->find(flutter::EncodableValue(key));
+          if (it == args->end()) return std::string();
+          if (const auto* v = std::get_if<std::string>(&it->second)) return *v;
+          return std::string();
+        };
+        auto to_wide = [](const std::string& text) {
+          if (text.empty()) return std::wstring();
+          const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                              static_cast<int>(text.size()), nullptr, 0);
+          if (size <= 0) return std::wstring();
+          std::wstring out(static_cast<size_t>(size), L'\0');
+          MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                              static_cast<int>(text.size()), out.data(), size);
+          return out;
+        };
+
+        if (call.method_name() == "init") {
+          const bool ok = system_tray_.Install(GetHandle(), to_wide(arg_string("tooltip")),
+                                               to_wide(arg_string("openLabel")),
+                                               to_wide(arg_string("quitLabel")));
+          result->Success(flutter::EncodableValue(ok));
+          return;
+        }
+        if (call.method_name() == "updateLabels") {
+          system_tray_.UpdateLabels(to_wide(arg_string("tooltip")),
+                                    to_wide(arg_string("openLabel")),
+                                    to_wide(arg_string("quitLabel")));
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "showHint") {
+          system_tray_.ShowHint(to_wide(arg_string("title")),
+                                to_wide(arg_string("body")));
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "showWindow") {
+          RestoreAndFocusWindow(GetHandle());
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "quit") {
+          // ★ 先摘图标、先回话，再**异步**销毁窗口。
+          //   在回调里同步 DestroyWindow 会连带销毁 flutter_controller_，
+          //   而它的调用栈还在我们下面 —— 典型的 use-after-free。
+          system_tray_.Remove();
+          result->Success(flutter::EncodableValue(true));
+          PostMessageW(GetHandle(), kQuitMessage, 0, 0);
+          return;
+        }
+        result->NotImplemented();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -101,7 +169,29 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+bool FlutterWindow::RestoreAndFocusWindow(HWND hwnd) {
+  if (!hwnd) return false;
+  if (IsIconic(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE);
+  } else {
+    ShowWindow(hwnd, SW_SHOW);
+  }
+  SetForegroundWindow(hwnd);
+  BringWindowToTop(hwnd);
+  // 从托盘恢复时窗口的"任务栏按钮"是新建的：角标要补画一次，
+  // 否则未读数会一直不显示（直到下一次 badge 更新）。
+  taskbar_badge_.OnTaskbarButtonCreated(hwnd);
+  return true;
+}
+
+void FlutterWindow::NotifyDart(const char* method) {
+  if (!tray_channel_) return;
+  tray_channel_->InvokeMethod(method, std::make_unique<flutter::EncodableValue>());
+}
+
 void FlutterWindow::OnDestroy() {
+  tray_channel_.reset();
+  system_tray_.Remove();
   taskbar_channel_.reset();
   taskbar_badge_.SetBadge(GetHandle(), 0, false);
   if (flutter_controller_) {
@@ -115,12 +205,65 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // 资源管理器（重新）创建任务栏按钮：补画当前角标。
+  // 资源管理器（重新）创建任务栏按钮：补画当前角标 + 重挂托盘图标。
   static const UINT kTaskbarButtonCreated =
       RegisterWindowMessageW(L"TaskbarButtonCreated");
   if (message == kTaskbarButtonCreated) {
     taskbar_badge_.OnTaskbarButtonCreated(hwnd);
+    system_tray_.OnTaskbarCreated(hwnd);
     return 0;
+  }
+
+  // ---- 单实例唤起：第二个进程把消息投给我们，这里把窗口拉回来 ----
+  static const UINT kOrbisActivateExisting =
+      RegisterWindowMessageW(L"OrbisActivateExistingWindow");
+  if (message == kOrbisActivateExisting) {
+    RestoreAndFocusWindow(hwnd);
+    NotifyDart("onShowRequested");
+    return 0;
+  }
+
+  // ---- 托盘图标回调（左键唤起 / 右键菜单）----
+  if (message == SystemTrayController::kCallbackMessage) {
+    system_tray_.HandleCallback(
+        hwnd, lparam,
+        [this, hwnd]() {
+          RestoreAndFocusWindow(hwnd);
+          NotifyDart("onShowRequested");
+        },
+        [this]() {
+          // 只通知 Dart：它要先停托管服务端、保存窗口位置，再回一条 "quit"。
+          // 这里**不能**顺手 PostMessage(kQuitMessage) —— 那会抢在 Dart 清理之前
+          // 把窗口销毁掉，服务端进程就变成孤儿了。
+          NotifyDart("onQuitRequested");
+        });
+    return 0;
+  }
+
+  // ---- 异步退出：消息循环里销毁，避开 MethodChannel 回调栈（见头文件说明）----
+  if (message == kQuitMessage) {
+    system_tray_.Remove();
+    DestroyWindow(hwnd);
+    return 0;
+  }
+
+  // ---- 窗口显示/隐藏：恢复时补画角标 ----
+  if (message == WM_SHOWWINDOW) {
+    if (wparam == TRUE) taskbar_badge_.OnTaskbarButtonCreated(hwnd);
+    // 交给 Flutter 与 Win32Window 继续处理
+  }
+
+  // ---- 关机 / 重装（Inno Setup Restart Manager 也是这条路径）----
+  //   ★ 绝不能拦：拦了用户就没法关机、安装程序也会卡在"请关闭 Orbis"。
+  if (message == WM_QUERYENDSESSION) {
+    return TRUE;
+  }
+  if (message == WM_ENDSESSION) {
+    if (wparam == TRUE) {
+      system_tray_.Remove();
+      DestroyWindow(hwnd);
+      return 0;
+    }
   }
 
   // ---- 无边框窗口 ----

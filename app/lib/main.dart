@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app_log.dart';
+import 'desktop_tray.dart';
 import 'app_state.dart';
 import 'avatar_appearance.dart';
 import 'models.dart';
@@ -189,7 +190,8 @@ class OrbisApp extends StatefulWidget {
   State<OrbisApp> createState() => _OrbisAppState();
 }
 
-class _OrbisAppState extends State<OrbisApp> with WidgetsBindingObserver {
+class _OrbisAppState extends State<OrbisApp>
+    with WidgetsBindingObserver, WindowListener {
   final AppState _state = AppState();
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
 
@@ -218,6 +220,13 @@ class _OrbisAppState extends State<OrbisApp> with WidgetsBindingObserver {
     // 手机通过"附近的电脑"找上来时，电脑这边要当场弹窗问一句。
     // 监听放在 bootstrap 之前：请求可能在连上 WS 的第一帧就到了。
     _state.addListener(_maybePromptPairRequest);
+    // 系统托盘：关窗进后台、右键退出（只有桌面端有）。
+    if (DesktopWindowFrame.isSupported) {
+      windowManager.addListener(this);
+      _state.addListener(_syncTrayLabels);
+      _locale.addListener(_syncTrayLabels);
+      unawaited(_initTray());
+    }
     _state.bootstrap().then((_) {
       // ★ 自动登录只给 debug 构建：`--dart-define` 打进去的 token 会留在发行包里，
       //   万一有人照着开发文档给正式包传了参数，就等于把凭据写进了安装包。
@@ -228,6 +237,210 @@ class _OrbisAppState extends State<OrbisApp> with WidgetsBindingObserver {
       // 别让"连服务器 / 拉状态"和检查更新挤在一起。
       Future<void>.delayed(const Duration(seconds: 4), _maybePromptUpdate);
     });
+  }
+
+  // ---------------------------------------------------------------- 系统托盘
+  //
+  // 产品语义：点 × = 藏到托盘继续在后台跑（团队、定时任务不能因为关窗就没了）；
+  // 真正退出只有两条路：右键托盘 → 退出、Ctrl/⌘+Shift+Q 逃生口。
+  //
+  // ★ 只有托盘**真的装上**了才 `setPreventClose(true)`：
+  //   装不上还把关窗拦下来，用户点 × 之后什么都不会发生 —— 那是个死窗口。
+
+  /// 托盘是否装上（决定关窗语义）。
+  bool _trayActive = false;
+
+  /// 退出流程幂等锁（托盘退出 + 逃生口 + 系统关机可能同时进来）。
+  bool _quitting = false;
+
+  /// 上一次下发的托盘文案签名（去重，避免每次 notify 都过通道）。
+  String? _trayLabels;
+
+  /// 「已提示过藏到托盘」——只提一次，之后用户已经知道了。
+  bool _trayHintShown = false;
+
+  Future<void> _initTray() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _trayHintShown = prefs.getBool('tray_hide_hint_shown') == true;
+      final s = L10n.ofLanguage(_locale.language);
+      final ok = await DesktopTray.init(
+        tooltip: formatTrayTooltip(
+          appName: 'Orbis',
+          unreadCount: _state.badgeSummary.total,
+          urgent: _state.badgeSummary.hasUrgent,
+          isZh: _locale.language == AppLanguage.zh,
+        ),
+        openLabel: s.t('tray.open'),
+        quitLabel: s.t('tray.quit'),
+      );
+      if (!mounted) return;
+      _trayActive = ok;
+      if (!ok) return;
+      DesktopTray.onShowRequested = _restoreFromTray;
+      DesktopTray.onQuitRequested = _quitApplication;
+      // 只有装上了托盘才拦截关闭，否则关窗就该退出。
+      await windowManager.setPreventClose(true);
+      _syncTrayLabels();
+    } catch (_) {
+      // 托盘起不来不影响主功能：关窗退回"退出应用"。
+      _trayActive = false;
+    }
+  }
+
+  /// 语言/未读数变化 → 更新托盘文案（内部去重）。
+  void _syncTrayLabels() {
+    if (!_trayActive || _quitting) return;
+    final badge = _state.badgeSummary;
+    final isZh = _locale.language == AppLanguage.zh;
+    final s = L10n.ofLanguage(_locale.language);
+    final tooltip = formatTrayTooltip(
+      appName: 'Orbis',
+      unreadCount: badge.total,
+      urgent: badge.hasUrgent,
+      isZh: isZh,
+    );
+    final signature = '$tooltip|${s.t('tray.open')}|${s.t('tray.quit')}';
+    if (signature == _trayLabels) return;
+    _trayLabels = signature;
+    unawaited(DesktopTray.updateLabels(
+      tooltip: tooltip,
+      openLabel: s.t('tray.open'),
+      quitLabel: s.t('tray.quit'),
+    ));
+  }
+
+  /// 从托盘 / Dock / 第二个实例唤起。
+  Future<void> _restoreFromTray() async {
+    try {
+      if (await windowManager.isMinimized()) await windowManager.restore();
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (_) {}
+    if (mounted) {
+      _state.foreground = true;
+      _state.onAppResumed();
+    }
+  }
+
+  @override
+  void onWindowFocus() {
+    if (!_state.foreground) {
+      _state.foreground = true;
+      _state.onAppResumed();
+    }
+  }
+
+  // window_manager 的 WindowListener 没有 onWindowShow/onWindowHide，
+  // 最接近的真实信号是 restore / minimize（隐藏窗口时这两个都会被触发到）。
+  @override
+  void onWindowRestore() {
+    if (!_state.foreground) {
+      _state.foreground = true;
+      _state.onAppResumed();
+    }
+  }
+
+  @override
+  void onWindowMinimize() {
+    _state.foreground = false;
+  }
+
+  @override
+  void onWindowClose() {
+    switch (decideWindowCloseAction(trayActive: _trayActive, quitting: _quitting)) {
+      case DesktopCloseAction.hideToTray:
+        unawaited(_hideToTray());
+        break;
+      case DesktopCloseAction.quit:
+        unawaited(_quitApplication());
+        break;
+    }
+  }
+
+  /// 藏到托盘：先存窗口位置，再隐藏；全屏要先退出（macOS 见注释）。
+  Future<void> _hideToTray() async {
+    try {
+      final bounds = await windowManager.getBounds();
+      final prefs = await SharedPreferences.getInstance();
+      if (bounds.width >= kWindowMinSize.width &&
+          bounds.height >= kWindowMinSize.height) {
+        await prefs.setString(
+          _kWindowBounds,
+          encodeWindowBounds(
+            WindowBounds(rect: bounds, maximized: await windowManager.isMaximized()),
+          ),
+        );
+      }
+      _state.foreground = false;
+      // ★ macOS：在全屏 Space 里直接把窗口隐藏，会留下一个黑屏的 Space
+      //   （用户切过去就是一片黑）。先退出全屏，等系统把 Space 收走再藏。
+      if (await windowManager.isFullScreen()) {
+        await windowManager.setFullScreen(false);
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+      await windowManager.hide();
+      if (!_trayHintShown) {
+        _trayHintShown = true;
+        await prefs.setBool('tray_hide_hint_shown', true);
+        final s = L10n.ofLanguage(_locale.language);
+        await DesktopTray.showHint(
+          title: s.t('tray.hintTitle'),
+          body: s.t('tray.hintBody'),
+        );
+      }
+    } catch (_) {
+      // 藏不起来就退回真退出，绝不能留一个看不见也点不到的窗口
+      await _quitApplication();
+    }
+  }
+
+  /// 统一退出：停托管服务端 → 放开关窗拦截 → 让原生侧收尾。
+  Future<void> _quitApplication() async {
+    if (_quitting) return;
+    _quitting = true;
+    try {
+      try {
+        if (await windowManager.isVisible()) {
+          final bounds = await windowManager.getBounds();
+          final prefs = await SharedPreferences.getInstance();
+          if (bounds.width >= kWindowMinSize.width &&
+              bounds.height >= kWindowMinSize.height) {
+            await prefs.setString(
+              _kWindowBounds,
+              encodeWindowBounds(
+                WindowBounds(rect: bounds, maximized: await windowManager.isMaximized()),
+              ),
+            );
+          }
+        }
+      } catch (_) {}
+      // ★ 只停**我们自己起的**服务端：用户手启的那份不能杀（可能是他的正式环境）。
+      //   3 秒超时：停机流程不能因为一个卡住的子进程永远挂着。
+      try {
+        if (isHostPlatform &&
+            _state.localMode &&
+            _state.serverLauncher.supervisor.readPid() != null) {
+          await _state.serverLauncher
+              .stop()
+              .timeout(const Duration(seconds: 3))
+              .catchError((_) {});
+        }
+      } catch (_) {}
+      try {
+        await windowManager.setPreventClose(false).catchError((_) {});
+      } catch (_) {}
+      final handled = await DesktopTray.disposeAndQuit();
+      if (!handled) {
+        // 原生侧没接住：自己兜底退出（否则窗口没了、进程还在）。
+        try {
+          await windowManager.destroy();
+        } catch (_) {}
+        exit(0);
+      }
+    } catch (_) {
+      exit(0);
+    }
   }
 
   /// 已经弹过窗的请求 id —— 同一个请求不重复弹（状态会反复 notify）。
@@ -340,6 +553,13 @@ class _OrbisAppState extends State<OrbisApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _state.removeListener(_maybePromptPairRequest);
+    if (DesktopWindowFrame.isSupported) {
+      windowManager.removeListener(this);
+      _state.removeListener(_syncTrayLabels);
+      _locale.removeListener(_syncTrayLabels);
+      DesktopTray.onShowRequested = null;
+      DesktopTray.onQuitRequested = null;
+    }
     _locale.dispose();
     _state.dispose();
     super.dispose();
@@ -351,7 +571,10 @@ class _OrbisAppState extends State<OrbisApp> with WidgetsBindingObserver {
       controller: _locale,
       child: AppScope(
         state: _state,
-        child: OrbisThemedApplication(navigatorKey: _navKey),
+        child: OrbisThemedApplication(
+          navigatorKey: _navKey,
+          onQuit: DesktopWindowFrame.isSupported ? _quitApplication : null,
+        ),
       ),
     );
   }
@@ -359,9 +582,19 @@ class _OrbisAppState extends State<OrbisApp> with WidgetsBindingObserver {
 
 /// 主控颜色变化时替换主题；流式通知继续复用应用和导航实例。
 class OrbisThemedApplication extends StatefulWidget {
-  const OrbisThemedApplication({super.key, required this.navigatorKey});
+  const OrbisThemedApplication({
+    super.key,
+    required this.navigatorKey,
+    this.onQuit,
+  });
 
   final GlobalKey<NavigatorState> navigatorKey;
+
+  /// 键盘逃生口（Ctrl/⌘+Shift+Q）要走的统一退出流程。
+  ///
+  /// 必须由外层传下来：托盘接管之后 `windowManager.close()` 只是把窗口藏起来，
+  /// 逃生口就失效了。
+  final VoidCallback? onQuit;
 
   @override
   State<OrbisThemedApplication> createState() => _OrbisThemedApplicationState();
@@ -513,6 +746,9 @@ class _OrbisThemedApplicationState extends State<OrbisThemedApplication> {
       paneOpen: AppScope.of(context).browser.open,
       onPop: () => widget.navigatorKey.currentState?.maybePop(),
       onClosePane: () => AppScope.of(context).closeBrowserPane(),
+      // ★ 托盘接管之后 close() 只会把窗口藏起来 —— 逃生口必须走统一退出流程，
+      //   否则界面坏掉时用户按了 ⌘⇧Q 也退不出去（窗口没了、进程还在）。
+      onQuit: widget.onQuit,
       child: AvatarLife.watchPointer(
       child: DesktopWindowFrame(
         // ★ 整个内容树跟着明暗模式重建。

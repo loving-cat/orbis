@@ -22,6 +22,7 @@ class WindowEscapeGuard extends StatelessWidget {
     required this.paneOpen,
     required this.onPop,
     required this.onClosePane,
+    this.onQuit,
   });
 
   final Widget child;
@@ -29,6 +30,13 @@ class WindowEscapeGuard extends StatelessWidget {
   final bool paneOpen;
   final VoidCallback onPop;
   final VoidCallback onClosePane;
+
+  /// `Ctrl/⌘ + Shift + Q` 的退出动作。
+  ///
+  /// 不传就退回 `windowManager.close()`（老行为）。传了就必须走**统一退出流程**：
+  /// 托盘接管之后，`close()` 只会把窗口藏进托盘 —— 那这条"逃命通道"就失效了，
+  /// 界面坏掉时用户再也没有别的出口。
+  final VoidCallback? onQuit;
 
   @override
   Widget build(BuildContext context) {
@@ -51,6 +59,11 @@ class WindowEscapeGuard extends StatelessWidget {
           chord: () {
             // 无边框窗口没有系统菜单兜底，这条是最后一个出口。
             // 不弹确认框 —— 它是"逃命用"的，弹框等于又把路堵上。
+            final quit = onQuit;
+            if (quit != null) {
+              quit();
+              return;
+            }
             windowManager.close().catchError((_) {});
           },
       },
