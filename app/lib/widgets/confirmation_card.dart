@@ -5,18 +5,23 @@ import '../l10n/l10n.dart';
 import '../models.dart';
 import '../theme.dart';
 
-/// 「这一步不可撤销，得在手机上确认」卡片。
+/// 确认卡片：不可撤销动作 / 高危动作 / 权限申请。
 ///
 /// 和 ApprovalCard 的区别（这个区别是本卡存在的全部理由）：
 ///
 ///   · ApprovalCard 管的是**可撤销**动作（写文件、跑命令）。它在本机
 ///     桌面上点一下就算数 —— 因为搞坏了能重来。
-///   · 这张卡管的是**不可撤销**动作（push、删除、对外发送）。规格 §9 说得
-///     很硬：主 Bot 拿到宿主 shell 之后能驱动本机界面，所以"本机桌面上的
-///     批准"它可以自己点。因此这张卡片在桌面端只显示"去手机上确认"，
-///     **不提供批准按钮**。
+///   · 这张卡管的是**不可撤销**动作（push、删除、对外发送）与权限申请。
 ///
-/// 手机端（已配对的独立设备）才显示批准/拒绝。
+/// ## 谁能批（v2.1.2 起的模型）
+///
+/// PC 桌面端是用户自己的机器，**默认拥有最高控制权，卡片上直接就能点批准**；
+/// 已配对的手机端是同一套确认能力的**远程遥控端**（出门在外也能批）。
+/// 只有用户在设置里显式打开「仅限手机二次确认」时，桌面端才退化成
+/// “只显示去手机上批准”（那时 canvas 里 `canApproveHere === false`）。
+///
+/// ★ 这个判断由调用方算好传进来（`canApproveHere`）：卡片不该自己猜平台 ——
+///   桌面端点了却 403（WEAK_CHANNEL）比一个按不动的按钮更糟。
 class ConfirmationCard extends StatefulWidget {
   const ConfirmationCard({
     super.key,
@@ -30,7 +35,10 @@ class ConfirmationCard extends StatefulWidget {
   /// approve=true 批准，false 拒绝
   final void Function(bool approve) onDecide;
 
-  /// 当前这台设备够不够格确认（只有已配对的独立设备才够）。
+  /// 当前这台设备够不够格确认。
+  ///
+  /// 桌面端默认 true（PC 拥有直接确认权）；用户显式开了「仅限手机确认」、
+  /// 或不可撤销动作要求 device 通道且本机被收紧时，调用方传 false。
   final bool canApproveHere;
 
   @override
@@ -78,7 +86,11 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
                   Icon(
                     decided
                         ? (approved ? LucideIcons.shieldCheck : LucideIcons.shieldX)
-                        : LucideIcons.smartphone,
+                        // 能在这里批：用“注意”图标（不是手机图标 —— 那会让人
+                        // 以为“还是得去手机上”，下面明明有批准按钮）
+                        : (widget.canApproveHere
+                              ? LucideIcons.shieldAlert
+                              : LucideIcons.smartphone),
                     size: 15,
                     color: decided
                         ? (approved ? PB.success : PB.danger)
@@ -89,9 +101,14 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
                     child: Text(
                       decided
                           ? (approved ? s.t('confirm.approved') : s.t('confirm.rejected'))
-                          : (irreversible
-                                ? s.t('confirm.needPhoneIrreversible')
-                                : s.t('confirm.needPhone')),
+                          : (widget.canApproveHere
+                                // 本机能批：中性文案，不再暗示“必须去手机”
+                                ? (irreversible
+                                      ? s.t('confirm.needConfirmIrreversible')
+                                      : s.t('confirm.needConfirm'))
+                                : (irreversible
+                                      ? s.t('confirm.needPhoneIrreversible')
+                                      : s.t('confirm.needPhone'))),
                       style: TextStyle(
                         fontSize: PB.fsXxs,
                         fontWeight: FontWeight.w600,
@@ -137,7 +154,7 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
                                 setState(() => _sent = true);
                                 widget.onDecide(false);
                               },
-                        child: Text(s.t('approval.reject')),
+                        child: Text(s.t('confirm.reject')),
                       ),
                       const SizedBox(width: 6),
                       FilledButton(
@@ -150,14 +167,13 @@ class _ConfirmationCardState extends State<ConfirmationCard> {
                                 setState(() => _sent = true);
                                 widget.onDecide(true);
                               },
-                        child: Text(s.t('confirm.approveOnPhone')),
+                        child: Text(s.t('confirm.confirmApprove')),
                       ),
                     ],
                   )
                 else
-                  // ★ 桌面端：不画按钮。
-                  //
-                  //   画一个按不动的按钮会让人以为是 bug；画一个能按的
+                  // ★ 本机不够格批（用户显式开了「仅限手机二次确认」）：
+                  //   不画按钮。画一个按不动的按钮会让人以为是 bug；画一个能按的
                   //   则是假的安全感 —— 服务端会 403（WEAK_CHANNEL），
                   //   而用户已经以为自己批过了。
                   Padding(

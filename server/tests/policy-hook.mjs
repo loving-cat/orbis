@@ -111,40 +111,70 @@ function chiefSetup() {
   return installWithBot(bot);
 }
 
-await test('★ A2：主控删 Bot 必须走手机强确认（本机批准不算）', async () => {
+await test('★ A2：主控删 Bot 要强确认；默认本机就能批（PC 全权），收紧后只认手机', async () => {
   const handler = chiefSetup();
   const input = { name: '临时Bot' };
   const first = handler({ type: 'tool_call', toolName: 'delete_bot', toolCallId: 'c1', input });
   assert.equal(first?.block, true, '删 Bot 必须先拦下');
-  assert.match(String(first.reason ?? ''), /手机/);
+  // ★ 默认模型（v2.1.2）：PC 桌面端有直接确认权 → 文案中性，不再说“必须在手机上”
+  assert.match(String(first.reason ?? ''), /桌面端或手机端/);
+  assert.doesNotMatch(String(first.reason ?? ''), /必须在\*\*手机/, '默认不该再喊“必须在手机上”');
 
   const cards = () => (store.state.confirmations ?? []).filter((c) => c.action === 'delete_bot');
   assert.equal(cards().length, 1, '应当建了一条二级强确认');
-  assert.equal(cards()[0].minChannel, 'device', '这条确认必须要求设备通道');
+  assert.equal(cards()[0].minChannel, 'device', '这条确认依然要求设备通道（能不能本机批由设置决定）');
+  assert.equal(cards()[0].text ?? '', '', '卡片正文在消息里，记录里不带');
+
+  const cardMsg = () => store.listMessages('r_test', { limit: 50 })
+    .filter((m) => m?.kind === 'confirmation').pop();
+  assert.match(String(cardMsg()?.text ?? ''), /桌面端或手机端均可直接点批准/, '卡片文案要说清两端都能批');
 
   // 同目标再来一次：不许堆卡
   const again = handler({ type: 'tool_call', toolName: 'delete_bot', toolCallId: 'c2', input });
   assert.equal(again?.block, true);
   assert.equal(cards().length, 1, '同一目标不该重复建卡');
 
-  // 本机批准：必须被拒（规格 §9：主 Bot 能自己点本机卡片）
+  // 本机批准：默认**允许**（PC 桌面端最高控制权）
   const local = store.decideConfirmation(cards()[0].id, { approved: true, channel: 'local' });
-  assert.equal(local.rejected, true, '本机批准不可撤销动作应被拒');
-
-  // 手机批准：通过
-  const phone = store.decideConfirmation(cards()[0].id, {
-    approved: true, channel: 'device', device: { id: 'd_phone', name: '我的手机' },
-  });
-  assert.ok(!phone.rejected, '设备通道应当批准成功');
+  assert.ok(!local.rejected, '默认应当允许本机批准');
+  assert.equal(local.channelWeakened, true, '本机批准要记 weakened（审计要看得出这条的强度）');
 
   // 再调用一次：放行，并且这条确认要被消费（一次一用）
   const allowed = handler({ type: 'tool_call', toolName: 'delete_bot', toolCallId: 'c3', input });
-  assert.notEqual(allowed?.block, true, '手机批准后这一次应当放行');
+  assert.notEqual(allowed?.block, true, '本机批准后这一次应当放行');
   assert.ok(store.getConfirmation(cards()[0].id).consumedAt, '确认必须被消费');
 
   // 第三次：又得重新确认（不能拿旧批准反复用）
   const third = handler({ type: 'tool_call', toolName: 'delete_bot', toolCallId: 'c4', input });
   assert.equal(third?.block, true, '一次一用：旧批准不能复用');
+});
+
+await test('★ A2b：用户显式开「仅限手机确认」后，本机批准被拒、手机照样能批', async () => {
+  store.setDesktopSettings({ allowLocalApproval: false });
+  try {
+    const handler = chiefSetup();
+    const input = { name: '另一个临时Bot' };
+    const blocked = handler({ type: 'tool_call', toolName: 'delete_bot', toolCallId: 'd1', input });
+    assert.equal(blocked?.block, true);
+    assert.match(String(blocked.reason ?? ''), /仅限手机确认/, '收紧后文案要说明这是用户开的限制');
+
+    const card = (store.state.confirmations ?? [])
+      .filter((c) => c.action === 'delete_bot' && c.decision === null)
+      .pop();
+    assert.ok(card, '应当有新的待确认');
+
+    const local = store.decideConfirmation(card.id, { approved: true, channel: 'local' });
+    assert.equal(local.rejected, true, '收紧后本机批准必须被拒');
+    assert.match(String(local.rejectedReason ?? ''), /手机上/);
+
+    const phone = store.decideConfirmation(card.id, {
+      approved: true, channel: 'device', device: { id: 'd_phone', name: '我的手机' },
+    });
+    assert.ok(!phone.rejected, '手机端永远能批');
+  } finally {
+    // 后面还有一堆用例默认“本机能批”，这里恢复默认
+    store.setDesktopSettings({ allowLocalApproval: true });
+  }
 });
 
 await test('★ A2：改策略 / 删技能 走强确认，而列表类操作不拦', async () => {

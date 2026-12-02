@@ -17,7 +17,7 @@ import { log } from './util.js';
 import { bus as defaultBus } from './bus.js';
 import { loadHooks, applyHooks } from './hooks.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, MUTATING_TOOLS, isSecurityConfigCall, isJarvisApprovalCall, CHIEF_ONLY_TOOLS, needsSecondFactor } from './role-tools.js';
-import { buildConfirmation, checkConfirmation, digestOf } from './confirm.js';
+import { buildConfirmation, checkConfirmation, confirmChannelNotice, digestOf } from './confirm.js';
 import { isExternalMcpTool, externalApprovalSummary, mcpAccessSignature } from './mcp-access.js';
 import { mcpApprovalSummary } from './mcp-approval-summary.js';
 
@@ -503,6 +503,10 @@ export function createPolicyExtension({
         // ★ 刻意不再要求 isJarvisHost：jarvisMode=false 只是关掉「宿主豁免」，
         //   不该顺手把高危动作的强确认也关掉 —— 那正好是最不该被跳过的场景。
         if (tool !== 'git_destructive' && needsSecondFactor(tool, event?.input, mcpEnableOpts)) {
+          // ★ 文案跟设置走：默认（PC 桌面端全权）说“桌面端或手机端均可”，
+          //   只有用户显式开了「仅限手机确认」才说“桌面批准不算”。
+          const localApprovalAllowed = store.desktopSettings().allowLocalApproval === true;
+          const channelNotice = confirmChannelNotice({ allowLocal: localApprovalAllowed });
           const target = secondFactorTargetOf(tool, event?.input);
           const digest = digestOf(target);
           const nowMs = Date.now();
@@ -517,7 +521,7 @@ export function createPolicyExtension({
               confirmation: live,
               target,
               policyRevision: store.policyVersion(),
-              allowLocal: store.desktopSettings().allowLocalApproval === true,
+              allowLocal: localApprovalAllowed,
             });
             if (chk.ok) {
               store.consumeConfirmation(live.id);
@@ -547,7 +551,7 @@ export function createPolicyExtension({
           if (pending) {
             return {
               block: true,
-              reason: '这次高危操作还在等用户**在手机上**确认（卡片已经在会话里），先别重复调用。',
+              reason: `这次高危操作还在等用户确认（卡片已经在会话里）：${channelNotice}。先别重复调用。`,
             };
           }
           if (card) {
@@ -558,8 +562,7 @@ export function createPolicyExtension({
               authorName: bot?.name ?? '',
               authorEmoji: bot?.emoji ?? null,
               kind: 'confirmation',
-              text: `${bot?.name ?? '它'} 想执行：${summary} —— 需要在手机上确认`
-                + `${card.minChannel === 'device' ? '（本机批准不算）' : ''}`,
+              text: `${bot?.name ?? '它'} 想执行：${summary} —— ${channelNotice}`,
               status: 'done',
               meta: {
                 confirmationId: card.id,
@@ -572,11 +575,11 @@ export function createPolicyExtension({
             });
             bus.emit('event', { t: 'msg.new', msg });
           }
-          log(`🛡 二级强确认：${bot?.name ?? 'bot'} 的 ${tool} 需要手机确认`);
+          log(`🛡 二级强确认：${bot?.name ?? 'bot'} 的 ${tool} 需要确认（本机批准${localApprovalAllowed ? '可用' : '不可用'}）`);
           return {
             block: true,
-            reason: '这次操作是不可撤销的高危动作，需要在**手机上**确认（本机桌面批准不算）。'
-              + '确认卡已经发在会话里；用户在手机上点批准后，再调用一次就会执行（一次一用）。',
+            reason: `这次操作是不可撤销的高危动作：${channelNotice}。`
+              + '确认卡已经发在会话里；用户批准后，再调用一次就会执行（一次一用）。',
           };
         }
 

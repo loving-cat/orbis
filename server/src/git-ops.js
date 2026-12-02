@@ -460,7 +460,7 @@ export function runGit({
     if (!confirmation) {
       return {
         ok: false, op: key, refused: true,
-        error: `${key} 属于不可撤销动作，必须在手机上确认后才能执行。`
+        error: `${key} 属于不可撤销动作，必须经用户确认后才能执行（桌面端或手机端都可以批）。`
           + '先生成确认请求，用户批准后再带着票据调用。',
       };
     }

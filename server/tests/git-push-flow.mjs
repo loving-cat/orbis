@@ -101,37 +101,57 @@ await test('★ 不带 ticket：生成确认，列出将要推的提交', async 
   assert.equal(store.pendingConfirmations().length, 1);
 });
 
-await test('★ 确认卡片的通道要求：本机桌面批准不落地', async () => {
+await test('★ 默认模型：本机桌面就能批准 push（PC 全权），批准后真的推上去', async () => {
   const id = lastTicket;
-  // store 层直接拒：这条通道不够格，所以记录**根本不变**
+  // v2.1.2 起的模型：PC 桌面端默认拥有直接确认权（allowLocalApproval 默认 true）
+  assert.equal(store.desktopSettings().allowLocalApproval, true, '默认必须是“桌面端能批”');
   const r = store.decideConfirmation(id, { approved: true, channel: 'local' });
-  assert.equal(r.rejected, true, '本机桌面批准不可撤销动作应被 store 拒');
-  assert.match(r.rejectedReason, /手机/);
-  assert.equal(store.getConfirmation(id).decision, null, '不该落成 approved');
+  assert.ok(!r.rejected, '默认本机批准不可撤销动作应当被接受');
+  assert.equal(store.getConfirmation(id).channelWeakened, true, '要落 weakened 痕迹（审计要看出强度）');
 
-  const out = await call('git_push', { repo: 'proj', ticket: id });
-  assert.equal(out.err, true);
-  assert.match(out.text, /手机/);
-  // 远端不能因为这次"批准"就变了
-  const remoteHead = raw(['rev-parse', 'main'], bare).stdout.trim();
-  const localHead = raw(['rev-parse', 'main']).stdout.trim();
-  assert.notEqual(remoteHead, localHead, '不该真的推上去');
-});
-
-await test('★ 手机批准后才推上去，且核对远端与本地一致', async () => {
-  const id = lastTicket;
-  // 模拟在手机上批准（真实路径：POST /api/confirmations/:id，header 是 device）
-  store.decideConfirmation(id, {
-    approved: true, channel: 'device', device: { id: 'd_phone', name: '我的手机' },
-  });
+  // ★ 执行边界也要拿到 allowLocal，否则会在 checkConfirmation 再被拒一次
   const out = await call('git_push', { repo: 'proj', ticket: id });
   assert.equal(out.err, false, out.text);
   assert.match(out.text, /已推送/);
-  assert.match(out.text, /我的手机/);
-
   const remoteHead = raw(['rev-parse', 'main'], bare).stdout.trim();
   const localHead = raw(['rev-parse', 'main']).stdout.trim();
-  assert.equal(remoteHead, localHead, '远端应当真的更新了');
+  assert.equal(remoteHead, localHead, '本机批准后应当真的推上去');
+});
+
+await test('★ 用户显式收紧（仅限手机确认）后：本机批准被拒、手机批准照常推上去', async () => {
+  newCommit('收紧后手机批准');
+  const made = await call('git_push', { repo: 'proj' });
+  assert.equal(made.err, false, made.text);
+  const id = made.details.ticket;
+  store.setDesktopSettings({ allowLocalApproval: false });
+  try {
+    // 本机批准：收紧后必须被 store 拒，记录**根本不变**
+    const local = store.decideConfirmation(id, { approved: true, channel: 'local' });
+    assert.equal(local.rejected, true, '收紧后本机批准不可撤销动作应被 store 拒');
+    assert.match(local.rejectedReason, /手机/);
+    assert.equal(store.getConfirmation(id).decision, null, '不该落成 approved');
+
+    const blocked = await call('git_push', { repo: 'proj', ticket: id });
+    assert.equal(blocked.err, true);
+    assert.match(blocked.text, /手机/);
+    const remoteBefore = raw(['rev-parse', 'main'], bare).stdout.trim();
+    const localBefore = raw(['rev-parse', 'main']).stdout.trim();
+    assert.notEqual(remoteBefore, localBefore, '没批准就不该推上去');
+
+    // 手机批准（真实路径：POST /api/confirmations/:id，header 是 device）
+    store.decideConfirmation(id, {
+      approved: true, channel: 'device', device: { id: 'd_phone', name: '我的手机' },
+    });
+    const out = await call('git_push', { repo: 'proj', ticket: id });
+    assert.equal(out.err, false, out.text);
+    assert.match(out.text, /已推送/);
+    assert.match(out.text, /我的手机/);
+    const remoteHead = raw(['rev-parse', 'main'], bare).stdout.trim();
+    const localHead = raw(['rev-parse', 'main']).stdout.trim();
+    assert.equal(remoteHead, localHead, '远端应当真的更新了');
+  } finally {
+    store.setDesktopSettings({ allowLocalApproval: true });
+  }
 });
 
 await test('★ 同一张票据不能再用（一次一用）', async () => {
@@ -191,24 +211,25 @@ await test('审计里有 push 记录', () => {
   assert.ok(actions.some((a) => a.action === 'git.push'), 'push 应留审计');
 });
 
-await test('★ 打开「允许本机批准」后，本机批准能真的推上去（执行边界必须认这个开关）', async () => {
-  newCommit('本机批准场景');
+await test('★ 切换开关是即时的：关→拒、再开→能批（执行边界必须认这个开关）', async () => {
+  newCommit('开关来回切');
   const out0 = await call('git_push', { repo: 'proj' });
   assert.equal(out0.err, false, out0.text);
   const id = out0.details.ticket;
 
-  store.setDesktopSettings({ allowLocalApproval: true });
+  store.setDesktopSettings({ allowLocalApproval: false });
   try {
-    const r = store.decideConfirmation(id, { approved: true, channel: 'local' });
-    assert.ok(!r.rejected, '设置打开后本机批准应当被接受');
-    assert.equal(store.getConfirmation(id).channelWeakened, true, '要落 weakened 痕迹');
-    // ★ 关键：执行边界也要拿到 allowLocal，否则会在 checkConfirmation 再被拒一次
-    const pushed = await call('git_push', { repo: 'proj', ticket: id });
-    assert.equal(pushed.err, false, pushed.text);
-    assert.match(pushed.text, /已推送/);
+    const denied = store.decideConfirmation(id, { approved: true, channel: 'local' });
+    assert.equal(denied.rejected, true, '关掉时本机批准要被拒');
   } finally {
-    store.setDesktopSettings({ allowLocalApproval: false });
+    store.setDesktopSettings({ allowLocalApproval: true });
   }
+  const r = store.decideConfirmation(id, { approved: true, channel: 'local' });
+  assert.ok(!r.rejected, '再打开后本机批准应当被接受');
+  // ★ 关键：执行边界也要拿到 allowLocal，否则会在 checkConfirmation 再被拒一次
+  const pushed = await call('git_push', { repo: 'proj', ticket: id });
+  assert.equal(pushed.err, false, pushed.text);
+  assert.match(pushed.text, /已推送/);
 });
 
 const failed = results.filter((r) => !r.ok);

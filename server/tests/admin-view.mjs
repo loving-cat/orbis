@@ -160,21 +160,37 @@ await test('确认列表能列出待办', async () => {
   assert.ok(r.json.confirmations.some((c) => c.id === 'cf_view_1'));
 });
 
-await test('★ 桌面端(本机)批准不可恢复动作 → 403 WEAK_CHANNEL', async () => {
+await test('★ 默认模型：桌面端(本机)可以直接批准不可恢复动作（PC 全权）', async () => {
+  assert.equal(store.desktopSettings().allowLocalApproval, true, '默认必须允许本机批准');
   const r = await req('/api/confirmations/cf_view_1', { method: 'POST', body: { approve: true } });
-  assert.equal(r.status, 403);
-  assert.equal(r.json.code, 'WEAK_CHANNEL');
-  // 记录不该被改成 approved
-  assert.equal(store.getConfirmation('cf_view_1').decision, null);
-});
-
-await test('★ 带 device 通道才能批准不可恢复动作', async () => {
-  const r = await req('/api/confirmations/cf_view_1', {
-    method: 'POST', body: { approve: true }, channel: 'device',
-  });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.confirmation.decision, 'approved');
-  assert.equal(r.json.confirmation.channel, 'device');
+  assert.equal(r.json.confirmation.channel, 'local');
+  assert.equal(r.json.confirmation.channelWeakened, true, '本机批准要记 weakened（审计要看出强度）');
+});
+
+await test('★ 用户显式收紧后：本机批准 403 WEAK_CHANNEL，手机端照常能批', async () => {
+  store.setDesktopSettings({ allowLocalApproval: false });
+  try {
+    store.requestConfirmation(buildConfirmation({
+      id: 'cf_view_2', action: ACTION.gitPush, target: { remote: 'origin', ref: 'release' },
+      summary: '推 1 个提交到 release',
+    }));
+    const local = await req('/api/confirmations/cf_view_2', { method: 'POST', body: { approve: true } });
+    assert.equal(local.status, 403, JSON.stringify(local.json));
+    assert.equal(local.json.code, 'WEAK_CHANNEL');
+    // 记录不该被改成 approved
+    assert.equal(store.getConfirmation('cf_view_2').decision, null);
+
+    const phone = await req('/api/confirmations/cf_view_2', {
+      method: 'POST', body: { approve: true }, channel: 'device',
+    });
+    assert.equal(phone.status, 200, JSON.stringify(phone.json));
+    assert.equal(phone.json.confirmation.decision, 'approved');
+    assert.equal(phone.json.confirmation.channel, 'device');
+  } finally {
+    store.setDesktopSettings({ allowLocalApproval: true });
+  }
 });
 
 await test('已经决过的确认重复提交是幂等的', async () => {

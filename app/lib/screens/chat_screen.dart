@@ -3622,15 +3622,24 @@ class _MessageRow extends StatelessWidget {
                 .decideApproval(msg.approvalId ?? '', approve: approve),
       );
     }
-    // 「这一步不可撤销，去手机上确认」卡片。
+    // 确认卡片（不可撤销动作 / 高危动作 / 权限申请）。
     //
-    // ★ 只有手机端（已配对的独立设备）给批准按钮。
-    //   桌面端不给 —— 主 Bot 能操作这台电脑，它自己能点，
-    //   所以桌面上的"批准"只是仪式，不是安全边界。
+    // ★ 谁能批（v2.1.2 起的模型）：
+    //   PC 桌面端是用户自己的机器，**默认拥有直接确认权**，卡片上直接给
+    //   「拒绝 / 确认批准」；已配对的手机端是同一套能力的远程遥控端。
+    //   只有用户在设置里显式关掉「允许在这台电脑上批准」
+    //   （`allowLocalApproval === false`）且这条确认要 device 通道时，
+    //   桌面端才退回“只显示去手机上批准”。
+    //
+    //   这里**不再**用 `isMobilePlatform` 硬拦 —— 那正是桌面端点按钮没反应
+    //   （卡片干脆被隐藏掉）的 bug 来源。
     if (msg.isConfirmation) {
+      final settings = AppScope.of(context).desktopSettings;
+      final allowLocal = settings['allowLocalApproval'] != false;
+      final minChannel = (msg.meta?['minChannel'] as String?) ?? '';
       return ConfirmationCard(
         msg: msg,
-        canApproveHere: isMobilePlatform,
+        canApproveHere: isMobilePlatform || allowLocal || minChannel == 'local',
         onDecide: (approve) =>
             AppScope.read(context)
                 .decideConfirmation(msg.confirmationId ?? '', approve: approve),

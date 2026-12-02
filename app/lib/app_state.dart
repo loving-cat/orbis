@@ -616,10 +616,15 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- 桌面设置（§5.2 / §5.6）
 
   /// 服务端的桌面设置：两个"放宽"开关 + 一个等待门槛。
+  ///
+  /// ★ `allowLocalApproval` 默认 **true**（v2.1.2 起的权限模型）：
+  ///   PC 桌面端拥有最高控制权、卡片上直接能批；手机端是远程遥控端。
+  ///   初始值必须跟服务端一致，否则启动瞬间桌面端会先按“仅限手机”渲染一次
+  ///   （卡片闪一下按钮又冒出来），用户会以为按钮是坏的。
   Map<String, dynamic> desktopSettings = const {
     'trustPhantomInput': false,
     'awayAfterMs': 0,
-    'allowLocalApproval': false,
+    'allowLocalApproval': true,
   };
 
   /// 输入环境诊断（有东西在合成输入 / 信任没开），用来解释"它为什么不动鼠标"。
@@ -1449,27 +1454,26 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 对一条「不可撤销动作」的确认表态。
+  /// 对一条确认表态（不可撤销动作 / 高危动作 / 权限申请）。
   ///
-  /// ★ 只有手机端调得动：服务端要求确认来自已配对的独立设备，
-  ///   桌面端会收到 403 WEAK_CHANNEL。所以这里把通道一起带上，
-  ///   让错误在客户端就能说清（而不是等服务端回一个 403 才提示）。
+  /// ★ 桌面端**不再被拦**（v2.1.2）：PC 是本机、是用户自己的机器，
+  ///   默认拥有直接确认权；手机端是同一套能力的远程遥控端。
+  ///   通道如实上报（桌面 `local` / 手机 `device`），要不要收紧由**服务端设置**
+  ///   `allowLocalApproval` 决定：用户显式关掉后，桌面端会收到
+  ///   403 WEAK_CHANNEL，我们把那句原因原样展示（而不是自己先编一句）。
   Future<void> decideConfirmation(
     String confirmationId, {
     required bool approve,
   }) async {
-    if (!isMobilePlatform) {
-      lastError = '这一步不可撤销，要在这台手机上确认。桌面上的批准不算数 —— '
-          '主 Bot 能操作那台电脑，它自己也能点。';
-      _notify();
-      return;
-    }
+    final channel = isMobilePlatform ? 'device' : 'local';
     try {
       await api?.post(
         '/api/confirmations/$confirmationId',
         {'approve': approve},
-        'device',
+        channel,
       );
+      lastError = null;
+      _notify();
     } catch (err) {
       lastError = '$err';
       _notify();
@@ -3218,6 +3222,10 @@ class AppState extends ChangeNotifier {
         unawaited(_reconcileOutbox());
         // 断线期间来的连接请求要补上，否则那台手机点完"允许"就石沉大海
         if (isHostPlatform) unawaited(loadPairRequests());
+        // ★ 启动/重连即与服务端对齐“本机能不能直接批”。
+        //   非阻塞：卡片渲染不能等这个请求；拿到就以服务端为准
+        //   （服务端是唯一真源，本地默认值只是“不闪按钮”的初值）。
+        unawaited(loadDesktopSettings());
         unawaited(Native.startService());
         _attempt = 0;
         lastError = null;
@@ -3656,6 +3664,17 @@ class AppState extends ChangeNotifier {
           notifyListeners();
           break;
         }
+      case 'desktop.settings':
+        // 用户在另一台设备（或设置页）改了「允许在这台电脑上批准」：
+        // 卡片上的按钮要立刻跟着变，不用重连、不用重启。
+        {
+          final settings = (ev['settings'] as Map?)?.cast<String, dynamic>();
+          if (settings != null) {
+            desktopSettings = settings;
+            _notify();
+          }
+        }
+        break;
       case 'bot.compacting':
         {
           final key = '${ev['roomId']}:${ev['botId']}';

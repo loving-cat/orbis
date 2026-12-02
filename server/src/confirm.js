@@ -198,6 +198,27 @@ export function buildConfirmation({
 }
 
 /**
+ * 给“去哪里确认”的**统一文案**（工具返回、确认卡片、报错都用它）。
+ *
+ * ## 两种模型的区别只在这句话上
+ *
+ * · `allowLocal !== false`（**默认**）：PC 桌面端与手机端**平权**，都是直接点批准。
+ *   文案必须是中性的，绝不能说「必须在手机上 / 本机不算数」——
+ *   那会让用户以为桌面上的按钮是坏的（真机现场：桌面端点了没反应，
+ *   或者卡片直接被隐藏掉）。
+ * · `allowLocal === false`：用户**显式**开了“仅限手机确认”，
+ *   这时才提醒“桌面批准不算”，并在设置页说明代价。
+ *
+ * @param {{allowLocal?:boolean}} [p]
+ * @returns {string}
+ */
+export function confirmChannelNotice({ allowLocal = true } = {}) {
+  return allowLocal === false
+    ? '已开启仅限手机确认，请在手机端批准（本机桌面批准不算）'
+    : '需要你确认（桌面端或手机端均可直接点批准）';
+}
+
+/**
  * 这条确认现在能不能用来执行。
  *
  * 每次执行前都要调 —— 规格 §6.1「在执行边界检查有效性」。
@@ -217,7 +238,12 @@ export function checkConfirmation({ confirmation, target, now = Date.now(), poli
     return { ok: false, code: 'denied', text: '用户拒绝了这个动作。不要换渠道、换工具或让别的成员代做。' };
   }
   if (c.decision !== 'approved') {
-    return { ok: false, code: 'not_approved', text: '这个动作还在等用户在手机上确认' };
+    return {
+      ok: false,
+      code: 'not_approved',
+      // 不写死“手机上”：默认模型下桌面端同样能批（见 confirmChannelNotice）
+      text: '这个动作还在等你确认（桌面端或手机端都可以直接点批准）',
+    };
   }
   if (c.consumedAt) {
     return { ok: false, code: 'consumed', text: '这次确认已经用过了（一次一用，不能重复执行）' };

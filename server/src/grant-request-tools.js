@@ -12,7 +12,7 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { log } from './util.js';
-import { buildConfirmation } from './confirm.js';
+import { buildConfirmation, confirmChannelNotice } from './confirm.js';
 import {
   REQUESTABLE_ACTIONS, planGrantRequest, describeGrantRequest, minChannelForRequest, DEFAULT_TTL_MS,
 } from './grant-request.js';
@@ -35,7 +35,7 @@ export function buildGrantRequestTools({ store, botId, roomId, role = 'member' }
       label: '★ 向用户申请一次权限',
       description:
         '当你需要某种权限（比如"在这个部门动鼠标"）而现在没有时，用这个工具**发起申请**。\n'
-        + '用户会在**手机上**看到一张卡片，点批准之后权限才真的生效 —— 你自己批准不了，'
+        + '用户会在确认卡片上看到这条申请，点批准之后权限才真的生效（桌面端或手机端都可以批） —— 你自己批准不了，'
         + '这是故意的：模型能给自己扩权，前面所有闸就都不算数了。\n'
         + '\n'
         + `能申请的动作（别的去各自的设置里改）：${REQUESTABLE_ACTIONS.join('、')}。\n`
@@ -169,8 +169,8 @@ export function buildGrantRequestTools({ store, botId, roomId, role = 'member' }
             req.reason ? `理由：${req.reason}` : '',
             '',
             needDevice
-              ? '这条要**手机上**批准：批的是"能动手"的权限，本机桌面能自己点掉的话就等于自己批自己。'
-                + '（用户不用手机端的话，可以在设置里打开「允许在本机批准」—— 那会把这条保证降一档，所以默认关。）'
+              ? `这条要动手的权限：${confirmChannelNotice({ allowLocal: store.desktopSettings().allowLocalApproval === true })}`
+                + '（用户把「仅限手机确认」打开后，本机桌面就批不了这条。）'
               : '这条**桌面上**点一下就行：批的是只读权限，批错了也只是"能看"，授权面板一眼能收。',
             forwardedTo
               ? '这条申请已经**转呈到你和主 Bot 的私聊**里了 —— 你在那一处点就行，不用在群里翻。'

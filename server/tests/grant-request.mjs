@@ -199,12 +199,23 @@ test('★ 走完一遍：申请 → 手机批准 → 授权生效 → 网关放�
   };
   store.requestConfirmation(confirmation);
 
-  // ① 本机通道批准 → 不许（主 Bot 能点桌面，等于自己批自己）
+  // ① 默认模型（v2.1.2）：PC 桌面端**可以直接批**，不再被拦
+  assert.equal(store.desktopSettings().allowLocalApproval, true, '默认必须允许本机批准');
   const local = store.decideConfirmation('cf_req_1', { approved: true, channel: 'local' });
-  assert.equal(local.rejected, true, '本机桌面的批准不算数');
+  assert.ok(!local.rejected, '默认本机批应当被接受');
+  assert.equal(local.decision, 'approved');
 
-  // ② 手机通道批准 → 通过
-  const ok2 = store.decideConfirmation('cf_req_1', {
+  // ② 手机通道批准同样有效（远程遥控端）—— 另一条确认
+  store.requestConfirmation({
+    ...buildConfirmation({
+      id: 'cf_req_2', action: 'grant.request',
+      target: { actions: req.actions, botIds: req.bots.map((b) => b.id), ttlMs: req.ttlMs },
+      summary: 'test2', requestedBy: 'b_main', roomId: 'r1',
+      policyRevision: store.policyVersion(),
+    }),
+    targetJson: JSON.stringify(req),
+  });
+  const ok2 = store.decideConfirmation('cf_req_2', {
     approved: true, channel: 'device', device: { id: 'd1', name: 'iPhone' },
   });
   assert.equal(ok2.decision, 'approved');
@@ -422,10 +433,16 @@ test('★ 走 HTTP 路由批准 → 真的多出授权（接线）', async () =>
     r.end();
   });
 
-  // 本机通道：403（主 Bot 能点桌面，等于自己批自己）
-  const weak = await decide('local');
-  assert.equal(weak.status, 403);
-  assert.equal((store.state.grants ?? []).length, before, '被拒时不能已经建了授权');
+  // 用户显式收紧后，本机通道才 403；默认（PC 全权）本机能批 —— 先验收紧这条
+  store.setDesktopSettings({ allowLocalApproval: false });
+  try {
+    const weak = await decide('local');
+    assert.equal(weak.status, 403, JSON.stringify(weak.json));
+    assert.equal(weak.json.code, 'WEAK_CHANNEL');
+    assert.equal((store.state.grants ?? []).length, before, '被拒时不能已经建了授权');
+  } finally {
+    store.setDesktopSettings({ allowLocalApproval: true });
+  }
 
   // 手机通道：批准后真的多出一条
   const ok3 = await decide('device');
@@ -469,8 +486,7 @@ test('★ 走 HTTP 路由批准 → 真的多出授权（接线）', async () =>
   assert.equal(local.status, 200, `只读申请在桌面就能批：${JSON.stringify(local.json)}`);
   assert.ok((local.json.granted ?? []).length === 1);
 
-  // ---- 开了「允许在本机批准」之后，连"动鼠标"那条也能在桌面上批 ----
-  store.state.desktop = { ...(store.state.desktop ?? {}), allowLocalApproval: true };
+  // ---- 默认就应该能在桌面上批“动鼠标”那条（allowLocalApproval 默认 true）----
   const inputReq2 = reqMod.planGrantRequest({ actions: [gMod.ACTION.cmdExec], bots: [store.getBot(bot.id)] }).request;
   store.requestConfirmation({
     ...confirmMod.buildConfirmation({

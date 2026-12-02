@@ -8,8 +8,9 @@ const areaDesktop = StringArea(
     'desk.subtitle': '这两项都是**放宽**：打开之前请先看清代价。改一次记一条审计。',
     'desk.allowLocal': '允许在这台电脑上批准',
     'desk.allowLocalHint':
-        '默认关：要动鼠标、跑命令这类申请必须用手机点。因为能跑命令的 bot 理论上可以自己读本机凭据、自己点掉那张卡。'
-        '如果你不用手机端，打开这个才能在桌面上批 —— 代价就是上面那句话。',
+        '默认开：这台电脑上的确认卡可以直接点批准，手机端是同一套能力的远程遥控端（出门在外也能批）。'
+        '关掉之后就切换成「仅限手机二步确认」：动鼠标、跑命令、推代码这类动作只能在手机上批，'
+        '因为能跑命令的 bot 理论上可以自己读本机凭据、自己点掉那张卡。',
     'desk.trustPhantom': '信任合成输入',
     'desk.trustPhantomHint':
         '有些软件（远程控制、串流）会不停假装"有人动了鼠标"，于是 bot 永远以为你在用。'
@@ -28,9 +29,10 @@ const areaDesktop = StringArea(
     'desk.subtitle': 'Both switches below are relaxations. Each change is audited.',
     'desk.allowLocal': 'Allow approving on this computer',
     'desk.allowLocalHint':
-        'Off by default: requests for mouse/keyboard or commands must be approved on your phone, '
-        'because a bot that can run commands could read the local token and click that card itself. '
-        'If you do not use the mobile app, turn this on to approve on the desktop instead.',
+        'On by default: confirmation cards on this computer can be approved right here, and the phone app '
+        'is a remote control for the same approvals (so you can approve while away). '
+        'Turn it off to require phone-only second-step approval for mouse/keyboard, command and push actions, '
+        'because a bot that can run commands could read the local token and click that card itself.',
     'desk.trustPhantom': 'Trust synthetic input',
     'desk.trustPhantomHint':
         'Remote-control and streaming tools keep reporting "someone just moved the mouse", so the bot '

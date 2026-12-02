@@ -1190,28 +1190,40 @@ export class Store {
        */
       awayAfterMs: Number.isFinite(away) && away >= 0 ? Math.min(away, 3600_000) : 0,
       /**
-       * 允不允许在**本机桌面**上批准"要手机那条通道"的确认。
+       * 允不允许在**本机桌面**上批准“要手机那条通道”的确认。
        *
-       * ## 为什么默认关
+       * ## 默认 **true**（v2.1.2 起的权限模型）
        *
-       * 本机桌面上的批准是有代价的：一个能跑命令的 bot（有 `cmd.exec`）可以
+       * PC 桌面端是用户**自己的机器、自己的窗口**：它默认拥有最高控制权，
+       * 卡片上直接就能点批准；手机端是同一套确认能力的**远程遥控端**
+       * （出门在外也能批），而不是“唯一合法的批准确道”。
+       *
+       * ## 为什么不默认收紧
+       *
+       * 本机批准确实有这个代价：一个能跑命令的 bot（有 `cmd.exec`）可以
        * 自己读本机 token、自己调 `/api/confirmations/:id/decide` ——
-       * 也就是说"批准"这件事它自己就能做。手机端做不到这一点，因为那台设备
-       * 它摸不到。所以默认要求手机。
+       * 也就是说“批准”这件事它自己就能做。但把它默认关掉会让“不用手机端”
+       * 的用户什么都批不了（比稍微弱一点但能用更糟）。
+       * 所以默认开，**并给一个显式开关**：用户在设置里关掉后，
+       * 不可撤销/高危动作就只能手机上确认（`allowLocalExplicit` 记住这个选择）。
        *
-       * ## 为什么还要给这个开关
+       * ## 老 state.json 兼容
        *
-       * 有些用户根本不用手机端。对他们来说默认行为就是"什么都批不了" ——
-       * 那比"稍微弱一点但能用"更糟。所以给一个**显式**开关：
-       * 打开之后桌面也能批，每一条都记审计，设置页和卡片上都写明代价。
+       * 旧版把 `allowLocalApproval: false` 当成默认值写进了盘。那些 false
+       * 不是用户的选择，不能当成“显式关闭”。所以只有
+       * `allowLocalExplicit === true && allowLocalApproval === false` 才算关。
        */
-      allowLocalApproval: raw.allowLocalApproval === true,
+      allowLocalApproval: !(raw.allowLocalApproval === false && raw.allowLocalExplicit === true),
     };
   }
 
   setDesktopSettings(patch = {}) {
     const prev = this.desktopSettings();
+    const raw = this.state.desktop ?? {};
     const away = Number(patch.awayAfterMs);
+    // ★ 用户显式动过这个开关就要落盘记下来（`allowLocalExplicit`）：
+    //   否则下次读取时“关”会被当成旧版默认值、又变回开 —— 开关形同虚设。
+    const explicitLocal = patch.allowLocalApproval !== undefined;
     const next = {
       trustPhantomInput: patch.trustPhantomInput === undefined
         ? prev.trustPhantomInput
@@ -1222,11 +1234,19 @@ export class Store {
       allowLocalApproval: patch.allowLocalApproval === undefined
         ? prev.allowLocalApproval
         : patch.allowLocalApproval === true,
+      // 只记在 state 里（settings 接口不回传它：它是“是否显式选过”的元数据，不是设置项）
+      allowLocalExplicit: explicitLocal ? true : raw.allowLocalExplicit === true,
     };
     this.state.desktop = next;
     this.scheduleSave();
-    this.bus.emit('event', { t: 'desktop.settings', settings: next });
-    return next;
+    // 对外事件只给真正的设置项（不含内部元数据），与 desktopSettings() 同形
+    const settings = {
+      trustPhantomInput: next.trustPhantomInput,
+      awayAfterMs: next.awayAfterMs,
+      allowLocalApproval: next.allowLocalApproval,
+    };
+    this.bus.emit('event', { t: 'desktop.settings', settings });
+    return settings;
   }
 
   // ---------- 首次授权流程（规格 §13.2） ----------

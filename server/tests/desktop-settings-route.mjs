@@ -137,6 +137,41 @@ await test('可以关回去', async () => {
   assert.equal(store.desktopSettings().trustPhantomInput, false);
 });
 
+await test('★ allowLocalApproval 默认 true：PC 桌面端拥有直接确认权', async () => {
+  const r = await req('GET', '/api/desktop-settings');
+  assert.equal(r.json.settings.allowLocalApproval, true, '默认必须是“桌面端能批”');
+});
+
+await test('★ 老 state.json 兼容：没带 allowLocalExplicit 的旧 false 读成 true', async () => {
+  // 旧版把 false 当默认值写进盘，那不是用户的选择，不能当成“显式关闭”
+  const saved = store.state.desktop;
+  try {
+    store.state.desktop = { allowLocalApproval: false };
+    assert.equal(store.desktopSettings().allowLocalApproval, true, '旧默认值不算显式关闭');
+
+    store.state.desktop = { allowLocalApproval: false, allowLocalExplicit: true };
+    assert.equal(store.desktopSettings().allowLocalApproval, false, '显式关闭才会真的关');
+  } finally {
+    store.state.desktop = saved;
+  }
+});
+
+await test('★ 显式关闭会落盘（allowLocalExplicit），之后读多少遍都还是关', async () => {
+  const saved = store.state.desktop;
+  try {
+    store.setDesktopSettings({ allowLocalApproval: false });
+    assert.equal(store.desktopSettings().allowLocalApproval, false, '用户关掉之后必须真的关');
+    assert.equal(store.state.desktop.allowLocalExplicit, true, '要记住“这是显式选择”');
+    // 其它字段的改动不能把显式标记洗掉
+    store.setDesktopSettings({ awayAfterMs: 30 });
+    assert.equal(store.desktopSettings().allowLocalApproval, false, '只改别的字段不该悄悄把它打开');
+    // 对外返回的 settings 不带内部元数据
+    assert.equal('allowLocalExplicit' in store.desktopSettings(), false, '元数据不进设置接口');
+  } finally {
+    store.state.desktop = saved;
+  }
+});
+
 server.close();
 clearTimeout(store.saveTimer);
 

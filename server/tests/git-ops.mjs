@@ -401,7 +401,9 @@ await test('★ push 可以用，但没有确认票据就拒（不可绕过）',
   const noTicket = runGit({ repoDir: repo, op: 'push', params: { remote: 'origin', branches: ['main'] } });
   assert.equal(noTicket.ok, false);
   assert.equal(noTicket.refused, true);
-  assert.match(noTicket.error, /手机上确认/);
+  // v2.1.2：默认模型下桌面端也能批 → 文案不再写死“手机上”
+  assert.match(noTicket.error, /经用户确认/);
+  assert.match(noTicket.error, /桌面端或手机端/);
 
   // 票据还没批
   const pending = runGit({

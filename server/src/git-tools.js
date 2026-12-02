@@ -30,7 +30,7 @@ import {
   GIT_OPERATIONS, REFUSED_OPERATIONS, locateGit,
   describePushTarget, verifyPushLanded,
 } from './git-ops.js';
-import { buildConfirmation, checkConfirmation, describeConfirmation } from './confirm.js';
+import { buildConfirmation, checkConfirmation, confirmChannelNotice, describeConfirmation } from './confirm.js';
 import { isLeadOfRoom } from './role-tools.js';
 
 const ok = (text, details = {}) => ({ content: [{ type: 'text', text }], details });
@@ -339,7 +339,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
         if (hooks.length) {
           lines.push(`这次提交时仓库里有这些 hooks（它们照常执行了，没有跳过）：${hooks.join('、')}`);
         }
-        lines.push('这是本地提交，还没有推到远端。要推的话用 git_push：它会先请你在手机上确认。');
+        lines.push(`这是本地提交，还没有推到远端。要推的话用 git_push：它会先请你确认（${channelNotice(store)}）。`);
         log(`📦 ${store.getBot(botId)?.name ?? botId} 在 ${path.basename(target)} 提交了 ${afterHead}`);
         return ok(lines.join('\n'), { head: afterHead, hooks, beforeHead });
       },
@@ -348,10 +348,10 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
     // ---------------------------------------------------------------- G2：push（要确认）
     defineTool({
       name: 'git_push',
-      label: '推到远端（需要用户在手机上确认）',
+      label: '推到远端（需要用户确认）',
       description:
-        '把本地提交推到远端。**这一步不可撤销，必须在手机上确认**——'
-        + '本机桌面上的批准不算数，因为主 Bot 能操作桌面。'
+        '把本地提交推到远端。**这一步不可撤销，需要用户确认**（桌面端或手机端都可以点批准；'
+        + '用户若在设置里开了「仅限手机确认」，就只能在手机上批）。'
         + '\n'
         + '调用后会给你一张待确认，用户批准之后再调一次同一个工具（带同一个 ticket）才会真的推。'
         + '不要换成别的办法绕过这一步（比如直接跑 bash git push）—— 那条路也是要确认的。',
@@ -467,7 +467,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
           authorName: store.getBot(botId)?.name ?? '',
           authorEmoji: store.getBot(botId)?.emoji ?? null,
           kind: 'confirmation',
-          text: `${store.getBot(botId)?.name ?? '它'} 想推代码，等你在手机上确认：${summary}`,
+          text: `${store.getBot(botId)?.name ?? '它'} 想推代码，等你确认：${summary} —— ${channelNotice(store)}`,
           status: 'done',
           meta: { confirmationId: saved.id, action: 'git.push' },
         });
@@ -480,7 +480,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
             ...b.commits.map((c) => `  ${c}`),
           ]),
           '',
-          '已经在会话里发了确认卡片。**这一步必须在手机上点批准**——本机桌面上的批准不算数。',
+          `已经在会话里发了确认卡片。${channelNotice(store)}。`,
           `批准后带 ticket=${saved.id} 再调一次 git_push 才会真的推。`,
         ];
         return ok(lines.join('\n'), { ticket: saved.id, display: described.display });
@@ -500,7 +500,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
       label: '★ 改共享分支 / 丢代码的 Git 操作',
       description:
         '合并、变基、重置、清理 —— 这四个会改共享分支或丢代码，所以：\n'
-        + '· **必须先在手机上确认**（本机点批准不算数）；\n'
+        + '· **必须先在确认卡片上批准**（桌面端或手机端都可以，取决于设置）；\n'
         + '· 只给主 Bot 和负责人，执行 Bot 拿不到这个工具。\n'
         + '\n'
         + 'op 的取值与它能做什么：\n'
@@ -582,7 +582,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
           if (!res.ok) return fail(res.text);
           return ok(
             `先看看 clean 会删什么（没有真删）：\n${(res.res.stdout || '').trim() || '(没有要删的)'}\n`
-            + '真要删就带 apply=true 再调一次 —— 那一步会请用户在手机上确认。',
+            `真要删就带 apply=true 再调一次 —— 那一步会请你确认（${channelNotice(store)}）。`,
           );
         }
 
@@ -608,7 +608,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
           authorName: store.getBot(botId)?.name ?? '',
           authorEmoji: store.getBot(botId)?.emoji ?? null,
           kind: 'confirmation',
-          text: `${store.getBot(botId)?.name ?? '它'} 想改共享分支 / 丢代码，等你在手机上确认：${summary}`,
+          text: `${store.getBot(botId)?.name ?? '它'} 想改共享分支 / 丢代码，等你确认：${summary} —— ${channelNotice(store)}`,
           status: 'done',
           meta: { confirmationId: saved.id, action: 'git.destructive' },
         });
@@ -619,7 +619,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
             `要做的（还没做）：${summary}`,
             `仓库：${nowTarget.repo}${nowTarget.ref ? `   引用：${nowTarget.ref}` : ''}`,
             '',
-            '已经在会话里发了确认卡片。**这一步必须在手机上点批准**——本机桌面上的批准不算数。',
+            `已经在会话里发了确认卡片。${channelNotice(store)}。`,
             `批准后带 ticket=${saved.id} 再调一次 git_destructive 才会真的执行。`,
           ].join('\n'),
           { ticket: saved.id, target: nowTarget },
@@ -630,13 +630,23 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
 }
 
 /** 让提示词能说明"现在能不能 push"（能，但要手机确认）。 */
+/**
+ * 这一次确认「去哪里点」的提示，跟着设置走（默认 PC 桌面端全权）。
+ *
+ * 每次调用现读 `desktopSettings()`：用户在设置里一关「允许在本机批准」，
+ * 下一张卡片立刻变成「仅限手机」的说法，不需要重建会话。
+ */
+function channelNotice(store) {
+  return confirmChannelNotice({ allowLocal: store.desktopSettings().allowLocalApproval === true });
+}
+
 export function gitCapabilityNote() {
   const git = locateGit();
   if (!git.ok) {
     return '这台机器上没找到 Git：' + git.error;
   }
   return `Git ${git.version}（${git.source}）。可用：${Object.keys(GIT_OPERATIONS).join('、')}。`
-    + 'push 需要在手机上确认；merge/reset/clean 不提供。';
+    + 'push 需要在确认卡片上批准（桌面端或手机端均可，除非用户开了「仅限手机确认」）；merge/reset/clean 不提供。';
 }
 
 export { REFUSED_OPERATIONS };
