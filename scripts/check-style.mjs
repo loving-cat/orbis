@@ -11,11 +11,20 @@
  *   2. 核心纯逻辑模块必须有对应回归测试文件兜底（拒绝形式主义空壳单测）；
  *   3. `pi-runner.js` 外观层体积受控，`runner/*.js` 保持单向 DAG 与体积预算，防止逻辑重新糊成大泥球。
  *   4. `server/tests/*.mjs` 里同步 runner 不许挂 async 用例（假绿守卫，见文件末尾）。
+ *   5. 文件体积棘轮：新文件 <= 500 行，历史大文件只降不升（名单在
+ *      `scripts/file-size-ratchet.json`，判定逻辑在 `scripts/file-size-ratchet.mjs`）。
+ *
+ *   node scripts/check-style.mjs --strict-ratchet   # 把「可移出名单」的提示升级为失败
+ *   node scripts/check-style.mjs --tighten-ratchet  # 只收紧名单并写回（保持 CRLF）
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { checkFileSizes, tightenRatchet } from './file-size-ratchet.mjs';
+
 const ROOT = path.resolve(import.meta.dirname, '..');
+const RATCHET_FILE = path.join(ROOT, 'scripts', 'file-size-ratchet.json');
+const ARGS = new Set(process.argv.slice(2));
 const SERVER_SRC = path.join(ROOT, 'server', 'src');
 const SERVER_TESTS = path.join(ROOT, 'server', 'tests');
 
@@ -245,12 +254,71 @@ function fakeGreenCases() {
   return problems;
 }
 
+// ---------------------------------------------------------------- 体积棘轮
+//
+// 口径与取舍写在 `scripts/file-size-ratchet.mjs` 的文件头：
+// 新文件 <= 500 行；名单里的历史大文件只降不升；降到 450 行以下才移出。
+// 这里只负责读名单、按需收紧、把结果拼进 problems。
+function readRatchet() {
+  try {
+    return JSON.parse(fs.readFileSync(RATCHET_FILE, 'utf8'));
+  } catch (err) {
+    problems.push(`读不到 scripts/file-size-ratchet.json：${err?.message || err}`);
+    return { entries: {} };
+  }
+}
+
+/** 写回名单：保持字典序由 tightenRatchet 保证，换行符固定 CRLF。 */
+function saveRatchet(next) {
+  const text = `${JSON.stringify(next, null, 2).replace(/\n/g, '\r\n')}\r\n`;
+  let current = null;
+  try {
+    current = fs.readFileSync(RATCHET_FILE, 'utf8');
+  } catch { /* 没有就写新的 */ }
+  if (current === text) return false;
+  fs.writeFileSync(RATCHET_FILE, text, 'utf8');
+  return true;
+}
+
+let ratchet = readRatchet();
+
+if (ARGS.has('--tighten-ratchet')) {
+  const before = ratchet.entries ?? {};
+  const next = tightenRatchet({ root: ROOT, ratchet });
+  const after = next.entries ?? {};
+  const lowered = [];
+  const dropped = [];
+  for (const [rel, oldLimit] of Object.entries(before)) {
+    if (!Object.prototype.hasOwnProperty.call(after, rel)) dropped.push(rel);
+    else if (after[rel] !== oldLimit) lowered.push(`${rel}: ${oldLimit} → ${after[rel]}`);
+  }
+  if (saveRatchet(next)) {
+    console.log(`ℹ 体积棘轮已收紧：下调 ${lowered.length} 条 / 移出 ${dropped.length} 条`);
+    for (const line of lowered) console.log(`  · ${line}`);
+    for (const rel of dropped) console.log(`  · ${rel}：移出（已删除或已降到移出线以下）`);
+  } else {
+    console.log('ℹ 体积棘轮已经是最紧的，名单没动');
+  }
+  ratchet = next;
+}
+
+const sizeCheck = checkFileSizes({
+  root: ROOT,
+  ratchet,
+  strictRatchet: ARGS.has('--strict-ratchet'),
+});
+problems.push(...sizeCheck.problems);
+const ratchetEntryCount = Object.keys(ratchet.entries ?? {}).length;
+
 problems.push(...fakeGreenCases());
 
 if (problems.length) {
   console.log('✗ 编码风格与模块边界检查未通过：');
   for (const p of problems) console.log(`  · ${p}`);
+  // 提示不影响退出码，但失败时也打出来：多半是同一次改动里的两件事。
+  for (const h of sizeCheck.hints) console.log(`  ℹ ${h}`);
   process.exit(1);
 }
 
-console.log(`✓ 编码风格与模块边界全部通过（${PURE_MODULES.length} 个纯逻辑模块 / pi-runner + ${runnerSubCount} 个 runner 子模块）`);
+console.log(`✓ 编码风格与模块边界全部通过（${PURE_MODULES.length} 个纯逻辑模块 / pi-runner + ${runnerSubCount} 个 runner 子模块 / 体积棘轮 ${ratchetEntryCount} 条）`);
+for (const h of sizeCheck.hints) console.log(`  ℹ ${h}`);
