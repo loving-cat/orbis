@@ -153,7 +153,7 @@ List<GrantView> grantsFromResponse(Map<String, dynamic>? json) {
       .toList();
 }
 
-/// 一条网关判定记录（`GET /api/grant-audit`）。
+/// 一条网关判定记录（`GET /api/audit` 的 `items[]`）。
 ///
 /// 规格 §5.5：动作要可审计。服务端一直在记，但之前没有接口读出去 ——
 /// 出问题时“这活为什么被拒”只能翻服务端日志，而日志重启就滚没了。
@@ -213,12 +213,201 @@ class GrantAuditEntry {
   }
 }
 
-/// 把 `/api/grant-audit` 的返回读成展示用列表。
-List<GrantAuditEntry> grantAuditFromResponse(Map<String, dynamic>? json) {
-  final list = (json?['audit'] as List?) ?? const [];
-  return list
-      .whereType<Map>()
-      .map((e) => GrantAuditEntry.fromJson(e.cast<String, dynamic>()))
-      .where((e) => e.action.isNotEmpty)
-      .toList();
+/// 审计检索条件（对应服务端 `GET /api/audit` 的查询参数）。
+///
+/// 为什么窗口存成 `windowMs` 而不是算好的 `sinceMs`：「近 24 小时」是相对
+/// **每次请求**的 24 小时，不是点按钮那一刻。存绝对时间戳的话，界面放着
+/// 不动半小时再刷新，就会平白少给你半小时记录 —— 而且没人看得出为什么。
+class GrantAuditFilter {
+  const GrantAuditFilter({
+    this.botId,
+    this.roomId,
+    this.action,
+    this.deniedOnly = false,
+    this.windowMs,
+  });
+
+  final String? botId;
+  final String? roomId;
+  final String? action;
+
+  /// 只看被拒的（服务端 `result=deny`）。
+  final bool deniedOnly;
+
+  /// 时间窗（毫秒）；null = 不限时间。
+  final int? windowMs;
+
+  GrantAuditFilter withBot(String? id) => GrantAuditFilter(
+    botId: (id ?? '').isEmpty ? null : id,
+    roomId: roomId,
+    action: action,
+    deniedOnly: deniedOnly,
+    windowMs: windowMs,
+  );
+
+  GrantAuditFilter withRoom(String? id) => GrantAuditFilter(
+    botId: botId,
+    roomId: (id ?? '').isEmpty ? null : id,
+    action: action,
+    deniedOnly: deniedOnly,
+    windowMs: windowMs,
+  );
+
+  GrantAuditFilter withAction(String? name) => GrantAuditFilter(
+    botId: botId,
+    roomId: roomId,
+    action: (name ?? '').isEmpty ? null : name,
+    deniedOnly: deniedOnly,
+    windowMs: windowMs,
+  );
+
+  GrantAuditFilter withDeniedOnly(bool value) => GrantAuditFilter(
+    botId: botId,
+    roomId: roomId,
+    action: action,
+    deniedOnly: value,
+    windowMs: windowMs,
+  );
+
+  GrantAuditFilter withWindow(int? ms) => GrantAuditFilter(
+    botId: botId,
+    roomId: roomId,
+    action: action,
+    deniedOnly: deniedOnly,
+    windowMs: ms,
+  );
+
+  /// 有没有在筛（默认条件不算）。界面据此决定要不要提示「这不是全部」。
+  bool get isFiltered =>
+      botId != null || roomId != null || action != null || deniedOnly || windowMs != null;
+
+  /// 组装成查询参数。空值一律**不发**：服务端把空串当 Illegal 值之前就转成
+  /// undefined 了，但少发一个参数比发一个空串更不容易踩到边界。
+  Map<String, String> toQuery({int limit = 50, int offset = 0}) {
+    final q = <String, String>{'limit': '$limit', 'offset': '$offset'};
+    final bot = botId;
+    if (bot != null) q['botId'] = bot;
+    final room = roomId;
+    if (room != null) q['roomId'] = room;
+    final act = action;
+    if (act != null) q['action'] = act;
+    if (deniedOnly) q['result'] = 'deny';
+    final win = windowMs;
+    if (win != null) {
+      q['from'] = '${DateTime.now().millisecondsSinceEpoch - win}';
+    }
+    return q;
+  }
+
+  /// 汇总用同一套过滤条件，只是不带分页（汇总要的是全部命中）。
+  Map<String, String> toSummaryQuery() {
+    final q = toQuery();
+    q.remove('limit');
+    q.remove('offset');
+    return q;
+  }
+}
+
+/// 一页审计（`GET /api/audit` 的返回）。
+class GrantAuditPage {
+  const GrantAuditPage({
+    required this.total,
+    required this.items,
+    this.nextOffset,
+  });
+
+  /// 命中总数（分页前）。
+  final int total;
+  final List<GrantAuditEntry> items;
+
+  /// 下一页的 offset；null = 没有下一页。
+  final int? nextOffset;
+
+  factory GrantAuditPage.fromJson(Map<String, dynamic>? json) {
+    final list = (json?['items'] as List?) ?? const [];
+    final next = (json?['nextOffset'] as num?)?.toInt();
+    return GrantAuditPage(
+      total: (json?['total'] as num?)?.toInt() ?? list.length,
+      items: list
+          .whereType<Map>()
+          .map((e) => GrantAuditEntry.fromJson(e.cast<String, dynamic>()))
+          .where((e) => e.action.isNotEmpty)
+          .toList(),
+      nextOffset: next,
+    );
+  }
+}
+
+/// 审计汇总（`GET /api/audit/summary` 的返回）。
+///
+/// 口径固定由服务端算（`summarizeAudit`）：界面自己 `reduce` 一遍的话，
+/// 「拒绝里哪些码算没资格、哪些算参数不合法」这种事迟早出现两种说法。
+class GrantAuditSummary {
+  const GrantAuditSummary({
+    required this.total,
+    required this.allow,
+    required this.deny,
+    this.byAction = const {},
+    this.lastAt = 0,
+  });
+
+  final int total;
+  final int allow;
+  final int deny;
+  final Map<String, int> byAction;
+  final int lastAt;
+
+  factory GrantAuditSummary.fromJson(Map<String, dynamic>? json) {
+    final byResult = (json?['byResult'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final byAction = (json?['byAction'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return GrantAuditSummary(
+      total: (json?['total'] as num?)?.toInt() ?? 0,
+      allow: (byResult['allow'] as num?)?.toInt() ?? 0,
+      deny: (byResult['deny'] as num?)?.toInt() ?? 0,
+      byAction: {
+        for (final e in byAction.entries) e.key: (e.value as num?)?.toInt() ?? 0,
+      },
+      lastAt: (json?['lastAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// 拒绝原因码 → 文案 key。
+///
+/// 用的是服务端 `grants.js` 的 DENY 码表。不熟的码**保留原样显示**：
+/// 老记录里可能有已经删掉的码，翻不出来时让用户看见 `some_old_code`
+/// 比让他看见「未知原因」更有用 —— 至少还能拿去搜。
+const Map<String, String> auditDenyReasonKeys = {
+  'no_grant': 'settings.audit.deny.noGrant',
+  'expired': 'settings.audit.deny.expired',
+  'revoked': 'settings.audit.deny.revoked',
+  'exhausted': 'settings.audit.deny.exhausted',
+  'action_not_covered': 'settings.audit.deny.actionNotCovered',
+  'resource_not_covered': 'settings.audit.deny.resourceNotCovered',
+  'constraint_failed': 'settings.audit.deny.constraintFailed',
+  'mode_mismatch': 'settings.audit.deny.modeMismatch',
+  'policy_changed': 'settings.audit.deny.policyChanged',
+  'generation_stale': 'settings.audit.deny.generationStale',
+  'parent_invalid': 'settings.audit.deny.parentInvalid',
+  'bad_source': 'settings.audit.deny.badSource',
+  'delegation_too_wide': 'settings.audit.deny.tooWide',
+  'cannot_delegate': 'settings.audit.deny.cannotDelegate',
+  'invalid_grant': 'settings.audit.deny.invalid',
+};
+
+/// 取某个拒绝码的文案 key；不认识的返回空串（调用方退回原始码）。
+String auditDenyReasonKey(String code) => auditDenyReasonKeys[code] ?? '';
+
+/// 审计记录的时间标签：当天只给「时:分」，跨天给「月-日 时:分」。
+///
+/// 不引 intl：仓库里刻意没有日期格式化依赖（见 l10n/app_strings.dart 的取舍），
+/// 两种格式手写比加一个包便宜。`ms <= 0`（老记录没写 at）返回空串，不显示 1970。
+String auditTimeLabel(int ms, {DateTime? now}) {
+  if (ms <= 0) return '';
+  final at = DateTime.fromMillisecondsSinceEpoch(ms);
+  final ref = now ?? DateTime.now();
+  String two(int v) => v.toString().padLeft(2, '0');
+  final hm = '${two(at.hour)}:${two(at.minute)}';
+  final sameDay = at.year == ref.year && at.month == ref.month && at.day == ref.day;
+  return sameDay ? hm : '${two(at.month)}-${two(at.day)} $hm';
 }

@@ -139,7 +139,7 @@ curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/confirmation
 - 卡片没出现 → 先看 `needsSecondFactor(tool, input)` 有没有覆盖这个工具/这个 op，
   再看那条回复；两样都留下（这是"以为拦了其实没拦"的典型）
 - 本机批准居然成功了 → **安全底线破了**，立刻停下并把 `relevant audit` 贴出来
-- 手机确认后没执行 → 看 `GET /api/grant-audit` 里那条 `deny` 的 `code`
+- 手机确认后没执行 → 看设置页「最近的授权判定」（或 `GET /api/audit?result=deny`）里那条 `deny` 的 `code`
 
 ### 4.5 收尾
 

@@ -231,14 +231,24 @@ class GrantAuditSection extends StatefulWidget {
 }
 
 class _GrantAuditSectionState extends State<GrantAuditSection> {
-  bool _deniedOnly = false;
+  /// 见过的动作集合。
+  ///
+  /// 为什么不直接从当前汇总拿：汇总用的是**当前过滤条件**，一旦按某个动作筛了，
+  /// 汇总里就只剩这个动作，下拉框会退化成「只有一个选项」，换别的动作还得先
+  /// 清空筛选。这里只增不减，切换筛选时选项不会消失。
+  final Set<String> _knownActions = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.of(context).loadGrantAudit();
+      AppScope.read(context).loadGrantAudit();
     });
+  }
+
+  void _apply(GrantAuditFilter next) {
+    if (!mounted) return;
+    AppScope.read(context).loadGrantAudit(filter: next);
   }
 
   @override
@@ -246,6 +256,31 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
     final s = L10n.s(context);
     final state = AppScope.of(context);
     final rows = state.grantAudit;
+    final filter = state.grantAuditFilter;
+    final summary = state.grantAuditSummary;
+
+    // 未筛动作时把汇总里的动作名攒起来，供下拉框使用。
+    if (filter.action == null && summary != null) {
+      _knownActions.addAll(summary.byAction.keys);
+    }
+    final actionChoices = <String>{
+      ..._knownActions,
+      if (filter.action != null) filter.action!,
+    }.toList()..sort();
+
+    String botName(String id) {
+      for (final b in state.bots) {
+        if (b.id == id) return b.name;
+      }
+      return id;
+    }
+
+    String roomName(String id) {
+      for (final r in state.rooms) {
+        if (r.id == id) return r.name;
+      }
+      return id;
+    }
 
     return Container(
       margin: const EdgeInsets.only(top: 20),
@@ -265,8 +300,22 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
                 ),
               ),
               const Spacer(),
+              if (state.grantAuditLoading)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: PB.textQuaternary,
+                    ),
+                  ),
+                ),
               TextButton.icon(
-                onPressed: () => state.loadGrantAudit(deniedOnly: _deniedOnly),
+                onPressed: state.grantAuditLoading
+                    ? null
+                    : () => state.loadGrantAudit(),
                 icon: const Icon(LucideIcons.refreshCw, size: 14),
                 label: Text(s.t('common.refresh')),
               ),
@@ -282,79 +331,195 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
+          // 结果 + 时间窗
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              _chip(s.t('settings.audit.all'), !_deniedOnly, () {
-                setState(() => _deniedOnly = false);
-                state.loadGrantAudit();
+              _chip(s.t('settings.audit.all'), !filter.deniedOnly, () {
+                _apply(filter.withDeniedOnly(false));
               }),
-              const SizedBox(width: 8),
-              _chip(s.t('settings.audit.deniedOnly'), _deniedOnly, () {
-                setState(() => _deniedOnly = true);
-                state.loadGrantAudit(deniedOnly: true);
+              _chip(s.t('settings.audit.deniedOnly'), filter.deniedOnly, () {
+                _apply(filter.withDeniedOnly(true));
+              }),
+              const SizedBox(width: 4),
+              _chip(s.t('settings.audit.window24h'), filter.windowMs == _day, () {
+                _apply(filter.withWindow(filter.windowMs == _day ? null : _day));
+              }),
+              _chip(s.t('settings.audit.window7d'), filter.windowMs == _week, () {
+                _apply(filter.withWindow(filter.windowMs == _week ? null : _week));
               }),
             ],
           ),
+          // 范围筛选（Bot / 群 / 动作）：没有可选项时不画，免得一排“全部”占地方
+          if (state.bots.length > 1 || state.rooms.isNotEmpty || actionChoices.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (state.bots.length > 1)
+                  _menu<String>(
+                    label: filter.botId == null
+                        ? s.t('settings.audit.botAll')
+                        : botName(filter.botId!),
+                    active: filter.botId != null,
+                    items: [
+                      ('', s.t('settings.audit.botAll')),
+                      for (final b in state.bots) (b.id, b.name),
+                    ],
+                    onPick: (id) => _apply(filter.withBot(id)),
+                  ),
+                if (state.rooms.isNotEmpty)
+                  _menu<String>(
+                    label: filter.roomId == null
+                        ? s.t('settings.audit.roomAll')
+                        : roomName(filter.roomId!),
+                    active: filter.roomId != null,
+                    items: [
+                      ('', s.t('settings.audit.roomAll')),
+                      for (final r in state.rooms) (r.id, r.name),
+                    ],
+                    onPick: (id) => _apply(filter.withRoom(id)),
+                  ),
+                if (actionChoices.isNotEmpty)
+                  _menu<String>(
+                    label: filter.action == null
+                        ? s.t('settings.audit.actionAll')
+                        : (grantActionLabels[filter.action] ?? filter.action!),
+                    active: filter.action != null,
+                    items: [
+                      ('', s.t('settings.audit.actionAll')),
+                      for (final a in actionChoices)
+                        (a, grantActionLabels[a] ?? a),
+                    ],
+                    onPick: (a) => _apply(filter.withAction(a)),
+                  ),
+              ],
+            ),
+          ],
+          if (summary != null && summary.total > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              s.tf('settings.audit.summary', {
+                'total': '${summary.total}',
+                'allow': '${summary.allow}',
+                'deny': '${summary.deny}',
+              }),
+              style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
+            ),
+          ],
           const SizedBox(height: 10),
           if (!state.grantAuditLoaded)
             _line(s.t('settings.audit.loading'))
           else if (rows.isEmpty)
-            _line(s.t('settings.audit.empty'))
+            _line(
+              filter.isFiltered
+                  ? s.t('settings.audit.emptyFiltered')
+                  : s.t('settings.audit.empty'),
+            )
           else
-            for (final e in rows)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Icon(
-                        e.allowed ? LucideIcons.check : LucideIcons.ban,
-                        size: 13,
-                        color: e.allowed ? PB.success : PB.danger,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            e.summary,
-                            style: TextStyle(
-                              fontSize: PB.fsXs,
-                              color: PB.textSecondary,
-                            ),
-                          ),
-                          if (!e.allowed && e.detail.isNotEmpty)
-                            Text(
-                              e.detail,
-                              style: TextStyle(
-                                fontSize: PB.fsXxs,
-                                height: 1.4,
-                                color: PB.textQuaternary,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (e.risk.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: Text(
-                          e.risk,
-                          style: TextStyle(
-                            fontSize: PB.fsXxs,
-                            color: e.risk == 'critical' || e.risk == 'high'
-                                ? PB.warn
-                                : PB.textQuaternary,
-                          ),
-                        ),
-                      ),
-                  ],
+            for (final e in rows) _row(s, e),
+          if (state.grantAuditLoaded && rows.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            if (state.grantAuditNextOffset != null)
+              Center(
+                child: TextButton(
+                  onPressed: state.grantAuditLoading
+                      ? null
+                      : () => state.loadMoreGrantAudit(),
+                  child: Text(
+                    s.tf('settings.audit.loadMore', {
+                      'shown': '${rows.length}',
+                      'total': '${state.grantAuditTotal}',
+                    }),
+                    style: const TextStyle(fontSize: PB.fsXs),
+                  ),
+                ),
+              )
+            else
+              Center(
+                child: Text(
+                  s.tf('settings.audit.loadedAll', {
+                    'total': '${state.grantAuditTotal}',
+                  }),
+                  style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
                 ),
               ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static const int _day = 24 * 60 * 60 * 1000;
+  static const int _week = 7 * _day;
+
+  Widget _row(AppStrings s, GrantAuditEntry e) {
+    // 被拒的条目要说清「为什么」：光一个红色禁止图标等于让用户去猜。
+    // 不认识的码原样显示，比「未知原因」更有用（还能拿去搜）。
+    final reasonKey = auditDenyReasonKey(e.code);
+    final reason = reasonKey.isEmpty ? e.code : s.t(reasonKey);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Icon(
+              e.allowed ? LucideIcons.check : LucideIcons.ban,
+              size: 13,
+              color: e.allowed ? PB.success : PB.danger,
+            ),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  e.summary,
+                  style: TextStyle(
+                    fontSize: PB.fsXs,
+                    color: PB.textSecondary,
+                  ),
+                ),
+                if (!e.allowed)
+                  Text(
+                    reason.isEmpty
+                        ? e.detail
+                        : (e.detail.isEmpty ? reason : '$reason · ${e.detail}'),
+                    style: TextStyle(
+                      fontSize: PB.fsXxs,
+                      height: 1.4,
+                      color: PB.textQuaternary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (e.at > 0)
+                Text(
+                  auditTimeLabel(e.at),
+                  style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
+                ),
+              if (e.risk.isNotEmpty)
+                Text(
+                  e.risk,
+                  style: TextStyle(
+                    fontSize: PB.fsXxs,
+                    color: e.risk == 'critical' || e.risk == 'high'
+                        ? PB.warn
+                        : PB.textQuaternary,
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
@@ -390,6 +555,58 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
           fontSize: PB.fsXxs,
           color: selected ? PB.accent : PB.textSecondary,
         ),
+      ),
+    ),
+  );
+
+  /// 下拉式筛选。用 PopupMenuButton 而不是 DropdownButton：
+  /// 前者能复用上面的 chip 外观，也不会在窄窗口里被 Material 的默认内边距挤爆。
+  ///
+  /// ★ 「全部」用空串当哨兵，**不能用 null**：PopupMenuButton 拿到 null 会走
+  ///   onCanceled 而不是 onSelected —— 表现是「点『全部 Bot』毫无反应」，
+  ///   而且不报错，只有真的点一次才发现。`withBot('')` 之类的入口已经把空串
+  ///   归一成 null 了。
+  Widget _menu<T>({
+    required String label,
+    required bool active,
+    required List<(T, String)> items,
+    required void Function(T) onPick,
+  }) => PopupMenuButton<T>(
+    tooltip: '',
+    padding: EdgeInsets.zero,
+    onSelected: onPick,
+    itemBuilder: (ctx) => [
+      for (final (value, text) in items)
+        PopupMenuItem<T>(value: value, child: Text(text, style: const TextStyle(fontSize: PB.fsXs))),
+    ],
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: active
+            ? PB.accent.withValues(alpha: 0.14)
+            : Colors.transparent,
+        border: Border.all(
+          color: active ? PB.accent.withValues(alpha: 0.45) : PB.borderSecondary,
+        ),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: PB.fsXxs,
+              color: active ? PB.accent : PB.textSecondary,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Icon(
+            LucideIcons.chevronDown,
+            size: 12,
+            color: active ? PB.accent : PB.textQuaternary,
+          ),
+        ],
       ),
     ),
   );

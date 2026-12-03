@@ -135,7 +135,7 @@ await test('GET /api/admin-actions 能看到审计', async () => {
 });
 
 await test('★ 只读接口不要 nonce（否则一打开设置页就 403）', async () => {
-  for (const p of ['/api/grants', '/api/grant-audit', '/api/admin-actions', '/api/confirmations']) {
+  for (const p of ['/api/grants', '/api/grant-audit', '/api/audit', '/api/audit/summary', '/api/admin-actions', '/api/confirmations']) {
     const r = await req(p);
     assert.equal(r.status, 200, p + ' 不该要 nonce：' + JSON.stringify(r.json));
   }
@@ -145,6 +145,8 @@ await test('★ 只读接口不写管理审计（看≠改）', async () => {
   const before = (await req('/api/admin-actions')).json.actions.length;
   await req('/api/grants');
   await req('/api/grant-audit');
+  await req('/api/audit');
+  await req('/api/audit/summary');
   await req('/api/grants');
   const after = (await req('/api/admin-actions')).json.actions.length;
   assert.equal(after, before, '只看不改的请求不该产生审计');

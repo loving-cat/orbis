@@ -176,6 +176,21 @@ class AppState extends ChangeNotifier {
   List<GrantAuditEntry> grantAudit = const [];
   bool grantAuditLoaded = false;
 
+  /// 审计检索条件（跨面板切换保留：用户筛完去别处看一眼再回来，还在原处）。
+  GrantAuditFilter grantAuditFilter = const GrantAuditFilter();
+
+  /// 命中总数（分页前）。
+  int grantAuditTotal = 0;
+
+  /// 下一页 offset；null = 已到底。
+  int? grantAuditNextOffset;
+
+  /// 同一套过滤条件下的汇总（放行/拒绝/按动作）。
+  GrantAuditSummary? grantAuditSummary;
+
+  /// 正在拉审计（翻页时用来防连点、显提示）。
+  bool grantAuditLoading = false;
+
   /// 本机 pi 上已经装好的能力（只读扫描结果）。
   /// 用户在终端里早就装了一堆，这里让他一键导进来，不用手抄。
   LocalCapabilities? localCapabilities;
@@ -1733,22 +1748,66 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 拉最近的授权判定记录。`deniedOnly=true` 时只看被拒的。
-  Future<void> loadGrantAudit({bool deniedOnly = false, int limit = 50}) async {
-    if (api == null) return;
+  /// 审计请求序号：后发的「换筛选 / 刷新」接管先发的，迟到的响应直接丢弃。
+  ///
+  /// 只用一个 `grantAuditLoading` 挡会**吞点击**：筛选请求还在飞的时候点另一个
+  /// 筛选项，请求被丢掉，界面什么都不变 —— 看起来就是"点了没反应"。
+  int _grantAuditSeq = 0;
+
+  /// 拉授权审计（检索 + 分页 + 汇总）。
+  ///
+  /// `filter` 不给就用当前条件；`append=true` 是「加载更多」（从上一页的 offset 接着拿）。
+  /// 走的是 `/api/audit`（服务端已有按房间/Bot/动作/结果/时间窗过滤），不再用
+  /// 只能看 botId + denied 的老接口 —— 那个接口无法回答「这个群里昨天为什么被拒」。
+  Future<void> loadGrantAudit({GrantAuditFilter? filter, bool append = false}) async {
+    final client = api;
+    if (client == null) return;
+    final next = filter ?? grantAuditFilter;
+    if (append) {
+      // 追加**不能并发**：两个并发追加拿到的是同一个 offset，会塞进来两页一样的记录。
+      // 换筛选则相反 —— 后发的必须能接管，所以下面用序号而不是「忙就丢」。
+      if (grantAuditLoading || grantAuditNextOffset == null) return;
+    }
+    final seq = ++_grantAuditSeq;
+    final offset = append ? grantAuditNextOffset! : 0;
+    grantAuditLoading = true;
+    _notify();
     try {
-      final json = await api!.get('/api/grant-audit', query: {
-        'limit': '$limit',
-        if (deniedOnly) 'denied': '1',
-      });
-      grantAudit = grantAuditFromResponse(json);
+      final json = await client.get(
+        '/api/audit',
+        query: next.toQuery(limit: 50, offset: offset),
+      );
+      if (_disposed || seq != _grantAuditSeq) return;
+      final page = GrantAuditPage.fromJson(json);
+      grantAudit = append ? [...grantAudit, ...page.items] : page.items;
+      grantAuditFilter = next;
+      grantAuditTotal = page.total;
+      grantAuditNextOffset = page.nextOffset;
       grantAuditLoaded = true;
-      _notify();
+      // 汇总单独一次：口径在服务端，界面不自己 reduce。拉不到不影响列表。
+      try {
+        final summary = await client.get(
+          '/api/audit/summary',
+          query: next.toSummaryQuery(),
+        );
+        if (_disposed || seq != _grantAuditSeq) return;
+        grantAuditSummary = GrantAuditSummary.fromJson(summary);
+      } catch (_) {
+        grantAuditSummary = null;
+      }
     } catch (err) {
+      if (_disposed || seq != _grantAuditSeq) return;
       lastError = '授权审计加载失败：$err';
-      _notify();
+    } finally {
+      if (!_disposed && seq == _grantAuditSeq) {
+        grantAuditLoading = false;
+        _notify();
+      }
     }
   }
+
+  /// 加载下一页并追加在末尾。
+  Future<void> loadMoreGrantAudit() => loadGrantAudit(append: true);
 
   /// 收回一条授权。返回错误文案（成功时 null）。
   ///
