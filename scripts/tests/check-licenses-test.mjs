@@ -1,0 +1,196 @@
+/**
+ * `scripts/check-licenses.mjs` 的自测：这道闸必须真的会红。
+ *
+ *   node scripts/tests/check-licenses-test.mjs
+ *
+ * 重点不是「扫出来的清单好看」，而是 **`--check` 能不能抓到漂移**：
+ *
+ *   · 加了个依赖、忘了重新生成清单 —— 以前这里永远绿，清单会静默落后；
+ *   · 依赖换了版本或换了许可证 —— 清单里的那一行就变成了假信息；
+ *   · 清单里有、机器上没装（CI 各 job 只装一部分）—— 这**不能**算错。
+ *
+ * 所以每个用例都造一个临时根目录（`--root <dir>`），从真的 package.json 读。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+
+const GUARD = path.resolve(import.meta.dirname, '..', 'check-licenses.mjs');
+
+function makeRoot() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-licenses-'));
+  fs.mkdirSync(path.join(root, 'server', 'node_modules'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  return root;
+}
+
+function addPkg(root, name, version, license) {
+  const dir = path.join(root, 'server', 'node_modules', name);
+  fs.mkdirSync(dir, { recursive: true });
+  const pkg = { name, version, ...(license === undefined ? {} : { license }) };
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg), 'utf8');
+}
+
+function run(root, args = []) {
+  return spawnSync(process.execPath, [GUARD, '--root', root, ...args], { encoding: 'utf8' });
+}
+
+const docPath = (root) => path.join(root, 'docs', 'LICENSES.md');
+const readDoc = (root) => fs.readFileSync(docPath(root), 'utf8');
+/** 把清单里某个组件的某一列改掉，模拟「有人手改 / 依赖变了没重新生成」 */
+function patchDocRow(root, name, cell, value) {
+  const lines = readDoc(root).split('\n').map((line) => {
+    if (!line.startsWith(`| ${name} |`)) return line;
+    const cells = line.split('|');
+    // cells[0] 是行首空串，组件在 [1]，版本 [2]，许可证 [3]，判定 [4]
+    const index = cell === 'license' ? 3 : cell === 'verdict' ? 4 : -1;
+    if (index < 0) throw new Error(`不认识的列 ${cell}`);
+    cells[index] = ` ${value} `;
+    return cells.join('|');
+  });
+  fs.writeFileSync(docPath(root), lines.join('\n'), 'utf8');
+}
+
+const results = [];
+function test(name, fn) {
+  try {
+    fn();
+    results.push({ name, ok: true });
+    console.log(`✓ ${name}`);
+  } catch (err) {
+    results.push({ name, ok: false, err });
+    console.error(`✗ ${name}\n  ${err?.stack || err}`);
+  }
+}
+
+test('CL-1 生成后立刻 --check 通过', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  const gen = run(root);
+  assert.equal(gen.status, 0, gen.stderr);
+  assert.match(readDoc(root), /\| a-mit \| 1\.0\.0 \| MIT \| ✅ 宽松 \| node_modules \|/);
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /清单与机器一致/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-2 新增依赖没写进清单 → 红，并点名', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  run(root);
+  addPkg(root, 'b-new', '2.3.4', 'Apache-2.0');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1, '新增依赖必须让闸变红');
+  assert.match(check.stderr, /清单里没有 b-new@2\.3\.4/);
+  assert.match(check.stderr, /node scripts\/check-licenses\.mjs/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-3 同名依赖升级（版本变了、许可证没变）→ 绿，只提醒清单旧了', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  run(root);
+  addPkg(root, 'a-mit', '1.0.1', 'MIT');
+  const check = run(root, ['--check']);
+  // 仓库没有入库 package-lock，CI 装到的补丁版本本来就会浮动 —— 版本不能当硬约束，
+  // 否则闸门会被上游发版拖成永久红。许可证变了才是真问题（见 CL-3b）。
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /1 个组件版本与清单不同/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-3b 版本变了且许可证也跟着变了 → 红', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-flex', '1.0.0', 'MIT');
+  run(root);
+  addPkg(root, 'a-flex', '1.1.0', 'GPL-3.0');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /a-flex@1\.1\.0.*清单写「MIT」，机器读到「GPL-3\.0」/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-4 清单里的许可证与机器不一致 → 红', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  run(root);
+  patchDocRow(root, 'a-mit', 'license', 'ISC');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /不一致：a-mit@1\.0\.0.*清单写「ISC」，机器读到「MIT」/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-5 判定被改成宽松 → 红（不能手放宽）', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-gpl', '1.0.0', 'GPL-3.0');
+  // 生成模式本身会因为 GPL 退出 1，但清单照样写出来；这里只看判定的一致性
+  run(root);
+  patchDocRow(root, 'a-gpl', 'verdict', '✅ 宽松');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /不一致：a-gpl@1\.0\.0.*清单判定「✅ 宽松」，机器算出「⛔ 不可用」/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-6 清单不存在 → 红，并提示先生成', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /先跑一次 node scripts\/check-licenses\.mjs 生成/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-7 清单里有 pubspec / cargo 行、这次没扫到 → 不算漂移', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  run(root);
+  // 手工补两行「别的 job 扫的」组件；本介质没有 app/ 与 native/，应被跳过
+  const doc = readDoc(root)
+    .replace('| a-mit | 1.0.0 | MIT | ✅ 宽松 | node_modules |', [
+      '| a-mit | 1.0.0 | MIT | ✅ 宽松 | node_modules |',
+      '| flutter_only_pkg | 3.2.1 | BSD-3-Clause | ✅ 宽松 | pubspec |',
+      '| png | 0.17.16 | MIT OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |',
+    ].join('\n'));
+  fs.writeFileSync(docPath(root), doc, 'utf8');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /2 行本次没扫到/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-8 GPL 组件即使登记在清单里也照旧红（政策线不能被漂移检查取代）', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-gpl', '1.0.0', 'GPL-3.0');
+  const gen = run(root);
+  assert.equal(gen.status, 1, '生成模式遇到 GPL 就该红');
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /不能随包分发/);
+  assert.match(check.stderr, /a-gpl@1\.0\.0/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-9 未声明许可证 → 未知，红', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-nolicense', '0.0.1', undefined);
+  run(root);
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /a-nolicense@0\.0\.1 — 未声明/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-10 --root 缺参数时明确报错，不静默扫仓库', () => {
+  const bad = spawnSync(process.execPath, [GUARD, '--root', '--check'], { encoding: 'utf8' });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /--root 后面要跟一个目录/);
+});
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\ncheck-licenses: ${results.length - failed.length}/${results.length} 通过`);
+if (failed.length) process.exit(1);

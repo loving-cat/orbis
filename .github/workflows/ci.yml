@@ -86,6 +86,12 @@ jobs:
           # 新文件出现就红，已登记文件计数上涨也红。基线在 scripts/legacy-allowlist.json。
           # --strict：2.0 收门 —— 待清债必须为 0（只留 permanent 与行内 legacy-guard-ok）。
           node scripts/check-legacy.mjs --strict
+      - name: Third-party license ledger
+        # 两件事：① 不许 GPL/AGPL/未声明许可证随包分发（规格 §14.2）；
+        # ② 清单必须跟机器对得上 —— 加了依赖、忘了重新生成 docs/LICENSES.md 就红。
+        # 本 job 只装了其中一部分依赖（server job 没有 Dart/Rust，app job 没有 Rust），
+        # 清单里没扫到的行按设计跳过；Node 侧两边都会核，Flutter 侧只在 app job 核。
+        run: node scripts/check-licenses.mjs --check
       - name: Run server unit tests
         working-directory: server
         timeout-minutes: 15
@@ -195,6 +201,12 @@ jobs:
       - name: Resolve locked Flutter dependencies
         working-directory: app
         run: flutter pub get --enforce-lockfile
+      - name: Third-party license ledger
+        # 两件事：① 不许 GPL/AGPL/未声明许可证随包分发（规格 §14.2）；
+        # ② 清单必须跟机器对得上 —— 加了依赖、忘了重新生成 docs/LICENSES.md 就红。
+        # 本 job 只装了其中一部分依赖（server job 没有 Dart/Rust，app job 没有 Rust），
+        # 清单里没扫到的行按设计跳过；Node 侧两边都会核，Flutter 侧只在 app job 核。
+        run: node scripts/check-licenses.mjs --check
       - name: Flutter analyze
         working-directory: app
         run: flutter analyze --no-pub

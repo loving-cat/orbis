@@ -4,6 +4,26 @@
  *
  *   node scripts/check-licenses.mjs          # 重新生成 docs/LICENSES.md 并检查
  *   node scripts/check-licenses.mjs --check  # 只检查，不写文件（CI 用）
+ *   node scripts/check-licenses.mjs --root <dir>   # 换根目录（自测用）
+ *
+ * ## `--check` 到底查什么
+ *
+ * 两件事，缺一不可：
+ *
+ *   1. **政策**：这次扫到的组件里不许有 GPL/AGPL/未声明许可证。
+ *   2. **漂移**：这次扫到的每个组件，都必须在 `docs/LICENSES.md` 里有一行，
+ *      且许可证与判定跟机器上读出来的一致。
+ *
+ * 版本号**不参与判定**：仓库有意不提交 `server/package-lock.json`，CI 装到的补丁
+ * 版本本来就会浮动，按版本严比只会假红。版本不同只提示重新生成（见 `rowKey`）。
+ *
+ * 第 2 条是关键。只做第 1 条的话，加了个依赖忘了重新生成清单，闸门照样绿 ——
+ * 清单就慢慢变成一份「去年大概装了什么」的历史文件，而规格 §14.2 要的是
+ * 「随包分发的组件都核对过」。
+ *
+ * 比对是**单向**的：清单里有、这次没扫到的行不算错（CI 各 job 只装一部分依赖，
+ * `--omit=dev` 的 server job 看不到 devDependencies，Flutter/Rust 另在别的 job）。
+ * 反过来「机器上有、清单里没有」一定要红 —— 那才是漏登记。
  *
  * ## 为什么要有这个
  *
@@ -36,7 +56,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const ROOT = path.resolve(import.meta.dirname, '..');
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  if (i < 0) return null;
+  const value = process.argv[i + 1];
+  if (!value || value.startsWith('--')) throw new Error(`${flag} 后面要跟一个目录`);
+  return value;
+}
+
+const ROOT = path.resolve(argValue('--root') ?? path.join(import.meta.dirname, '..'));
 const OUT = path.join(ROOT, 'docs', 'LICENSES.md');
 const checkOnly = process.argv.includes('--check');
 
@@ -207,10 +235,20 @@ function flutterPackages() {
  * 数据源：`native/<crate>/Cargo.lock` 拿名字与版本，
  * `~/.cargo/registry` 里对应 crate 的 `Cargo.toml` 拿 license 字段。
  * 拿不到（没编译过）就明确标「未扫描」，不假装知道。
+ *
+ * ★ registry 不存在时直接当「没扫到」，**不能**把那些行的许可证写成「未声明」：
+ *   CI 上永远没有 `~/.cargo/registry`（除非刚 cargo build 过），那样会把 33 个
+ *   标准宽松 crate 全判成「❓ 未知」—— 闸门在 CI 上必然假红，然后就会有人加白名单
+ *   把它拆掉。而清单本身是本机生成的，那 33 行真信息不能在 CI 上被覆盖掉。
  */
 function rustPackages() {
   const out = { list: [], missing: false };
   const nativeDir = path.join(ROOT, 'native');
+  const registry = path.join(os.homedir(), '.cargo', 'registry', 'src');
+  if (!fs.existsSync(registry)) {
+    out.missing = true;
+    return out;
+  }
   let crates = [];
   try {
     crates = fs.readdirSync(nativeDir).filter((d) => fs.existsSync(path.join(nativeDir, d, 'Cargo.lock')));
@@ -222,7 +260,6 @@ function rustPackages() {
     out.missing = true;
     return out;
   }
-  const registry = path.join(os.homedir(), '.cargo', 'registry', 'src');
   for (const crate of crates) {
     const lock = fs.readFileSync(path.join(nativeDir, crate, 'Cargo.lock'), 'utf8');
     const blocks = lock.split('[[package]]').slice(1);
@@ -247,18 +284,121 @@ function rustPackages() {
           }
         } catch { /* 读不到就当未声明，由判定规则兜住 */ }
       }
-      out.list.push({ name, version, license, source: `cargo (${crate})` });
+      // `unverified` = 我们没拿到它的源码，所以「没读到 license」不等于「没声明 license」。
+      // 这句区分很重要：check 模式（CI）下这些行只能跳过，不能判成❓未知（否则假红）。
+      out.list.push({ name, version, license, source: `cargo (${crate})`, unverified: !license });
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- 漂移对照
+
+/** `docs/LICENSES.md` 的「全量清单」表读成结构化行（其它表都是 3 列，会被跳过）。 */
+function parseDocRows(text) {
+  const rows = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.startsWith('|')) continue;
+    const body = line.endsWith('|') ? line.slice(1, -1) : line.slice(1);
+    const cells = body.split('|').map((c) => c.trim());
+    if (cells.length !== 5) continue;
+    const [name, version, license, verdict, source] = cells;
+    if (!name || name === '组件' || /^-{3,}$/.test(name)) continue;
+    rows.push({
+      name, version,
+      license: license === '(未声明)' ? '' : license,
+      verdict, source,
+    });
+  }
+  return rows;
+}
+
+/** 行的身份：同名包可以同时存在于 node_modules 与 pubspec，所以来源算在键里。
+ *  **版本不进键** —— 仓库有意不提交 `server/package-lock.json`，CI 的 `npm install`
+ *  装到哪个补丁版本来就不固定。拿版本当硬约束的话，闸门会在某个不相干的上游
+ *  发版后开始天天红，然后就没人看它了。许可证变了才是真问题，那个照旧比。
+ */
+const rowKey = (r) => `${r.name}|${r.source}`;
+
+/** 一个来源是否本次真的扫到了（没扫到的那部分只能跳过，不能当成错）。 */
+function sourceScanned(source, missing) {
+  if (source === 'node_modules') return !missing.node;
+  if (source === 'pubspec') return !missing.dart;
+  if (source.startsWith('cargo')) return !missing.rust;
+  return false;
+}
+
+/**
+ * 机器上扫到的 `rows` 对照清单里的 `docRows`。
+ *
+ * 返回 `{ missing, mismatch, stale, unchecked }`：
+ *   · `missing`  机器上有、清单里没登记（新依赖忘了重新生成）；
+ *   · `mismatch` 两边都有，但许可证或判定不一致（换了许可证 / 改成双许可）；
+ *   · `stale`    许可证对得上、但版本与清单不同 —— **不算错**，只提醒重新生成；
+ *   · `unchecked` 清单里有、这次没扫到 —— 也不算错，但要报出来，免得人以为都核过了。
+ */
+function diffAgainstDoc(rows, docRows, missing = {}) {
+  // 同一 name|source 可能有多版本同时存在（Cargo.lock 里 miniz_oxide 就同时有
+  // 0.8.9 与 0.9.1）。所以清单那侧存成集合，而不是单值。
+  const docPairs = new Map(); // key → Set<license\0verdict>
+  const docVersions = new Map();
+  for (const r of docRows) {
+    const key = rowKey(r);
+    if (!docPairs.has(key)) docPairs.set(key, new Set());
+    docPairs.get(key).add(`${r.license}\u0000${r.verdict}`);
+    if (!docVersions.has(key)) docVersions.set(key, new Set());
+    docVersions.get(key).add(r.version);
+  }
+  const missingRows = [];
+  const mismatch = [];
+  const stale = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const key = rowKey(row);
+    seen.add(key);
+    const pairs = docPairs.get(key);
+    if (!pairs) {
+      missingRows.push(row);
+      continue;
+    }
+    if (!docVersions.get(key).has(row.version)) {
+      stale.push(`${row.name}（${row.source}）：清单 ${[...docVersions.get(key)].join('/')} → 机器 ${row.version}`);
+    }
+    if (!pairs.has(`${row.license}\u0000${row.verdict}`)) {
+      const [docLic, docVerdict] = [...pairs][0].split('\u0000');
+      if (docLic !== row.license) {
+        mismatch.push(`${row.name}@${row.version}（${row.source}）：清单写「${docLic || '未声明'}」，机器读到「${row.license || '未声明'}」`);
+      } else {
+        mismatch.push(`${row.name}@${row.version}（${row.source}）：清单判定「${docVerdict}」，机器算出「${row.verdict}」`);
+      }
+    }
+  }
+  const unchecked = docRows.filter((r) => !seen.has(rowKey(r)) && !sourceScanned(r.source, missing));
+  return { missing: missingRows, mismatch, stale, unchecked };
 }
 
 // ---------------------------------------------------------------- 汇总
 const node = nodePackages();
 const dart = flutterPackages();
 const rust = rustPackages();
-const rows = [...node.list, ...dart.list, ...rust.list].map((p) => ({ ...p, ...classify(p.license) }));
+// check 模式丢掉「没拿到源码」的 Rust 行：那不是「未声明许可证」，是我们看不到。
+// 生成模式保留它们（照实写成❓，不假装核过）。
+const scannedRust = rust.list.filter((p) => !(checkOnly && p.unverified));
+const skippedRust = rust.list.length - scannedRust.length;
+const rows = [...node.list, ...dart.list, ...scannedRust].map((p) => ({ ...p, ...classify(p.license) }));
 rows.sort((a, b) => a.name.localeCompare(b.name));
+
+// `--check`：清单必须跟机器对得上（单向比对，见文件头说明）。
+let drift = { missing: [], mismatch: [], stale: [], unchecked: [] };
+if (checkOnly) {
+  if (!fs.existsSync(OUT)) {
+    console.error(`\n✗ 找不到 ${path.relative(process.cwd(), OUT) || OUT}：先跑一次 node scripts/check-licenses.mjs 生成`);
+    process.exit(1);
+  }
+  drift = diffAgainstDoc(rows, parseDocRows(fs.readFileSync(OUT, 'utf8')), {
+    node: node.missing, dart: dart.missing, rust: rust.missing || skippedRust > 0,
+  });
+}
 
 const counts = new Map();
 for (const r of rows) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
@@ -310,7 +450,7 @@ lines.push('');
 
 if (node.missing) lines.push('> ⚠ `server/node_modules` 不存在：Node 部分没扫到（先 `npm install`）。', '');
 if (dart.missing) lines.push('> ⚠ `app/pubspec.lock` 不存在：Flutter 部分没扫到。', '');
-if (rust.missing) lines.push('> ⚠ `native/*/Cargo.lock` 不存在：Rust 部分没扫到（先 `cargo build`）。', '');
+if (rust.missing) lines.push('> ⚠ `native/*/Cargo.lock` 或 `~/.cargo/registry` 不存在：Rust 部分没扫到（先 `cargo build`）。', '');
 
 if (!checkOnly) {
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
@@ -321,10 +461,33 @@ if (!checkOnly) {
 const summary = [...counts].map(([k, v]) => `${k} ${v}`).join('　');
 console.log(`   ${summary}`);
 
+if (drift.unchecked.length) {
+  console.log(`   （清单里有 ${drift.unchecked.length} 行本次没扫到：对应依赖没装，跳过）`);
+}
+if (drift.stale.length) {
+  console.log(`   （${drift.stale.length} 个组件版本与清单不同：不算错，方便时重新生成一下清单）`);
+}
+if (skippedRust) {
+  console.log(`   （${skippedRust} 个 Rust 组件本机没有源码：许可证未核对，不算错）`);
+}
+
+const driftProblems = [];
+for (const row of drift.missing) {
+  driftProblems.push(`清单里没有 ${row.name}@${row.version}（${row.source}，${row.license || '未声明'}）`);
+}
+for (const line of drift.mismatch) driftProblems.push(`不一致：${line}`);
+
 if (bad.length || unknown.length) {
   console.error(`\n✗ 有 ${bad.length + unknown.length} 个组件不能随包分发（GPL/AGPL/未知）：`);
   for (const r of [...bad, ...unknown]) console.error(`  · ${r.name}@${r.version} — ${r.license || '未声明'}`);
   console.error('\n修法：换掉它，或者在 docs/LICENSES.md 里写明为什么可以用（并在这里加白名单）。');
-  process.exit(1);
 }
-console.log('✓ 许可证检查通过：没有 GPL/AGPL/未声明许可证的组件');
+
+if (driftProblems.length) {
+  console.error(`\n✗ 清单与机器对不上（${driftProblems.length} 处）：`);
+  for (const line of driftProblems) console.error(`  · ${line}`);
+  console.error('\n修法：node scripts/check-licenses.mjs（重新生成清单，再把它提交）。');
+}
+
+if (bad.length || unknown.length || driftProblems.length) process.exit(1);
+console.log('✓ 许可证检查通过：没有 GPL/AGPL/未声明许可证的组件，清单与机器一致');

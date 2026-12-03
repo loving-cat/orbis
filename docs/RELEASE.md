@@ -227,9 +227,9 @@ cd server && node scripts/check-consistency.mjs && node scripts/check-capability
 # 2. SDK 侧门禁（需要 devDependencies）
 npm install && npm run types && npm run check:types && node tests/sdk-examples.mjs
 
-# 3. 许可证（要 app 的 package_config，先 flutter pub get）
+# 3. 许可证（CI 已跑；本地要核 Flutter 那部分就先 flutter pub get，要核 Rust 那部分先 cargo build）
 cd ../app && flutter pub get && cd ..
-node scripts/check-licenses.mjs --check
+node scripts/check-licenses.mjs --check   # 有一条漂移（新依赖没登记/许可证变了）就红；改完不带 --check 重新生成
 
 # 4. 发布包体检 + 干净容器验收
 cd server && npm run check:pack && npm run check:pack-install
