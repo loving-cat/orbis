@@ -4,7 +4,7 @@
 > 来源是"真的装在机器上的东西"（`server/node_modules`、`app/.dart_tool`、`native/*/Cargo.lock`），
 > 不是手写的依赖列表 —— 规格 §14.2 要求核对的是锁文件与打包清单，不是记忆。
 
-生成时间：2026-12-03　｜　共 352 个组件：✅ 宽松 351　⚠️ 需复核 1
+生成时间：2026-12-03　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
 
 ## 判定规则
 
@@ -31,6 +31,7 @@
 | @aws-sdk/credential-provider-ini | 3.973.19 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/credential-provider-login | 3.972.81 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/credential-provider-node | 3.972.86 | Apache-2.0 | ✅ 宽松 | node_modules |
+| @aws-sdk/credential-provider-node | 3.972.82 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/credential-provider-process | 3.972.74 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/credential-provider-sso | 3.973.18 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/credential-provider-web-identity | 3.972.80 | Apache-2.0 | ✅ 宽松 | node_modules |
@@ -39,6 +40,7 @@
 | @aws-sdk/middleware-websocket | 3.972.56 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/nested-clients | 3.997.48 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/signature-v4-multi-region | 3.996.48 | Apache-2.0 | ✅ 宽松 | node_modules |
+| @aws-sdk/token-providers | 3.1150.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/token-providers | 3.1127.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/types | 3.974.6 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws-sdk/xml-builder | 3.972.41 | Apache-2.0 | ✅ 宽松 | node_modules |
@@ -79,6 +81,7 @@
 | adler-32 | 1.3.1 | Apache-2.0 | ✅ 宽松 | node_modules |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | agent-base | 9.0.0 | MIT | ✅ 宽松 | node_modules |
+| agent-base | 7.1.4 | MIT | ✅ 宽松 | node_modules |
 | ansi-regex | 5.0.1 | MIT | ✅ 宽松 | node_modules |
 | ansi-styles | 4.3.0 | MIT | ✅ 宽松 | node_modules |
 | argparse | 1.0.10 | MIT | ✅ 宽松 | node_modules |
@@ -134,6 +137,8 @@
 | emoji-regex | 8.0.0 | MIT | ✅ 宽松 | node_modules |
 | encoding-sniffer | 0.2.1 | MIT | ✅ 宽松 | node_modules |
 | entities | 4.5.0 | BSD-2-Clause | ✅ 宽松 | node_modules |
+| entities | 7.0.1 | BSD-2-Clause | ✅ 宽松 | node_modules |
+| entities | 6.0.1 | BSD-2-Clause | ✅ 宽松 | node_modules |
 | extend | 3.0.2 | MIT | ✅ 宽松 | node_modules |
 | fake_async | 1.3.3 | MIT | ✅ 宽松 | pubspec |
 | fast-sha256 | 1.3.0 | Unlicense | ✅ 宽松 | node_modules |
@@ -179,6 +184,7 @@
 | http | 1.6.0 | MIT | ✅ 宽松 | pubspec |
 | http_parser | 4.1.2 | MIT | ✅ 宽松 | pubspec |
 | http-proxy-agent | 9.1.0 | MIT | ✅ 宽松 | node_modules |
+| https-proxy-agent | 7.0.6 | MIT | ✅ 宽松 | node_modules |
 | https-proxy-agent | 9.1.0 | MIT | ✅ 宽松 | node_modules |
 | iconv-lite | 0.6.3 | MIT | ✅ 宽松 | node_modules |
 | ignore | 7.0.8 | MIT | ✅ 宽松 | node_modules |
@@ -277,7 +283,9 @@
 | record_use | 1.1.1 | MIT | ✅ 宽松 | pubspec |
 | require-directory | 2.1.1 | MIT | ✅ 宽松 | node_modules |
 | require-main-filename | 2.0.0 | ISC | ✅ 宽松 | node_modules |
+| retry | 0.12.0 | MIT | ✅ 宽松 | node_modules |
 | retry | 0.13.1 | MIT | ✅ 宽松 | node_modules |
+| safe-buffer | 5.1.2 | MIT | ✅ 宽松 | node_modules |
 | safe-buffer | 5.2.1 | MIT | ✅ 宽松 | node_modules |
 | safer-buffer | 2.1.2 | MIT | ✅ 宽松 | node_modules |
 | screen_retriever | 0.2.2 | MIT | ✅ 宽松 | pubspec |
@@ -318,6 +326,7 @@
 | typed_data | 1.4.0 | MIT | ✅ 宽松 | pubspec |
 | typescript | 5.9.3 | Apache-2.0 | ✅ 宽松 | node_modules |
 | underscore | 1.13.8 | MIT | ✅ 宽松 | node_modules |
+| undici | 8.12.4 | MIT | ✅ 宽松 | node_modules |
 | undici | 7.30.2 | MIT | ✅ 宽松 | node_modules |
 | undici-types | 8.9.0 | MIT | ✅ 宽松 | node_modules |
 | url_launcher | 6.3.3 | MIT | ✅ 宽松 | pubspec |

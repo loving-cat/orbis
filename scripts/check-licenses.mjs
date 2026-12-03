@@ -149,6 +149,10 @@ function readNodePackage(dir, name) {
     version: String(pkg.version ?? '?'),
     license: String(license ?? ''),
     source: 'node_modules',
+    // 平台专用包（可选依赖里的预编译二进制）：`os` / `cpu` 是 npm 官方的平台声明。
+    // 清单只会在当前这台机器上生成，别的系统装到的就是另一套（如 canvas-win32 vs canvas-linux）。
+    // 所以“清单里没有”对这类包不能算错，只能提示。
+    platformSpecific: Array.isArray(pkg.os) || Array.isArray(pkg.cpu),
   };
 }
 
@@ -156,18 +160,40 @@ function nodePackages() {
   const root = path.join(ROOT, 'server', 'node_modules');
   if (!fs.existsSync(root)) return { missing: true, list: [] };
   const list = [];
-  for (const entry of fs.readdirSync(root)) {
-    if (entry.startsWith('.')) continue;
-    const dir = path.join(root, entry);
-    if (entry.startsWith('@')) {
-      for (const sub of fs.readdirSync(dir)) {
-        if (sub.startsWith('.')) continue;
-        list.push(readNodePackage(path.join(dir, sub), `${entry}/${sub}`));
+  const seen = new Set(); // name@version
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir); } catch { return; }
+    for (const entry of entries) {
+      if (entry.startsWith('.')) continue;
+      const full = path.join(dir, entry);
+      if (entry.startsWith('@')) {
+        let subs = [];
+        try { subs = fs.readdirSync(full); } catch { continue; }
+        for (const sub of subs) {
+          if (sub.startsWith('.')) continue;
+          collect(path.join(full, sub), `${entry}/${sub}`);
+        }
+        continue;
       }
-      continue;
+      collect(full, entry);
     }
-    if (fs.statSync(dir).isDirectory()) list.push(readNodePackage(dir, entry));
-  }
+  };
+  const collect = (dir, name) => {
+    let stat;
+    try { stat = fs.lstatSync(dir); } catch { return; }
+    // 符号链接（npm link / workspaces）不跟：会绕圈，而且指向的是仓库外的东西。
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+    const pkg = readNodePackage(dir, name);
+    const key = `${pkg.name}@${pkg.version}`;
+    if (!seen.has(key)) { seen.add(key); list.push(pkg); }
+    // ★ 嵌套的 node_modules 也要扫：npm 的提升结果随平台/已装集而变，
+    //   只看顶层的话，Windows 上被嵌在里面的包到 Linux 上被提升到顶层，
+    //   就会被当成“新依赖”（2026-12-03 CI 实际发生过：7 个 @stablelib/*）。
+    const nested = path.join(dir, 'node_modules');
+    if (fs.existsSync(nested)) walk(nested);
+  };
+  walk(root);
   return { missing: false, list };
 }
 
@@ -352,6 +378,30 @@ function sourceScanned(source, missing) {
 }
 
 /**
+ * 直接依赖的名字。
+ *
+ * 为什么要它：`server/package-lock.json` 有意不入库，于是“这次装到了哪些**传递**
+ * 依赖”根本不确定 —— 同一份 package.json，今天和下周装出来的树不一样（实测：
+ * CI 里多出一整棵 @stablelib/*，本机 `npm install` 却报 up to date）。
+ * 那不是谁忘了改清单，是上游飘了。
+ *
+ * 所以“清单里没有”要分两种：
+ *   · 直接依赖（package.json 里写着的）—— 开发者加的，漏登记就是真错；
+ *   · 传递依赖 —— 只提示，否则闸门会被上游发版拖成永久红。
+ */
+function directDependencyNames() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'package.json'), 'utf8'));
+    return new Set([
+      ...Object.keys(pkg.dependencies ?? {}),
+      ...Object.keys(pkg.optionalDependencies ?? {}),
+    ]);
+  } catch {
+    return new Set();
+  }
+}
+
+/**
  * 版本是否确定。
  *
  * `pubspec.lock` / `Cargo.lock` 都入库 —— 装的就是锁里那版，清单没登记这个版本
@@ -367,9 +417,12 @@ const versionDeterministic = (source) => source !== 'node_modules';
  *   · `missing`    机器上有、清单里没登记（新依赖忘了重新生成，或版本没登记）；
  *   · `mismatch`   同一版本，但许可证或判定不一致（换了许可证 / 手改放宽）；
  *   · `stale`      版本不同且来源不确定（node_modules）—— **不算错**，只提醒；
+ *   · `optional`   平台专用包（可选依赖的预编译二进制）不在清单里 —— 别的系统的清单
+ *                  本就不可能列全，只提示；
+ *   · `transitive` 传递依赖不在清单里 —— 没 lockfile 时集合不确定，只提示；
  *   · `unchecked`  清单里有、这次没扫到 —— 也不算错，但要报出来。
  */
-function diffAgainstDoc(rows, docRows, missing = {}) {
+function diffAgainstDoc(rows, docRows, missing = {}, direct = new Set()) {
   // 同一 name|source 可能有多版本同时存在（Cargo.lock 里 miniz_oxide 就同时有
   // 0.8.9 与 0.9.1）。所以清单那侧存成集合，而不是单值。
   const docPairs = new Map(); // key → Set<license\0verdict>
@@ -384,13 +437,22 @@ function diffAgainstDoc(rows, docRows, missing = {}) {
   const missingRows = [];
   const mismatch = [];
   const stale = [];
+  const optional = [];
+  const transitive = [];
   const seen = new Set();
   for (const row of rows) {
     const key = rowKey(row);
     seen.add(key);
     const pairs = docPairs.get(key);
     if (!pairs) {
-      missingRows.push(row);
+      if (row.platformSpecific) {
+        // 平台专用包（`os`/`cpu`）：Windows 的清单里不会有 canvas-linux，反之亦然。
+        optional.push(row);
+      } else if (row.source === 'node_modules' && !direct.has(row.name)) {
+        transitive.push(row);
+      } else {
+        missingRows.push(row);
+      }
       continue;
     }
     const versions = docVersions.get(key);
@@ -418,7 +480,7 @@ function diffAgainstDoc(rows, docRows, missing = {}) {
     }
   }
   const unchecked = docRows.filter((r) => !seen.has(rowKey(r)) && !sourceScanned(r.source, missing));
-  return { missing: missingRows, mismatch, stale, unchecked };
+  return { missing: missingRows, mismatch, stale, optional, transitive, unchecked };
 }
 
 // ---------------------------------------------------------------- 汇总
@@ -434,17 +496,22 @@ const rows = scanned.map((p) => ({ ...p, ...classify(p.license) }));
 rows.sort((a, b) => a.name.localeCompare(b.name));
 
 // `--check`：清单必须跟机器对得上（单向比对，见文件头说明）。
-let drift = { missing: [], mismatch: [], stale: [], unchecked: [] };
+let drift = { missing: [], mismatch: [], stale: [], optional: [], transitive: [], unchecked: [] };
 if (checkOnly) {
   if (!fs.existsSync(OUT)) {
     console.error(`\n✗ 找不到 ${path.relative(process.cwd(), OUT) || OUT}：先跑一次 node scripts/check-licenses.mjs 生成`);
     process.exit(1);
   }
-  drift = diffAgainstDoc(rows, parseDocRows(fs.readFileSync(OUT, 'utf8')), {
-    node: node.missing,
-    dart: dart.missing || (checkOnly && dart.list.some((p) => p.unverified)),
-    rust: rust.missing || (checkOnly && rust.list.some((p) => p.unverified)),
-  });
+  drift = diffAgainstDoc(
+    rows,
+    parseDocRows(fs.readFileSync(OUT, 'utf8')),
+    {
+      node: node.missing,
+      dart: dart.missing || (checkOnly && dart.list.some((p) => p.unverified)),
+      rust: rust.missing || (checkOnly && rust.list.some((p) => p.unverified)),
+    },
+    directDependencyNames(),
+  );
 }
 
 const counts = new Map();
@@ -517,6 +584,15 @@ if (drift.stale.length) {
   for (const line of drift.stale.filter((l) => l.includes('许可证也变了'))) {
     console.log(`     · ${line}`);
   }
+}
+if (drift.optional.length) {
+  console.log(`   （${drift.optional.length} 个平台专用包只在本系统装有：别的系统清单里列不到，不算错）`);
+  for (const row of drift.optional) console.log(`     · ${row.name}@${row.version}（${row.license || '未声明'}）`);
+}
+if (drift.transitive.length) {
+  console.log(`   （${drift.transitive.length} 个传递依赖清单里没有：没有入 lockfile，装的集合本来就不固定，不算错）`);
+  for (const row of drift.transitive.slice(0, 10)) console.log(`     · ${row.name}@${row.version}（${row.license || '未声明'}）`);
+  if (drift.transitive.length > 10) console.log(`     · …还有 ${drift.transitive.length - 10} 个`);
 }
 if (skippedUnverified) {
   console.log(`   （${skippedUnverified} 个组件本机没有源码：许可证未核对，不算错）`);

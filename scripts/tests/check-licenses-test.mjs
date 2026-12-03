@@ -26,11 +26,19 @@ function makeRoot() {
   return root;
 }
 
-function addPkg(root, name, version, license) {
-  const dir = path.join(root, 'server', 'node_modules', name);
+function addPkg(root, name, version, license, extra = {}, base = '') {
+  const dir = path.join(root, 'server', 'node_modules', base, name);
   fs.mkdirSync(dir, { recursive: true });
-  const pkg = { name, version, ...(license === undefined ? {} : { license }) };
+  const pkg = { name, version, ...(license === undefined ? {} : { license }), ...extra };
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg), 'utf8');
+}
+
+/** 写一份 fixture 的 package.json：只有写在这里的才算「直接依赖」，漏登记才红。 */
+function setDeps(root, names) {
+  fs.writeFileSync(path.join(root, 'server', 'package.json'), JSON.stringify({
+    name: 'fixture', private: true,
+    dependencies: Object.fromEntries(names.map((n) => [n, '^1.0.0'])),
+  }), 'utf8');
 }
 
 function run(root, args = []) {
@@ -77,15 +85,33 @@ test('CL-1 生成后立刻 --check 通过', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('CL-2 新增依赖没写进清单 → 红，并点名', () => {
+test('CL-2 直接依赖没写进清单 → 红，并点名', () => {
   const root = makeRoot();
   addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  setDeps(root, ['a-mit']);
   run(root);
   addPkg(root, 'b-new', '2.3.4', 'Apache-2.0');
+  // b-new 写进了 package.json：这就是「开发者加了依赖忘了改清单」，必须红
+  setDeps(root, ['a-mit', 'b-new']);
   const check = run(root, ['--check']);
-  assert.equal(check.status, 1, '新增依赖必须让闸变红');
+  assert.equal(check.status, 1, '直接依赖漏登记必须让闸变红');
   assert.match(check.stderr, /清单里没有 b-new@2\.3\.4/);
   assert.match(check.stderr, /node scripts\/check-licenses\.mjs/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-2b 传递依赖清单里没有 → 绿，只提示（没 lockfile，集合本来就不固定）', () => {
+  // 实测过的场景：CI 的 npm install 多装了一整棵 @stablelib/*，
+  // 而本机 npm install 报 up to date。那不是谁忘了改清单，是上游飘了。
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  setDeps(root, ['a-mit']);
+  run(root);
+  addPkg(root, 'c-transitive', '0.9.0', 'ISC'); // 不在 package.json 里
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /传递依赖清单里没有/);
+  assert.match(check.stdout, /c-transitive@0\.9\.0/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -226,6 +252,33 @@ test('CL-9 未声明许可证 → 未知，红', () => {
   const check = run(root, ['--check']);
   assert.equal(check.status, 1);
   assert.match(check.stderr, /a-nolicense@0\.0\.1 — 未声明/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-11 嵌套 node_modules 里的包也要扫到（提升结果随平台变）', () => {
+  // npm 的提升结果不固定：同一个包在 Windows 上可能嵌在某个依赖下面，到 Linux
+  // 上被提升到顶层。只扫顶层就会把 Linux 上被提升的那份当“新依赖”，假红。
+  const root = makeRoot();
+  addPkg(root, 'a-outer', '1.0.0', 'MIT');
+  addPkg(root, 'b-inner', '2.0.0', 'ISC', {}, path.join('a-outer', 'node_modules'));
+  run(root);
+  const doc = readDoc(root);
+  assert.match(doc, /\| b-inner \| 2\.0\.0 \| ISC \|/);
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 0, check.stderr);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-12 平台专用包（os/cpu 声明）不在清单里 → 只提示，不算错', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  run(root);
+  // Linux 上装到的是 canvas-linux，而清单是在 Windows 上生成的（只有 canvas-win32）
+  addPkg(root, 'canvas-linux-x64-gnu', '0.1.80', 'MIT', { os: ['linux'], cpu: ['x64'] });
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /平台专用包只在本系统装有/);
+  assert.match(check.stdout, /canvas-linux-x64-gnu@0\.1\.80/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
