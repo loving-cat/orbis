@@ -7,6 +7,7 @@
  * 会往一个没人读的地方搬。这里锁的就是那份平台规则。
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import {
@@ -72,6 +73,17 @@ test('两个路径互不包含（迁移工具会拒绝父子目录，这里先�
     assert.equal(p.target.startsWith(p.legacy + path.sep), false);
     assert.equal(p.legacy.startsWith(p.target + path.sep), false);
   }
+});
+
+test('★ Windows 缺 LOCALAPPDATA：落到 AppData/Local/orbis/data，且 config 与服务端同源', () => {
+  // 真机事故：config.js 以前自己实现了一遍平台规则，Windows 没有 LOCALAPPDATA 时
+  // 掉进 Linux 分支（.local/share），和 `orbis migrate` 算出来的目录对不上。
+  const p = userDataPaths({ platform: 'win32', env: {}, homedir: 'C:\\Users\\you' });
+  assert.equal(p.target, path.join('C:\\Users\\you', 'AppData', 'Local', 'orbis', 'data'));
+
+  // 守住「只留一份规则」：config 必须复用纯函数，不能又长出一份实现
+  const source = fs.readFileSync(new URL('../src/config.js', import.meta.url), 'utf8');
+  assert.match(source, /return path\.join\(userDataBaseDir\(\), HOME_DIR_NAME, 'data'\);/);
 });
 
 console.log(`\nuser-dirs: ${pass} 通过 / ${fail} 失败`);

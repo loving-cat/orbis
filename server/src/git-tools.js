@@ -8,10 +8,10 @@
  * 这个文件只做三件事：把工具参数收成 git-ops 的 op、把结果讲成人话、
  * 提交后做一次"退出码 + HEAD 是否前进"的核对（规格 §7.1：结果真实性）。
  *
- * ## 为什么不给 push
+ * ## push 走确认，不硬塞
  *
- * G2（push/merge）要走用户确认，而确认框架（P0-4）还没做。
- * 先提供一个"能推但只写日志"的假确认比不提供更糟 ——
+ * G2（push）已经落地，但**必须用户确认**：`git_push` 先申请一次性 ticket，
+ * 用户批了才带 ticket 真推。把"能推但只写日志"的假动作放进来比不提供更糟 ——
  * 用户会以为那两个字挡住了什么。
  *
  * ## hooks 会跑
@@ -271,7 +271,7 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
       label: '提交（本地）',
       description:
         '在本地创建一次提交。**这是普通本地提交**，不会推到远端 —— '
-        + 'push 要用户确认（现在还没做确认框架，所以这里不提供 push）。\n'
+        + '要推请用 git_push（它先发确认卡，批准后带 ticket 才真的推）。\n'
         + '提交信息写清楚"改了什么、为什么"，不要写"update"。\n'
         + '注意：项目的 git hooks 会照常执行（不会偷偷跳过）。',
       parameters: Type.Object({

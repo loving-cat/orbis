@@ -104,14 +104,12 @@ export function noticeLegacyDataIfAny({ home, base = userDataBaseDir(), log = ()
 }
 
 function userDataDir() {
-  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
-    return path.join(resolveHomeDir(process.env.LOCALAPPDATA), 'data');
-  }
-  if (process.platform === 'darwin') {
-    return path.join(resolveHomeDir(path.join(os.homedir(), 'Library', 'Application Support')), 'data');
-  }
-  const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
-  return path.join(resolveHomeDir(base), 'data');
+  // ★ 平台规则只留一份（user-dirs.js）：以前这里自己实现了一遍，Windows 缺
+  //   LOCALAPPDATA 时会掉进下面的 Linux 分支（`.local/share`），和 migrate 工具
+  //   算出来的目录对不上 —— 服务端与迁移各搬各的。现在两边同源：
+  //   `<平台数据根>/<orbis>/data`，Windows 没 LOCALAPPDATA 时退到
+  //   `%HOME%\AppData\Local\orbis\data`。
+  return path.join(userDataBaseDir(), HOME_DIR_NAME, 'data');
 }
 
 /**

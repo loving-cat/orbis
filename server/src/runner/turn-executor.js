@@ -237,7 +237,8 @@ async function runWithLease(
   // ★ 泳道键：主会话 / #fb / #clone_<id> / #clone_<id>#fb —— 分身 A/B 的报告互不覆盖
   const scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
   const scopeReady = runner.activateReportScope(scopeKey, reports);
-  if (!scopeReady) {
+  if (!scopeReady && isManaged) {
+    // 只有受管轮真的需要报告通道；非受管普通轮没人订阅，这条日志只会刷屏。
     log('报告通道未能激活，本轮不接受阶段报告：', scopeKey);
   }
   const managedCancelTask = managed.kind === 'managed' ? (managed.context?.taskRunId ?? null) : null;

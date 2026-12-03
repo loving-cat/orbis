@@ -36,10 +36,10 @@ export const MAX_WORKERS = 2;
 
 let seq = 0;
 
-/** 单条任务的结果形状：`{ok:true, value}` 或 `{ok:false, error}`。 */
 /** 队列上限：再多的任务就明确拒绝，避免一次拖进上千个附件把内存/句柄吃光。 */
 const MAX_QUEUE = 16;
 
+/** 单条任务的结果形状：`{ok:true, value}` 或 `{ok:false, code, error}`。 */
 function fail(error, code = 'extract_failed') {
   return { ok: false, code, error: String(error ?? '解析失败').slice(0, 400) };
 }

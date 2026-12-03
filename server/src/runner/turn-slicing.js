@@ -181,20 +181,7 @@ export function softDeadlineTimeout({
 }
 
 /**
- * 回合收尾续跑守卫（相当于 Claude Code 的 Stop hook）。
- *
- * 每次模型收手后判一次：是「半路停下来问」就追加一句「继续执行」，直到：
- * 判定不用催 / 次数用完 / 催了以后仍只回文字（说明真需要用户）/ 外部要求停下。
- *
- * @param {object} p
- * @param {number} p.max 最多催几次
- * @param {() => boolean} p.isStopped 终止、软截止、出错等：不再催
- * @param {() => object} p.readInput 当前状态 → shouldNudge 的输入（含 toolCalls 计数）
- * @param {(verdict:object, n:number) => void} p.onNudge 催之前（记日志、气泡里留一句）
- * @param {(text:string) => Promise<any>} p.nudge 真正把话发进会话
- * @returns {Promise<number>} 一共催了几次
- */
-/**
+
  * 软截止时把「收尾通知」steer 进会话（在当前工具跑完、下次调模型前送达）。
  *
  * 拆出来的理由：执行器里这段只是「判断会话还在不在跑 → 拼文案 → steer」，
@@ -220,6 +207,20 @@ export function steerWrapUp({ entry, managed = false, reason = 'time', canContin
   return true;
 }
 
+/**
+ * 回合收尾续跑守卫（相当于 Claude Code 的 Stop hook）。
+ *
+ * 每次模型收手后判一次：是「半路停下来问」就追加一句「继续执行」，直到：
+ * 判定不用催 / 次数用完 / 催了以后仍只回文字（说明真需要用户）/ 外部要求停下。
+ *
+ * @param {object} p
+ * @param {number} p.max 最多催几次
+ * @param {() => boolean} p.isStopped 终止、软截止、出错等：不再催
+ * @param {() => object} p.readInput 当前状态 → shouldNudge 的输入（含 toolCalls 计数）
+ * @param {(verdict:object, n:number) => void} p.onNudge 催之前（记日志、气泡里留一句）
+ * @param {(text:string) => Promise<any>} p.nudge 真正把话发进会话
+ * @returns {Promise<number>} 一共催了几次
+ */
 export async function runContinuationGuard({ max, isStopped, readInput, onNudge, nudge }) {
   let nudges = 0;
   let toolsAtNudge = -1;

@@ -338,8 +338,10 @@ try {
     assert.equal(multi.tools.includes('bash'), true, '多人部门里负责人也要能动手');
     assert.equal(f.captures.length, 2);
   });
-  await test('★ 主控的服务端系统提示：花名册/聊天记录指引 + 建会话团队快照', async () => {
-    // 真机事故：主控声称「我看不到花名册」，要读今天的聊天记录时去 bash 翻磁盘。
+  await test('★ 主控的服务端系统提示：只有团队快照，花名册/查记录改由工具 promptSnippet 承担', async () => {
+    // 真机事故：主控声称「我看不到花名册」，要读聊天记录时去 bash 翻磁盘。
+    // 现在的修法是「一处真源」：能力说明写在工具的 promptSnippet 里，
+    // 系统提示不再抄一份静态规则（抄两份时改工具描述会漏改，还白占上下文）。
     const f = fixture();
     const chief = store.getBot('chief') ?? store.mainBot();
     const dept = store.createGroup({
@@ -349,13 +351,18 @@ try {
     const dm = store.ensureDm(chief.id);
     const o = (await f.builder(dm.id, chief.id)).session.options;
     const prompt = (o.resourceLoader.options.appendSystemPrompt ?? []).join(String.fromCharCode(10));
-    for (const tool of ['list_bots', 'list_departments', 'read_department']) {
-      assert.ok(prompt.includes(tool), `主控系统提示里要提到 ${tool}`);
-    }
-    assert.match(prompt, /groupId="here"/, '要教它查本会话传 here');
-    assert.match(prompt, /不要用 bash 翻磁盘/);
+
     assert.ok(prompt.includes('快照验证组'), '要带建会话时的团队快照');
     assert.match(prompt, /最新以 list_bots \/ list_departments 为准/);
+    // 静态规则必须已经删掉（否则又变成两处口径）
+    assert.equal(prompt.includes('【团队花名册与聊天记录】'), false, '系统提示不许再抄一份能力说明');
+
+    // 指引改由工具的 promptSnippet 承担
+    const byName = new Map(o.customTools.map((tool) => [tool.name, tool]));
+    const readDept = byName.get('read_department');
+    assert.ok(readDept?.promptSnippet?.includes('groupId="here"'), 'read_department 的 snippet 要教它查本会话传 here');
+    assert.match(readDept.promptSnippet, /不要用 bash 翻磁盘/);
+    assert.ok(byName.get('list_bots')?.promptSnippet?.length >= 8);
     assert.ok(store.getRoom(dept.id), '（快照来源部门应当存在）');
   });
 

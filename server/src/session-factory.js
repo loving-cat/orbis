@@ -142,6 +142,12 @@ export const DSML_CONTEXT_EXTENSION = Object.freeze({
   },
 });
 
+/**
+ * 建会话的工厂：按房间/bot 组装模型、工具、扩展与资源加载器。
+ *
+ * 边界：这里只做「装配」（把 runner/health/store 的现状翻译成一次会话），
+ * 不持有会话生命周期 —— 释放、LRU、忙闲标记都在 `pi-runner.js` 那一层。
+ */
 export function createSessionBuilder({
   runner, health, resolveModel, modelLabel,
   config: scopedConfig = null,
