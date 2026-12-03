@@ -197,6 +197,37 @@ test('(g) 真实仓库：check-style 退出码 0，strict 无问题，名单有�
   assert.deepEqual(twice, once, '收紧必须幂等');
 });
 
+test('(h) 名单 JSON 损坏：--tighten-ratchet 不覆盖原文件，也不把历史大文件误报成新文件', () => {
+  // 一个少写的逗号就能让 JSON.parse 抛错。旧实现会在收紧时拿空对象覆盖名单、
+  // 并把 70 多个已登记的大文件全报成“新文件超限” —— 两种都很难看出真原因。
+  const root = makeRoot();
+  const scriptsDir = path.join(root, 'scripts');
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  for (const name of ['check-style.mjs', 'file-size-ratchet.mjs']) {
+    fs.copyFileSync(path.join(REPO_ROOT, 'scripts', name), path.join(scriptsDir, name));
+  }
+  // 同时放一个已登记的大文件：如果实现没跳过体积检查，它会被报成“新文件超限”
+  mk(root, 'server/src/big.js', 900);
+  const broken = '{ "_comment": "fixture", "entries": { "server/src/big.js": 1000, ';
+  fs.writeFileSync(path.join(scriptsDir, 'file-size-ratchet.json'), broken, 'utf8');
+
+  const run = spawnSync(process.execPath, [path.join(scriptsDir, 'check-style.mjs'), '--tighten-ratchet'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 1, '名单读不出来必须红');
+  const output = `${run.stdout}
+${run.stderr}`;
+  assert.match(output, /读不到 scripts\/file-size-ratchet\.json/);
+  assert.ok(!/新文件超出体积上限/.test(output), '名单坏了就别再拿它判体积，否则全是假问题');
+  assert.equal(
+    fs.readFileSync(path.join(scriptsDir, 'file-size-ratchet.json'), 'utf8'),
+    broken,
+    '损坏的名单必须原样留在那儿 —— 不许用空对象覆盖',
+  );
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\ncheck-style: ${results.length - failed.length}/${results.length} 通过`);
 if (failed.length) process.exit(1);

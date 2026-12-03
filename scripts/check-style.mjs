@@ -264,7 +264,9 @@ function readRatchet() {
     return JSON.parse(fs.readFileSync(RATCHET_FILE, 'utf8'));
   } catch (err) {
     problems.push(`读不到 scripts/file-size-ratchet.json：${err?.message || err}`);
-    return { entries: {} };
+    // ★ 返回 null 而不是空对象：空对象在 --tighten-ratchet 下会被当成“全都是幽灵条目”，
+    //   然后**用空名单覆盖掉原文件** —— 一个少写的逗号就能把 70 多条历史记录清零。
+    return null;
   }
 }
 
@@ -281,34 +283,42 @@ function saveRatchet(next) {
 }
 
 let ratchet = readRatchet();
+let ratchetEntryCount = 0;
+let sizeCheck = { problems: [], hints: [] };
 
-if (ARGS.has('--tighten-ratchet')) {
-  const before = ratchet.entries ?? {};
-  const next = tightenRatchet({ root: ROOT, ratchet });
-  const after = next.entries ?? {};
-  const lowered = [];
-  const dropped = [];
-  for (const [rel, oldLimit] of Object.entries(before)) {
-    if (!Object.prototype.hasOwnProperty.call(after, rel)) dropped.push(rel);
-    else if (after[rel] !== oldLimit) lowered.push(`${rel}: ${oldLimit} → ${after[rel]}`);
+if (ratchet === null) {
+  // ★ 名单坏了：不收紧、不写回（绝不用空对象覆盖掉那份名单 —— 上面 readRatchet
+  //   已经把红打出来了），也跳过体积检查：否则 70 多个历史大文件会被当成
+  //   “新文件超限”，输出一堆假问题，把真正的原因（JSON 坏了）埋在下面。
+} else {
+  if (ARGS.has('--tighten-ratchet')) {
+    const before = ratchet.entries ?? {};
+    const next = tightenRatchet({ root: ROOT, ratchet });
+    const after = next.entries ?? {};
+    const lowered = [];
+    const dropped = [];
+    for (const [rel, oldLimit] of Object.entries(before)) {
+      if (!Object.prototype.hasOwnProperty.call(after, rel)) dropped.push(rel);
+      else if (after[rel] !== oldLimit) lowered.push(`${rel}: ${oldLimit} → ${after[rel]}`);
+    }
+    if (saveRatchet(next)) {
+      console.log(`ℹ 体积棘轮已收紧：下调 ${lowered.length} 条 / 移出 ${dropped.length} 条`);
+      for (const line of lowered) console.log(`  · ${line}`);
+      for (const rel of dropped) console.log(`  · ${rel}：移出（已删除或已降到移出线以下）`);
+    } else {
+      console.log('ℹ 体积棘轮已经是最紧的，名单没动');
+    }
+    ratchet = next;
   }
-  if (saveRatchet(next)) {
-    console.log(`ℹ 体积棘轮已收紧：下调 ${lowered.length} 条 / 移出 ${dropped.length} 条`);
-    for (const line of lowered) console.log(`  · ${line}`);
-    for (const rel of dropped) console.log(`  · ${rel}：移出（已删除或已降到移出线以下）`);
-  } else {
-    console.log('ℹ 体积棘轮已经是最紧的，名单没动');
-  }
-  ratchet = next;
+
+  sizeCheck = checkFileSizes({
+    root: ROOT,
+    ratchet,
+    strictRatchet: ARGS.has('--strict-ratchet'),
+  });
+  problems.push(...sizeCheck.problems);
+  ratchetEntryCount = Object.keys(ratchet.entries ?? {}).length;
 }
-
-const sizeCheck = checkFileSizes({
-  root: ROOT,
-  ratchet,
-  strictRatchet: ARGS.has('--strict-ratchet'),
-});
-problems.push(...sizeCheck.problems);
-const ratchetEntryCount = Object.keys(ratchet.entries ?? {}).length;
 
 problems.push(...fakeGreenCases());
 

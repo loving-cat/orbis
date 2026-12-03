@@ -57,8 +57,13 @@ function walk(root, rel, ext, out) {
   let entries;
   try {
     entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
-  } catch {
-    return out; // 目录不在（裁剪过的检出）就当没这块
+  } catch (err) {
+    // 只吞“这个目录不存在/不是目录”（裁剪过的检出、被删掉的子树）。
+    // 其它错误（EACCES、EBUSY、路径过长…）必须往外抛：静默返回空列表会让
+    // 整个扫描变成“0 个文件”，结果是所有登记条目一起被报成幽灵路径 ——
+    // 真原因（读不了目录）反而看不到。
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return out;
+    throw err;
   }
   for (const entry of entries) {
     const child = `${rel}/${entry.name}`;
