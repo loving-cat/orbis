@@ -7,6 +7,7 @@ import { bus as defaultBus } from '../bus.js';
 import { metaFor } from '../attachments.js';
 import { readContext } from '../context-budget.js';
 import { MERGE_QUIET_MS } from '../merge-messages.js';
+import { baseBotIdOfKey } from './session-lanes.js';
 
 /**
  * 多久之内又来一条，算"连发"（于是开始攒）。
@@ -110,4 +111,39 @@ export function emitContext(roomId, botId, session, evBus = defaultBus) {
   const u = readContext(session);
   if (!u) return;
   evBus.emit('event', { t: 'context', roomId, botId, ...u });
+}
+
+/**
+ * 现在「谁在干活」：给 WS hello 用的忙碌快照（重连/服务端重启后界面要立刻恢复）。
+ *
+ * 只看两条轨：
+ *   · work：`sessions` 里 busy 且不在压缩中的条目（`compactingOnly` 的 busy 是压缩，
+ *     不是干活 —— 界面上不该显示"正在干活"，否则每次自动压缩都闪一下）；
+ *   · talk：`talkInflight` 里还没中止的旁路问答。
+ *
+ * 键用 `${roomId}:${botId}:${lane}` 去重并排序，保证同一份状态每次输出的顺序一致
+ * （否则客户端会因为顺序抖动反复重绘）。
+ */
+export function collectActiveTyping(runner) {
+  const out = [];
+  const seen = new Set();
+  const push = (roomId, botId, lane) => {
+    if (!roomId || !botId) return;
+    const key = `${roomId}:${botId}:${lane}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ roomId, botId, lane });
+  };
+  for (const [key, entry] of runner?.sessions ?? []) {
+    if (entry?.busy !== true || entry?.compactingOnly === true) continue;
+    const roomId = String(key).split(':')[0];
+    push(roomId, baseBotIdOfKey(roomId, key), 'work');
+  }
+  for (const [key, inflight] of runner?.talkInflight ?? []) {
+    if (!inflight || inflight.aborted === true) continue;
+    const roomId = String(key).split(':')[0];
+    push(roomId, baseBotIdOfKey(roomId, key), 'talk');
+  }
+  out.sort((a, b) => (a.roomId + ':' + a.botId + ':' + a.lane).localeCompare(b.roomId + ':' + b.botId + ':' + b.lane));
+  return out;
 }

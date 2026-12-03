@@ -675,12 +675,16 @@ export class PiRunner {
   }
 
   async resumeAfterApproval(approval) {
+    // 上次 terminate 留下的 aborting 会把这个房间判成"仍在取消"，用户批了也跑不动
+    if (approval?.roomId) this.aborting.delete(approval.roomId);
     return resumeApprovalInRunner(this, approval);
   }
 
   async runAutomation(automation) {
     const room = this.store.getRoom(automation?.roomId);
     if (!room) return { ok: false, error: '会话不存在' };
+    // 定时任务是新的一轮：粘着的 aborting 属于上一轮，必须清掉
+    this.aborting.delete(room.id);
     const botId = automation.botId ?? this.targetBotFor(room);
     if (!botId) return { ok: false, error: '这个会话里没有 bot' };
 
@@ -706,6 +710,8 @@ export class PiRunner {
   async dispatchToGroup({ roomId, text, fromBotId = null, summary = null }) {
     const room = this.store.getRoom(roomId);
     if (!room) return { ok: false, error: '部门不存在' };
+    // 同上：派活是新一轮，别被上一轮残留的终止标记误拦成 ALREADY_CANCELLED
+    this.aborting.delete(roomId);
     const chief = fromBotId ? this.store.getBot(fromBotId) : this.store.mainBot();
     const msg = this.store.appendMessage({
       roomId,

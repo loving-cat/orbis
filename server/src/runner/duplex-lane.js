@@ -799,6 +799,9 @@ export async function sendUserMessage(
         return { userMessage, bot, queued: true, requestId: request.scope.requestId };
       }
 
+      // ★ 上一轮 terminate 留下的 aborting 只属于上一轮：新的一句话是新一轮，
+      //   不清掉会在这里直接抛「插话失败：已终止」（真机：终止后怎么插话都不进去）。
+      runner.aborting.delete(roomId);
       if (!entry?.session) {
         throw Object.assign(new Error('会话还没就绪，稍后再发'), { code: 'NOT_READY' });
       }

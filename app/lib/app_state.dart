@@ -34,6 +34,7 @@ import 'server/local_token.dart';
 import 'server/options.dart';
 import 'text_utils.dart';
 import 'update_info.dart';
+import 'typing_restore.dart';
 
 /// 全局状态：连接、房间、消息、流式输出。
 /// 把新成员接到名单后面：去重、保持原有顺序。
@@ -3389,6 +3390,9 @@ class AppState extends ChangeNotifier {
         //   botId 永远留在集合里 —— 输入框上方会一直转圈显示
         //   "某某 正在做：xxx"，而实际上那轮早结束了，再也不会发 false。
         typingBots.clear();
+        // 再按服务端快照恢复「谁在干活」：那一轮可能已经跑了一半，不会再发 typing=true。
+        restoreActiveTyping(ev['activeTyping'], typing: typing, workingBots: workingBots,
+            talkingBots: talkingBots, typingBots: typingBots);
         queued.clear();
         _invalidateAttachmentCache(ev['attachmentDeletionRevision']);
         // ★ 断线期间已经结束的 streaming 消息，本地必须处理掉。

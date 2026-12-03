@@ -18,6 +18,7 @@ import { attachmentDeletionRevision, withoutDeletedAttachments } from './attachm
 import { serverInfo, LOCAL_DEVICE, hostAllowed, isLoopback, isLocalToken } from './http.js';
 import { log, timingSafeEqual } from './util.js';
 import { activeTls } from './tls.js';
+import { collectActiveTyping } from './runner/runner-utils.js';
 
 /**
  * 首次接单请求的发送：预约 → 作用域 → 理解轮 → 收尾。
@@ -220,6 +221,8 @@ export function attachWs(server, { runner }) {
         recentTaskRuns: snap.recentTaskRuns,
         // 主控汇总：断线重连/服务端重启后界面要立刻恢复浮窗，不能等下一次变更事件
         summaries: store.pendingChiefSummaries(),
+        // 「谁在干活」：重连后不能等下一次 typing 事件（那一轮可能已经在跑了一半）
+        activeTyping: collectActiveTyping(runner),
       }),
     );
     log(`📱 ${device.name} 已连接（在线 ${wss.clients.size}）`);

@@ -116,6 +116,8 @@ export function createChiefSummaryRunner({ runner, store, logFn = null } = {}) {
     if (!main) return { skipped: 'no-main' };
     const roomId = batch.originRoomId;
     if (!roomId) return { skipped: 'no-room' };
+    // 汇总轮是新的一轮：上一轮 terminate 留下的标记不能把交卷轮拦死
+    runner.aborting?.delete?.(roomId);
 
     inflight.add(batch.id);
     try {

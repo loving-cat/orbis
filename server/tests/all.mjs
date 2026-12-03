@@ -179,6 +179,7 @@ const TESTS = [
   'live-work-snapshot',
   'full-duplex',
   'dm-blackhole',
+  'abort-and-hello-typing',
   'session-append-array',
   'real-sdk-lanes',
   'jarvis-mode',
