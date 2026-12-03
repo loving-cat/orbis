@@ -9,6 +9,7 @@
 import { log } from '../util.js';
 import { shells } from '../shells.js';
 import { readForModel } from '../attachments.js';
+import { withTimeout } from '../session-refresh.js';
 import { parseMentions } from '../mentions.js';
 import { RunUsage } from '../run-stats.js';
 import { providerLeaseScope } from '../provider-updates.js';
@@ -314,7 +315,11 @@ export async function executeTalkItem(runner, item, inflight) {
     });
 
     const buildTalk = ensureTalkBuilder(runner);
-    talkEntry = await buildTalk(roomId, botId, { talkLane: true, snapshotPrompt });
+    talkEntry = await withTimeout(
+      buildTalk(roomId, botId, { talkLane: true, snapshotPrompt }),
+      runner.config?.sessionBuildTimeoutMs ?? 30_000,
+      '旁路会话初始化超时',
+    );
     if (!talkEntry?.session) throw new Error('旁路会话初始化失败');
     inflight.session = talkEntry.session;
     if (inflight.aborted || runner.aborting.has(roomId)) return;
@@ -384,7 +389,12 @@ export async function executeTalkItem(runner, item, inflight) {
 
     const providerScope = providerLeaseScope(talkEntry.session.model, runner.model);
     await runner.providerUpdates.withLease(
-      () => talkEntry.session.prompt(talkPrompt),
+      () => withTimeout(
+        talkEntry.session.prompt(talkPrompt),
+        runner.config?.talkTimeoutMs ?? 60_000,
+        '旁路回复超时，请稍后重试',
+        { onTimeout: () => { try { talkEntry?.session?.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },
+      ),
       providerScope,
     );
 
@@ -563,9 +573,11 @@ async function replaceDmWorkTurn(runner, { roomId, botId, clean, files, userMess
         });
         if (!request) return execute();
         try {
-          return await runner.withRequestEnvelope(request, roomId, botId, execute);
+          const res = await runner.withRequestEnvelope(request, roomId, botId, execute);
+          // 忙不是收口：留给排队/重试的 accepted()/catch() 去关回执
+          if (res?.code !== 'SESSION_BUSY') scopeSettled = true;
+          return res;
         } finally {
-          scopeSettled = true;
           void runner.drainRequestQueue(roomId, botId);
         }
       },
@@ -1054,9 +1066,10 @@ export async function sendUserMessage(
         const execute = () => runner.run(roomId, botId, promptText, { skipUserMessage: true, attachments: files, human: true });
         if (!request) return execute();
         try {
-          return await runner.withRequestEnvelope(request, roomId, botId, execute);
+          const res = await runner.withRequestEnvelope(request, roomId, botId, execute);
+          if (res?.code !== 'SESSION_BUSY') scopeSettled = true;
+          return res;
         } finally {
-          scopeSettled = true;
           void runner.drainRequestQueue(roomId, botId);
         }
       },

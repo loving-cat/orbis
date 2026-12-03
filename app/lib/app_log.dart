@@ -51,24 +51,28 @@ void _flush() {
   }
 }
 
+/// 日志里敏感查询参数的正则（只建一次：它每条日志都会用）。
+///
+/// 值的边界：& / 空格 / 制表 / 换行 / 引号 / 圆括号 / 方括号 —— 用码点写，
+/// 免得源码里堆一串转义（Dart 与正则引擎各解析一遍，最容易漏一个反斜杠）。
+/// 前缀边界 `(^|[^A-Za-z0-9_])`：避免误伤 `hotkey=1` / `cache_key=abc`
+/// 这类刚好以 key 结尾的字段名。
+const _redactStopCodes = [0x26, 0x20, 0x09, 0x0A, 0x0D, 0x27, 0x22, 0x28, 0x29, 0x5B, 0x5D];
+final RegExp _redactRe = RegExp(
+  '(^|[^A-Za-z0-9_])(access_token|api_key|token|secret|key)='
+  '([^${RegExp.escape(String.fromCharCodes(_redactStopCodes))}]+)',
+  caseSensitive: false,
+);
+
 /// 把日志里 URL / 查询串上的敏感参数值打码。
 ///
 /// 为什么必须做：本机 ws 连接串长这样 —— `ws://127.0.0.1:8787/ws?token=abc123`，
 /// 而 `app.log` 会被用户贴进 issue、也会被"打开日志目录"直接翻出来。
 /// token 是服务端下发的本机凭据，进日志等于进公开仓库。
 ///
-/// 只打码**值**（`token=***`），键原样保留：排查时还要靠它认得出是哪个参数。
-/// 值的边界按规范截到 `&` / 空白 / 引号 / 括号 / 方括号，避免把整条日志吞掉。
+/// 只打码**值**（`token=***`），键与前缀原样保留：排查时还要靠它认得出是哪个参数。
 String redactAppLog(String message) {
-  // 值的边界：& / 空格 / 制表 / 换行 / 引号 / 圆括号 / 方括号。
-  // 用码点写而不是在正则里堆转义：这段字符串本身要被正则引擎和 Dart 各解析一遍，
-  // 写成 `\s` 之类在源码里既难读又容易漏一个反斜杠。
-  final stop = String.fromCharCodes(const [0x26, 0x20, 0x09, 0x0A, 0x0D, 0x27, 0x22, 0x28, 0x29, 0x5B, 0x5D]);
-  final re = RegExp(
-    '(access_token|api_key|token|secret|key)=([^${RegExp.escape(stop)}]+)',
-    caseSensitive: false,
-  );
-  return message.replaceAllMapped(re, (m) => '${m[1]}=***');
+  return message.replaceAllMapped(_redactRe, (m) => '${m[1]}${m[2]}=***');
 }
 
 /// 记一条（会合并 200ms 内的多条，避免崩溃循环刷爆磁盘）

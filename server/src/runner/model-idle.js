@@ -233,12 +233,16 @@ export function announceSdkRetry({ emit = null, roomId = '', botId = '', event =
 export function wireModelWait({
   runner, entry, botId = '', botName = '', log = () => {},
   limitMs = undefined,
+  /** 看门狗开枪时的额外动作（执行器用来 abort 这一轮，让强退兜底开始计时） */
+  onAbort = null,
 } = {}) {
   const idle = createModelIdleGuard({
     ...(limitMs === undefined ? {} : { limitMs }),
     onIdle: (info) => {
       log(`${botName || botId} 等模型 ${Math.round(info.idleMs / 1000)}s 没有进展，中止本次请求`);
       try { entry?.session?.abort?.().catch?.(() => {}); } catch {}
+      // 只 abort 会话不够：一条假死的流不会让 runPromise settle，要连 turnController 一起冒
+      try { onAbort?.(info); } catch {}
     },
   });
   const sdkWatch = createSdkRetryWatch({

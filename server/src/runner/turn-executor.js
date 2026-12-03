@@ -15,6 +15,7 @@ import { shouldContinueAfterSlice } from '../turn-continuation.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
 import { readForModel, saveFromPath } from '../attachments.js';
+import { createAbortRace, withTimeout } from '../session-refresh.js';
 import { mergeBorrowedAttachments } from './sent-attachments.js';
 import { RunUsage, RunTiming, endedByOf } from '../run-stats.js';
 import { providerLeaseScope } from '../provider-updates.js';
@@ -234,14 +235,46 @@ async function runWithLease(
     }, {});
   }
 
-  // ★ 泳道键：主会话 / #fb / #clone_<id> / #clone_<id>#fb —— 分身 A/B 的报告互不覆盖
-  const scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
+  // ★ ensureSession 一返回就进统一 try/finally。
+  //   以前这里是 400 行「裸窗」：任何一步失败（比如 subscribe 抛错）都走不到 finally，
+  //   entry.busy 永远停在 true —— 这个 bot 从此再也起不来，而且日志里只有一句报错。
+  //   下面这些变量先声明在外面，好让 catch/finally 在「初始化到一半就炸」时安全判空清理。
+  let scopeKey = '';
+  let managedCancelTask = null;
+  let turnController = null;
+  let cancelled = () => runner.aborting.has(roomId);
+  let bot = entry.bot;
+  let botMsg;
+  let draft = null;
+  let leadDispatch = null;
+  let usage = null;
+  let meter = null;
+  let timing = null;
+  let responseFailure = null;
+  let steps = [];
+  let claimOrder = () => {};
+  let stepCapHit = false;
+  let toolCalls = 0;
+  let unsubscribe = null;
+  let beforeFiles = null;
+  let afterFiles = null;
+  let changes = () => null;
+  let timeoutHandle = null;
+  let continuationPlan = null;
+  let nextBeforeFiles = null;
+  let deliveryEpochAtStart = 0;
+  let idle = null;
+  let sdkWatch = null;
+  let abortRace = null;
+  try {
+    // ★ 泳道键：主会话 / #fb / #clone_<id> / #clone_<id>#fb —— 分身 A/B 的报告互不覆盖
+  scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
   const scopeReady = runner.activateReportScope(scopeKey, reports);
   if (!scopeReady && isManaged) {
     // 只有受管轮真的需要报告通道；非受管普通轮没人订阅，这条日志只会刷屏。
     log('报告通道未能激活，本轮不接受阶段报告：', scopeKey);
   }
-  const managedCancelTask = managed.kind === 'managed' ? (managed.context?.taskRunId ?? null) : null;
+  managedCancelTask = managed.kind === 'managed' ? (managed.context?.taskRunId ?? null) : null;
   if (managedCancelTask) {
     runner.managedInflight.set(managedCancelTask, {
       key: scopeKey, botId, roomId, cloneId: effectiveCloneId,
@@ -263,27 +296,31 @@ async function runWithLease(
 
   const fallbackModel = runner.model;
   const providerScope = providerLeaseScope(entry.session.model, fallbackModel);
-  const turnController = new AbortController();
+  turnController = new AbortController();
   entry.turnController = turnController;
-  const cancelled = () => runner.aborting.has(roomId) || turnController.signal.aborted;
+  cancelled = () => runner.aborting.has(roomId) || turnController.signal.aborted;
   const checkCancelled = () => {
     if (cancelled()) throw turnController.signal.reason ?? Object.assign(new Error('已终止'), { name: 'AbortError' });
   };
 
   entry.lastUsed = Date.now();
   entry.summaryTurn = isSummaryTurn;
-  const bot = entry.bot;
+  bot = entry.bot;
   entry.startedAt = Date.now();
   entry.progressAt = entry.startedAt;
   entry.stallNotified = false;
   entry.toolsRunning = 0; // 工具在跑时看门狗放宽阈值（安静跑着的构建不是卡死）
-  const { idle, sdkWatch } = wireModelWait({ runner, entry, botId: bot.id, botName: bot.name, log, limitMs: modelIdleMs });
+  ({ idle, sdkWatch } = wireModelWait({
+    runner, entry, botId: bot.id, botName: bot.name, log, limitMs: modelIdleMs,
+    // model-idle 也要冒到 turnController 上：只 abort 会话的话，一条假死的流不会让
+    // abortRace 开始计时（它看的是 turnController.signal），强退兜底就成了摆设。
+    onAbort: () => turnController.abort(Object.assign(new Error('model-idle'), { code: 'MODEL_IDLE' })),
+  }));
   const beat = () => {
     entry.progressAt = Date.now();
     idle.beat();
   };
 
-  let botMsg;
   try {
     botMsg = runner.store.appendMessage({
       roomId,
@@ -319,23 +356,23 @@ async function runWithLease(
 
   // ★ 群聊：正文里 @ 了同事 = 派活 —— 普通工具不能冲掉这段，同一批人二次派发要合并。
   const peerTargets = (text) => mentionedPeerTargets({ store: runner.store, roomId, botId, text });
-  const draft = createTurnDraft({ bufferUntilDone: groupTurn, segmentTargets: groupTurn ? peerTargets : null });
+  draft = createTurnDraft({ bufferUntilDone: groupTurn, segmentTargets: groupTurn ? peerTargets : null });
   // ★ 负责人派活后自转（正文已 @ 同事却不结束本轮）：先 steer、再主动收口。
-  const leadDispatch = createLeadDispatchGuard({
+  leadDispatch = createLeadDispatchGuard({
     enabled: groupTurn && !isManaged && isDelegatingLead(room, bot),
     hasPeerMention: (text) => peerTargets(text).length > 0,
     steer: (text) => { if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') void Promise.resolve(entry.session.steer(text)).catch(() => {}); },
     abort: () => { entry.session.abort().catch(() => {}); },
     log, botName: bot.name,
   });
-  let usage = null;
-  const meter = new RunUsage();
+  usage = null;
+  meter = new RunUsage();
   // 长任务埋点（SPEC-PERF-V1 §4.2 a）：TTFT / SDK 重试等待 / 失败分类。
   // 计时锚点是"发请求"和"工具结束之后再发请求"，不是 `message_start`
   // （那个事件要等上游先回应，会把握手挂死排除在统计外）。
-  const timing = new RunTiming();
-  let responseFailure = null;
-  const steps = [];
+  timing = new RunTiming();
+  responseFailure = null;
+  steps = [];
 
   const render = () => draft.finalText();
   entry.liveSteps = steps;
@@ -375,7 +412,7 @@ async function runWithLease(
   let hasEmittedVisibleText = false;
 
   /** 首次可见输出（正文或附件）时的落位；多次调用只生效一次。 */
-  const claimOrder = () => {
+  claimOrder = () => {
     if (hasEmittedVisibleText) return;
     hasEmittedVisibleText = true;
     // 换条（插话）自己管顺序：pendingReseat 存在时绝不能在这里抢位置
@@ -407,11 +444,11 @@ async function runWithLease(
     runner.store.updateMessage(roomId, botMsg.id, { steps: [...steps] }, { silent: true });
   };
 
-  let stepCapHit = false;
+  stepCapHit = false;
   const turnCap = groupTurn ? runner.store.groupLimits().maxSteps : 0;
   let turns = 0;
   /** 这一轮一共调过几次工具（换条会清空 steps，这个不清） */
-  let toolCalls = 0;
+  toolCalls = 0;
   /** 这一轮弹过「要停下来等」的卡片（blocking 询问 / 接入确认）：续跑守卫不能催 */
   let askedUser = false, delegated = false;
   /** 最后一条回复的正文（续跑守卫看它判断是不是「半路停下来问」） */
@@ -620,12 +657,12 @@ async function runWithLease(
     }
   };
 
-  const unsubscribe = entry.session.subscribe(onEvent);
+  unsubscribe = entry.session.subscribe(onEvent);
   entry.unsubscribe = unsubscribe;
 
-  let beforeFiles = null;
-  let afterFiles = null; // 这一段结束时 = 续段基线（滚动，不重复记账；changes() 本来就要拍一次）
-  const changes = () => {
+  beforeFiles = null;
+  afterFiles = null; // 这一段结束时 = 续段基线（滚动，不重复记账；changes() 本来就要拍一次）
+  changes = () => {
     if (!beforeFiles) return null;
     try {
       afterFiles = snapshotWorkspace(runner.config.workspace);
@@ -636,14 +673,13 @@ async function runWithLease(
     }
   };
 
-  let timeoutHandle = null;
+  timeoutHandle = null;
   /** 这一轮收尾后要不要自动接着跑下一段（非受管私聊在 finally 里排续段） */
-  let continuationPlan = null;
+  continuationPlan = null;
   /** 下一段沿用的文件基线（私聊续段用；静默回开跑前，可见滚到这一段结束） */
-  let nextBeforeFiles = null;
+  nextBeforeFiles = null;
   // 用户终止会让这个代数 +1：续段排出去之前再核对一次，终止过就不续
-  const deliveryEpochAtStart = runner.directDeliveryEpochs?.get?.(roomId) ?? 0;
-  try {
+  deliveryEpochAtStart = runner.directDeliveryEpochs?.get?.(roomId) ?? 0;
     checkCancelled();
     await runner.compactIfNeeded(entry, bot, roomId, { signal: turnController.signal, deadline });
     checkCancelled();
@@ -766,8 +802,14 @@ async function runWithLease(
     };
     const runPromise = runWithGuard().finally(() => { runFinished = true; });
 
+    // ★ 中止也要能强退：abort() 只是请求，底层流/工具假死时 runPromise 永不 settle，
+    //   用户看到「已终止」但 entry.busy 一直挂着 —— 这个 bot 从此不再接活。
+    abortRace = createAbortRace(turnController.signal, {
+      graceMs: runner.config.abortGraceMs ?? 3000,
+      onForceExit: () => { entry.reloadPending = true; },
+    });
     if (effectiveTimeout > 0) {
-      await Promise.race([runPromise, softDeadlineTimeout({
+      await Promise.race([runPromise, abortRace.promise, softDeadlineTimeout({
         deadline, started, graceMs, hardCapMs,
         isFinished: () => runFinished,
         beginWrapUp: () => beginWrapUp('time'),
@@ -796,7 +838,7 @@ async function runWithLease(
         track: (handle) => { timeoutHandle = handle; },
       })]);
     } else {
-      await runPromise;
+      await Promise.race([runPromise, abortRace.promise]);
     }
     checkCancelled();
 
@@ -830,8 +872,8 @@ async function runWithLease(
     //   追问模型只会换来废话，标 error 会给用户一条红色失败气泡。安静收尾。
     if (!finalText && !stepCapHit && isReactionOnlySteps(steps)) {
       try { runner.store.deleteMessage(roomId, botMsg.id); } catch (err) { log(`[${bot.name}] 撤气泡失败：`, err?.message || err); }
-      runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
-        taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride, kind: 'reaction' });
+      runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter?.snapshot?.() ?? null,
+        taskRunId, attemptIndex, sdkRetries: meter?.retries ?? 0, timing, modelOverride, kind: 'reaction' });
       turnSucceeded = true;
       log(`[${bot.name}] 纯表态完成（只点了表情，不发言）`);
       return withAttempt({ ok: true, text: '', reactionOnly: true, messageId: botMsg.id, ms: Date.now() - started },
@@ -857,9 +899,14 @@ async function runWithLease(
         signal: turnController.signal,
         isCancelled: cancelled,
         failure: responseFailure,
-        nudge: () => entry.session.prompt(steps.length
-          ? '请用一两句话说明刚才操作的结果，不要调用工具。'
-          : '请直接用文字回答刚才的问题，不要调用工具。'),
+        nudge: () => withTimeout(
+          entry.session.prompt(steps.length
+            ? '请用一两句话说明刚才操作的结果，不要调用工具。'
+            : '请直接用文字回答刚才的问题，不要调用工具。'),
+          runner.config.recoveryTimeoutMs ?? 90_000,
+          '空回复恢复超时',
+          { onTimeout: () => { try { entry.session.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },
+        ),
         readText: () => draft.finalText(),
         readFailure: () => responseFailure,
         // ★ 只有真被长度上限截断过才优先挑更大窗口的模型，普通空回复保持原顺序
@@ -961,7 +1008,7 @@ async function runWithLease(
           error: '模型没有返回可展示内容，也未提供明确错误，请检查接口状态与模型配置。',
           steps,
           usage,
-          attachments: produced,
+          attachments: replyAttachments,
         },
         { silent: true },
       );
@@ -1008,7 +1055,7 @@ async function runWithLease(
     const changed = changes();
     const settled = settleTurnExit({
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
-      continuing, artifacts: produced.length, hasVisibleText, steps, usage, attachments: replyAttachments,
+      continuing, artifacts: replyAttachments.length, hasVisibleText, steps, usage, attachments: replyAttachments,
       text: continuing || !stepCapHit ? finalText : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
       claimOrder: finalText ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
       meta: { ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}) },
@@ -1024,28 +1071,42 @@ async function runWithLease(
       // 推进器据此区分干活与卡住：只读工具也算干活（Phase 2.8）
       work: { files: Number(changed?.total ?? 0), tools: toolCalls },
     }, {
-      usage: meter.snapshot(), artifacts: artifactPathsOf(produced),
+      usage: meter.snapshot(), artifacts: artifactPathsOf(replyAttachments),
       stepCapHit: stepCapHit || sliceYield, needsApproval: newApproval(),
     });
   } catch (err) {
-    let failure = cancelled() ? modelFailure(turnController.signal.reason ?? { name: 'AbortError' })
+    // ★ 区分「用户/房间真的取消」与「我们自己为 model-idle / 软截止 abort」：
+    //   后者不是取消 —— 按取消处理会让 model-idle 不重试、还给用户弹「已终止」。
+    const userCancelled = runner.aborting.has(roomId)
+      || (turnController?.signal?.aborted === true && !timedOut && idle?.fired !== true && !entry.stallNotified);
+    let failure = userCancelled ? modelFailure(turnController.signal.reason ?? { name: 'AbortError' })
       : responseFailure ?? modelFailure(err);
-    failure = resolveIdleFailure(idle, cancelled(), failure) ?? failure;
+    failure = resolveIdleFailure(idle, userCancelled, failure) ?? failure;
+    // 初始化阶段（建气泡之前）就炸了：也要落一条错误气泡，busy 交给 finally 归还。
+    if (!botMsg) {
+      const text = withModelHint(failure.error, runner.store.getBot(botId)?.model || runner.modelLabel?.() || '');
+      const row = runner.store.appendMessage({
+        roomId, authorType: 'bot', authorId: bot?.id ?? botId, authorName: bot?.name ?? botId,
+        text: '', status: 'error', error: text,
+      });
+      runner.bus.emit('event', { t: 'msg.error', roomId, msgId: row.id, error: text, msg: row });
+      return withAttempt({ ok: false, text: '', ms: Date.now() - started, error: text, messageId: row.id }, {});
+    }
     const current = runner.store.getMessage(roomId, botMsg.id);
     const message = failure.aborted && (current?.error === '已按你的要求终止' || (current?.status === 'error' && current?.error))
       ? current.error
       : withModelHint(failure.error, runner.store.getBot(botId)?.model || runner.modelLabel?.() || '');
-    const partial = draft.partialText();
-    const interruptPartial = draft.interruptText();
-    const sysAbort = timedOut || failure.timedOut === true || idle.fired === true
+    const partial = draft ? draft.partialText() : '';
+    const interruptPartial = draft ? draft.interruptText() : '';
+    const sysAbort = timedOut || failure.timedOut === true || idle?.fired === true
       || entry.stallNotified === true || current?.status === 'error';
     // ★ 已保留正文（meta.interrupted）或用户取消时已有正文：绝不覆写回 aborted；硬超时/心跳断/报错必须保持 error
-    const preserved = !sysAbort && (current?.meta?.interrupted === true || (cancelled() && interruptPartial !== ''));
-    const keepAborted = cancelled() && current?.status === 'aborted';
+    const preserved = !sysAbort && (current?.meta?.interrupted === true || (userCancelled && interruptPartial !== ''));
+    const keepAborted = userCancelled && current?.status === 'aborted';
     // ★ 单次请求超时（≠轮次墙钟、也≠model-idle 真停滞）：做了 47 步只因最后一步超时就整轮记死
     //   等于成果全丢。有产出时让它「让出续段」；model-idle 仍如实报（endedBy 有人消费）。
-    const timeoutYield = failure.timedOut === true && !timedOut && idle.fired !== true
-      && !keepAborted && !cancelled() && !isManaged && autoContinueOn
+    const timeoutYield = failure.timedOut === true && !timedOut && idle?.fired !== true
+      && !keepAborted && !userCancelled && !isManaged && autoContinueOn
       && (toolCalls > 0 || Boolean(partial.trim()));
     // ★ 软截止的硬中断：**不是**模型故障。有实际进展就复用「让出续段」接着跑；
     //   受管 / 关了续段 / 零产出时落到下面如实报错（kind 仍是 slice-hard-cap）。
@@ -1054,14 +1115,15 @@ async function runWithLease(
     //   用它判断会让这条分支永远走不到。只排除「用户/房间真的要求终止」。
     const sliceContinue = sliceHardCap && !isManaged && autoContinueOn && !runner.aborting.has(roomId)
       && !keepAborted && (toolCalls > 0 || Boolean(partial.trim()));
-    if (stepCapHit || leadDispatch.isSettled() || timeoutYield || sliceContinue) {
+    const dispatchSettled = leadDispatch?.isSettled?.() === true;
+    if (stepCapHit || dispatchSettled || timeoutYield || sliceContinue) {
       // ★ 步数到上限 / 负责人派活后又自转到被打断（dispatch-settle）共用这段：
       //   派活收口必须立刻以 done 落进群聊，编排器才能解析 @ 唤醒被派的同事。
-      const dispatchSettle = leadDispatch.isSettled();
+      const dispatchSettle = dispatchSettled;
       settleRunningSteps(steps, sliceContinue ? '这一段跑满上限，自动续段继续'
         : timeoutYield ? '单次请求超时，自动续段继续' : dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
       // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
-      const capContinue = sliceContinue || (!dispatchSettle && !isManaged && autoContinueOn && !cancelled());
+      const capContinue = sliceContinue || (!dispatchSettle && !isManaged && autoContinueOn && !userCancelled);
       if (capContinue) continuationPlan = { reason: sliceContinue || timeoutYield ? 'time' : 'steps' };
       const capChanged = changes();
       const capPartial = extractContinuation(partial).text;
@@ -1089,7 +1151,7 @@ async function runWithLease(
       });
     }
     const changedOnce = changes();
-    const recoverable = retryManaged && !keepAborted && !cancelled()
+    const recoverable = retryManaged && !keepAborted && !userCancelled
       && isRecoverableFailure({ error: message, status: failure.status ?? null });
     // ★ 报错 / 中止 / 待重试：最后一个工具不会有 tool_execution_end，
     //   不收敛就会留下一条永远「正在干活…」的气泡（客户端 isLive 只是第二道闸）。
@@ -1146,18 +1208,18 @@ async function runWithLease(
     const stalled = timedOut || failure.timedOut === true;
     const wasAborted = !stalled && (keepAborted || failure.aborted === true);
     if (!responseFailure) {
-      timing.countFail(idle.fired ? 'model-idle' : stalled ? 'stall' : wasAborted ? 'abort'
+      timing?.countFail(idle?.fired ? 'model-idle' : stalled ? 'stall' : wasAborted ? 'abort'
         : failure.auth ? 'auth' : failure.quota ? 'quota'
           : recoverable ? 'transient' : 'error');
     }
     runner.recordRun({
-      roomId, botId, startedAt: started, ok: false, usage: meter.snapshot(),
-      taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride,
-      kind: sliceHardCap ? 'slice-hard-cap' : idle.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
+      roomId, botId, startedAt: started, ok: false, usage: meter?.snapshot?.() ?? null,
+      taskRunId, attemptIndex, sdkRetries: meter?.retries ?? 0, timing, modelOverride,
+      kind: sliceHardCap ? 'slice-hard-cap' : idle?.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
       // kind 保持兼容（外面还在按它判 retrying/error），真实结局单独给它
       endedBy: endedByOf({
         ok: false,
-        kind: idle.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
+        kind: idle?.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
         timedOut: stalled,
         aborted: wasAborted,
         auth: failure.auth === true,
@@ -1172,15 +1234,17 @@ async function runWithLease(
       status: failure.status ?? null,
       messageId: botMsg.id,
     }, {
-      cancelled: (cancelled() || keepAborted) && !timedOut,
+      cancelled: (userCancelled || keepAborted) && !timedOut,
       aborted: failure.aborted === true && !timedOut,
       timedOut: timedOut || failure.timedOut === true,
-      usage: meter.snapshot(),
+      usage: meter?.snapshot?.() ?? null,
       artifacts: artifactPathsOf(collectedArtifacts),
     });
   } finally {
     // 定时器回调可能还挂着：标记结束，回调里一律不再动会话（不再 steer / abort）
-    runFinished = true; idle.stop();
+    runFinished = true;
+    abortRace?.cancel?.();
+    idle?.stop?.();
     if (effectiveCloneId || modelOverride) {
       await releaseTurnLane(runner, { roomId, botId, cloneId: effectiveCloneId, modelOverride });
     }

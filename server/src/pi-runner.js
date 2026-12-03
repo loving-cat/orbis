@@ -18,6 +18,7 @@ import { config as defaultConfig } from './config.js';
 import { createBus, bus as defaultBus } from './bus.js';
 import { store as defaultStore } from './store.js';
 import { dmOpeningPrompt } from './dm.js';
+import { withTimeout } from './session-refresh.js';
 import { loadExtraProviders, settingsDefaultModel } from './providers.js';
 import { modelGroups as defaultModelGroups, rotateCursor } from './model-groups.js';
 import { ProviderUpdates } from './provider-updates.js';
@@ -413,7 +414,9 @@ export class PiRunner {
 
     this.sessions.set(key, { session: null, busy: false, pending: promise, unsubscribe: null });
     try {
-      const entry = await promise;
+      // ★ 建会话也会假死（SDK 初始化卡住）：不设上限的话 pending 永远挂着，
+      //   之后每一轮 ensureSession 都 await 这个死 promise，这个 bot 彻底不可用。
+      const entry = await withTimeout(promise, this.config.sessionBuildTimeoutMs ?? 30_000, '会话初始化超时，请重试');
       entry.reloadPending = this.sessions.get(key)?.reloadPending ?? false;
       entry.lastUsed = Date.now();
       this.sessions.set(key, entry);

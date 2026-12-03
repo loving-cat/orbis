@@ -136,10 +136,14 @@ export async function withRequestEnvelope(runner, request, roomId, botId, fn) {
   if (runner.taskIntakeEnabled) beginRequestScope(runner, roomId, botId, scope);
   let failure = null;
   let verdict = null;
+  let runResult = null;
   try {
-    await fn();
+    // ★ 以前这里 `await fn()` 把返回值**丢了**，一律 return verdict —— 于是
+    //   `deliverDirectInput` 的 SESSION_BUSY 重试与「没有 messageId 就抛错」全都
+    //   活在 if 分支里永远不生效：私聊失败被静默吞掉，用户什么也看不到。
+    runResult = await fn();
     verdict = requestDecisionOf(runner, scope);
-    return verdict;
+    return runResult ?? verdict;
   } catch (err) {
     failure = err;
     throw err;
@@ -148,8 +152,12 @@ export async function withRequestEnvelope(runner, request, roomId, botId, fn) {
     runner.requestDecisions.delete(requestIdentityKey(scope.requesterId, scope.requestId));
     // ★ 日常私聊与 Jarvis 即时控制零额外轮次延迟：没调 accept_task 时默认按 'answer' 收口，
     //   若本轮已落盘权威 TaskRun，closeRequest 内部会自动保住 stage='accepted'。
-    const closeKind = verdict?.kind ?? 'answer';
-    runner.requestLifecycle?.close?.(scope, failure, closeKind);
+    //   ★ SESSION_BUSY 例外：那不是「这一轮答完了」，后面还有排队/重试接手；
+    //   现在收口会把回执提前关掉，用户看到的是「已答复」但内容永远不来。
+    if (runResult?.code !== 'SESSION_BUSY') {
+      const closeKind = verdict?.kind ?? 'answer';
+      runner.requestLifecycle?.close?.(scope, failure, closeKind);
+    }
     // 首次准入与自然改版都等本轮理解释放后再启动受管执行，不抢当前会话。
     flushAdmitted(runner);
   }

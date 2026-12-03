@@ -38,6 +38,12 @@ void main() {
       expect(redactAppLog(text), text);
     });
 
+    test('前缀边界：hotkey / cache_key 这类结尾是 key 的字段不许误打码', () {
+      expect(redactAppLog('hotkey=1 cache_key=abc'), 'hotkey=1 cache_key=abc');
+      // 真正的 key= 仍然要打码
+      expect(redactAppLog('hotkey=1&key=secret1'), 'hotkey=1&key=***');
+    });
+
     test('一条日志里多个 token 都打码', () {
       expect(
         redactAppLog('先 token=a 再 token=b'),

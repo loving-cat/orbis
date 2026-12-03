@@ -178,6 +178,7 @@ const TESTS = [
   'duplex-router',
   'live-work-snapshot',
   'full-duplex',
+  'dm-blackhole',
   'session-append-array',
   'real-sdk-lanes',
   'jarvis-mode',

@@ -65,6 +65,7 @@ import '../widgets/browser_pane.dart';
 import '../widgets/room_panel.dart';
 import '../widgets/message_actions.dart';
 import '../widgets/teach_dialog.dart';
+import '../widgets/user_msg_error_hint.dart';
 
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -3783,6 +3784,7 @@ class _MessageRow extends StatelessWidget {
                     ),
                 ],
               ),
+              UserMsgErrorHint(msg: msg),
               if (msg.reactions.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 5, right: 4),
