@@ -38,7 +38,7 @@ import {
   isMainChatBusy,
 } from '../src/runner/chief-summary-runner.js';
 import { createBotService } from '../src/services/bot-service.js';
-import { buildChiefTools } from '../src/tools.js';
+import { buildChiefTools, buildCommonTools } from '../src/tools.js';
 
 const { createStore } = await import('../src/store.js');
 const { createBus } = await import('../src/bus.js');
@@ -785,6 +785,86 @@ await test('★【R1】直派批次在轮次结束时真的被封口（走 final
   const batch = store.chiefSummary(batchId);
   assert.equal(batch.dispatchOpen, false, '★ 封口必须在 finally 里真的发生（清 key 早于读 key 就会永远 true）');
   assert.equal(entry.originTurnKey, null, '轮次结束必须清掉，别污染下一轮');
+});
+
+// ---------------------------------------------------------------------------
+// 7. 附件借用 / 异步派活异常收口
+// ---------------------------------------------------------------------------
+await test('★ 汇总轮借来各部门附件：attachmentMetas 汇总成 borrowedAttachments 传给主控这一轮', async () => {
+  const store = makeStore('send-attachments');
+  const batch = blockedBatch(store);
+  const sha = 'ab'.repeat(32);
+  store.noteChiefSummaryTarget(batch.id, {
+    key: 'group:room_dev:d1',
+    departmentId: 'room_dev',
+    departmentName: '研发组',
+    kind: 'group',
+    status: 'done',
+    leadSummary: '海报也做好了',
+    attachmentMetas: [
+      { id: 'att_poster', name: 'poster.png', mime: 'image/png', size: 99, sha256: sha },
+      { id: '', name: 'no-id.png' }, // 没有 id：引用不到，必须被清洗掉
+    ],
+  });
+  // 规范化发生在写账本那一步：账本里就该是干净的
+  const stored = store.chiefSummary(batch.id).targets.find((t) => t.key === 'group:room_dev:d1');
+  assert.equal(stored.attachmentMetas.length, 1, '没有 id 的附件不进账本');
+  assert.equal(stored.attachmentMetas[0].id, 'att_poster');
+
+  store.resolveChiefSummary(batch.id, 'send', { mainBusy: false });
+  const runner = makeFakeRunner(() => ({ ok: true, messageId: 'm_att' }));
+  const ctl = createChiefSummaryRunner({ runner, store });
+  const out = await ctl.summarize(batch.id);
+  assert.equal(out.ok, true, out.error);
+
+  const call = runner.calls[0];
+  assert.ok(Array.isArray(call.borrowedAttachments), '必须把附件借给汇总轮');
+  assert.deepEqual(call.borrowedAttachments.map((a) => a.id), ['att_poster']);
+  assert.equal(call.borrowedAttachments[0].sha256, sha, 'sha256 要原样带过去（气泡去重靠它）');
+});
+
+await test('★ 异步派活抛异常：目标标成 failed，批次继续推进（不永远卡在 collecting）', async () => {
+  const store = makeStore('dispatch-throw');
+  const main = store.mainBot();
+  const dmId = store.ensureDm(main.id).id;
+  const worker = store.createBot({ name: '助理E' });
+  const bus = createBus();
+  const runner = {
+    store,
+    config: store.config,
+    bus,
+    health: null,
+    modelGroups: null,
+    isBusy: () => false,
+    isSummaryTurn: () => false,
+    currentTurnKey: () => '',
+    mergeQueue: { hasPending: () => false },
+    drainChiefSummaries: async () => ({ sent: 0 }),
+    runBotOnce: async () => { throw new Error('模型炸了'); },
+  };
+
+  const notes = [];
+  const original = store.noteChiefSummaryTarget;
+  store.noteChiefSummaryTarget = (batchId, target, opts) => {
+    notes.push({ batchId, target, opts });
+    return original.call(store, batchId, target, opts);
+  };
+
+  const tools = buildCommonTools({ runner, health: null, roomId: dmId, botId: main.id, store });
+  const tool = tools.find((t) => t.name === 'dispatch_bot');
+  assert.ok(tool, 'dispatch_bot 工具必须存在');
+  const res = await tool.execute('call_dsp', { botId: worker.id, task: '写一份竞品报告' });
+  assert.notEqual(res.isError, true, JSON.stringify(res.content));
+
+  // 等异步分支的 .catch 跑完
+  for (let i = 0; i < 40 && !notes.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(notes.length, 1, '异常必须回填到汇总账本（否则整批永远在等）');
+  assert.equal(notes[0].target.status, 'failed');
+  assert.match(notes[0].target.error, /模型炸了/);
+
+  const batch = store.chiefSummary(notes[0].batchId);
+  assert.equal(batch.targets[0].status, 'failed', '目标状态要落成 failed');
+  assert.notEqual(batch.state, 'collecting', '批次必须继续推进，不能停在 collecting');
 });
 
 try {

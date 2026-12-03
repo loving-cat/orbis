@@ -1086,13 +1086,13 @@ export function buildCommonTools({
           );
         }
         if (chiefDirect) {
-          // 轻量挂载点：turn-executor 收尾时会把这些并进本轮回复的 attachments
+          // 轻量挂载点：收尾时与自动产物去重合并后挂气泡（不能塞 sentMetas：语义相反）
           const entry = runner?.sessions?.get?.(`${roomId}:${botId}`) ?? null;
           const borrowed = out.artifacts?.attachments ?? [];
           if (entry && borrowed.length) {
             try {
-              if (!Array.isArray(entry.sentMetas)) entry.sentMetas = [];
-              entry.sentMetas.push(...borrowed);
+              if (!Array.isArray(entry.borrowedAttachments)) entry.borrowedAttachments = [];
+              entry.borrowedAttachments.push(...borrowed);
             } catch {
               // 挂不上最多是少一张图，不能让这一轮失败
             }
@@ -1130,8 +1130,7 @@ export function buildCommonTools({
         timeoutMs: Type.Optional(Type.Number({ description: '后台运行超时毫秒，默认 300000' })),
       }),
       execute: async (_toolCallId, params) => {
-        // ★ 汇总交卷轮里不许再异步派人：那等于把已经交卷的一批又拖一轮，
-        //   用户看到的是"说好汇总了它又去派人"（和 dispatch_to_department 同一道门）。
+        // ★ 汇总交卷轮里不许再异步派人（和 dispatch_to_department 同一道门）。
         if (isToolBlockedInSummaryTurn('dispatch_bot', { summaryTurn: runner.isSummaryTurn?.(roomId, botId) })) {
           return fail(SUMMARY_TURN_BLOCK_MESSAGE);
         }
@@ -1163,8 +1162,7 @@ export function buildCommonTools({
               },
             });
             if (reg?.batch) summary = { batchId: reg.batch.id, targetKey, turnKey };
-            // ★ 不在活跃回合里（例如从某个工具回调里起的）→ 立刻封口，
-            //   否则批次永远停在 collecting，汇总永远不会发。
+            // ★ 不在活跃回合里（例如工具回调里起的）→ 立刻封口，否则永远停在 collecting。
             if (summary && !inTurn) {
               store.sealChiefSummariesForTurn?.(turnKey, { mainBusy: false });
             }
@@ -1187,9 +1185,13 @@ export function buildCommonTools({
           try {
             const okRun = out?.ok === true;
             const text = String((okRun ? out.result?.text : out?.reason) ?? '').slice(0, 1200);
-            const artifacts = (out?.artifacts?.attachments ?? []).map(
-              (a) => String(a?.name ?? a?.filename ?? a?.id ?? '').trim(),
-            ).filter(Boolean);
+            const artifacts = (out?.artifacts?.attachments ?? [])
+              .map((a) => String(a?.name ?? a?.filename ?? a?.id ?? '').trim()).filter(Boolean);
+            // 汇总轮要挂的图：借到主控回复气泡上（工作区内的那份会按 sha256 去重）
+            const attachmentMetas = (out?.artifacts?.attachments ?? []).slice(0, 12).map((a) => ({
+              id: String(a?.id ?? '').trim(), name: String(a?.name ?? a?.filename ?? '').trim(),
+              mime: String(a?.mime ?? '').trim(), size: Number(a?.size) || 0, sha256: String(a?.sha256 ?? '').trim(),
+            })).filter((a) => a.id);
             const mainBusy = isMainChatBusy(runner, roomId, store.mainBot()?.id ?? botId);
             store.noteChiefSummaryTarget(
               summary.batchId,
@@ -1202,6 +1204,7 @@ export function buildCommonTools({
                 ...(okRun ? {} : { error: String(out?.reason ?? '没跑成').slice(0, 400) }),
                 leadSummary: text,
                 artifacts,
+                attachmentMetas,
                 sourceMsgId: out?.result?.messageId ?? null,
                 finishedAt: Date.now(),
               },
@@ -1213,6 +1216,23 @@ export function buildCommonTools({
           }
         }).catch((err) => {
           log(`异步派活失败（${target.name} / ${dispatchId}）：`, err?.message || err);
+          // ★ 抛异常时 .then 不会跑：不标 failed，整批汇总会永远停在 collecting。
+          if (!summary) return;
+          try {
+            const mainBusy = isMainChatBusy(runner, roomId, store.mainBot()?.id ?? botId);
+            store.noteChiefSummaryTarget(summary.batchId, {
+              key: summary.targetKey,
+              departmentId: dm.id,
+              departmentName: target.name,
+              kind: 'bot',
+              status: 'failed',
+              error: String(err?.message || err || '异步派活异常').slice(0, 400),
+              finishedAt: Date.now(),
+            }, { mainBusy });
+            void runner.drainChiefSummaries?.().catch?.(() => {});
+          } catch (e2) {
+            log('回填主控汇总失败：', e2?.message || e2);
+          }
         });
 
         if (summary) {

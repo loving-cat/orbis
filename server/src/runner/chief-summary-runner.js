@@ -119,11 +119,16 @@ export function createChiefSummaryRunner({ runner, store, logFn = null } = {}) {
 
     inflight.add(batch.id);
     try {
+      // 各部门交回的附件原样借给汇总轮：它们在工作区外（截图/MCP 返回图），
+      // 汇总轮的收尾扫描看不到 —— 不借就永远挂不上主控气泡。
+      const borrowedAttachments = (batch.targets ?? [])
+        .flatMap((t) => (Array.isArray(t.attachmentMetas) ? t.attachmentMetas : []));
       const out = await runner.runBotOnce({
         roomId,
         botId: main.id,
         prompt: buildChiefSummaryPrompt(batch),
         summaryTurn: true,
+        borrowedAttachments,
         meta: {
           via: 'chief_summary',
           batchId: batch.id,

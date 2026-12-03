@@ -645,11 +645,11 @@ export class PiRunner {
   send(roomId, text, opts = {}) { return sendUserMessage(this, roomId, text, opts); }
   run(roomId, botId, prompt, options = {}) { return executeTurn(this, roomId, botId, prompt, options); }
 
-  async runBotOnce({ roomId, botId, prompt, timeoutMs, meta, summaryTurn = false }) {
+  async runBotOnce({ roomId, botId, prompt, timeoutMs, meta, summaryTurn = false, borrowedAttachments = [] }) {
     if (this.isBusy(roomId, botId)) {
       return { ok: false, text: '', ms: 0, error: `${this.store.getBot(botId)?.name ?? botId} 正在忙` };
     }
-    return this.run(roomId, botId, prompt, { timeoutMs, meta, summaryTurn });
+    return this.run(roomId, botId, prompt, { timeoutMs, meta, summaryTurn, borrowedAttachments });
   }
 
   /**

@@ -15,6 +15,7 @@ import { shouldContinueAfterSlice } from '../turn-continuation.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
 import { readForModel, saveFromPath } from '../attachments.js';
+import { mergeBorrowedAttachments } from './sent-attachments.js';
 import { RunUsage, RunTiming, endedByOf } from '../run-stats.js';
 import { providerLeaseScope } from '../provider-updates.js';
 import {
@@ -83,6 +84,11 @@ async function runWithLease(
     meta = null,
     skipUserMessage = false,
     attachments = [],
+    /**
+     * 外部借来的附件（汇总轮把各部门交回的图借过来）。
+     * 与收尾扫描的产物按 id/sha256 去重后一起挂本轮回复气泡。
+     */
+    borrowedAttachments = [],
     groupTurn = false,
     retryManaged = false,
     taskRunId = newId('run_'),
@@ -904,9 +910,17 @@ async function runWithLease(
       } catch (err) { log('自动带产物失败：', err?.message || err); }
     }
 
+    // ★ 借来的附件（同步/异步派活、汇总轮）在工作区外，收尾扫描看不到：
+    //   并进回复气泡，并按 id/sha256 去重 —— 共享工作区里的那份两边都有，
+    //   不去重就是一条气泡挂两张一样的图。
+    const replyAttachments = mergeBorrowedAttachments(produced, [
+      ...(Array.isArray(borrowedAttachments) ? borrowedAttachments : []),
+      ...(Array.isArray(entry?.borrowedAttachments) ? entry.borrowedAttachments : []),
+    ]);
+
     // 交付记录（任务回执 / SDK artifacts）要包含手动 send_image 的那几张：
     // 它们确实交付了，只是不该在聊天里再出现一次。
-    collectedArtifacts = [...produced, ...(Array.isArray(entry?.sentMetas) ? entry.sentMetas : [])];
+    collectedArtifacts = [...replyAttachments, ...(Array.isArray(entry?.sentMetas) ? entry.sentMetas : [])];
 
     // ★ 没有正文、只产出了附件（例如只跑了一个工具就结束）：同样要落位。
     //   否则这条"只有图/文件"的气泡会插在正在流式的 bot 上面（P2-2）。
@@ -981,7 +995,7 @@ async function runWithLease(
     const changed = changes();
     const settled = settleTurnExit({
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
-      continuing, artifacts: produced.length, hasVisibleText, steps, usage, attachments: produced,
+      continuing, artifacts: produced.length, hasVisibleText, steps, usage, attachments: replyAttachments,
       text: continuing || !stepCapHit ? finalText : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
       claimOrder: finalText ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
       meta: { ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}) },
@@ -1206,6 +1220,7 @@ async function runWithLease(
     // 本轮"已手动发过"的去重表只活在这一轮：清了下次才不会被上一轮的路径挡住
     entry.sentFiles = null;
     entry.sentMetas = null;
+    entry.borrowedAttachments = null;
     entry.slotTicket?.release?.();
     entry.slotTicket = null;
     runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: false, lane: 'work', msgId: botMsg?.id ?? null });

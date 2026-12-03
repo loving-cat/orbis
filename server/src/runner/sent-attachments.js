@@ -29,3 +29,42 @@ export function recordSentAttachment(entry, filePath, meta, normalize) {
     // 去重失败不该让发图失败 —— 最坏结果是多带一份图
   }
 }
+
+/**
+ * 把「借来的附件」（子 Bot 在主控本轮里产出的）并进本轮回复气泡。
+ *
+ * 为什么需要这一步：主控同步/异步派活时，子 Bot 的产物要么落在**共享工作区**
+ * （收尾扫描本来就会带上），要么落在工作区外（`data/desktop-shots/` 截图、
+ * MCP 直接返回的图）。后者收尾扫描看不见 —— 不在这里借过来，用户就看不到图。
+ *
+ * 去重不是可选项：子 Bot 把文件写在共享工作区时，收尾扫描产出的那份和借用来的
+ * 那份是同一个文件（同 sha256 / 同附件 id），一起挂就是一条气泡两张一样的图
+ * （Mac 实机 UX-2 的翻版）。所以 `sha256` 与 `id` **任一命中**就跳过。
+ *
+ * @param {Array<object>} produced 收尾扫描产出的附件（保留其原顺序）
+ * @param {Array<object>} borrowed 子 Bot 交付的附件元信息
+ * @returns {Array<object>}
+ */
+export function mergeBorrowedAttachments(produced = [], borrowed = []) {
+  const list = Array.isArray(produced) ? [...produced] : [];
+  const shas = new Set();
+  const ids = new Set();
+  const remember = (item) => {
+    const sha = String(item?.sha256 ?? '').trim();
+    const id = String(item?.id ?? '').trim();
+    if (sha) shas.add(sha);
+    if (id) ids.add(id);
+  };
+  for (const item of list) remember(item);
+  for (const item of Array.isArray(borrowed) ? borrowed : []) {
+    if (!item || typeof item !== 'object') continue;
+    const sha = String(item.sha256 ?? '').trim();
+    const id = String(item.id ?? '').trim();
+    // 连 id 和 sha 都没有的“附件”挂上去也引用不了，直接丢
+    if (!sha && !id) continue;
+    if ((sha && shas.has(sha)) || (id && ids.has(id))) continue;
+    list.push(item);
+    remember(item);
+  }
+  return list;
+}

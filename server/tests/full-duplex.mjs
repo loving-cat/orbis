@@ -2,6 +2,7 @@
  * 全双工边干边聊核心链路单测（Mock 模型与工具替身，不连网）：
  *   node tests/full-duplex.mjs
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,7 @@ const { PiRunner } = await import('../src/pi-runner.js');
 const { applyPendingReseat, executeTurn } = await import('../src/runner/turn-executor.js');
 const { createSessionBuilder } = await import('../src/session-factory.js');
 const { buildCommonTools } = await import('../src/tools.js');
+const { mergeBorrowedAttachments } = await import('../src/runner/sent-attachments.js');
 const { openRequest, createRequestLifecycle } = await import('../src/coordination/task-request-gate.js');
 const { createRequestReceipts } = await import('../src/tasks/task-request-receipts.js');
 
@@ -471,7 +473,7 @@ await test('★ FD-2d 主控同步 message_bot：不重复插 delegated 气泡�
   const dmChief = store.ensureDm(chief.id);
   const runner = makeRunner();
   // 造一个"当前这一轮的 session entry"：附件挂载点就在它上面
-  const entry = { bot: chief, sentMetas: [] };
+  const entry = { bot: chief, borrowedAttachments: [] };
   runner.sessions.set(`${dmChief.id}:${chief.id}`, entry);
   runner.runBotOnce = async () => {
     // 子 Bot 在自己的私聊里发了一张图（收尾产物扫描会把它算成交付物）
@@ -502,9 +504,69 @@ await test('★ FD-2d 主控同步 message_bot：不重复插 delegated 气泡�
   assert.equal(res.details.mergedIntoReply, true, '主控私聊里同步派活：结论并进本轮回复');
   assert.equal(store.listMessages(dmChief.id).filter((m) => m.kind === 'delegated').length, 0,
     '不该再额外插一条"消息来自 XX"的原文气泡');
-  assert.equal(entry.sentMetas.length, 1, '子 Bot 的附件要挂到主控本轮回复气泡上');
+  // ★ 挂载点是 borrowedAttachments，不是 sentMetas：
+  //   sentMetas 的语义是「已经手动发过、收尾别再挂气泡」，混进去反而会把图弄丢。
+  assert.equal(entry.borrowedAttachments.length, 1, '子 Bot 的附件要借给主控本轮回复');
+  assert.equal(entry.sentMetas ?? 0, 0, '不许再塞进 sentMetas（那是“已手动发过”的集合）');
+
+  // 合并规则（去重键：非空 sha256 或非空 id，任一命中就跳过）
+  const merged = mergeBorrowedAttachments(
+    [{ id: 'att_ws', sha256: 'sha_ws' }],
+    [
+      { id: 'att_other', sha256: 'sha_ws' }, // 同内容不同 id：收尾扫描已挂过
+      { id: 'att_ws', sha256: 'sha_x' },     // 同 id 不同内容：同一个附件
+      { id: 'att_outside', sha256: 'sha_new' }, // 工作区外的产物：要挂上
+      { name: 'no-identity.png' },           // 连 id/sha 都没有：引用不到，丢掉
+    ],
+  );
+  assert.deepEqual(merged.map((a) => a.id), ['att_ws', 'att_outside']);
 });
 
+
+await test('★ FD-2d2 借来的附件真的挂上主控回复气泡；与工作区扫描同 sha256 只挂一份', async () => {
+  const chief = store.mainBot();
+  const dm = store.ensureDm(chief.id);
+  const runner = makeRunner();
+  // 这组用例的 env 把自动附图关了；这一条要验证它与 borrow 的交集
+  runner.config.autoAttachImages = true;
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7, 7]);
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  let listener = null;
+  runner.__buildSession = async () => ({
+    bot: chief,
+    configurationCurrent: () => true,
+    session: {
+      model,
+      subscribe(fn) { listener = fn; return () => {}; },
+      dispose() {},
+      async abort() {},
+      async prompt() {
+        // 子 Bot 把图写在共享工作区 → 收尾扫描会看到同一份内容
+        fs.writeFileSync(path.join(runner.config.workspace, 'poster.png'), bytes);
+        listener({
+          type: 'message_end',
+          message: { role: 'assistant', content: [{ type: 'text', text: '图放好了' }] },
+        });
+      },
+    },
+  });
+
+  const out = await runner.run(dm.id, chief.id, '把附件带上', {
+    borrowedAttachments: [
+      { id: 'att_child_poster', name: 'poster.png', mime: 'image/png', size: bytes.length, sha256: sha },
+    ],
+  });
+  assert.equal(out.ok, true, out.error);
+
+  const bubble = store.listMessages(dm.id, { limit: 50 })
+    .filter((m) => m.authorId === chief.id && Array.isArray(m.attachments) && m.attachments.length)
+    .pop();
+  assert.ok(bubble, '回复气泡必须带上附件');
+  assert.equal(bubble.attachments.length, 1, '同 sha256 的附件只能挂一份');
+  assert.notEqual(bubble.attachments[0].id, 'att_child_poster',
+    '留下的应该是工作区扫描那份（借来的那份被去重了）');
+  assert.equal(bubble.attachments[0].name, 'poster.png');
+});
 
 await test('FD-2b 派活第 1 次非排队失败就退出：回执次数必须写 1，不能写死 3', async () => {
   // 现场：`executeDelegatedRun` 里超时/终止在第一轮就 break，但上报时硬编码 `attempts: 3`，

@@ -109,6 +109,22 @@ function normalizeArtifacts(list) {
   return out;
 }
 
+/**
+ * 附件元信息：只留「能引用 + 能去重 + 能显示」的字段（绝对路径、内部句柄不进账本）；
+ * 没有 id 的项丢掉 —— 那种附件在消息里引用不到，留着只是噪音。
+ */
+function normalizeAttachmentMetas(list) {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const id = str(raw?.id, CHIEF_SUMMARY_LIMITS.id);
+    if (!id) continue;
+    out.push({ id, name: str(raw?.name, 200), mime: str(raw?.mime, 120),
+      size: Number.isFinite(Number(raw?.size)) ? Number(raw.size) : 0, sha256: str(raw?.sha256, 64) });
+    if (out.length >= 12) break; // 一次派活的附件上限，再多用户自己也翻不过来
+  }
+  return out;
+}
+
 /** 规范化一个派活目标 */
 export function normalizeSummaryTarget(raw = {}) {
   const departmentId = str(raw.departmentId, CHIEF_SUMMARY_LIMITS.id);
@@ -127,6 +143,8 @@ export function normalizeSummaryTarget(raw = {}) {
     status,
     leadSummary: str(raw.leadSummary, CHIEF_SUMMARY_LIMITS.leadSummary),
     artifacts: normalizeArtifacts(raw.artifacts),
+    // 汇总轮要挂到主控回复气泡上的附图（老数据没有这个字段 → []）
+    attachmentMetas: normalizeAttachmentMetas(raw.attachmentMetas),
     sourceMsgId: raw.sourceMsgId ? str(raw.sourceMsgId, CHIEF_SUMMARY_LIMITS.id) : null,
     error: str(raw.error, 400),
     finishedAt: Number.isFinite(raw.finishedAt) ? raw.finishedAt : 0,

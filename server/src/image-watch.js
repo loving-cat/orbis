@@ -82,6 +82,9 @@ export function collectNewImages(root, before, { save, onError = () => {}, limit
         mime: meta.mime,
         kind: meta.kind,
         size: meta.size,
+        // ★ sha256 要带出去：主控把子 Bot 的附件借过来时，靠它认出「这跟工作区
+        //   扫描到的是同一个文件」，否则一条气泡挂两张一样的图。
+        sha256: meta.sha256 ?? '',
       });
     } catch (err) {
       onError(err);
