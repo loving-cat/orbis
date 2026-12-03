@@ -63,6 +63,9 @@ export const BREAKER_STATE = Object.freeze({
  */
 export function isCircuitFailure({ kind = '', status = null } = {}) {
   if (kind === 'aborted' || kind === 'busy') return false;
+  // 这一段跑满单段时长上限：长工具本来就会跑很久，不是模型链路故障。
+  // 把它算进熔断会让一次正常的长时间构建连坐整个集群。
+  if (kind === 'slice-hard-cap') return false;
   if (kind === 'auth' || kind === 'quota' || kind === 'model-not-found') return true;
   const code = Number(status) || 0;
   if (code === 404) return true;

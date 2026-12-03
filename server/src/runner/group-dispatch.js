@@ -387,8 +387,12 @@ export function interruptRoundForUser(runner, roomId) {
         ?? (botLanes.length === 1 && !botLanes[0][1]?.liveMsgId ? botLanes[0][1] : null);
       const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
       const savedText = String(draft || msg.text || '').trim();
+      // ★ doneAt 必须回填成这条气泡自己的 createdAt：
+      //   默认 doneAt=now() 会让「开跑很早、被打断时已是 now」的保留气泡看起来是
+      //   刚说完的 → 用户在别的设备上看到红点，点进去却没有新内容（假未读）。
+      //   用 createdAt 保证它的完成时刻不晚于用户刚发的插话消息。
       runner.store.updateMessage(roomId, msg.id, savedText
-        ? { text: savedText, status: 'done', error: null, steps, meta: { ...(msg.meta ?? {}), interrupted: true } }
+        ? { text: savedText, status: 'done', error: null, steps, doneAt: msg.createdAt, meta: { ...(msg.meta ?? {}), interrupted: true } }
         : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
     }
     for (const id of botIds) {

@@ -16,6 +16,11 @@ export function modelFailure(error) {
 
 function classifyFailure(error) {
   const raw = typeof error === 'string' ? error : String(error?.message ?? error?.errorMessage ?? '');
+  // ★ 软截止的硬中断必须先认出来：文案是「这一段跑满 N 分钟…」，不是上游超时。
+  //   归成 timeout 会被重试策略再跑满一段，还会把模型记进熔断 —— 两头都错。
+  if (error?.code === 'SLICE_HARD_CAP' || error?.sliceHardCap === true) {
+    return { status: null, auth: false, timedOut: false, sliceHardCap: true, kind: 'slice-hard-cap', error: raw };
+  }
   const status = Number(error?.status ?? error?.statusCode) || Number(raw.match(/\b(400|401|402|403|404|408|429|500|502|503|504)\b/)?.[1]) || null;
   // ★ 超时**必须排在 aborted 之前**。
   //

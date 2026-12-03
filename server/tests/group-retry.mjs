@@ -35,6 +35,7 @@ globalThis.fetch = () => {
 };
 
 const { store } = await import('../src/store.js');
+const { computeRoomUnread } = await import('../src/unread.js');
 const { PiRunner } = await import('../src/pi-runner.js');
 const {
   executeGroupRound,
@@ -214,6 +215,39 @@ await test('② 等待期间用户插话 → 定时器取消，不发幽灵续�
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(calls.length, before, '取消之后不能再偷偷跑一轮');
   assert.equal(viaCount(room.id, 'upstream_retry_fire'), 0);
+});
+
+await test('②d 插话打断保留半截气泡：doneAt 回填 createdAt，房间不挂假未读', async () => {
+  const { runner, room, member } = setup();
+  const createdAt = 1_700_000_000_000;
+  const msg = store.appendMessage({
+    roomId: room.id,
+    authorType: 'bot',
+    authorId: member.id,
+    authorName: member.name,
+    text: '',
+    status: 'streaming',
+    createdAt,
+  });
+  // 这一轮还在流式：liveDraft 里是用户已经看到的那半截
+  runner.sessions.set(`${room.id}:${member.id}`, {
+    bot: member,
+    busy: true, // 打断只处理正在跑的会话
+    session: { abort: async () => {} },
+    liveMsgId: msg.id,
+    liveDraft: () => '半截正文',
+  });
+  // 用户刚插了一句（已读游标推到插话之后）
+  store.updateRoom(room.id, { lastReadAt: createdAt + 5000 });
+
+  interruptRoundForUser(runner, room.id);
+
+  const after = store.getMessage(room.id, msg.id);
+  assert.equal(after.status, 'done', '已经说出来的正文不许跟着气泡一起消失');
+  assert.equal(after.text, '半截正文');
+  assert.equal(after.doneAt, createdAt, 'doneAt 要回填这条气泡的 createdAt，不能写 now()');
+  const unread = computeRoomUnread(store.getRoom(room.id), store.listMessages(room.id, { limit: 50 }));
+  assert.equal(unread, 0, '保留的旧气泡不该被算成新未读（跨设备也不挂红点）');
 });
 
 await test('②b 用户终止（abort）→ 定时器取消', async () => {

@@ -245,3 +245,20 @@ test('clearBreakersForGroup：空组名/坏 map 安全返回 0', () => {
   assert.equal(clearBreakersForGroup(null, 'g1'), 0);
   assert.equal(clearBreakersForGroup({}, 'g1'), 0);
 });
+
+// ---------------------------------------------------------------------------
+// 软截止硬中断：长工具跑满单段时长，不是模型链路故障
+// ---------------------------------------------------------------------------
+test('★ slice-hard-cap 不算链路故障：连撞多次也不打开熔断（绝不连坐）', () => {
+  assert.equal(isCircuitFailure({ kind: 'slice-hard-cap' }), false);
+  // 就算这一轮之前碰到过 5xx、错误对象上还挂着 status，也不能改归因
+  // （以前没有这条分支时，status>=500 会直接判成链路故障 → 红）
+  assert.equal(isCircuitFailure({ kind: 'slice-hard-cap', status: 500 }), false);
+  assert.equal(isCircuitFailure({ kind: 'transient', status: 500 }), true, '真的 5xx 仍要算');
+  let b = createBreaker();
+  for (let i = 1; i <= OPEN_AFTER_FAILS + 3; i++) {
+    b = recordFailure(b, { kind: 'slice-hard-cap', now: i });
+    assert.equal(b.state, BREAKER_STATE.closed, `第 ${i} 次也不该打开`);
+  }
+  assert.equal(canRequest(b, OPEN_AFTER_FAILS + 4).allow, true, '熔断器还该是通的');
+});

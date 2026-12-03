@@ -176,3 +176,29 @@ function main2() {
   });
 
 }
+
+// ---------------------------------------------------------------------------
+// 软截止硬中断（SLICE_HARD_CAP）：归因独立，既不重试也不当上游超时
+// ---------------------------------------------------------------------------
+test('★ SLICE_HARD_CAP：识别为 slice-hard-cap，不归入 timeout、不原样重试', async () => {
+  const { modelFailure } = await import('../src/model-reply.js');
+  const raw = Object.assign(new Error('这一段跑满 5 分钟，工具仍在执行'), {
+    code: 'SLICE_HARD_CAP',
+    sliceHardCap: true,
+    toolsActive: true,
+    elapsedSec: 300,
+  });
+  const failure = modelFailure(raw);
+  assert.equal(failure.sliceHardCap, true);
+  assert.equal(failure.timedOut, false, '不能当成模型请求超时');
+  assert.equal(failure.kind, 'slice-hard-cap');
+  assert.equal(failure.error, '这一段跑满 5 分钟，工具仍在执行', '文案要如实，别换成“模型请求超时”');
+
+  const d = decideRetry({ error: failure.error, attempt: 1 });
+  assert.equal(d.retry, false, '原样重试只会再跑满一段');
+  assert.equal(d.kind, 'slice-hard-cap');
+  assert.equal(d.delayMs, 0);
+
+  assert.equal(isRecoverableFailure({ error: failure.error }), false);
+  assert.equal(isRecoverableFailure({ error: '模型请求超时，已停止等待' }), true, '真超时仍然可重试');
+});

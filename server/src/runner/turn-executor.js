@@ -776,9 +776,21 @@ async function runWithLease(
         onExtend: (ms) => log(`${bot.name} 收尾宽限到了，但工具还在出结果 → 再等 ${Math.round(ms / 1000)}s`),
         onHardTimeout: () => {
           timedOut = true;
-          turnController.abort(new Error('模型请求超时'));
+          // ★ 这不是「模型请求超时」：是**这一段**跑满了单段时长上限。文案要如实
+          //   （工具还在跑 vs 没能收口），并带上结构化标记 —— 上层据此续段、且
+          //   绝不把它算进模型熔断（长工具跑满一段不是链路故障）。
+          const elapsedSec = Math.max(1, Math.round((Date.now() - started) / 1000));
+          const elapsedMin = Math.max(1, Math.round(elapsedSec / 60));
+          const toolsActive = Number(entry.toolsRunning) > 0;
+          const sliceErr = Object.assign(
+            new Error(toolsActive
+              ? `这一段跑满 ${elapsedMin} 分钟，工具仍在执行`
+              : `这一段跑满 ${elapsedMin} 分钟未能收口`),
+            { code: 'SLICE_HARD_CAP', sliceHardCap: true, toolsActive, elapsedSec },
+          );
+          turnController.abort(sliceErr);
           entry.session.abort().catch(() => {});
-          return new Error(`超过 ${Math.round((Date.now() - started) / 1000)}s 未完成，已中断`);
+          return sliceErr;
         },
         track: (handle) => { timeoutHandle = handle; },
       })]);
@@ -1034,14 +1046,22 @@ async function runWithLease(
     const timeoutYield = failure.timedOut === true && !timedOut && idle.fired !== true
       && !keepAborted && !cancelled() && !isManaged && autoContinueOn
       && (toolCalls > 0 || Boolean(partial.trim()));
-    if (stepCapHit || leadDispatch.isSettled() || timeoutYield) {
+    // ★ 软截止的硬中断：**不是**模型故障。有实际进展就复用「让出续段」接着跑；
+    //   受管 / 关了续段 / 零产出时落到下面如实报错（kind 仍是 slice-hard-cap）。
+    const sliceHardCap = failure.sliceHardCap === true;
+    // ★ 不能用 cancelled()：硬中断就是我们自己 abort 的（signal 已 aborted），
+    //   用它判断会让这条分支永远走不到。只排除「用户/房间真的要求终止」。
+    const sliceContinue = sliceHardCap && !isManaged && autoContinueOn && !runner.aborting.has(roomId)
+      && !keepAborted && (toolCalls > 0 || Boolean(partial.trim()));
+    if (stepCapHit || leadDispatch.isSettled() || timeoutYield || sliceContinue) {
       // ★ 步数到上限 / 负责人派活后又自转到被打断（dispatch-settle）共用这段：
       //   派活收口必须立刻以 done 落进群聊，编排器才能解析 @ 唤醒被派的同事。
       const dispatchSettle = leadDispatch.isSettled();
-      settleRunningSteps(steps, timeoutYield ? '单次请求超时，自动续段继续' : dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
+      settleRunningSteps(steps, sliceContinue ? '这一段跑满上限，自动续段继续'
+        : timeoutYield ? '单次请求超时，自动续段继续' : dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
       // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
-      const capContinue = !dispatchSettle && !isManaged && autoContinueOn && !cancelled();
-      if (capContinue) continuationPlan = { reason: timeoutYield ? 'time' : 'steps' };
+      const capContinue = sliceContinue || (!dispatchSettle && !isManaged && autoContinueOn && !cancelled());
+      if (capContinue) continuationPlan = { reason: sliceContinue || timeoutYield ? 'time' : 'steps' };
       const capChanged = changes();
       const capPartial = extractContinuation(partial).text;
       const capSettled = settleTurnExit({
@@ -1055,7 +1075,7 @@ async function runWithLease(
       nextBeforeFiles = capSettled.nextBeforeFiles;
       runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
         taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride,
-        kind: timeoutYield ? 'request-timeout' : dispatchSettle ? 'dispatch-settle' : 'step-cap',
+        kind: sliceContinue ? 'slice-hard-cap' : timeoutYield ? 'request-timeout' : dispatchSettle ? 'dispatch-settle' : 'step-cap',
       });
       // 轮数到上限也算"跑完了"（真实落出了回复），只是被收住 —— 照样可以评估
       turnSucceeded = true;
@@ -1132,7 +1152,7 @@ async function runWithLease(
     runner.recordRun({
       roomId, botId, startedAt: started, ok: false, usage: meter.snapshot(),
       taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride,
-      kind: idle.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
+      kind: sliceHardCap ? 'slice-hard-cap' : idle.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
       // kind 保持兼容（外面还在按它判 retrying/error），真实结局单独给它
       endedBy: endedByOf({
         ok: false,

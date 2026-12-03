@@ -531,7 +531,7 @@ await test('★ 模型不理收尾通知 → 宽限期满硬中断（不会无�
   const res = await runner.run(room.id, bot.id, '不肯停的活');
   const ms = Date.now() - t0;
   assert.equal(res.ok, false);
-  assert.match(String(res.error), /未完成，已中断|超时/);
+  assert.match(String(res.error), /这一段跑满|未完成，已中断|超时/);
   assert.ok(ms >= 250 && ms < 2000, `应在软截止+宽限后中断，实际 ${ms}ms`);
 });
 
@@ -779,7 +779,10 @@ await test('★ P1 回归：受管负责人派活 / 放行检查点 / 正文 @ �
   assert.equal(fs3.calls.length, 2, '受管成员不能靠 @ 负责人跳过 task_report 交付');
 });
 
-await test('★ P2(GA回归)：硬超时已有半截正文 → 保持 error，绝不覆写成 done', async () => {
+// ★ 契约变更（2026-12）：硬中断不再是「一律记死」。
+//   非受管、有实际进展（工具调用或半截正文）时复用「让出续段」——
+//   同一段重跑还是跑满，续段才能真的往下走。受管 / 零产出的报错路径另有两条用例守着。
+await test('★ P2(GA回归)：硬超时已有半截正文 → 让出续段（保留正文），不红字报错', async () => {
   const { runner, room, bot } = setup([
     async ({ emit, session: s }) => {
       begin(emit);
@@ -789,12 +792,11 @@ await test('★ P2(GA回归)：硬超时已有半截正文 → 保持 error，�
     },
   ], { runTimeoutMs: 60, turnGraceMs: 0 });
   const res = await runner.run(room.id, bot.id, '慢请求');
-  assert.equal(res.ok, false);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.continuation?.reason, 'time', '硬中断要接着跑下一段，而不是原样重试');
   const msg = store.listMessages(room.id, { limit: 50 }).find((m) => m.id === res.messageId);
-  assert.equal(msg?.status, 'error', '硬超时哪怕已有部分输出也必须标 error');
-  assert.match(String(msg?.error), /超时|中断/);
-  assert.equal(msg?.meta?.interrupted, undefined);
-  assert.ok(String(msg?.text).includes('查到一半的内容'), `应保留已输出正文：${msg?.text}`);
+  assert.notEqual(msg?.status, 'error', '有进展就不该红字报错');
+  assert.ok(String(msg?.text ?? '').includes('查到一半的内容'), `已输出正文必须保留：${msg?.text}`);
 });
 
 await test('★ 单次请求超时（≠轮次墙钟）：干了活就续段，不许整轮记死', async () => {
@@ -1125,6 +1127,50 @@ await test('d. 负责人派活后自转：第 1 次 steer 收尾提醒，第 3 �
   assert.ok(body.includes(mention), `派活正文必须发出去：${body}`);
   assert.ok(!body.includes('已达到本轮步数上限'), '派活收口不能拼步数上限尾巴');
 });
+// ---------------------------------------------------------------------------
+// 3b. 软截止硬中断（这一段跑满单段上限）：不是模型故障
+// ---------------------------------------------------------------------------
+
+await test('★ 硬中断·非受管有产出 → 复用让出续段，不红字报错', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'npm run build' } });
+      await sleep(300); // 工具还在跑，被硬中断
+      reply(emit, '构建还在跑');
+    },
+  ], { runTimeoutMs: 40, turnGraceMs: 0, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '把构建跑完');
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.continuation?.reason, 'time', '要复用「让出续段」接着跑，而不是报错重试');
+  assert.ok(!/模型请求超时/.test(res.error ?? ''), '文案不能伪装成上游超时');
+});
+
+await test('★ 硬中断·关掉续段 → 如实报错「这一段跑满 … 分钟」，不算模型超时', async () => {
+  const { runner, room, bot } = setup([
+    async ({ emit }) => {
+      begin(emit);
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'npm run build' } });
+      await sleep(300);
+      reply(emit, '构建还在跑');
+    },
+  ], { runTimeoutMs: 40, turnGraceMs: 0, autoContinueMax: 0 });
+  const res = await runner.run(room.id, bot.id, '把构建跑完');
+  assert.equal(res.ok, false);
+  assert.match(res.error, /这一段跑满 \d+ 分钟/);
+  assert.ok(!/模型请求超时/.test(res.error), '不能伪装成上游超时（那会被重试与熔断误伤）');
+  assert.equal(res.timedOut ?? false, false, 'sliceHardCap 不是 timedOut');
+});
+
+await test('★ 硬中断·零产出（没调工具也没正文）→ 文案说「未能收口」', async () => {
+  const { runner, room, bot } = setup([
+    async () => { await sleep(300); },
+  ], { runTimeoutMs: 40, turnGraceMs: 0, autoContinueMax: 5 });
+  const res = await runner.run(room.id, bot.id, '想个方案');
+  assert.equal(res.ok, false);
+  assert.match(res.error, /未能收口/);
+});
+
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
 }
