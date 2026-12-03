@@ -174,13 +174,32 @@ function nodePackages() {
 function flutterPackages() {
   const lockFile = path.join(ROOT, 'app', 'pubspec.lock');
   const cfgFile = path.join(ROOT, 'app', '.dart_tool', 'package_config.json');
-  if (!fs.existsSync(lockFile)) return { missing: true, list: [] };
+  // 只有 lock 不够：没有 package_config 就找不到包的目录，读不到 LICENSE。
+  // 那样每条都会变成「未声明」，在 CI 上（server job 没跑 pub get）必然假红 ——
+  // 跟 Rust 那侧的判断同理：看不到源码就诚实地报“没扫到”，不要假装读过。
+  if (!fs.existsSync(lockFile) || !fs.existsSync(cfgFile)) return { missing: true, list: [] };
   let versions = new Map();
+  const sources = new Map();
   try {
     const lock = fs.readFileSync(lockFile, 'utf8');
-    // pubspec.lock 是 YAML；这里只抓"包名 + 两行后的 version"
-    const re = /^ {2}([a-z0-9_]+):\n(?:.*\n)*? {4}version: "?([^"\n]+)"?/gm;
-    for (const m of lock.matchAll(re)) versions.set(m[1], m[2]);
+    // pubspec.lock 是 YAML。★ 必须容忍 CRLF：这个文件在 Windows 工作区是 CRLF，
+    // 以前正则是写死的 `\n`，结果本机扫出来 0 个 Dart 包（清单里一个 pubspec 行
+    // 都没有），而 Linux 上是 LF 又能扫到 —— 两边对不上，闸门假红。
+    // 按行扫，不拿一个跨行正则去猜。
+    let current = null;
+    let currentSource = '';
+    for (const raw of lock.split(/\r?\n/)) {
+      const pkg = /^ {2}([a-z0-9_]+):\s*$/.exec(raw);
+      if (pkg) { current = pkg[1]; currentSource = ''; continue; }
+      const src = /^ {4}source:\s*(\S+)\s*$/.exec(raw);
+      if (src && current) { currentSource = src[1]; continue; }
+      const ver = /^ {4}version:\s*"?([^"\s]+)"?\s*$/.exec(raw);
+      if (ver && current) {
+        versions.set(current, ver[1]);
+        sources.set(current, currentSource);
+        current = null;
+      }
+    }
   } catch { /* 解析不了就只有名字 */ }
 
   let roots = new Map();
@@ -199,7 +218,9 @@ function flutterPackages() {
 
   const list = [];
   for (const [name, version] of versions) {
-    if (name === 'flutter' || name === 'sky_engine') continue; // SDK 自带，不是随包第三方组件
+    // SDK 自带的包（`source: sdk`，版本一律 0.0.0）不是随包分发的第三方组件：
+    // 它们没有独立的 LICENSE，硬算成「未声明」只会让闸门假红。
+    if (name === 'flutter' || name === 'sky_engine' || sources.get(name) === 'sdk') continue;
     const dir = roots.get(name);
     let license = '';
     if (dir && fs.existsSync(dir)) {
@@ -217,7 +238,9 @@ function flutterPackages() {
         }
       } catch { /* 未知 */ }
     }
-    list.push({ name, version: String(version), license, source: 'pubspec' });
+    // `unverified`：包目录都不在（没 pub get 过）—— 读不到许可证，不等于没声明。
+    // check 模式下这些行跳过，生成模式照实写「未声明」。
+    list.push({ name, version: String(version), license, source: 'pubspec', unverified: !dir });
   }
   return { missing: false, list };
 }
@@ -329,13 +352,22 @@ function sourceScanned(source, missing) {
 }
 
 /**
+ * 版本是否确定。
+ *
+ * `pubspec.lock` / `Cargo.lock` 都入库 —— 装的就是锁里那版，清单没登记这个版本
+ * 就是漏了（真错）。`server/package-lock.json` 有意不入库，`npm install` 装到哪个
+ * 补丁版本本来就不固定 —— node_modules 的版本差异只提示，不当错。
+ */
+const versionDeterministic = (source) => source !== 'node_modules';
+
+/**
  * 机器上扫到的 `rows` 对照清单里的 `docRows`。
  *
  * 返回 `{ missing, mismatch, stale, unchecked }`：
- *   · `missing`  机器上有、清单里没登记（新依赖忘了重新生成）；
- *   · `mismatch` 两边都有，但许可证或判定不一致（换了许可证 / 改成双许可）；
- *   · `stale`    许可证对得上、但版本与清单不同 —— **不算错**，只提醒重新生成；
- *   · `unchecked` 清单里有、这次没扫到 —— 也不算错，但要报出来，免得人以为都核过了。
+ *   · `missing`    机器上有、清单里没登记（新依赖忘了重新生成，或版本没登记）；
+ *   · `mismatch`   同一版本，但许可证或判定不一致（换了许可证 / 手改放宽）；
+ *   · `stale`      版本不同且来源不确定（node_modules）—— **不算错**，只提醒；
+ *   · `unchecked`  清单里有、这次没扫到 —— 也不算错，但要报出来。
  */
 function diffAgainstDoc(rows, docRows, missing = {}) {
   // 同一 name|source 可能有多版本同时存在（Cargo.lock 里 miniz_oxide 就同时有
@@ -361,8 +393,20 @@ function diffAgainstDoc(rows, docRows, missing = {}) {
       missingRows.push(row);
       continue;
     }
-    if (!docVersions.get(key).has(row.version)) {
-      stale.push(`${row.name}（${row.source}）：清单 ${[...docVersions.get(key)].join('/')} → 机器 ${row.version}`);
+    const versions = docVersions.get(key);
+    if (!versions.has(row.version)) {
+      if (versionDeterministic(row.source)) {
+        // 锁文件里就是这一版：清单没登记 = 漏了
+        missingRows.push(row);
+        continue;
+      }
+      // node_modules：版本浮动是常态。许可证揟带着比一下，变了写进提示，
+      // 但不当硬错误 —— 否则上游发个补丁版就能把主干弄红。
+      const docText = [...pairs].map((p) => p.split('\u0000').map((x) => x || '未声明').join(' / ')).join('；');
+      const label = `${row.name}（${row.source}）：清单 ${[...versions].join('/')} → 机器 ${row.version}`;
+      const same = pairs.has(`${row.license}\u0000${row.verdict}`);
+      stale.push(same ? label : `${label}，许可证也变了（清单 ${docText}，机器 ${row.license || '未声明'}）`);
+      continue;
     }
     if (!pairs.has(`${row.license}\u0000${row.verdict}`)) {
       const [docLic, docVerdict] = [...pairs][0].split('\u0000');
@@ -381,11 +425,12 @@ function diffAgainstDoc(rows, docRows, missing = {}) {
 const node = nodePackages();
 const dart = flutterPackages();
 const rust = rustPackages();
-// check 模式丢掉「没拿到源码」的 Rust 行：那不是「未声明许可证」，是我们看不到。
-// 生成模式保留它们（照实写成❓，不假装核过）。
-const scannedRust = rust.list.filter((p) => !(checkOnly && p.unverified));
-const skippedRust = rust.list.length - scannedRust.length;
-const rows = [...node.list, ...dart.list, ...scannedRust].map((p) => ({ ...p, ...classify(p.license) }));
+// check 模式丢掉「没拿到源码」的行（Rust 的 crate / 未 pub get 的 Dart 包）：
+// 那不是「未声明许可证」，是我们看不到。生成模式保留它们（照实写❓，不假装核过）。
+const allPackages = [...node.list, ...dart.list, ...rust.list];
+const scanned = allPackages.filter((p) => !(checkOnly && p.unverified));
+const skippedUnverified = allPackages.length - scanned.length;
+const rows = scanned.map((p) => ({ ...p, ...classify(p.license) }));
 rows.sort((a, b) => a.name.localeCompare(b.name));
 
 // `--check`：清单必须跟机器对得上（单向比对，见文件头说明）。
@@ -396,7 +441,9 @@ if (checkOnly) {
     process.exit(1);
   }
   drift = diffAgainstDoc(rows, parseDocRows(fs.readFileSync(OUT, 'utf8')), {
-    node: node.missing, dart: dart.missing, rust: rust.missing || skippedRust > 0,
+    node: node.missing,
+    dart: dart.missing || (checkOnly && dart.list.some((p) => p.unverified)),
+    rust: rust.missing || (checkOnly && rust.list.some((p) => p.unverified)),
   });
 }
 
@@ -466,9 +513,13 @@ if (drift.unchecked.length) {
 }
 if (drift.stale.length) {
   console.log(`   （${drift.stale.length} 个组件版本与清单不同：不算错，方便时重新生成一下清单）`);
+  // 版本浮动不红，但「许可证也跟着变了」必须看得见 —— 那是人该看一眼的信号。
+  for (const line of drift.stale.filter((l) => l.includes('许可证也变了'))) {
+    console.log(`     · ${line}`);
+  }
 }
-if (skippedRust) {
-  console.log(`   （${skippedRust} 个 Rust 组件本机没有源码：许可证未核对，不算错）`);
+if (skippedUnverified) {
+  console.log(`   （${skippedUnverified} 个组件本机没有源码：许可证未核对，不算错）`);
 }
 
 const driftProblems = [];

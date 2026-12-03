@@ -102,14 +102,58 @@ test('CL-3 同名依赖升级（版本变了、许可证没变）→ 绿，只�
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('CL-3b 版本变了且许可证也跟着变了 → 红', () => {
+test('CL-3b node_modules 版本变了且许可证也变了 → 绿，但提示里点名许可证变了', () => {
+  // 仓库没有入库 package-lock，CI 的 npm install 装到哪个补丁版本来就不固定。
+  // 拿「版本变了 + 许可证变了」当硬错误的话，上游发个补丁版就能把主干弄红。
+  // 所以这种只提示；同版本下的许可证变化才是硬错误（见 CL-4）。
   const root = makeRoot();
   addPkg(root, 'a-flex', '1.0.0', 'MIT');
   run(root);
-  addPkg(root, 'a-flex', '1.1.0', 'GPL-3.0');
+  // 换成另一种宽松许可证：政策线照旧过，只看漂移会不会假红。
+  // （真换成 GPL 就该红 —— 那是政策线的事，不是这条用例要测的。）
+  addPkg(root, 'a-flex', '1.1.0', 'Apache-2.0');
   const check = run(root, ['--check']);
-  assert.equal(check.status, 1);
-  assert.match(check.stderr, /a-flex@1\.1\.0.*清单写「MIT」，机器读到「GPL-3\.0」/);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /许可证也变了.*清单 MIT.*机器 Apache-2\.0/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('CL-3c pubspec.lock 里的版本变了（锁文件入库，版本是确定的）→ 红', () => {
+  const root = makeRoot();
+  addPkg(root, 'a-mit', '1.0.0', 'MIT');
+  run(root);
+  // 手工把清单里那一行改成 pubspec 源：本次没有 app/ 就不算扫到，
+  // 但换成「lock 里真有这个包、版本却对不上」的场景 —— 用 --root 造一个 pubspec.lock
+  fs.mkdirSync(path.join(root, 'app', '.dart_tool'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'app', 'cache', 'zpkg'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'app', 'cache', 'zpkg', 'LICENSE'), 'MIT License\n', 'utf8');
+  fs.writeFileSync(path.join(root, 'app', '.dart_tool', 'package_config.json'), JSON.stringify({
+    packages: [{ name: 'zpkg', rootUri: '../cache/zpkg' }],
+  }), 'utf8');
+  fs.writeFileSync(path.join(root, 'app', 'pubspec.lock'), [
+    'packages:',
+    '  zpkg:',
+    '    dependency: "direct main"',
+    '    source: hosted',
+    '    version: "2.0.0"',
+    '', 'sdks:', '  dart: ">=3.0.0"', '',
+  ].join('\n'), 'utf8');
+  run(root);
+  const before = run(root, ['--check']);
+  assert.equal(before.status, 0, before.stderr);
+
+  // 锁文件升级到 2.0.1，但清单还停在 2.0.0 → 必须红
+  fs.writeFileSync(path.join(root, 'app', 'pubspec.lock'), [
+    'packages:',
+    '  zpkg:',
+    '    dependency: "direct main"',
+    '    source: hosted',
+    '    version: "2.0.1"',
+    '', 'sdks:', '  dart: ">=3.0.0"', '',
+  ].join('\n'), 'utf8');
+  const after = run(root, ['--check']);
+  assert.equal(after.status, 1);
+  assert.match(after.stderr, /清单里没有 zpkg@2\.0\.1/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
