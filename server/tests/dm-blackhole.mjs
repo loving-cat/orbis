@@ -38,6 +38,7 @@ const { deliverDirectInput } = await import(src('direct-message-delivery.js'));
 const { executeTalkItem } = await import(src('runner/duplex-lane.js'));
 const { classifyBusyInputSync } = await import(src('duplex-router.js'));
 const { resolveIdleFailure } = await import(src('runner/model-idle.js'));
+const { createAbortRace } = await import(src('session-refresh.js'));
 
 const model = { provider: 'fixture', id: 'fixture', contextWindow: 16000, maxTokens: 1000 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -273,6 +274,106 @@ await test('(e2) model-idle 假死 → 仍归因为上游超时（不是用户�
 await test('(f) 「先回答我 你现在正在做什么」命中 side_reply', () => {
   const res = classifyBusyInputSync({ text: '先回答我 你现在正在做什么' });
   assert.equal(res.kind, 'side_reply', JSON.stringify(res));
+});
+
+// ---------------------------------------------------------------------------
+// (g) 收口：cancel 不 reject 未挂载的 promise、并发建会话与迟到 dispose、
+//     turnController 建立前抛错的兜底
+// ---------------------------------------------------------------------------
+await test('(g1) createAbortRace.cancel() 在 promise 没挂进 race 时也不产生 unhandledRejection', async () => {
+  const rejections = [];
+  const onRejection = (err) => rejections.push(err);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const ac = new AbortController();
+    const race = createAbortRace(ac.signal, { graceMs: 5 });
+    ac.abort();          // 立刻进入宽限计时（宽限到点本会 reject）
+    race.cancel();       // 但这一轮正常收尾：cancel 只能清理，不能 reject
+    await sleep(60);     // 超过 graceMs，等一切可能的 rejection 浮上来
+    assert.deepEqual(rejections, [], 'cancel 之后不许再有未处理的 rejection（会直接崩 Node）');
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
+});
+
+await test('(g2) 两个并发 ensureSession 同时遇到挂死的 build：都按超时退出，迟到 resolve 会被 dispose', async () => {
+  const { runner, bot, room } = plainRunner();
+  runner.config.sessionBuildTimeoutMs = 40;
+  let disposed = 0;
+  runner.__buildSession = () => new Promise((resolve) => {
+    // 迟到 3 倍超时时间才 resolve：两个等待者都该早就超时退出
+    setTimeout(() => resolve({
+      bot,
+      configurationCurrent: () => true,
+      session: { model, dispose() { disposed++; } },
+    }), 150);
+  });
+
+  const started = Date.now();
+  const results = await Promise.allSettled([
+    runner.ensureSession(room.id, bot.id, {}),
+    runner.ensureSession(room.id, bot.id, {}),
+  ]);
+  const elapsed = Date.now() - started;
+  assert.equal(results[0].status, 'rejected', '第一个必须超时');
+  assert.equal(results[1].status, 'rejected', '并发的第二个也要超时（它 await 的是同一份 pending）');
+  assert.ok(elapsed < 400, `两个都要快速退出，不能挂在死 build 上（用了 ${elapsed}ms）`);
+
+  await sleep(200); // 等迟到的那次 resolve
+  assert.equal(disposed, 1, '迟到的会话必须 dispose，不能留一个没人用的孤儿');
+});
+
+await test('(g3) turnController 还没建出来就抛错 + aborting 为真：不抛 TypeError，busy 归还', async () => {
+  const { runner, bot, room } = plainRunner();
+  const entry = { bot, busy: false, session: deadSession(bot) };
+  runner.sessions.set(`${room.id}:${bot.id}`, entry);
+  // 在 turnController 建立之前炸（这里选 activateReportScope，它在 hoist 之后第一段）。
+  // 同时在炸之前把 aborting 置上 —— 模拟「上一轮 terminate 的残留」，
+  // catch 里会走 userCancelled 分支去读 turnController.signal.reason（还没建出来）。
+  // 注意不能提前加：executeTurn 入口的 ALREADY_CANCELLED 守卫会先返回，走不到 catch。
+  runner.activateReportScope = () => {
+    runner.aborting.add(room.id);
+    throw new Error('报告作用域炸了');
+  };
+
+  const out = await executeTurn(runner, room.id, bot.id, '随便问一句');
+  assert.equal(out.ok, false);
+  assert.equal(entry.busy, false, '异常路径也必须归还 busy');
+  const msgs = store.listMessages(room.id, { limit: 20 });
+  assert.ok(msgs.some((m) => m.status === 'error' || m.status === 'aborted'), '要落一条可见的失败');
+});
+
+await test('(g4) 空回复兜底也要有超时：completeSimple 挂死时按 recoveryTimeoutMs 收口', async () => {
+  const { runner, bot, room } = plainRunner();
+  runner.config.recoveryTimeoutMs = 40;
+  let listener = null;
+  const entry = {
+    bot,
+    busy: false,
+    session: {
+      model,
+      subscribe(fn) { listener = fn; return () => {}; },
+      dispose() {},
+      async abort() {},
+      async prompt() {
+        // 主轮与 nudge 都回空：逼进兜底 completeSimple
+        listener({ type: 'message_end', message: { role: 'assistant', content: [] } });
+      },
+    },
+  };
+  runner.sessions.set(`${room.id}:${bot.id}`, entry);
+  // 兜底模型调用假死：没有超时的话这里会永远等下去（entry.busy 永远挂着）
+  runner.modelRuntime.completeSimple = () => new Promise(() => {});
+
+  const started = Date.now();
+  const out = await executeTurn(runner, room.id, bot.id, '随便问一句');
+  const elapsed = Date.now() - started;
+  assert.equal(out.ok, false);
+  assert.ok(elapsed < 2000, `兜底必须自己收口（用了 ${elapsed}ms）`);
+  assert.equal(entry.busy, false, '超时后 busy 必须归还');
+  const bubble = store.listMessages(room.id, { limit: 20 }).filter((m) => m.authorType === 'bot').pop();
+  assert.equal(bubble?.status, 'error', '要给用户一条可见的失败');
+  assert.match(String(bubble?.error), /超时/);
 });
 
 try {

@@ -18,12 +18,11 @@ import { config as defaultConfig } from './config.js';
 import { createBus, bus as defaultBus } from './bus.js';
 import { store as defaultStore } from './store.js';
 import { dmOpeningPrompt } from './dm.js';
-import { withTimeout } from './session-refresh.js';
 import { loadExtraProviders, settingsDefaultModel } from './providers.js';
 import { modelGroups as defaultModelGroups, rotateCursor } from './model-groups.js';
 import { ProviderUpdates } from './provider-updates.js';
 import { modelFailure } from './model-reply.js';
-import { invalidateSessions, retireStaleSession, reserveSession } from './session-refresh.js';
+import { invalidateSessions, reserveSession, retireStaleSession, withTimeout } from './session-refresh.js';
 import { MergeQueue } from './merge-messages.js';
 import { PRIORITY, RunSlots } from './run-slots.js';
 import { ModelHealth } from './model-health.js';
@@ -405,18 +404,18 @@ export class PiRunner {
       bus: this.bus,
       ...(this.sessionApi ? { sessionApi: this.sessionApi } : {}),
     });
-    const promise = this.__buildSession(roomId, botId, { reportTool: true, ...opts }).then((r) => ({
-      ...r,
-      busy: false,
-      unsubscribe: null,
-      pending: null,
-    }));
-
-    this.sessions.set(key, { session: null, busy: false, pending: promise, unsubscribe: null });
+    let buildTimedOut = false;
+    const rawBuild = this.__buildSession(roomId, botId, { reportTool: true, ...opts }).then((r) => {
+      // 超时后底层才迟到 resolve：把会话释放掉，别留孤儿
+      if (buildTimedOut) { try { r?.session?.dispose?.(); } catch { /* 已关 */ } }
+      return { ...r, busy: false, unsubscribe: null, pending: null };
+    });
+    // ★ 超时包进 pending：并发第二个请求走 `await existing.pending`，否则会挂在死 build 上
+    const buildPromise = withTimeout(rawBuild, this.config.sessionBuildTimeoutMs ?? 30_000, '会话初始化超时，请重试',
+      { onTimeout: () => { buildTimedOut = true; } });
+    this.sessions.set(key, { session: null, busy: false, pending: buildPromise, unsubscribe: null });
     try {
-      // ★ 建会话也会假死（SDK 初始化卡住）：不设上限的话 pending 永远挂着，
-      //   之后每一轮 ensureSession 都 await 这个死 promise，这个 bot 彻底不可用。
-      const entry = await withTimeout(promise, this.config.sessionBuildTimeoutMs ?? 30_000, '会话初始化超时，请重试');
+      const entry = await buildPromise;
       entry.reloadPending = this.sessions.get(key)?.reloadPending ?? false;
       entry.lastUsed = Date.now();
       this.sessions.set(key, entry);
@@ -425,7 +424,8 @@ export class PiRunner {
       this.#evictSessions();
       return entry;
     } catch (err) {
-      this.sessions.delete(key);
+      // 只删自己这一份：超时之后可能已经有新的 build 顶替上来
+      if (this.sessions.get(key)?.pending === buildPromise) this.sessions.delete(key);
       throw err;
     }
   }

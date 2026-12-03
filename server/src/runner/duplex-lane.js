@@ -715,7 +715,11 @@ export async function sendUserMessage(
         return { userMessage, bot, duplex: DUPLEX_KIND.sideReply, scopeHandled: Boolean(request?.scope) };
       }
 
-      if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
+      // ★ 正在退出中的旧轮不能再塞 steer：它已经 abort 了，steer 进去会跟着旧会话
+      //   一起消失（用户以为发出去了）。当成 abortReplace，等它退出后起一个干净的新轮。
+      const amendingExitingTurn = runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.amend
+        && entry?.turnController?.signal?.aborted === true;
+      if (runner.fullDuplexEnabled && (decision.kind === DUPLEX_KIND.abortReplace || amendingExitingTurn)) {
         runner.aborting.delete(roomId);
         const deliveryEpoch = runner.directDeliveryEpochs.get(roomId) ?? 0;
         const liveMsgId = entry?.liveMsgId;

@@ -113,10 +113,15 @@ await test('(a5) 私聊插话（amend/steer 分支）入口清掉 aborting', asy
   // 那条分支在 sendUserMessage 深处，跑真实链路成本过高 —— 这里钉住源码契约：
   // 「清标记」必须出现在 NOT_READY 抛错之前，否则终止后插话永远报「已终止」。
   const source = fs.readFileSync(new URL('../src/runner/duplex-lane.js', import.meta.url), 'utf8');
-  const clearAt = source.indexOf('runner.aborting.delete(roomId);');
-  const readyAt = source.indexOf("code: 'NOT_READY'");
-  assert.ok(clearAt > 0 && readyAt > 0, '两处都要在');
-  assert.ok(clearAt < readyAt, '清 aborting 必须在 NOT_READY 之前（即插话分支入口）');
+  // 从 `request.queued` 事件（同一分支的入口特征）切到 NOT_READY 抛错，只看这一小段：
+  // 全文搜第一处 delete 会误命中 sideReply 分支（那里也有同名语句）。
+  const from = source.indexOf("t: 'request.queued'");
+  const to = source.indexOf("code: 'NOT_READY'");
+  assert.ok(from > 0 && to > from, '两个锚点都要在，且顺序合理');
+  assert.ok(
+    source.slice(from, to).includes('runner.aborting.delete(roomId);'),
+    '插话分支必须在 NOT_READY 之前清掉 aborting',
+  );
 });
 
 // ---------------------------------------------------------------------------

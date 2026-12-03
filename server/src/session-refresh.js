@@ -87,7 +87,6 @@ export function createAbortRace(signal, { graceMs = 3000, onForceExit } = {}) {
   let timer = null;
   let settled = false;
   let onAbort = null;
-  let rejectOuter;
   const cleanup = () => {
     settled = true;
     if (timer) clearTimeout(timer);
@@ -95,7 +94,6 @@ export function createAbortRace(signal, { graceMs = 3000, onForceExit } = {}) {
     try { signal?.removeEventListener?.('abort', onAbort); } catch { /* 老实现没有也算 */ }
   };
   const promise = new Promise((_, reject) => {
-    rejectOuter = reject;
     onAbort = () => {
       const fail = () => {
         if (settled) return;
@@ -113,10 +111,12 @@ export function createAbortRace(signal, { graceMs = 3000, onForceExit } = {}) {
   });
   return {
     promise,
+    // ★ 只清理，不 reject：这个 promise 可能还没被挂进 Promise.race（甚至这一轮根本
+    //   没走到 race）。reject 一个没人监听的 promise 会直接变成
+    //   UnhandledPromiseRejection 把 Node 崩掉；正常收尾也不需要再造一个带堆栈的 Error。
     cancel() {
       if (settled) return;
       cleanup();
-      rejectOuter?.(Object.assign(new Error('已取消'), { name: 'AbortError', code: 'ABORT_RACE_CANCELLED' }));
     },
   };
 }

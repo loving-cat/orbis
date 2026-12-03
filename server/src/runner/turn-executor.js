@@ -916,14 +916,14 @@ async function runWithLease(
           : fallbackModels(entry.session.model, fallbackModel),
         complete: async (model, signal) => {
           try {
-            const reply = await runner.modelRuntime.completeSimple(
+            const reply = await withTimeout(runner.modelRuntime.completeSimple(
               model,
               {
                 systemPrompt: `${bot.persona ?? ''}\n\n你是「${bot.name}」。直接给结论，不要客套。`,
                 messages: [{ role: 'user', content: userContent, timestamp: Date.now() }],
               },
               { maxTokens: Math.min(2048, model.maxTokens ?? 2048), signal },
-            );
+            ), runner.config.recoveryTimeoutMs ?? 90_000, '空回复兜底超时');
             meter.add(reply?.usage);
             usage = meter.snapshot();
             return reply;
@@ -1079,7 +1079,7 @@ async function runWithLease(
     //   后者不是取消 —— 按取消处理会让 model-idle 不重试、还给用户弹「已终止」。
     const userCancelled = runner.aborting.has(roomId)
       || (turnController?.signal?.aborted === true && !timedOut && idle?.fired !== true && !entry.stallNotified);
-    let failure = userCancelled ? modelFailure(turnController.signal.reason ?? { name: 'AbortError' })
+    let failure = userCancelled ? modelFailure(turnController?.signal?.reason ?? { name: 'AbortError' })
       : responseFailure ?? modelFailure(err);
     failure = resolveIdleFailure(idle, userCancelled, failure) ?? failure;
     // 初始化阶段（建气泡之前）就炸了：也要落一条错误气泡，busy 交给 finally 归还。

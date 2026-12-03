@@ -192,6 +192,9 @@ export async function drainRequestQueue(runner, roomId, botId) {
       if (msg) runner.bus.emit('event', { t: 'msg.updated', roomId, msg });
     }
   } catch (err) {
+    // withRequestEnvelope 在 SESSION_BUSY 时故意不 close；排队失败得在这里收掉，
+    // 否则回执永远停在「处理中」（closeRequest 幂等，重复调没有副作用）。
+    runner.requestLifecycle?.close?.(item.request?.scope, err, null);
     const error = modelFailure(err).error;
     const msg = runner.store.updateMessage(roomId, item.messageId, { status: 'error', error });
     runner.bus.emit('event', { t: 'msg.error', roomId, msgId: item.messageId, error, msg });
