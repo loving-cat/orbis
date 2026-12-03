@@ -7,6 +7,7 @@
 
 | 文件 | 讲什么 |
 |---|---|
+| [`DEV-RULES.md`](DEV-RULES.md) | **开发铁规**：有脚本把关的规则 + 评审清单 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 整体结构：房间 / bot / 会话 / 工具 / 权限 |
 | [`MODULE-MAP.md`](MODULE-MAP.md) | 每个源文件干什么（改代码前先看这里） |
 | [`PLATFORMS.md`](PLATFORMS.md) | 平台边界与共享规则（为什么平台差异不进版本号） |

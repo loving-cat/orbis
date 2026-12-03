@@ -18,6 +18,7 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 const LEDGER_FILES = [
+  'docs/DEV-RULES.md',
   'docs/spec-convergence-v1.md',
   'docs/PERMISSIONS-INVENTORY.md',
   'docs/taskrun-gaps.md',

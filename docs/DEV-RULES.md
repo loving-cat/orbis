@@ -1,0 +1,154 @@
+# Orbis 开发铁规（v1.0）
+
+> 给人和 AI Agent 的**入口页**：这里只写规则本身，细节在别处。
+>
+> · 权限层收束计划（第 0、1 节讲边界与验收）：[`spec-convergence-v1.md`](spec-convergence-v1.md)
+> · 每个源文件干什么：[`MODULE-MAP.md`](MODULE-MAP.md)
+> · 踩过的坑（血泪史）：[`PITFALLS.md`](PITFALLS.md)
+>
+> 分工很干脆：**第 1 节每条都有脚本把关**，违反就是红；**第 2 节不自动检查**，
+> review 时逐条看。拿不准某条属于哪一节，就问「有没有脚本能把它判红」。
+
+## 1. 铁规（每条都有脚本把关）
+
+统一格式：**规则 → 检查脚本 → 红了怎么办**。
+
+### 1.1 文件体积：新文件 <= 500 行，历史大文件只降不升
+
+- **规则**：新文件不超过 500 行。已经在名单里的历史大文件，行数只许降不许涨；
+  降到 450 行（移出线是 450，不是 500）以下才从名单移出 —— 451–500 行的文件
+  必须留着余量，否则改一行 bug 就会撞上“新文件 500 行”那条。
+  当前 >= 2000 行的有 7 个，是这块的重点：
+  `app/lib/screens/chat_screen.dart`、`app/lib/app_state.dart`、`server/src/store.js`、
+  `server/src/tasks/task-supervisor.js`、`server/src/tools.js`、`server/src/http.js`、
+  `app/lib/widgets/room_panel.dart`。
+- **检查**：`node scripts/check-style.mjs`（名单：`scripts/file-size-ratchet.json`）
+- **红了怎么办**：把新逻辑拆成独立模块再注册，别往大文件里塞。确实这次拆不开，
+  按下面的口子抬上限。
+
+#### 抬上限的口子（允许，但要留痕）
+
+- 允许手工上调 `scripts/file-size-ratchet.json` 里的数字；
+- **同一笔提交的说明里必须有一行**，格式固定，review 时逐字核对：
+
+  ```
+  ratchet-raise: <路径> <旧>→<新>，原因：<为什么这次拆不开>
+  ```
+
+- 不允许为了让 CI 变绿而悄悄改 JSON。收紧用
+  `node scripts/check-style.mjs --tighten-ratchet`（只降不升，会顺带摘掉已删除
+  和已降到移出线以下的条目）。
+
+### 1.2 纯逻辑模块：不碰 IO / store / config，不偷读时钟，必须有同名回归测试
+
+- **规则**：纯逻辑模块独立成叶子文件，文件头写清“为什么这么切”；不引 store/config/IO，
+  不直接调 `Date.now()`（时钟通过参数注入）；必须有 `server/tests/` 下的同名回归测试。
+- **检查**：`node scripts/check-style.mjs`（`PURE_MODULES` 清单）
+- **红了怎么办**：把 IO、随机、时钟移到调用方；补一个真会失败的测试，别写空壳。
+
+### 1.3 runner 单向依赖与行数预算
+
+- **规则**：`server/src/pi-runner.js` <= 850 行；`server/src/runner/*.js` <= 1350 行；
+  `runner/*.js` 不许反向导入 `server/src/pi-runner.js`。
+- **检查**：`node scripts/check-style.mjs`
+- **红了怎么办**：共用能力下沉到独立模块，runner 之间用显式参数，不要回指外观层。
+
+### 1.4 测试不许假绿
+
+- **规则**：同步 runner 里不许挂 async 用例；异步 runner 里每个 `test(...)` 都要 `await`。
+  丢掉 promise 的用例会打印 ✓ 但断言从没跑过。
+- **检查**：`node scripts/check-style.mjs`（末尾的假绿守卫）
+- **红了怎么办**：给 runner 换成串行 await 写法，或把用例改成同步。
+
+### 1.5 能力清单只有一个真源
+
+- **规则**：新增能力/工具只改 `server/src/capabilities.js`；派生层里不许再手写工具名。
+- **检查**：`node server/scripts/check-capability-drift.mjs`
+- **红了怎么办**：删掉派生层里手写的名字，让它从真源派生。
+
+### 1.6 文档与代码一致
+
+- **规则**：权限层的一致性（只读漂移 / allow 档覆盖 / 新主体 / 审计完整 / 窄范围
+  fail-closed / 空范围不限等）必须与文档同步；`app/pubspec.lock` 的源必须是官方源。
+- **检查**：`node server/scripts/check-consistency.mjs`
+- **红了怎么办**：按输出点名的那一项，改代码或改对应文档，别只改一边。
+
+### 1.7 台账里的路径与 commit 必须真实存在
+
+- **规则**：`docs/` 台账反引号里的仓内路径要真实存在；引用的 commit 要在 HEAD 历史上。
+- **检查**：`node scripts/check-spec-progress.mjs`
+- **红了怎么办**：路径写错就改路径；还没落地的用“待新增 / 未开始”这类标记写在同一行。
+
+### 1.8 不新增旧品牌残留
+
+- **规则**：旧品牌串（env 前缀 / 请求头 / 包名 / 原生产物）只许变少，不许新增。
+- **检查**：`node scripts/check-legacy.mjs --strict`
+- **红了怎么办**：新代码用新名字；确实要引用历史，用行内豁免标记并写清理由。
+
+### 1.9 不提交凭据、token、本机私密路径
+
+- **规则**：仓库里不出现密钥、token、个人目录绝对路径；日志与错误信息也不回显它们。
+- **检查**：`node scripts/check-secrets.mjs`（CI 另有 secret scan）
+- **红了怎么办**：换成占位符或环境变量；已经提交过的要轮换凭据，删文件不算完。
+
+### 1.10 依赖锁定、只走官方源
+
+- **规则**：Flutter 依赖用锁文件安装（`flutter pub get --enforce-lockfile`）；
+  `app/pubspec.lock` 里不许出现镜像地址。
+- **检查**：`node server/scripts/check-consistency.mjs` 的锁文件那一项
+- **红了怎么办**：把 `PUB_HOSTED_URL` 换回官方源再解析，别提交镜像版锁文件。
+
+### 1.11 测试与类型检查全绿
+
+- **规则**：仓库的全量测试、脚本自测、analyze 都必须绿才能提交（命令见第 3 节）。
+- **检查**：就是你手里那条命令；CI 全量跑一遍。
+- **红了怎么办**：先修红的，再谈新功能。别用“本地过了”当理由跳过。
+
+## 2. 评审清单（不自动检查，review 时逐条看）
+
+- **新业务域不进那 7 个超大文件。** 拆大文件时先抽接口、再搬实现，同一步里不改行为。
+- **模型/外部系统的结构化输出**必须过「解析 → 白名单或 schema 校验 → 归一与降级」，
+  不能直接写进状态或 UI。用一个“乱输出”的假实现跑一遍，系统应该降级而不是崩。
+- **改系统提示或工具描述要带回归测试。** 能用机制或 promptSnippet 解决的，不加静态规则。
+- **控制流尽量平**（卫语句、查表）。热路径上不做 IO；不在循环里 `new RegExp` 或做序列化。
+- **注释写“为什么”和外部平台的怪癖。** 改代码时顺手清掉过时或错位的注释；
+  插入新函数时别把旧 JSDoc 挤离它原来的函数。
+- **日志和错误信息不回显 token、凭据、本机私密路径**，包括 URL 里的 `?token=`。
+- **一笔提交只做一件事**，写清为什么、附实测结果；回归测试要先红后绿。
+- **交叉 review**：问题清单带严重度和位置；开发方逐条判定「真问题 / 误报 / 延后」
+  并写理由，不照单全改。
+
+## 3. 提交前自检（可直接复制，与 `.github/workflows/ci.yml` 一致）
+
+```powershell
+node scripts/check-style.mjs
+node scripts/check-spec-progress.mjs
+node scripts/check-legacy.mjs --strict
+node scripts/check-secrets.mjs
+node scripts/tests/all.mjs
+cd server; node scripts/check-capability-drift.mjs; node scripts/check-consistency.mjs; node tests/all.mjs; cd ..
+cd app; $env:PUB_HOSTED_URL='https://pub.dev'; flutter pub get --enforce-lockfile; flutter analyze --no-pub; flutter test --no-pub; cd ..
+```
+
+另外三项手工检查：
+
+- `git ls-files -i -c --exclude-standard` 输出为空（没有被 .gitignore 挡掉却已入库的文件）；
+- 改过的文件里没有纯 LF 行（Windows 换行门禁会翻车）；
+- `app/pubspec.lock` 没有意外改动。
+
+只在 CI 跑、本地按需跑（需要 dev 依赖）：
+
+- `npm run types`、`npm run check:types`
+- `npm run check:pack`、`npm run check:pack-install`
+- 原生助手版本检查、各平台构建与打包
+
+## 4. 增补规则
+
+- **新的铁规必须和它的检查脚本放在同一笔提交里。** 没有脚本的规则只能进第 2 节。
+- 规则只在 CI 里能红、本地跑不动的，要在规则里写清“为什么”，别让人以为自己漏跑了。
+
+### 变更记录（只记版本与重大变迁）
+
+| 版本 | 主要变迁 |
+|---|---|
+| v1.0 | 首版：把散在 check-style / check-capability-drift / check-consistency / check-spec-progress / check-legacy / check-secrets 里的铁规收拢成一页；新增文件体积棘轮（500 行上限 + 历史大文件只降不升 + `ratchet-raise` 口子）；评审清单与提交前自检独立成节。 |
