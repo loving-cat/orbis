@@ -2454,7 +2454,8 @@ class AppState extends ChangeNotifier {
     try {
       final res = await client.get(
         '/api/rooms/$roomId/messages',
-        query: {'limit': '200'},
+        // steps=lite：已完成消息只带 stepCount（步骤详情等点开再看），老服务端忽略该参数
+        query: {'limit': '200', 'steps': 'lite'},
       );
       if (_disposed ||
           !identical(api, client) ||

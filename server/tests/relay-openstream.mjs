@@ -30,8 +30,16 @@ const listen = (srv, host) => new Promise((r) => srv.listen(0, host, r));
 
 // ---------- 本地服务端（agent 的 local） ----------
 const localHits = [];
+const localHeaders = [];
 const local = http.createServer((req, res) => {
   localHits.push(req.url);
+  localHeaders.push({ url: req.url, headers: req.headers });
+  // 一个 >8KB 的接口：用来验"经中转拿到的正文仍可解析"（服务端本该 gzip 的那条路）
+  if (req.url.startsWith('/api/big')) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ items: Array.from({ length: 400 }, (_, i) => ({ i, text: 'x'.repeat(40) })) }));
+    return;
+  }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end('{"local":true}');
 });
@@ -136,6 +144,27 @@ await test('req path=http://127.0.0.2:<port>/x（绝对 URL）→ 只打到本�
   assert.deepEqual(JSON.parse(unpackBody(res).toString()), { local: true });
   assert.equal(externalHits, before, '外部目标不应收到请求');
   assert.ok(localHits.includes(url), '请求应落在本地服务端');
+});
+
+await test('req 经中转前必须删掉 accept-encoding（中转帧已 deflate，二次压缩会解析失败）', async () => {
+  agentSock.send(encodeFrame({
+    t: 'req', id: 'http-enc', method: 'GET', path: '/api/big',
+    headers: { 'Accept-Encoding': 'gzip, deflate', 'X-Other': '1' },
+  }));
+  const res = await waitFrame((f) => f?.t === 'res' && f.id === 'http-enc');
+  assert.ok(res, '应收到 res');
+  // 手机侧：正文必须能直接解析（没有 content-encoding 透传，也没有被压两遍）
+  const parsed = JSON.parse(unpackBody(res).toString());
+  assert.equal(parsed.items.length, 400, '>8KB 的正文经中转后仍是完整可解析 JSON');
+  assert.ok(Buffer.byteLength(JSON.stringify(parsed)) > 8 * 1024);
+
+  // 本机侧：accept-encoding 已被剥离，其它头原样透传
+  const hit = localHeaders.find((h) => h.url === '/api/big');
+  assert.ok(hit, '请求应落到本地服务端');
+  const names = Object.keys(hit.headers);
+  assert.equal(names.some((k) => k.toLowerCase() === 'accept-encoding'), false,
+    'accept-encoding 必须被删掉（大小写无关）');
+  assert.equal(hit.headers['x-other'], '1', '其它头原样透传');
 });
 
 agent.close();

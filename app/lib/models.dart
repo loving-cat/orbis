@@ -239,6 +239,7 @@ class Msg {
     this.authorId,
     this.authorEmoji,
     this.steps = const [],
+    this.stepCount,
     this.attachments = const [],
     this.reactions = const {},
     this.kind = 'text',
@@ -262,6 +263,12 @@ class Msg {
   /// 服务端把它标成 done 的时刻（老消息没有 → 回落 [createdAt]）。未读按它算。
   final int? doneAt;
   List<ToolStep> steps;
+
+  /// 服务端瘦身（?steps=lite）时给的总步数；未瘦身时为 null（界面上用 steps.length）
+  int? stepCount;
+
+  /// 「跑了多少步」的唯一口径：优先服务端给的计数，否则按实际步骤数。
+  int get totalSteps => stepCount ?? steps.length;
   List<Attachment> attachments;
 
   /// 表态：`{ emoji: [actorId] }`，actorId 是 `'user'` / `'bot:<id>'`。
@@ -403,6 +410,8 @@ class Msg {
         .whereType<Map<String, dynamic>>()
         .map(ToolStep.fromJson)
         .toList(),
+    // 瘦身后的消息只带计数不带步骤（服务端 ?steps=lite）：界面上的「跑了 N 步」靠它
+    stepCount: (json['stepCount'] as num?)?.toInt(),
     attachments: ((json['attachments'] as List?) ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(Attachment.fromJson)

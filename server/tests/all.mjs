@@ -223,6 +223,7 @@ const TESTS = [
   'sent-attachments-dedup',
   'ws-presence',
   'ws-stream-throttle',
+  'message-payload',
   'long-task-turn',
   'long-task-supervisor',
   'long-task-parallel',

@@ -15,6 +15,8 @@ import {
 } from './model-thinking.js';
 import { store as defaultStore } from './store.js';
 import { normalizeGrant } from './grants.js';
+import { gzipIfWanted } from './http-compress.js';
+import { liteMessages } from './message-payload.js';
 import { planGrantsFromRequest } from './grant-request.js';
 import {
   deleteAttachments,
@@ -83,9 +85,13 @@ function fail(res, status, code, message, extra = null) {
 function send(res, status, body) {
   // 防御：任何分支都不该在已发送响应后再次写头（路由重复处理时的兜底）
   if (res.headersSent || res.writableEnded) return;
-  const payload = JSON.stringify(body ?? {});
+  const json = JSON.stringify(body ?? {});
+  const req = res.req; // 手机端省流：>=8KB + 声明 gzip + 非回环 + 非中转才压（见 http-compress.js）
+  const gz = req ? gzipIfWanted(json, { acceptEncoding: req.headers['accept-encoding'], loopback: isLoopback(req), relayed: Boolean(req.headers['x-pi-relay']) }) : null;
+  const payload = gz ?? json;
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
+    ...(gz ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}),
     'content-length': Buffer.byteLength(payload),
     // ★ 不再给 `access-control-allow-origin: *`。
     //   桌面端是同机直连（没有 Origin）；网页配对页是同源。给 * 只会让
@@ -1913,7 +1919,9 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         const roomId = msgMatch[1];
         if (!store.getRoom(roomId)) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
         const limit = Math.min(Number(url.searchParams.get('limit') || 100), config.maxMessagesPerRoom);
-        return send(res, 200, { messages: store.listMessages(roomId, { limit }).map(withoutDeletedAttachments) });
+        const messages = store.listMessages(roomId, { limit }).map(withoutDeletedAttachments);
+        // ?steps=lite：已完成消息清空步骤只留 stepCount（活跃消息原样），老 App 不带参数逐字节不变
+        return send(res, 200, { messages: url.searchParams.get('steps') === 'lite' ? liteMessages(messages) : messages });
       }
 
       // 已读：客户端只上报「读到哪了」，未读数由服务端算（单一真源）。

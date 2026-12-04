@@ -89,6 +89,8 @@ const PURE_MODULES = [
   'runner/turn-draft.js',
   // WS 投递策略：presence 归一 + 「这一帧该不该发给这个客户端」的纯判定（无 socket、无 IO）
   'ws-presence.js',
+  // 打开房间的消息瘦身：只做减法（清 steps 留 stepCount），不改正文/附件/时间戳
+  'message-payload.js',
   // 上游原始 DSML 工具调用泄露：识别 / 剥离 / 流式遮罩 / 解析成标准调用（纯字符串处理）
   'raw-tool-call.js',
 ];

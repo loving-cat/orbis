@@ -21,6 +21,7 @@ import { activeTls } from './tls.js';
 import { collectActiveTyping } from './runner/runner-utils.js';
 import { isStreamEvent, normalizePresence, shouldDeliver } from './ws-presence.js';
 import { createDeltaCoalescer } from './ws-delta-coalescer.js';
+import { liteMessage } from './message-payload.js';
 
 /**
  * 首次接单请求的发送：预约 → 作用域 → 理解轮 → 收尾。
@@ -229,7 +230,11 @@ export function attachWs(server, { runner }) {
         version: VERSION,
         server: serverInfo(runner),
         device,
-        rooms: store.listRooms().map((r) => store.roomSummary(r)),
+        // 房间摘要里的 lastMessage 同样瘦身：hello 是手机上最重的一帧
+        rooms: store.listRooms().map((r) => {
+          const summary = store.roomSummary(r);
+          return summary.lastMessage ? { ...summary, lastMessage: liteMessage(summary.lastMessage) } : summary;
+        }),
         bots: store.listBots(),
         attachmentDeletionRevision: attachmentDeletionRevision(),
         taskRuns: snap.taskRuns,

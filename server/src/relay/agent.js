@@ -194,6 +194,11 @@ export function startRelayAgent({
       headers.authorization = `Bearer ${headers['x-relay-token']}`;
       delete headers['x-relay-token'];
     }
+    // ★ 中转帧已逐帧 deflate，本地服务端再 gzip 就是二次压缩：
+    //   回包不透传 content-encoding，手机端会解析失败（而且帧还可能更大）。
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'accept-encoding') delete headers[key];
+    }
     let body;
     try {
       body = unpackBody(frame);

@@ -1,6 +1,32 @@
 import 'dart:convert';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+
+/// 响应体超过这个大小就丢给 isolate 解码：UTF-8 + JSON 在主线程做会把帧卡住
+/// （SPEC-PERF P3-2）。手机打开一个大房间时，这一下正好卡在滑动里。
+const int kIsolateDecodeThreshold = 64 * 1024;
+
+Map<String, dynamic> _decodeSync(Uint8List bytes) {
+  try {
+    final v = jsonDecode(utf8.decode(bytes));
+    return v is Map<String, dynamic> ? v : <String, dynamic>{};
+  } catch (_) {
+    return <String, dynamic>{};
+  }
+}
+
+/// 统一解码入口：小响应同步解，大响应交给 isolate。
+Future<Map<String, dynamic>> decodeJsonBody(Uint8List bytes) async {
+  if (bytes.length <= kIsolateDecodeThreshold) return _decodeSync(bytes);
+  try {
+    return await Isolate.run(() => _decodeSync(bytes));
+  } catch (_) {
+    // 平台/沙箱不允许起 isolate 时退回主线程：功能不能因为优化而不可用
+    return _decodeSync(bytes);
+  }
+}
 
 class ApiException implements Exception {
   ApiException(this.message, {this.status, this.code});
@@ -53,12 +79,7 @@ class Api {
       Uri.parse('$baseUrl$path').replace(queryParameters: query);
 
   Future<Map<String, dynamic>> _decode(http.Response res) async {
-    Map<String, dynamic> body;
-    try {
-      body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    } catch (_) {
-      body = {};
-    }
+    final body = await decodeJsonBody(res.bodyBytes);
     if (res.statusCode >= 400) {
       throw ApiException(
         (body['error'] as String?) ?? 'HTTP ${res.statusCode}',
@@ -389,12 +410,7 @@ class Api {
           body: jsonEncode({'code': code, 'deviceName': deviceName}),
         )
         .timeout(const Duration(seconds: 20));
-    Map<String, dynamic> body;
-    try {
-      body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    } catch (_) {
-      body = {};
-    }
+    final body = await decodeJsonBody(res.bodyBytes);
     if (res.statusCode >= 400) {
       throw ApiException(
         (body['error'] as String?) ?? 'HTTP ${res.statusCode}',
@@ -445,13 +461,8 @@ class Api {
       post('/api/pair/request/$id', {'approve': approve});
 
   /// 未鉴权请求的响应解码（配对/连接请求这两条路都还没 token）
-  static Map<String, dynamic> _decodePublic(http.Response res) {
-    Map<String, dynamic> body;
-    try {
-      body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    } catch (_) {
-      body = {};
-    }
+  static Future<Map<String, dynamic>> _decodePublic(http.Response res) async {
+    final body = await decodeJsonBody(res.bodyBytes);
     if (res.statusCode >= 400) {
       throw ApiException(
         (body['error'] as String?) ?? 'HTTP ${res.statusCode}',
