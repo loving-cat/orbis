@@ -603,7 +603,7 @@ export class PiRunner {
     const bot = this.store.getBot(botId);
     const meta = saveFromPath(filePath);
     recordSentAttachment(this.sessions.get(`${roomId}:${botId}`), filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
-    const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size };
+    const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
     const msg = this.store.appendMessage({
       roomId,
       authorType: 'bot',

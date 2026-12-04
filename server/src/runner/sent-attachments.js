@@ -10,6 +10,7 @@
  *
  * 单独成模块的原因：`pi-runner.js` 是外观层，行数有预算（见 check-style）。
  */
+import { metaFor } from '../attachments.js';
 
 /**
  * @param {object} entry 当前 session entry（可能没有）
@@ -41,16 +42,33 @@ export function recordSentAttachment(entry, filePath, meta, normalize) {
  * 那份是同一个文件（同 sha256 / 同附件 id），一起挂就是一条气泡两张一样的图
  * （Mac 实机 UX-2 的翻版）。所以 `sha256` 与 `id` **任一命中**就跳过。
  *
+ * ★ 老消息里的附件**没有 sha256**（`send_image` 早期只写了 id/name/mime/size）：
+ *   只按 sha 判重时，工作区里同一张图会被收尾扫描再挂一次。所以缺 sha 的条目
+ *   先按 id 回查附件索引补齐（`lookupMeta` 注入是为了让测试与调用方能换数据源）。
+ *
  * @param {Array<object>} produced 收尾扫描产出的附件（保留其原顺序）
  * @param {Array<object>} borrowed 子 Bot 交付的附件元信息
+ * @param {{lookupMeta?: (id:string)=>object|null}} options 附件索引查询（默认走 attachments.metaFor）
  * @returns {Array<object>}
  */
-export function mergeBorrowedAttachments(produced = [], borrowed = []) {
+export function mergeBorrowedAttachments(produced = [], borrowed = [], { lookupMeta = metaFor } = {}) {
   const list = Array.isArray(produced) ? [...produced] : [];
   const shas = new Set();
   const ids = new Set();
+  // 缺 sha256 的条目按 id 回查索引补齐：只有 sha 才能认出「同一个文件被重新收了一次」
+  const shaOf = (item) => {
+    const own = String(item?.sha256 ?? '').trim();
+    if (own) return own;
+    const id = String(item?.id ?? '').trim();
+    if (!id || typeof lookupMeta !== 'function') return '';
+    try {
+      return String(lookupMeta(id)?.sha256 ?? '').trim();
+    } catch {
+      return '';
+    }
+  };
   const remember = (item) => {
-    const sha = String(item?.sha256 ?? '').trim();
+    const sha = shaOf(item);
     const id = String(item?.id ?? '').trim();
     if (sha) shas.add(sha);
     if (id) ids.add(id);
@@ -58,7 +76,7 @@ export function mergeBorrowedAttachments(produced = [], borrowed = []) {
   for (const item of list) remember(item);
   for (const item of Array.isArray(borrowed) ? borrowed : []) {
     if (!item || typeof item !== 'object') continue;
-    const sha = String(item.sha256 ?? '').trim();
+    const sha = shaOf(item);
     const id = String(item.id ?? '').trim();
     // 连 id 和 sha 都没有的“附件”挂上去也引用不了，直接丢
     if (!sha && !id) continue;
