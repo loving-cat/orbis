@@ -40,6 +40,7 @@ export function handleTurnFailure(err, ctx) {
     turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
     toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles, afterFiles,
     collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged, hardCapToolStreak,
+    getAfterFiles,
     withAttempt, changes,
   } = ctx;
   let continuationPlan = ctx.continuationPlan ?? null;
@@ -126,7 +127,9 @@ export function handleTurnFailure(err, ctx) {
       continuing: isManaged || capContinue, artifacts: collectedArtifacts.length, steps, usage,
       hasVisibleText: Boolean(capPartial),
       text: (isManaged || capContinue || dispatchSettle) ? capPartial : `${capPartial || '（这一轮先收住）'}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
-      claimOrder: capPartial ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
+      // ★ afterFiles 必须取「changes() 刚拍完的那一份」：按值传进来的是调用前的旧值
+      claimOrder: capPartial ? claimOrder : null, beforeFiles,
+      afterFiles: getAfterFiles?.() ?? afterFiles, continuationPlan,
       meta: { ...(botMsg.meta ?? {}), ...(capChanged ? { changed: capChanged } : {}) },
     });
     nextBeforeFiles = capSettled.nextBeforeFiles;
@@ -199,10 +202,12 @@ export function handleTurnFailure(err, ctx) {
   });
   // 失败分类：`responseFailure` 已经在 message_end 计过（auth/quota/aborted/model），
   // 只有"抛出来的异常"这一条路还没计 —— 补上，否则 failKinds 永远只有 sdk-retry。
-  const stalled = timedOut || failure.timedOut === true;
+  // ★ 软截止硬中断**不是**上游超时：它会在 turn-executor 里把 timedOut 置 true，
+  //   如果照旧算 stall，就会既记一次假失败、又让 endedBy 判成超时（还可能进熔断）。
+  const stalled = !sliceHardCap && (timedOut || failure.timedOut === true);
   const wasAborted = !stalled && (keepAborted || failure.aborted === true);
   if (!responseFailure) {
-    timing?.countFail(idle?.fired ? 'model-idle' : stalled ? 'stall' : wasAborted ? 'abort'
+    timing?.countFail(sliceHardCap ? 'slice-hard-cap' : idle?.fired ? 'model-idle' : stalled ? 'stall' : wasAborted ? 'abort'
       : failure.auth ? 'auth' : failure.quota ? 'quota'
         : recoverable ? 'transient' : 'error');
   }
@@ -213,7 +218,7 @@ export function handleTurnFailure(err, ctx) {
     // kind 保持兼容（外面还在按它判 retrying/error），真实结局单独给它
     endedBy: endedByOf({
       ok: false,
-      kind: idle?.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
+      kind: sliceHardCap ? 'slice-hard-cap' : idle?.fired ? 'model-idle' : (recoverable ? 'retrying' : 'error'),
       timedOut: stalled,
       aborted: wasAborted,
       auth: failure.auth === true,
@@ -230,7 +235,7 @@ export function handleTurnFailure(err, ctx) {
   }, {
     cancelled: (userCancelled || keepAborted) && !timedOut,
     aborted: failure.aborted === true && !timedOut,
-    timedOut: timedOut || failure.timedOut === true,
+    timedOut: !sliceHardCap && (timedOut || failure.timedOut === true),
     usage: meter?.snapshot?.() ?? null,
     artifacts: artifactPathsOf(collectedArtifacts),
   }));

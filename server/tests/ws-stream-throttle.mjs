@@ -213,7 +213,34 @@ await test('⑤ 合成 8230 字全文增量：远程前台线上字节 <= 未压
   remote.close();
 });
 
-await test('⑥ 坏 presence（非法字段）不破坏连接：仍按老客户端全收', async () => {
+await test('⑥ 真实形状的 msg.done / msg.updated（只有 msg.id、没有顶层 msgId）也必须清掉待发 delta', async () => {
+  const ws = await openWs({ token: phone.token, relay: true });
+  await waitFor(ws, (e) => e.t === 'hello');
+  ws.send(JSON.stringify({ t: 'presence', visible: true, roomId }));
+  await sleep(80);
+  ws.events.length = 0;
+
+  // 真实发法：stream-bubbles.js 的 `{ t:'msg.done', msg }`、store.js 的 `{ t:'msg.updated', msg }`
+  // —— 都**没有**顶层 msgId。只看顶层就会 drop(undefined)，迟到的 delta 把完成翻回 streaming。
+  bus.emit('event', { t: 'msg.delta', roomId, msgId: 'm-real', text: '还没收口的一帧' });
+  bus.emit('event', { t: 'msg.done', roomId, msg: { id: 'm-real', roomId, status: 'done', text: '完成' } });
+  await sleep(400); // 越过 250ms 合并窗口
+  assert.equal(ws.events.filter((e) => e.t === 'msg.delta').length, 0,
+    'msg.done 之后不许再收到该 msgId 的 delta（哪怕它只有 msg.id）');
+  assert.equal(ws.events.filter((e) => e.t === 'msg.done').length, 1);
+
+  ws.events.length = 0;
+  bus.emit('event', { t: 'msg.delta', roomId, msgId: 'm-upd', text: '改之前的帧' });
+  bus.emit('event', { t: 'msg.steps', roomId, msgId: 'm-upd', steps: [{ name: 'read_file' }] });
+  bus.emit('event', { t: 'msg.updated', roomId, msg: { id: 'm-upd', roomId, status: 'done', text: '更新后' } });
+  await sleep(400);
+  assert.equal(ws.events.filter((e) => e.t === 'msg.delta').length, 0, 'msg.updated 之后同样不许有 delta');
+  assert.equal(ws.events.filter((e) => e.t === 'msg.steps').length, 0, 'msg.updated 之后同样不许有 steps');
+  assert.equal(ws.events.filter((e) => e.t === 'msg.updated').length, 1);
+  ws.close();
+});
+
+await test('⑦ 坏 presence（非法字段）不破坏连接：仍按老客户端全收', async () => {
   const ws = await openWs({ token: phone.token, relay: true });
   await waitFor(ws, (e) => e.t === 'hello');
   ws.send(JSON.stringify({ t: 'presence', visible: 'yes', roomId: 42 }));

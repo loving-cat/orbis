@@ -56,7 +56,13 @@ class PresenceReporter {
     required this.send,
     this.onActivate,
     this.debounce = const Duration(milliseconds: 250),
-  });
+    // ★ 重连要接着上一次的状态：新实例默认 visible=true / roomId=null 的话，
+    //   后台重连后 hello 补发会把"后台"错报成"前台"，整场后台又白烧流量。
+    //   初始化这两个字段**不触发** onActivate（重连不是"刚变可见"）。
+    bool initialVisible = true,
+    String? initialRoomId,
+  })  : _visible = initialVisible,
+        _roomId = initialRoomId;
 
   /// 真正发一帧的命令通道（通常是 `channel.sink.add(jsonEncode(payload))`）。
   final void Function(Map<String, dynamic> payload) send;
@@ -67,7 +73,7 @@ class PresenceReporter {
   /// 去抖窗口。
   final Duration debounce;
 
-  bool _visible = true;
+  bool _visible;
   String? _roomId;
   Map<String, dynamic>? _lastSent;
   Timer? _timer;

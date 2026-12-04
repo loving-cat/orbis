@@ -1080,6 +1080,8 @@ async function runWithLease(
       turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
       toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles, afterFiles,
       collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged,
+      // ★ 按值传会把 changes() 之前的旧值（null）固定下来：用 getter 读实时绑定
+      getAfterFiles: () => afterFiles,
       hardCapToolStreak: Number(meta?.hardCapToolStreak ?? 0),
       continuationPlan, nextBeforeFiles, withAttempt, changes,
     });

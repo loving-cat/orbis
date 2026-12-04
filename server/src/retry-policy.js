@@ -78,7 +78,8 @@ export function decideRetry({
   const text = String(error ?? '');
   // ★ 软截止硬中断：这一段已经跑满时长上限，原样重试只会再跑满一次。
   //   必须排在 /超时/ 之前（失败文案里本来就带“跑满…分钟”）。
-  if (/这一段跑满|slice-hard-cap|SLICE_HARD_CAP/i.test(text)) {
+  // ★ 「跑满单段上限」是二次硬中断的文案（命令连续两次跑满单段上限…），同一个判定。
+  if (/这一段跑满|跑满单段上限|slice-hard-cap|SLICE_HARD_CAP/i.test(text)) {
     return { retry: false, why: '这一段已跑满时长上限，不再原样重试', kind: 'slice-hard-cap', delayMs: 0 };
   }
   // 「忙」不是失败：它只是还在干上一件事，重试只会继续撞墙
@@ -236,7 +237,7 @@ export function isRecoverableFailure({ error = '', status = null } = {}) {
   const code = Number(status) || null;
 
   // 软截止硬中断不是「再试试就好」：同一段重跑还是跑满（靠续段推进，不靠重试）
-  if (/这一段跑满|slice-hard-cap|SLICE_HARD_CAP/i.test(text)) return false;
+  if (/这一段跑满|跑满单段上限|slice-hard-cap|SLICE_HARD_CAP/i.test(text)) return false;
 
   // 用户终止 / 忙 / 鉴权错：都不是"再试试就好"的类型
   if (/已.{0,2}(终止|中止)|aborted|cancelled|already processing|正在处理|在忙/i.test(text)) {

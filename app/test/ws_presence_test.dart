@@ -125,6 +125,52 @@ void main() {
       r.dispose();
     });
 
+    test('重连：带 initialVisible=false / initialRoomId 构造，hello 立即上报正确状态', () {
+      final sent = <Map<String, dynamic>>[];
+      final activated = <String?>[];
+      final r = PresenceReporter(
+        send: sent.add,
+        onActivate: activated.add,
+        debounce: Duration.zero,
+        initialVisible: false,
+        initialRoomId: 'r1',
+      );
+      expect(activated, isEmpty, reason: '构造不触发 onActivate（重连不是"刚变可见"）');
+      r.onHello();
+      expect(sent.length, 1, reason: 'hello 必须补发一次');
+      expect(sent.single['visible'], isFalse, reason: '后台重连不许错报成前台（否则整场后台白烧流量）');
+      expect(sent.single['roomId'], isNull, reason: '后台时 roomId 一律 null');
+      // 回到前台后，之前记住的房间还在（不该丢成 null）
+      r.setVisible(true);
+      expect(sent.last['visible'], isTrue);
+      expect(sent.last['roomId'], 'r1', reason: '重连后切回前台要接着上次的房间，不能丢成 null');
+      r.dispose();
+    });
+
+    test('重连：前台 + 房间不变时 hello 也要补发（服务端那边是空的）', () {
+      final sent = <Map<String, dynamic>>[];
+      final r = PresenceReporter(
+        send: sent.add,
+        onActivate: (_) {},
+        debounce: Duration.zero,
+        initialVisible: true,
+        initialRoomId: 'r9',
+      );
+      r.onHello();
+      expect(sent.single, {'t': 'presence', 'visible': true, 'roomId': 'r9'});
+      r.dispose();
+    });
+
+    test('dispose 后不再发（断开连接时会 dispose）', () async {
+      final sent = <Map<String, dynamic>>[];
+      final r = PresenceReporter(send: sent.add);
+      r.setRoom('r1');
+      r.dispose();
+      r.setRoom('r2'); // 定时器已被清掉，不应该再冒出一次上报
+      await Future<void>.delayed(const Duration(milliseconds: 320));
+      expect(sent.length, 1, reason: 'dispose 必须把 250ms 定时器也清掉');
+    });
+
     test('变可见 / 切进房间会回调 onActivate（AppState 据此补拉）', () async {
       final activated = <String?>[];
       final sent = <Map<String, dynamic>>[];

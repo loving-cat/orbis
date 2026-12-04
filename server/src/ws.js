@@ -352,7 +352,11 @@ export function attachWs(server, { runner }) {
       }
       // ★ 非流式事件（msg.done / msg.error / …）先丢掉同 msgId 的待发流式帧，
       //   否则迟到的 delta 会把已经完成的气泡翻回 streaming。
-      coalescer.drop(client, outgoing.msgId);
+      //   ★ 真实事件里 msg.done / msg.updated 只带 `msg.id`（stream-bubbles.js、
+      //   store.js 都是这么发的），没有顶层 msgId —— 只看顶层就永远 drop(undefined)，
+      //   迟到的 delta 照样把完成的气泡翻回 streaming。
+      const eventMsgId = outgoing.msgId ?? outgoing.msg?.id;
+      if (eventMsgId) coalescer.drop(client, eventMsgId);
       client.send(payload);
     }
   };

@@ -3282,7 +3282,7 @@ class AppState extends ChangeNotifier {
       final channel = WebSocketChannel.connect(Uri.parse(client.wsUrl));
       _channel = channel;
       _presence?.dispose();
-      _presence = PresenceReporter(send: (p) => channel.sink.add(jsonEncode(p)), onActivate: refreshVisibleRoom);
+      _presence = PresenceReporter(send: (p) { if (identical(_channel, channel)) channel.sink.add(jsonEncode(p)); }, onActivate: refreshVisibleRoom, initialVisible: _visible, initialRoomId: _openRoomId);
       _sub = channel.stream.listen(
         (raw) {
           if (identical(api, client)) _onFrame(raw);
@@ -4358,6 +4358,8 @@ class AppState extends ChangeNotifier {
       _channel?.sink.close();
     } catch (_) {}
     _channel = null;
+    _presence?.dispose();
+    _presence = null;
     if (!keepConfig) {
       link = LinkState.offline;
       _notify();

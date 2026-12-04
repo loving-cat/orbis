@@ -39,6 +39,8 @@ const { PiRunner } = await import(src('pi-runner.js'));
 const { executeTurn } = await import(src('runner/turn-executor.js'));
 const { modelFailure } = await import(src('model-reply.js'));
 const { hardCapToolHint, scheduleDmContinuation } = await import(src('runner/turn-slicing.js'));
+const { decideRetry, isRecoverableFailure } = await import(src('retry-policy.js'));
+const { isCircuitFailure } = await import(src('circuit-breaker.js'));
 
 const model = { provider: 'fixture', id: 'fixture', contextWindow: 16000, maxTokens: 1000 };
 
@@ -205,6 +207,97 @@ await test('(7) 两次命中都记 kind=slice-hard-cap，不计入模型熔断',
 // ---------------------------------------------------------------------------
 // (9) 私聊续段真的把提示与计数带进下一轮（runner.run 的入参）
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// (8) afterFiles 必须取 changes() 刚拍完的那一份（按值传会固定成 null）
+// ---------------------------------------------------------------------------
+await test('(8) 续段回传的 beforeFiles 滚动到本段结束后的快照（不是 null、也不是开跑前的旧快照）', async () => {
+  const { runner, bot, room } = plainRunner();
+  const ws = process.env.ORBIS_WORKSPACE;
+  const newFile = path.join(ws, `seg-${Date.now()}.js`);
+  const err = Object.assign(new Error('这一段跑满 5 分钟，工具仍在执行'), {
+    code: 'SLICE_HARD_CAP', sliceHardCap: true, toolsActive: true, elapsedSec: 300,
+  });
+  let onEvent = null;
+  const entry = {
+    bot,
+    busy: false,
+    session: {
+      model,
+      subscribe(fn) { onEvent = fn; return () => {}; },
+      dispose() {},
+      async abort() {},
+      async prompt() {
+        // 本段里真的改动了工作区：afterFiles 必须拍到它
+        fs.writeFileSync(newFile, 'module.exports = 1;\n');
+        onEvent?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '先把这一段写下来' } });
+        throw err;
+      },
+    },
+  };
+  runner.sessions.set(`${room.id}:${bot.id}`, entry);
+
+  const out = await executeTurn(runner, room.id, bot.id, '改点东西');
+  assert.equal(out.ok, true, '有可见正文的让出续段算成功');
+  assert.ok(out.continuation, '必须有续段计划');
+  assert.ok(out.beforeFiles, 'beforeFiles 不能是 null（按值传就是 null —— 下一段会从零算）');
+  const keys = [...out.beforeFiles.keys()].map((k) => String(k).replace(/\\/g, '/'));
+  assert.ok(keys.some((k) => k.endsWith(path.basename(newFile))),
+    `下一段基线必须是本段结束时的快照（实际 ${keys.slice(0, 3).join(', ')}…）`);
+  fs.rmSync(newFile, { force: true });
+});
+
+// ---------------------------------------------------------------------------
+// (7b) 真实软截止硬中断：timedOut=true 也不许记 stall / 标超时 / 触发重试
+// ---------------------------------------------------------------------------
+await test('(7b) 真实软截止（timeoutMs 到点强退，timedOut=true）二次命中：不记 stall、不标超时、不重试、不进熔断', async () => {
+  const { runner, bot, room } = plainRunner();
+  // 软截止 40ms、宽限 10ms、硬上限 80ms：走真实 softDeadlineTimeout 那条路
+  runner.config = { ...runner.config, turnGraceMs: 10, turnHardMaxMs: 80 };
+  let onEvent = null;
+  const entry = {
+    bot,
+    busy: false,
+    session: {
+      model,
+      subscribe(fn) { onEvent = fn; return () => {}; },
+      dispose() {},
+      async abort() {},
+      async prompt() {
+        // 真的开了一个工具（前台命令）：entry.toolsRunning 由执行器自己记，硬中断会带 toolsActive=true
+        onEvent?.({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'npm run dev' } });
+        await new Promise(() => {}); // 命令永不结束
+      },
+    },
+  };
+  runner.sessions.set(`${room.id}:${bot.id}`, entry);
+
+  let timing = null;
+  const kinds = [];
+  const realRecordRun = runner.recordRun.bind(runner);
+  runner.recordRun = (info) => { kinds.push(info.kind); timing = info.timing; return realRecordRun(info); };
+
+  const out = await executeTurn(runner, room.id, bot.id, '跑个 dev server', {
+    timeoutMs: 40, meta: { hardCapToolStreak: 1 },
+  });
+
+  assert.equal(out.ok, false, '二次命中必须停下');
+  assert.equal(out.continuation, undefined, '不许再续段');
+  // ★ 非受管轮次（私聊）的 attempt **原样返回** payload，facts（timedOut/cancelled…）
+  //   只给推进器用、不会出现在返回值里 —— 所以这里守的是"没有被标成超时"
+  //   （真超时那条路会让下面 failKinds 出现 stall、decideRetry 走重试）。
+  assert.notEqual(out.timedOut, true, '软截止硬中断不是上游超时（attempt 不许标 timedOut）');
+  assert.equal(kinds.at(-1), 'slice-hard-cap', 'recordRun 的 kind 必须是 slice-hard-cap');
+  const failKinds = timing?.failKinds ?? {};
+  assert.equal(failKinds.stall, undefined, `failKinds 不许出现 stall（实际 ${JSON.stringify(failKinds)}）`);
+  assert.equal(failKinds['slice-hard-cap'], 1, '应当记一次 slice-hard-cap');
+
+  const stopText = String(out.error ?? '');
+  assert.match(stopText, /连续两次跑满单段上限/);
+  assert.equal(decideRetry({ error: stopText, attempt: 1 }).retry, false, '二次硬中断不许重试');
+  assert.equal(isRecoverableFailure({ error: stopText }), false, '不许被当成可恢复失败');
+  assert.equal(isCircuitFailure({ kind: 'slice-hard-cap' }), false, '软截止不是链路故障，不进熔断');
+});
+
 await test('(9) scheduleDmContinuation 把提示拼在续段 prompt 前、meta 带计数', async () => {
   const calls = [];
   const runner = {
