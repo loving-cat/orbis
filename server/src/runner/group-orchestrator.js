@@ -330,6 +330,9 @@ export async function executeGroupRound(
       //   开场 / 正文 @ 派活不传 —— 每个成员在自己开跑时各自拍快照。
       beforeFiles: res.beforeFiles ?? item.beforeFiles ?? null,
       continuation: segment,
+      // ★ 硬中断且工具还在跑：只给一次续段，并把「改用 run_background」的提示带进下一段
+      hardCapToolStreak: Number(res.continuation?.hardCapToolStreak ?? 0) || 0,
+      hardCapPrompt: res.continuation?.prompt ?? '',
     });
     log(`【${room.name}】${botName} 这一段到点了、还没做完 → 排下一段（续段 ${segment}）`);
     return true;
@@ -616,6 +619,8 @@ export async function executeGroupRound(
     if (attachmentContext) prompt = `${attachmentContext}\n\n${prompt}`;
     // 续段：告诉它从断点接着做，不要把整件事从头再来
     if (Number(item.continuation) > 0) prompt = `${continuationPrompt({ n: item.continuation })}\n\n${prompt}`;
+    // 上一段是「工具还在跑的硬中断」：先提醒改用后台运行，再说接着做
+    if (item.hardCapPrompt) prompt = `${item.hardCapPrompt}\n\n${prompt}`;
 
     pending.push(
       (async () => {
@@ -688,7 +693,11 @@ export async function executeGroupRound(
               attachments, managedContext: itemManaged, modelOverride: overrideModel,
               noAutoContinue: isFinalBudgetTurn,
               ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
-              meta: { text: item.fromText || openerText },
+              // ★ hardCapToolStreak 只在「硬中断且工具还在跑」的续段上带值：下一次再跑满就停。
+              meta: {
+                text: item.fromText || openerText,
+                ...(item.hardCapToolStreak > 0 ? { hardCapToolStreak: item.hardCapToolStreak } : {}),
+              },
             }) : {
               ok: false,
               text: '',

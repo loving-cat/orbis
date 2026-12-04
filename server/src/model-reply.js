@@ -19,7 +19,19 @@ function classifyFailure(error) {
   // ★ 软截止的硬中断必须先认出来：文案是「这一段跑满 N 分钟…」，不是上游超时。
   //   归成 timeout 会被重试策略再跑满一段，还会把模型记进熔断 —— 两头都错。
   if (error?.code === 'SLICE_HARD_CAP' || error?.sliceHardCap === true) {
-    return { status: null, auth: false, timedOut: false, sliceHardCap: true, kind: 'slice-hard-cap', error: raw };
+    // ★ 工具还在跑（dev server / watch / 等输入）与「模型没能收口」是两种事：
+    //   前者续段时该提示改用后台运行，后者继续按原样收尾。标记原样带出来，
+    //   不要在分类这一层丢掉 —— 上层靠它决定要不要限续段次数。
+    return {
+      status: null,
+      auth: false,
+      timedOut: false,
+      sliceHardCap: true,
+      kind: 'slice-hard-cap',
+      toolsActive: Boolean(error?.toolsActive),
+      elapsedSec: Number(error?.elapsedSec) || 0,
+      error: raw,
+    };
   }
   const status = Number(error?.status ?? error?.statusCode) || Number(raw.match(/\b(400|401|402|403|404|408|429|500|502|503|504)\b/)?.[1]) || null;
   // ★ 超时**必须排在 aborted 之前**。

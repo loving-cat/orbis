@@ -251,6 +251,22 @@ export async function runContinuationGuard({ max, isStopped, readInput, onNudge,
 }
 
 /**
+ * 软截止硬中断、而且**工具还在跑**时的续段提示（单聊与群聊共用同一句）。
+ *
+ * ★ 为什么不是"照常续段"：前台长驻命令（dev server / watch / 等输入）每一段都会跑满，
+ *   以前会一路续到 12 段（私聊 ~6h）/ 15 段（群聊），用户看到的是"它一直在转、什么都没发生"。
+ *   所以这里只给一次续段机会，并把"改用后台运行"说清楚；第二次再跑满就不再自动续。
+ *
+ * @param {number} elapsedSec 上一段实际跑满的秒数（0 表示上游没给，按文案不写数字）
+ * @returns {string} 拼进续段 prompt 的一句提示
+ */
+export function hardCapToolHint(elapsedSec = 0) {
+  const mins = Math.max(1, Math.round((Number(elapsedSec) || 0) / 60));
+  const spent = Number(elapsedSec) > 0 ? `上一段命令跑满 ${mins} 分钟仍未结束` : '上一段命令跑满单段上限仍未结束';
+  return `${spent}，如果这是长驻进程（如 dev server / watch / 等输入），请改用 run_background 放到后台运行，不要在前台重复执行同一条命令。`;
+}
+
+/**
  * 非受管私聊的自动续段：上一段到点让出、还没做完，就接着跑下一段。
  *
  * 让路规则（用户永远优先）：
@@ -264,6 +280,7 @@ export async function runContinuationGuard({ max, isStopped, readInput, onNudge,
  */
 export function scheduleDmContinuation(runner, roomId, botId, {
   epoch = 0, n = 1, reason = 'time', delayMs = 250, beforeFilesSnapshot = null,
+  prompt = '', hardCapToolStreak = 0,
 } = {}) {
   const max = Math.max(0, Number(runner.config?.autoContinueMax ?? 12) || 0);
   if (max <= 0) return false;
@@ -289,9 +306,11 @@ export function scheduleDmContinuation(runner, roomId, botId, {
       if (runner.mergeQueue?.hasPending?.(roomId)) return;
       if (runner.isBusy?.(roomId, botId)) return;
       log(`${runner.store.getBot(botId)?.name ?? botId} 上一段${reason === 'steps' ? '步数' : '时间'}用完、还没做完 → 自动续段 ${n}/${max}`);
-      void Promise.resolve(runner.run(roomId, botId, continuationPrompt({ n, max }), {
+      // ★ hardCapToolStreak 只在「硬中断时工具还在跑」这一种续段上带值：下一次再跑满就停。
+      const nextPrompt = prompt ? `${prompt}\n\n${continuationPrompt({ n, max })}` : continuationPrompt({ n, max });
+      void Promise.resolve(runner.run(roomId, botId, nextPrompt, {
         skipUserMessage: true,
-        meta: { continuation: n },
+        meta: { continuation: n, ...(hardCapToolStreak > 0 ? { hardCapToolStreak } : {}) },
         ...(beforeFilesSnapshot ? { beforeFilesSnapshot } : {}),
       })).catch((err) => log('自动续段失败：', err?.message || err));
     } catch (err) {

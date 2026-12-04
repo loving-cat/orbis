@@ -219,6 +219,7 @@ const TESTS = [
   'task-intake-e2e',
   // 长任务：分段续跑、续跑守卫、两档停滞、默认自主
   'turn-continuation',
+  'hard-cap-tools',
   'long-task-turn',
   'long-task-supervisor',
   'long-task-parallel',

@@ -22,6 +22,7 @@ import { isRecoverableFailure } from '../retry-policy.js';
 import { endedByOf } from '../run-stats.js';
 import { extractContinuation } from '../turn-continuation.js';
 import { settleRunningSteps, settleTurnExit } from './stream-bubbles.js';
+import { hardCapToolHint } from './turn-slicing.js';
 import { artifactPathsOf } from './turn-injection.js';
 
 /**
@@ -38,7 +39,7 @@ export function handleTurnFailure(err, ctx) {
     runner, roomId, botId, bot, groupTurn, botMsg, draft, timedOut, idle, entry,
     turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
     toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles, afterFiles,
-    collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged,
+    collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged, hardCapToolStreak,
     withAttempt, changes,
   } = ctx;
   let continuationPlan = ctx.continuationPlan ?? null;
@@ -66,7 +67,7 @@ export function handleTurnFailure(err, ctx) {
     return result(withAttempt({ ok: false, text: '', ms: Date.now() - started, error: text, messageId: row.id }, {}));
   }
   const current = runner.store.getMessage(roomId, botMsg.id);
-  const message = failure.aborted && (current?.error === '已按你的要求终止' || (current?.status === 'error' && current?.error))
+  let message = failure.aborted && (current?.error === '已按你的要求终止' || (current?.status === 'error' && current?.error))
     ? current.error
     : withModelHint(failure.error, runner.store.getBot(botId)?.model || runner.modelLabel?.() || '');
   const partial = draft ? draft.partialText() : '';
@@ -84,10 +85,23 @@ export function handleTurnFailure(err, ctx) {
   // ★ 软截止的硬中断：**不是**模型故障。有实际进展就复用「让出续段」接着跑；
   //   受管 / 关了续段 / 零产出时落到下面如实报错（kind 仍是 slice-hard-cap）。
   const sliceHardCap = failure.sliceHardCap === true;
+  // ★ 硬中断时**工具还在跑**（前台 dev server / watch / 等输入）单独一档：
+  //   这类命令每一段都会跑满，按原逻辑会一路续到 autoContinueMax（私聊 ~6h / 群聊 15 段）。
+  //   所以只给一次续段机会，并在续段 prompt 里明确要求改用 run_background；第二次再跑满就停。
+  const hardCapTools = sliceHardCap && failure.toolsActive === true;
+  const hardCapStreak = Math.max(0, Number(hardCapToolStreak) || 0);
+  const hardCapStopped = hardCapTools && hardCapStreak >= 1;
+  if (hardCapStopped) {
+    const mins = Math.max(1, Math.round((Number(failure.elapsedSec) || 0) / 60));
+    message = `命令连续两次跑满单段上限（每次约 ${mins} 分钟）仍未结束，已停止这一段。`
+      + '这通常是长驻进程（dev server / watch / 等输入）被放在前台执行；改用 run_background 放到后台运行即可。';
+  }
   // ★ 不能用 cancelled()：硬中断就是我们自己 abort 的（signal 已 aborted），
   //   用它判断会让这条分支永远走不到。只排除「用户/房间真的要求终止」。
-  const sliceContinue = sliceHardCap && !isManaged && autoContinueOn && !runner.aborting.has(roomId)
-    && !keepAborted && (toolCalls > 0 || Boolean(partial.trim()));
+  // ★ 工具还在跑本身就是"有进展"的证据：第一条前台长命令跑满时 toolCalls 可能还是 0
+  //   （那个工具没结束就没有 tool_execution_end），不能因此把它判成零产出。
+  const sliceContinue = sliceHardCap && !hardCapStopped && !isManaged && autoContinueOn && !runner.aborting.has(roomId)
+    && !keepAborted && (toolCalls > 0 || Boolean(partial.trim()) || hardCapTools);
   const dispatchSettled = leadDispatch?.isSettled?.() === true;
   if (stepCapHit || dispatchSettled || timeoutYield || sliceContinue) {
     // ★ 步数到上限 / 负责人派活后又自转到被打断（dispatch-settle）共用这段：
@@ -97,7 +111,14 @@ export function handleTurnFailure(err, ctx) {
       : timeoutYield ? '单次请求超时，自动续段继续' : dispatchSettle ? '已发出派活，等待同事响应' : '步数到上限，这一步没有返回结果');
     // 步数硬上限：受管由推进器按「让出」续跑；非受管（没关续段的）自动接着跑下一段
     const capContinue = sliceContinue || (!dispatchSettle && !isManaged && autoContinueOn && !userCancelled);
-    if (capContinue) continuationPlan = { reason: sliceContinue || timeoutYield ? 'time' : 'steps' };
+    // ★ 只有「硬中断且工具还在跑」这一种续段带提示与计数；其它续段不带，下一次自动归零。
+    if (capContinue) {
+      continuationPlan = {
+        reason: sliceContinue || timeoutYield ? 'time' : 'steps',
+        ...(hardCapTools && sliceContinue
+          ? { hardCapToolStreak: 1, prompt: hardCapToolHint(failure.elapsedSec) } : {}),
+      };
+    }
     const capChanged = changes();
     const capPartial = extractContinuation(partial).text;
     const capSettled = settleTurnExit({

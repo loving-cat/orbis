@@ -1080,6 +1080,7 @@ async function runWithLease(
       turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
       toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles, afterFiles,
       collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged,
+      hardCapToolStreak: Number(meta?.hardCapToolStreak ?? 0),
       continuationPlan, nextBeforeFiles, withAttempt, changes,
     });
     continuationPlan = handled.continuationPlan;
@@ -1131,6 +1132,9 @@ async function runWithLease(
         n: Number(meta?.continuation ?? 0) + 1,
         reason: continuationPlan.reason,
         beforeFilesSnapshot: nextBeforeFiles,
+        // 硬中断且工具还在跑：把「改用 run_background」的提示与计数一起带进下一段
+        prompt: continuationPlan.prompt ?? '',
+        hardCapToolStreak: Number(continuationPlan.hardCapToolStreak ?? 0),
       });
     }
     // 这一轮结束后，把排队等发送的主控汇总消费掉（汇总轮自己不再触发，防递归）
