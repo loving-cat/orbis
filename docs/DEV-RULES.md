@@ -1,4 +1,4 @@
-# Orbis 开发铁规（v1.0）
+# Orbis 开发铁规（v1.1）
 
 > 给人和 AI Agent 的**入口页**：这里只写规则本身，细节在别处。
 >
@@ -104,6 +104,20 @@
 - **检查**：就是你手里那条命令；CI 全量跑一遍。
 - **红了怎么办**：先修红的，再谈新功能。别用“本地过了”当理由跳过。
 
+### 1.12 第三方许可证清单与代码一致
+
+- **规则**：`docs/LICENSES.md` 必须覆盖当前依赖树里实际装进来的第三方包，
+  且与代码/锁文件对得上（Node 侧 `package.json` + 递归 `node_modules`、Dart 侧
+  `pubspec.lock`）。**GPL / AGPL 等不兼容许可证不许随包分发**；依赖增删、版本
+  变化后必须同步更新清单，不许靠“清单里没写就当作没有”。
+  分档判定：直接依赖漏登记 → 红；传递依赖与平台专用包 → 只提示；带锁文件源的
+  生态（pubspec / cargo）按版本严判。
+- **检查**：`node scripts/check-licenses.mjs --check`（清单 ↔ 机器对账，已进 CI 的
+  server job 与 app job）
+- **红了怎么办**：按输出把缺的条目补进 `docs/LICENSES.md`（带版本与许可证），
+  发现不兼容许可证就先换依赖或停用，别只改清单蒙过去；新依赖的一笔提交里
+  一起补清单。
+
 ## 2. 评审清单（不自动检查，review 时逐条看）
 
 - **新业务域不进那 7 个超大文件。** 拆大文件时先抽接口、再搬实现，同一步里不改行为。
@@ -125,6 +139,7 @@ node scripts/check-style.mjs
 node scripts/check-spec-progress.mjs
 node scripts/check-legacy.mjs --strict
 node scripts/check-secrets.mjs
+node scripts/check-licenses.mjs --check
 node scripts/tests/all.mjs
 cd server; node scripts/check-capability-drift.mjs; node scripts/check-consistency.mjs; node tests/all.mjs; cd ..
 cd app; $env:PUB_HOSTED_URL='https://pub.dev'; flutter pub get --enforce-lockfile; flutter analyze --no-pub; flutter test --no-pub; cd ..
@@ -151,4 +166,5 @@ cd app; $env:PUB_HOSTED_URL='https://pub.dev'; flutter pub get --enforce-lockfil
 
 | 版本 | 主要变迁 |
 |---|---|
+| v1.1 | 补 1.12「第三方许可证清单与代码一致」（`scripts/check-licenses.mjs --check` 已是真闸门，进 CI 的 server job 与 app job），第 3 节提交前自检同步加入该命令。 |
 | v1.0 | 首版：把散在 check-style / check-capability-drift / check-consistency / check-spec-progress / check-legacy / check-secrets 里的铁规收拢成一页；新增文件体积棘轮（500 行上限 + 历史大文件只降不升 + `ratchet-raise` 口子）；评审清单与提交前自检独立成节。 |
