@@ -43,7 +43,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { INPUT_FAIL, classifyInputNoise } from './desktop-input.js';
+import { INPUT_FAIL, classifyInputNoise, planInput } from './desktop-input.js';
 import { readBrandEnv } from './brand.js';
 import { normalizeProbe } from './desktop-takeover.js';
 import { callHelperResident } from './desktop-helper-mac.js';

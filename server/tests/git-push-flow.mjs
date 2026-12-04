@@ -239,5 +239,7 @@ for (const r of results) {
 console.log(`${results.length - failed.length}/${results.length} 通过`);
 
 clearTimeout(store.saveTimer);
-fs.rmSync(fixture, { recursive: true, force: true });
+// ★ macOS / Windows 上 git 子进程释放 .git 句柄慢半拍，直接删会偶发 ENOTEMPTY：
+//   重试是官方给的正解（maxRetries + retryDelay），不是掩盖问题 —— 删不掉也不影响断言。
+fs.rmSync(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 process.exit(failed.length ? 1 : 0);

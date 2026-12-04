@@ -97,6 +97,27 @@ for (const [name, call] of ENTRIES) {
   });
 }
 
+// ---------------------------------------------------------------- 导入完整性
+await test('performAction 依赖的 planInput 必须真的被导入（漏导 = 真机第一次调用就 ReferenceError）', () => {
+  // ★ 为什么用源码守卫：performAction 在非 darwin 立刻返回 not_platform，
+  //   探针也拿不到登录会话，所以 CI 上根本走不到 planInput 那一行 ——
+  //   而漏导的后果是 macOS 上一点就抛 ReferenceError，正好是"看起来支持、实际不可用"。
+  const text = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'desktop-input-mac.js'), 'utf8');
+  const imported = [...text.matchAll(/^import \{([^}]*)\} from '\.\/desktop-input\.js';/gm)]
+    .map((m) => m[1]).join(',');
+  assert.match(imported, /\bplanInput\b/, 'performAction 用到 planInput，却漏了从 desktop-input.js 导入');
+  // 反向：不许在本模块里再定义一份（会和 desktop-input.js 的规则分叉）
+  assert.equal(/^(?:export )?(?:async )?function planInput|^(?:export )?const planInput/m.test(text), false);
+});
+
+await test('performAction()：非 darwin 直接返回 not_platform（入口可调用、不抛）', async () => {
+  for (const plat of ['linux', 'win32']) {
+    const r = await withPlatform(plat, () => M.performAction({ action: 'move', point: { x: 1, y: 2 } }));
+    assert.equal(r.ok, false, `在 ${plat} 上不许返回成功`);
+    assert.equal(r.code, INPUT_FAIL.notPlatform);
+  }
+});
+
 await test('isSupported()：非 darwin 恒为 false，且不抛异常', async () => {
   for (const plat of ['linux', 'win32']) {
     assert.equal(await withPlatform(plat, () => M.isSupported()), false);
