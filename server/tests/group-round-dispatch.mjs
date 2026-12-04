@@ -176,7 +176,8 @@ test('★ 打断保留正文：另外两条路径（abortReplace / 收尾 catch�
   const dl = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'duplex-lane.js'), 'utf8');
   assert.match(dl, /interrupted: true/, 'abortReplace 要把已吐正文保住并标 interrupted');
   assert.match(dl, /entry\.liveDraft/, '要从 liveDraft 取最后未落库的那截');
-  const te = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-executor.js'), 'utf8');
+  // 收尾 catch 已整体搬到 runner/turn-failure.js（纯搬迁），守门跟着搬。
+  const te = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-failure.js'), 'utf8');
   assert.match(te, /const preserved =/, '收尾 catch 要认已保留的正文');
   assert.match(te, /preserved \? 'done'/, '已保留正文时不许覆写回 aborted');
 });

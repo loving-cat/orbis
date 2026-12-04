@@ -66,7 +66,8 @@ void main() {
     expect(dispatch.contains('interrupted: true'), isTrue, reason: 'interruptRoundForUser 要保住正文');
     final orch = File('../server/src/runner/group-orchestrator.js').readAsStringSync();
     expect(orch.contains('interruptRoundForUser'), isTrue, reason: '编排器仍要原样转出这个入口');
-    final te = File('../server/src/runner/turn-executor.js').readAsStringSync();
+    // v2.1.4：收尾 catch 整体搬到 turn-failure.js（纯搬迁），守门跟着搬。
+    final te = File('../server/src/runner/turn-failure.js').readAsStringSync();
     expect(te.contains('const preserved ='), isTrue, reason: '收尾 catch 不许覆写回 aborted');
   });
 }
