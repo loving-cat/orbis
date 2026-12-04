@@ -14,6 +14,7 @@ import 'ws_frame.dart';
 import 'attachment_preview_request.dart';
 import 'browser_pane_state.dart';
 import 'models.dart';
+import 'ws_presence.dart';
 import 'reaction_palette.dart';
 import 'badge_summary.dart';
 import 'mobile_alert.dart';
@@ -820,6 +821,13 @@ class AppState extends ChangeNotifier {
   int _attempt = 0;
   bool _disposed = false;
   String? _openRoomId;
+  PresenceReporter? _presence;
+  bool _visible = true;
+  void setVisible(bool v) { if (v == _visible) return; _visible = v; _presence?.setVisible(v); } // 可见性≠foreground
+  void refreshVisibleRoom(String? roomId) { // 回到前台/切进房间时补拉：后台期间服务端不发流式帧
+    final live = roomId != null && (typing[roomId] == true || (messages[roomId] ?? const <Msg>[]).any((m) => m.isLive));
+    if (live) unawaited(loadMessages(roomId, force: true));
+  }
 
   /// 本机模式：桌面端直连 127.0.0.1，服务端信任 loopback，不需要 token
   bool localMode = false;
@@ -2566,6 +2574,7 @@ class AppState extends ChangeNotifier {
 
   void openRoom(String? roomId) {
     _openRoomId = roomId;
+    _presence?.setRoom(roomId);
     // ★ 打开有未读的房间 = 已读：服务端是单一真源，这里乐观清零并上报。
     if (roomId == null) return;
     final room = rooms.where((r) => r.id == roomId).firstOrNull;
@@ -3271,6 +3280,8 @@ class AppState extends ChangeNotifier {
     try {
       final channel = WebSocketChannel.connect(Uri.parse(client.wsUrl));
       _channel = channel;
+      _presence?.dispose();
+      _presence = PresenceReporter(send: (p) => channel.sink.add(jsonEncode(p)), onActivate: refreshVisibleRoom);
       _sub = channel.stream.listen(
         (raw) {
           if (identical(api, client)) _onFrame(raw);
@@ -3361,6 +3372,7 @@ class AppState extends ChangeNotifier {
     switch (ev['t'] as String?) {
       case 'hello':
         connectionsRevision++;
+        _presence?.onHello();
         link = LinkState.online;
         final helloDevice = ev['device'];
         if (helloDevice is Map && helloDevice['id'] is String) _deviceId = helloDevice['id'] as String;

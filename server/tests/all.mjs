@@ -221,6 +221,8 @@ const TESTS = [
   'turn-continuation',
   'hard-cap-tools',
   'sent-attachments-dedup',
+  'ws-presence',
+  'ws-stream-throttle',
   'long-task-turn',
   'long-task-supervisor',
   'long-task-parallel',

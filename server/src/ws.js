@@ -19,6 +19,8 @@ import { serverInfo, LOCAL_DEVICE, hostAllowed, isLoopback, isLocalToken } from 
 import { log, timingSafeEqual } from './util.js';
 import { activeTls } from './tls.js';
 import { collectActiveTyping } from './runner/runner-utils.js';
+import { isStreamEvent, normalizePresence, shouldDeliver } from './ws-presence.js';
+import { createDeltaCoalescer } from './ws-delta-coalescer.js';
 
 /**
  * 首次接单请求的发送：预约 → 作用域 → 理解轮 → 收尾。
@@ -103,7 +105,17 @@ export function attachWs(server, { runner }) {
     server,
     path: '/ws',
     verifyClient: (info) => verifyWsClient(info, config),
+    // ★ 跨帧压缩（手机端省流）：只压超过 1KB 的帧，level 1 换 CPU 成本，
+    //   clientNoContextTakeover 让手机不必存压缩窗口（省内存），服务端仍复用窗口。
+    perMessageDeflate: {
+      threshold: 1024,
+      zlibDeflateOptions: { level: 1 },
+      serverNoContextTakeover: false,
+      clientNoContextTakeover: true,
+    },
   });
+  // 远程客户端的流式增量按 250ms 合并（本机回环客户端不走这条路，行为完全不变）
+  const coalescer = createDeltaCoalescer({ intervalMs: 250 });
   const requestResultService = createRequestResultService({ receipts: taskRequestReceipts, taskRuns: store.taskRuns });
   const publishTerminal = createTerminalPublisher({
     service: requestResultService,
@@ -149,6 +161,10 @@ export function attachWs(server, { runner }) {
       return;
     }
     socket.device = device;
+    // 局域网 / 中转进来的手机算远程：流式增量要合并、按可见性过滤
+    socket.remote = !isLoopback(req, config);
+    // 没上报过 presence 的老 App / SDK 保持"全收"（null 就是未上报）
+    socket.presence = null;
     socket.isAlive = true;
     socket.on('pong', () => {
       socket.isAlive = true;
@@ -238,6 +254,16 @@ export function attachWs(server, { runner }) {
           case 'ping':
             socket.send(JSON.stringify({ t: 'pong', ts: cmd.ts ?? null, serverTs: Date.now() }));
             break;
+          case 'presence': {
+            // 客户端自报「前台？正在看哪个房间？」——不回包（这是纯投递提示）
+            const next = normalizePresence(cmd);
+            if (next) {
+              socket.presence = next;
+              // 已经排队但要发出去的帧，可能因为切到后台而不再需要
+              coalescer.resweep(socket, (event) => shouldDeliver(event, socket));
+            }
+            break;
+          }
           case 'send': {
             const hasRequestId = cmd.requestId !== undefined && cmd.requestId !== null && String(cmd.requestId).length > 0;
             const rawRequestId = hasRequestId ? String(cmd.requestId) : '';
@@ -282,7 +308,10 @@ export function attachWs(server, { runner }) {
       }
     });
 
-    socket.on('close', () => log(`📱 ${device.name} 断开（在线 ${wss.clients.size}）`));
+    socket.on('close', () => {
+      coalescer.dropClient(socket);
+      log(`📱 ${device.name} 断开（在线 ${wss.clients.size}）`);
+    });
     socket.on('error', () => {});
   });
 
@@ -299,9 +328,27 @@ export function attachWs(server, { runner }) {
       return;
     }
     const outgoing = event.msg ? { ...event, msg: withoutDeletedAttachments(event.msg) } : event;
-    const payload = JSON.stringify(outgoing);
+    const stream = isStreamEvent(outgoing);
+    // 非流式事件只序列化一次（热路径）；流式事件在合并窗口关闭时才序列化
+    const payload = stream ? null : JSON.stringify(outgoing);
+    let localPayload = null; // 流式事件发给本机客户端时的懒序列化（多半只有一个本机端）
     for (const client of wss.clients) {
-      if (client.readyState === 1) client.send(payload);
+      if (client.readyState !== 1) continue;
+      if (!shouldDeliver(outgoing, client)) continue;
+      if (stream) {
+        // 远程客户端：合并到 250ms 一帧（同 msgId 只留最新）；本机端逐帧原样发
+        if (client.remote) {
+          coalescer.push(client, outgoing);
+          continue;
+        }
+        if (localPayload === null) localPayload = JSON.stringify(outgoing);
+        client.send(localPayload);
+        continue;
+      }
+      // ★ 非流式事件（msg.done / msg.error / …）先丢掉同 msgId 的待发流式帧，
+      //   否则迟到的 delta 会把已经完成的气泡翻回 streaming。
+      coalescer.drop(client, outgoing.msgId);
+      client.send(payload);
     }
   };
   bus.on('event', forward);
@@ -320,6 +367,7 @@ export function attachWs(server, { runner }) {
 
   wss.on('close', () => {
     clearInterval(heartbeat);
+    coalescer.close();
     bus.off('event', forward);
   });
 

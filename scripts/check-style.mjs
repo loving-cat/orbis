@@ -87,6 +87,8 @@ const PURE_MODULES = [
   'tasks/task-waterfall.js',
   // 单轮回复草稿状态机：过程念白 / 最终正文拆分、群聊 bufferUntilDone、交付类工具保留正文
   'runner/turn-draft.js',
+  // WS 投递策略：presence 归一 + 「这一帧该不该发给这个客户端」的纯判定（无 socket、无 IO）
+  'ws-presence.js',
   // 上游原始 DSML 工具调用泄露：识别 / 剥离 / 流式遮罩 / 解析成标准调用（纯字符串处理）
   'raw-tool-call.js',
 ];

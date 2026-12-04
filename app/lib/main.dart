@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app_log.dart';
 import 'desktop_tray.dart';
+import 'ws_presence.dart';
 import 'app_state.dart';
 import 'avatar_appearance.dart';
 import 'models.dart';
@@ -246,6 +247,19 @@ class _OrbisAppState extends State<OrbisApp>
   // ★ 只有托盘**真的装上**了才 `setPreventClose(true)`：
   //   装不上还把关窗拦下来，用户点 × 之后什么都不会发生 —— 那是个死窗口。
 
+  /// 可见性三要素：lifecycle + 最小化 + 藏进托盘（口径见 ws_presence.dart）。
+  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
+  bool _minimized = false;
+  bool _hiddenInTray = false;
+
+  /// 把当前可见性推给 AppState（它转给服务端决定发不发流式增量）。
+  void _syncVisible() => _state.setVisible(visibleForPlatform(
+        mobile: !DesktopWindowFrame.isSupported,
+        lifecycle: _lifecycle,
+        minimized: _minimized,
+        hiddenInTray: _hiddenInTray,
+      ));
+
   /// 托盘是否装上（决定关窗语义）。
   bool _trayActive = false;
 
@@ -316,6 +330,9 @@ class _OrbisAppState extends State<OrbisApp>
       await windowManager.show();
       await windowManager.focus();
     } catch (_) {}
+    _hiddenInTray = false;
+    _minimized = false;
+    _syncVisible();
     if (mounted) {
       _state.foreground = true;
       _state.onAppResumed();
@@ -324,6 +341,7 @@ class _OrbisAppState extends State<OrbisApp>
 
   @override
   void onWindowFocus() {
+    _syncVisible();
     if (!_state.foreground) {
       _state.foreground = true;
       _state.onAppResumed();
@@ -334,6 +352,8 @@ class _OrbisAppState extends State<OrbisApp>
   // 最接近的真实信号是 restore / minimize（隐藏窗口时这两个都会被触发到）。
   @override
   void onWindowRestore() {
+    _minimized = false;
+    _syncVisible();
     if (!_state.foreground) {
       _state.foreground = true;
       _state.onAppResumed();
@@ -342,6 +362,8 @@ class _OrbisAppState extends State<OrbisApp>
 
   @override
   void onWindowMinimize() {
+    _minimized = true;
+    _syncVisible();
     _state.foreground = false;
   }
 
@@ -382,6 +404,8 @@ class _OrbisAppState extends State<OrbisApp>
         await Future<void>.delayed(const Duration(milliseconds: 350));
       }
       await windowManager.hide();
+      _hiddenInTray = true;
+      _syncVisible();
       if (!_trayHintShown) {
         _trayHintShown = true;
         await prefs.setBool('tray_hide_hint_shown', true);
@@ -522,6 +546,8 @@ class _OrbisAppState extends State<OrbisApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycle = state;
+    _syncVisible();
     if (state == AppLifecycleState.resumed) {
       _state.onAppResumed();
     } else {
