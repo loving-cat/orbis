@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../platform.dart';
+
 /// 头像"活着"那部分需要的全局状态。
 ///
 /// 设计原则：
@@ -39,6 +41,32 @@ class AvatarLife {
 
   /// 降到低频之后，视线仍会按环境节奏慢慢漂（`_ambientAllowed` 对
   /// `isActiveWork` 返回 true），所以看上去是“安静但在看”，不是“死了”。
+
+  /// 手机端 profile（测试可覆写）：手机上环境动作的收益远小于耗电。
+  ///
+  /// 桌面端有鼠标，环视/歪头是"它注意到我了"；手机上没有 hover，环境动作
+  /// 只是一直烧帧。而且手机上「忙」经常是一整条长回答在流，
+  /// [activeWorkSettleAfter] 的 120s 静默窗口正好能把它压成静止。
+  static bool mobileProfile = isMobilePlatform;
+
+  /// 环境动作（环视 / 歪头 / 点头）该不该继续跑（纯判定，零 IO）。
+  ///
+  /// · `reduceMotion`（系统「减少动态效果」）→ 一律不跑，任何平台；
+  /// · 手机 + 正在忙 → 要求 `awake`：120s 静默窗口过完 `_sleep` 把 awake 置 false，
+  ///   之后就不再要帧，直到下一次真实事件把它唤醒；
+  /// · 其余保持桌面端原有判断（忙 或 醒着）。
+  static bool ambientAllowedFor({
+    required bool animationsEnabled,
+    required bool reduceMotion,
+    required bool mobile,
+    required bool activeWork,
+    required bool alive,
+    required bool awake,
+  }) {
+    if (!animationsEnabled || reduceMotion) return false;
+    if (mobile && activeWork) return awake;
+    return activeWork || (alive && awake);
+  }
 
   /// 视线跟随时“追目标”的快慢（每秒的指数衰减率）。
   ///

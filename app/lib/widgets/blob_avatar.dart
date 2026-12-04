@@ -199,11 +199,20 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
 
   bool _awake = false;
 
-  bool get _alive => widget.animate && BlobAvatar.animationsEnabled;
+  /// 系统「减少动态效果」（MediaQuery.disableAnimations）：开着就整颗头像静止。
+  bool _reduceMotion = false;
 
-  bool get _ambientAllowed =>
-      BlobAvatar.animationsEnabled &&
-      (widget.mood.isActiveWork || (_alive && _awake));
+  bool get _alive =>
+      widget.animate && BlobAvatar.animationsEnabled && !_reduceMotion;
+
+  bool get _ambientAllowed => AvatarLife.ambientAllowedFor(
+        animationsEnabled: BlobAvatar.animationsEnabled,
+        reduceMotion: _reduceMotion,
+        mobile: AvatarLife.mobileProfile,
+        activeWork: widget.mood.isActiveWork,
+        alive: _alive,
+        awake: _awake,
+      );
 
   @override
   void initState() {
@@ -504,6 +513,12 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // 系统动效开关变了要立刻停/恢复（无障碍设置是随时可改的）
+    final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduce != _reduceMotion) {
+      _reduceMotion = reduce;
+      _syncAnimationMode();
+    }
     _scopeHovered =
         context.dependOnInheritedWidgetOfExactType<_AvatarHover>()?.hovered ??
         false;
