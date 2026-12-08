@@ -50,6 +50,7 @@ export function validateHook(rule = {}) {
     if (when[key] === undefined) continue;
     if (typeof when[key] !== 'string') return `when.${key} 要是字符串`;
     try {
+      // regex-loop-ok: 只校验「这条规则的正则写没写错」，每轮一个键、最多 2 次，且结果不参与匹配
       new RegExp(when[key]);
     } catch (err) {
       return `when.${key} 不是合法正则：${err?.message || err}`;
@@ -109,6 +110,24 @@ function matches(rule, tool, input) {
 }
 
 /**
+ * 规则里写了同一个 pattern 就要用同一个正则：以前在循环里 `new RegExp(...)`，
+ * 每轮重新编译一次（钩子在每次工具调用上都跑）。按 pattern 缓存，上限 200 条 ——
+ * 规则本身有限（normalizeHooks 只留 100 条），超了清空重来，不会无界增长。
+ */
+const rewriteRegExpCache = new Map();
+
+function rewriteRegExp(pattern) {
+  const key = String(pattern ?? '');
+  let re = rewriteRegExpCache.get(key);
+  if (!re) {
+    if (rewriteRegExpCache.size > 200) rewriteRegExpCache.clear();
+    re = new RegExp(key, 'm');
+    rewriteRegExpCache.set(key, re);
+  }
+  return re;
+}
+
+/**
  * 依次套用规则（纯函数）。
  *
  * @returns {{blocked:boolean, reason?:string, input:object, applied:string[]}}
@@ -131,7 +150,7 @@ export function applyHooks(rules, { tool, input = {} } = {}) {
     if (rule.action === 'rewrite') {
       const command = commandOf(tool, current);
       if (!command) continue;
-      const rewritten = command.replace(new RegExp(rule.when.pattern, 'm'), rule.rewrite);
+      const rewritten = command.replace(rewriteRegExp(rule.when.pattern), rule.rewrite);
       current =
         typeof current.command === 'string'
           ? { ...current, command: rewritten }

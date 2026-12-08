@@ -86,6 +86,9 @@ jobs:
           # 新文件出现就红，已登记文件计数上涨也红。基线在 scripts/legacy-allowlist.json。
           # --strict：2.0 收门 —— 待清债必须为 0（只留 permanent 与行内 legacy-guard-ok）。
           node scripts/check-legacy.mjs --strict
+          # 发版元数据红线（版本号一致且纯 semver / 三个平台的应用标识锁定）。
+          # 这些改错了不会立刻报错，只会在发版那天变成「装不上 / 权限全失效 / 装出两份」。
+          node scripts/check-release-meta.mjs
       - name: Third-party license ledger
         # 两件事：① 不许 GPL/AGPL/未声明许可证随包分发（规格 §14.2）；
         # ② 清单必须跟机器对得上 —— 加了依赖、忘了重新生成 docs/LICENSES.md 就红。

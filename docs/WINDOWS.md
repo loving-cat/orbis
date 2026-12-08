@@ -217,11 +217,11 @@ PowerShell（`-STA`）读 `[Windows.Forms.Clipboard]::GetImage()`，存成临时
 |---|---|---|
 | DPI 感知 | ✅ 声明后取到 2560x1440 | 同一进程先后读 `SystemInformation.VirtualScreen`：未声明 2048x1152，声明 2560x1440 |
 | 移动到位 | ✅ 与目标逐像素一致 | `SetCursorPos` 后用 `GetCursorPos` 复核；多次采样含 3~26px 抖动，靠容差+重试收敛 |
-| 左键点击位置 | ✅ 靶子窗口记录的 `MouseDown` 坐标与目标一致 | `scripts/probes/desktop-input-click-target.ps1` |
-| 中文/emoji/`` ` ``/`$`/双引号粘贴 | ✅ 逐字相符 | 靶子 TextBox 每 1s 落盘，`scripts/probes/desktop-input-paste-target.ps1` |
+| 左键点击位置 | ✅ 靶子窗口记录的 `MouseDown` 坐标与目标一致 | `server/scripts/probes/desktop-input-click-target.ps1` |
+| 中文/emoji/`` ` ``/`$`/双引号粘贴 | ✅ 逐字相符 | 靶子 TextBox 每 1s 落盘，`server/scripts/probes/desktop-input-paste-target.ps1` |
 | 原剪贴板还原 | ✅ 粘贴后读回仍是原内容 | 同上脚本，前后各读一次剪贴板 |
 | 屏幕外坐标 | ✅ 拒绝（不夹到边缘） | 传 `(99999, 400)`，返回 `out_of_screen` |
-| 拖拽（按下—分步—抬起） | ✅ 实机通过（含中断必松开） | `scripts/probes/desktop-input-drag-probe.mjs`：`down`@起点 (350,320)、`up`@终点 (850,700) 逐像素一致；**按住期间 15 条 move**（拖拽真的有轨迹，不是“瞬移”）；第 4 站报中断后靶子收到 1 次 `up`、`released=true` —— 探针输出 `MATCH true / DRAG_OK true / RELEASE_ON_ABORT true` |
+| 拖拽（按下—分步—抬起） | ✅ 实机通过（含中断必松开） | `server/scripts/probes/desktop-input-drag-probe.mjs`：`down`@起点 (350,320)、`up`@终点 (850,700) 逐像素一致；**按住期间 15 条 move**（拖拽真的有轨迹，不是“瞬移”）；第 4 站报中断后靶子收到 1 次 `up`、`released=true` —— 探针输出 `MATCH true / DRAG_OK true / RELEASE_ON_ABORT true` |
 | 锁屏 / 断开会话 | ⚠ 静态实现，未实测 | `OpenInputDesktop` 打不开 → `no_session` 并自动吊销租约 |
 | 多屏 | ⚠ 未实测 | 屏幕矩形来自 `SM_XVIRTUALSCREEN` 一族，天然支持负坐标 |
 

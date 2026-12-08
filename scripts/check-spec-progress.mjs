@@ -9,7 +9,11 @@
  * 文档会随着提交慢慢“过期失真”：写了某个 commit 却不存在、列了某个路径但早被删掉或尚未新建。
  * 本脚本把 `docs/` 里的规格与进度台账当成可校验对象：
  *   1. 行内反引号里的 commit hash，必须能在 git 历史里查到且类型为 commit（浅克隆时跳过历史校验）；
+ *      —— 只查下面那 7 份核心台账，别的文档里的历史 SHA 属于考古记录，不追；
  *   2. 行内反引号里的仓内文件路径（server/app/scripts/docs/.github），除非该行显式标明未落地，否则必须真实存在。
+ *      —— 这一步扫**全部** `docs/*.md`。只查 7 份台账时，别的文档里的死路径
+ *      （早就挪走/改名了）没人发现，读文档的人照着敲就是 404。
+ *      构建产物（`app/build/...`、`dist/...`）不算文档引用的源文件，跳过。
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,6 +33,20 @@ const LEDGER_FILES = [
 
 const PLANNED_MARKERS = ['待新增', '（新）', '未开始', '不存在', '❌'];
 
+/** 全部文档：路径校验扫这一批（比台账宽，见文件头第 2 条）。 */
+function allDocFiles() {
+  const dir = path.join(ROOT, 'docs');
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith('.md')).sort();
+  } catch {
+    return [];
+  }
+  return names.map((n) => `docs/${n}`);
+}
+
+const LEDGER_SET = new Set(LEDGER_FILES);
+
 function runGit(args) {
   return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 }
@@ -45,12 +63,16 @@ const problems = [];
 const checkedShas = new Set();
 const checkedPaths = new Set();
 
-for (const relDoc of LEDGER_FILES) {
+const ALL_DOCS = allDocFiles();
+const PATH_DOCS = [...new Set([...LEDGER_FILES, ...ALL_DOCS])];
+
+for (const relDoc of PATH_DOCS) {
   const fullDoc = path.join(ROOT, relDoc);
   if (!fs.existsSync(fullDoc)) {
     problems.push(`缺少台账文档：${relDoc}`);
     continue;
   }
+  const checkShas = LEDGER_SET.has(relDoc);
 
   const lines = fs.readFileSync(fullDoc, 'utf8').split(/\r?\n/);
   let inFence = false;
@@ -63,7 +85,7 @@ for (const relDoc of LEDGER_FILES) {
     }
     if (inFence) continue;
 
-    for (const m of line.matchAll(/`([0-9a-f]{7,40})`/g)) {
+    if (checkShas) for (const m of line.matchAll(/`([0-9a-f]{7,40})`/g)) {
       const sha = m[1];
       if (/^\d+$/.test(sha)) continue;
       checkedShas.add(sha);
@@ -93,6 +115,8 @@ for (const relDoc of LEDGER_FILES) {
     for (const m of line.matchAll(/`((?:server|app|scripts|docs|\.github)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)`/g)) {
       const target = m[1];
       if (target.includes('*') || target.includes('{') || isPlannedLine) continue;
+      // 构建产物不是“仓内源文件”：谁 clone 下来都不会有 app/build / dist，不该判红
+      if (target.startsWith('dist/') || target.includes('/build/')) continue;
       checkedPaths.add(target);
       if (!fs.existsSync(path.join(ROOT, target))) {
         problems.push(`${relDoc}:${idx + 1} 引用的文件 \`${target}\` 不存在`);
@@ -110,4 +134,7 @@ if (problems.length) {
 const shaNote = isShallow
   ? `${checkedShas.size} 个 commit SHA（浅克隆跳过历史查重）`
   : `${checkedShas.size} 个 commit SHA 已核验`;
-console.log(`✓ 规格台账与仓库一致（${LEDGER_FILES.length} 份文档 / ${shaNote} / ${checkedPaths.size} 个路径真实存在）`);
+console.log(
+  `✓ 规格台账与仓库一致（${LEDGER_FILES.length} 份台账 / ${PATH_DOCS.length} 份文档的路径 / `
+  + `${shaNote} / ${checkedPaths.size} 个路径真实存在）`,
+);

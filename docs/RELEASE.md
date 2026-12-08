@@ -205,7 +205,7 @@ npm publish --tag alpha      # 预发布一律用 dist-tag，不要抢 latest（
 - 许可证检查**不进 CI**：它依赖 `app/.dart_tool/package_config.json`（要 `flutter pub get`），
   放进任一 CI job 都会因为"装不全"误报上百个未知组件 —— 它是发布前的人工步骤；
 - `exports` 每一项都必须带 `types`，否则 IDE 里拿不到类型；`./package.json` 必须可达；
-- 体积上限写在 `scripts/check-pack.mjs`（解包 12MB / 压缩 4MB）。要调大先说清
+- 体积上限写在 `server/scripts/check-pack.mjs`（解包 12MB / 压缩 4MB）。要调大先说清
   “这次多出来的是什么”，别直接改数字。
 
 ### `v2.0.0-beta.1` 发版清单（2026-11-22 起）

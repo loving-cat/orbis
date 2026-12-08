@@ -195,11 +195,11 @@
 | `widgets/skills_library.dart` | 技能库面板：搜索/增删改/启停/导入 SKILL.md |
 | `connections_models.dart` / `connections_filters.dart` / `connections_controller.dart` | 应用连接模型、搜索与状态判定、请求和会话切换防护 |
 | `widgets/connections_*.dart` | 应用连接目录、卡片、编辑、导入及工具与 Bot 分配详情；说明见 `docs/APP-CONNECTIONS.md` |
-| `server/options.dart` | 启动配置、端口与数据目录的环境变量映射、启动结果 |
-| `server/locate.dart` | 服务端/Node/npm 定位；支持 macOS App Resources、Windows 的 nvm-windows / fnm / Volta / Scoop、PATH 与用户覆盖；版本目录按数值降序 |
-| `server/health.dart` | 有大小上限的健康响应读取与服务身份格式校验（纯逻辑） |
-| `server/spawn_posix.dart` | POSIX 独立进程组启动脚本，日志直写文件并释放辅助进程 |
-| `server/supervisor.dart` / `server/launcher.dart` / `server/server_log.dart` | 进程与 PID 管理、启动编排及日志；Windows/POSIX 平台分流 |
+| `app/lib/server/options.dart` | 启动配置、端口与数据目录的环境变量映射、启动结果 |
+| `app/lib/server/locate.dart` | 服务端/Node/npm 定位；支持 macOS App Resources、Windows 的 nvm-windows / fnm / Volta / Scoop、PATH 与用户覆盖；版本目录按数值降序 |
+| `app/lib/server/health.dart` | 有大小上限的健康响应读取与服务身份格式校验（纯逻辑） |
+| `app/lib/server/spawn_posix.dart` | POSIX 独立进程组启动脚本，日志直写文件并释放辅助进程 |
+| `app/lib/server/supervisor.dart` / `app/lib/server/launcher.dart` / `app/lib/server/server_log.dart` | 进程与 PID 管理、启动编排及日志；Windows/POSIX 平台分流 |
 | `model_group_capacity.dart` | 模型卡片草稿、稳定行标识、容量解析与保存协议（纯逻辑） |
 | `model_selection_save.dart` / `bot_model_selection.dart` | 模型即时保存的串行队列、最后选择优先、响应未知处理与服务端标识同步 |
 | `html_preview_*.dart` / `widgets/html_attachment_preview.dart` / `widgets/offline_html_view.dart` | 有界HTML读取、隔离文档、平台策略与预览界面；说明及验收入口见 `docs/HTML-PREVIEW.md` |

@@ -490,7 +490,7 @@ class _MdTextState extends State<MdText> {
               text: token.text,
               // ★ 半透明：不透明底会盖掉选区高亮（见 PB.bgInlineCode 的注释）
               style: code.copyWith(backgroundColor: PB.bgInlineCode),
-              recognizer: RegExp(r'^https?://').hasMatch(token.text)
+              recognizer: _urlLikeRe.hasMatch(token.text)
                   ? _copyUrlRecognizer(token.text).value
                   : null,
             ),
@@ -641,6 +641,10 @@ final _hr = RegExp(r'^\s*(-{3,}|\*{3,}|_{3,})\s*$');
 final _quote = RegExp(r'^\s*>\s?');
 final _listItem = RegExp(r'^(\s*)([-*+]|\d+[.)])\s+(.*)$');
 final _tableSep = RegExp(r'^\s*\|?[\s:|-]*-[\s:|-]*\|?[\s:|-]*$');
+
+// 行内与列表里用到的两个判定：以前写在使用处，落在 for/while 循环体里 → 每轮重建。
+final _urlLikeRe = RegExp(r'^https?://');
+final _digitRe = RegExp(r'\d');
 
 List<String> _splitRow(String line) {
   var s = line.trim();
@@ -875,7 +879,7 @@ List<_Block> _parse(String src) {
             (m.group(1)!.length / 2).floor(),
             m.group(2)!,
             m.group(3)!,
-            RegExp(r'\d').hasMatch(m.group(2)!),
+            _digitRe.hasMatch(m.group(2)!),
           ),
         );
         i++;

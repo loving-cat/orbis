@@ -89,11 +89,27 @@ function textOfGoal(taskRun) {
   return parts.filter(Boolean).join('\n');
 }
 
+/**
+ * `String.match` 不带 `g` 只返回第一个匹配，所以要一份全局版；
+ * 以前这份全局版在循环里每轮重建（`new RegExp` 就是真的重新编译）。
+ * 键是 RegExp 对象本身（下面几个 pattern 表都是模块常量），WeakMap 不会拖住它们。
+ */
+const globalVariants = new WeakMap();
+
+function globalOf(pattern) {
+  let re = globalVariants.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+    globalVariants.set(pattern, re);
+  }
+  return re;
+}
+
 function countSignals(text, list) {
   let hits = 0;
   const seen = new Set();
   for (const pattern of list) {
-    const found = text.match(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g'));
+    const found = text.match(globalOf(pattern));
     if (!found) continue;
     for (const item of found) {
       const key = String(item).toLowerCase();

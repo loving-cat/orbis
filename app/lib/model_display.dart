@@ -55,6 +55,10 @@ final _routePrefixRe = RegExp(
 final _dateSuffixRe = RegExp(r'(?:@|-|_)?20\d{2}(?:-?\d{2}){2}$');
 final _instructSuffixRe = RegExp(r'(?:-|_)?instruct$', caseSensitive: false);
 final _cjkRe = RegExp(r'[\u4e00-\u9fff]');
+
+/// 组名去前缀后，尾部常剩一串分隔/装饰符（`·` `-` `_` 空格）。
+/// 提到顶层：以前写在遍历分组的循环体里，每轮重建一次。
+final _leadingNoiseRe = RegExp(r'^[\s\-_·]+');
 final _groupGenericSuffixRe = RegExp(
   r'(?:\s|-|_)*(?:模型组|分组|渠道|供应商|服务商|接口|账号|provider|group|models|api)$',
   caseSensitive: false,
@@ -162,7 +166,7 @@ Map<String, String> buildDistinctGroupTags(List<ModelGroup> groups) {
       final g = bucket[i];
       final full = g.name.trim();
       final tail = full.length > prefix.length
-          ? full.substring(prefix.length).replaceFirst(RegExp(r'^[\s\-_·]+'), '')
+          ? full.substring(prefix.length).replaceFirst(_leadingNoiseRe, '')
           : '';
       String candidate;
       if (tail.isNotEmpty && entry.key.isNotEmpty) {

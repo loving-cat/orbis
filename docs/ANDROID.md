@@ -259,7 +259,7 @@ cd app && flutter test test/phone_layout_test.dart
 
 | 能力 | 实现 | 文件 |
 |---|---|---|
-| 常驻前台服务（`dataSync`） | `BotService` + `orbis/native` 通道 | `app/android/.../BotService.kt`、`app/lib/native.dart` |
+| 常驻前台服务（`dataSync`） | `BotService` + `orbis/native` 通道 | `app/android/app/src/main/kotlin/com/pibot/pi_bot/BotService.kt`、`app/lib/native.dart` |
 | 本地通知 | `flutter_local_notifications`，不走 FCM | `app/lib/notify.dart` |
 | 忽略电池优化 | 系统白名单 Intent | `app/lib/native.dart` |
 | 扫码配对 | `mobile_scanner` + 相机权限 | `app/lib/screens/scan_screen.dart` |

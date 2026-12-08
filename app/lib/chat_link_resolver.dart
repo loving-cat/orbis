@@ -276,12 +276,16 @@ String? _hostHomeDir() {
   return (home == null || home.trim().isEmpty) ? null : home.trim();
 }
 
+/// 盘符根（`C:\` / `D:/`）：整段就是根，不能再砍。
+/// 提到顶层是因为它以前在循环里每轮重建一次（循环正则守卫会红）。
+final _driveRootRe = RegExp(r'^[A-Za-z]:[\\/]$');
+
 /// 去掉尾部多余的 `/` 或反斜杠：`a/b/` → `a/b`。
 /// 根路径（`/`、`C:\`）保持原样 —— 要在资源管理器里打开的正是根。
 String _trimTrailingSeparator(String path) {
   var p = path;
   while (p.length > 1 && (p.endsWith('/') || p.endsWith('\\'))) {
-    if (RegExp(r'^[A-Za-z]:[\\/]$').hasMatch(p)) break;
+    if (_driveRootRe.hasMatch(p)) break;
     p = p.substring(0, p.length - 1);
   }
   return p;

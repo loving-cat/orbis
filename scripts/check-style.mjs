@@ -12,7 +12,11 @@
  *   3. `pi-runner.js` 外观层体积受控，`runner/*.js` 保持单向 DAG 与体积预算，防止逻辑重新糊成大泥球。
  *   4. `server/tests/*.mjs` 里同步 runner 不许挂 async 用例（假绿守卫，见文件末尾）。
  *   5. 文件体积棘轮：新文件 <= 500 行，历史大文件只降不升（名单在
- *      `scripts/file-size-ratchet.json`，判定逻辑在 `scripts/file-size-ratchet.mjs`）。
+ *      `scripts/file-size-ratchet.json`，判定逻辑在 `scripts/file-size-ratchet.mjs`）；
+ *   6. 风格守卫（判定逻辑在 `scripts/style-guards.mjs`）：Flutter `Icons.*` 棘轮
+ *      （PITFALLS #7）与「循环体内动态构造正则」。
+ *
+ * 6 里那两条原本写在 DEV-RULES §2（review 时人看），现在都有脚本把关。
  *
  *   node scripts/check-style.mjs --strict-ratchet   # 把「可移出名单」的提示升级为失败
  *   node scripts/check-style.mjs --tighten-ratchet  # 只收紧名单并写回（保持 CRLF）
@@ -21,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { checkFileSizes, tightenRatchet } from './file-size-ratchet.mjs';
+import { checkStyleGuards } from './style-guards.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const RATCHET_FILE = path.join(ROOT, 'scripts', 'file-size-ratchet.json');
@@ -325,6 +330,15 @@ if (ratchet === null) {
 }
 
 problems.push(...fakeGreenCases());
+
+// ------------------------------------------------- 风格守卫（拆在 style-guards.mjs）
+//
+// 两条都能靠扫描源码判定，所以从 DEV-RULES §2 的「review 时看一眼」升到 §1 的硬门禁：
+//   1. Flutter `Icons.*` 棘轮（PITFALLS #7）：新代码一律 LucideIcons.*；
+//   2. 循环体内动态构造正则：热路径上每轮重新编译一次。
+const guardCheck = checkStyleGuards({ root: ROOT });
+problems.push(...guardCheck.problems);
+sizeCheck.hints.push(...guardCheck.hints);
 
 if (problems.length) {
   console.log('✗ 编码风格与模块边界检查未通过：');

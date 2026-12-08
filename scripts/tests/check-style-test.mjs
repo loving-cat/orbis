@@ -16,6 +16,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
 import { checkFileSizes, countLines, tightenRatchet } from '../file-size-ratchet.mjs';
+import {
+  checkFlutterIcons, checkLoopRegExp, countFlutterIcons, findLoopRegExp, stripCode,
+} from '../style-guards.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CHECK_STYLE = path.join(REPO_ROOT, 'scripts', 'check-style.mjs');
@@ -203,7 +206,7 @@ test('(h) 名单 JSON 损坏：--tighten-ratchet 不覆盖原文件，也不把�
   const root = makeRoot();
   const scriptsDir = path.join(root, 'scripts');
   fs.mkdirSync(scriptsDir, { recursive: true });
-  for (const name of ['check-style.mjs', 'file-size-ratchet.mjs']) {
+  for (const name of ['check-style.mjs', 'file-size-ratchet.mjs', 'style-guards.mjs']) {
     fs.copyFileSync(path.join(REPO_ROOT, 'scripts', name), path.join(scriptsDir, name));
   }
   // 同时放一个已登记的大文件：如果实现没跳过体积检查，它会被报成“新文件超限”
@@ -225,6 +228,96 @@ ${run.stderr}`;
     broken,
     '损坏的名单必须原样留在那儿 —— 不许用空对象覆盖',
   );
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------- 风格守卫
+//
+// 两条新规则（Icons 棘轮 / 循环内动态正则）同样要红绿各跑一次：
+// 一个只会数 `Icons.` 的守卫，最容易在“LucideIcons 也被数进去”时假红，
+// 或者在“正则写在循环头”时假红。
+
+function makeGuardRoot() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-guard-'));
+  fs.mkdirSync(path.join(root, 'server', 'src'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'app', 'lib'), { recursive: true });
+  return root;
+}
+
+function write(root, rel, body) {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, body, 'utf8');
+  return file;
+}
+
+test('(i) Icons 棘轮：基线内放行、涨了判红、LucideIcons 不算 Icons.*', () => {
+  const root = makeGuardRoot();
+  write(root, 'app/lib/a.dart', 'Icon(Icons.check)\nIcon(Icons.close)\n');
+  write(root, 'app/lib/b.dart', 'Icon(LucideIcons.check)\nIcon(LucideIcons.close)\n');
+  write(root, 'app/lib/c.dart', '// 注释里的 Icons.x 不算\nfinal s = "Icons.x";\n');
+
+  assert.equal(countFlutterIcons('Icon(LucideIcons.check)'), 0, 'LucideIcons 不能被数进来');
+  assert.equal(countFlutterIcons('// Icons.x\n'), 0, '注释里提到不算');
+  assert.equal(countFlutterIcons('final s = "Icons.x";'), 0, '字符串里提到不算');
+  assert.equal(countFlutterIcons('Icon(Icons.a); Icon(Icons.b);'), 2);
+
+  // 基线允许 a.dart 1 次 → 实际 2 次，红
+  let r = checkFlutterIcons({ root, baseline: { 'app/lib/a.dart': 1 } });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /app\/lib\/a\.dart 新增了 1 处 Icons\.\*/);
+
+  // 基线正好 2 → 绿；b/c 不在基线里但没有 Icons.*，也不该红
+  r = checkFlutterIcons({ root, baseline: { 'app/lib/a.dart': 2 } });
+  assert.deepEqual(r.problems, []);
+
+  // 没登记的（允许数 = 0）出现 1 次 → 红：新代码一律 LucideIcons.*
+  r = checkFlutterIcons({ root, baseline: {} });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /新增了 2 处 Icons\.\*/);
+
+  // 降下来要提示可收紧（只降不升的另一半）
+  r = checkFlutterIcons({ root, baseline: { 'app/lib/a.dart': 5, 'app/lib/gone.dart': 3 } });
+  assert.deepEqual(r.problems, []);
+  assert.ok(r.hints.some((h) => h.includes('app/lib/a.dart 的 Icons.* 已降到 2 处')));
+  assert.ok(r.hints.some((h) => h.includes('app/lib/gone.dart 已无 Icons.*')));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('(j) 循环内动态正则：循环体判红，循环头/豁免标记/注释字符串放行', () => {
+  const bad = [
+    'for (const v of list) {',
+    '  const re = new RegExp(v);',
+    '}',
+  ].join('\n');
+  assert.deepEqual(findLoopRegExp(bad).map((h) => h.line), [2]);
+
+  // 正则出现在循环头：只编译一次，放行
+  const header = 'for (const m in RegExp(pattern).allMatches(text)) {\n  use(m);\n}'.replace(/'/g, '');
+  assert.deepEqual(findLoopRegExp(`for (const m of ${'RegExp'}(pattern).allMatches(text)) {\n  use(m);\n}`), []);
+  assert.deepEqual(findLoopRegExp(`for (const m of text.matchAll(${'RegExp'}(p, 'g'))) {\n  use(m);\n}`), []);
+
+  // 循环外：放行
+  assert.deepEqual(findLoopRegExp(`const re = ${'new RegExp'}(p);\nfor (const v of list) { use(re); }`), []);
+
+  // 注释与字符串里的伪装不算（findLoopRegExp 吃的是 stripCode 之后的代码）
+  const disguised = `for (const v of list) {\n  // new RegExp(v) 只是注释\n  log('new RegExp(x)');\n}`;
+  assert.deepEqual(findLoopRegExp(stripCode(disguised)), []);
+
+  // 嵌套循环也要报（内层）
+  const nested = ['for (const a of as) {', '  while (a) {', '    new RegExp(a);', '  }', '}'].join('\n');
+  assert.deepEqual(findLoopRegExp(nested).map((h) => h.line), [3]);
+
+  // 端到端：文件级扫描 + 豁免标记
+  const root = makeGuardRoot();
+  write(root, 'server/src/red.js', 'for (const v of list) {\n  new RegExp(v);\n}\n');
+  let r = checkLoopRegExp({ root });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /server\/src\/red\.js:2 在循环体里动态构造正则/);
+
+  write(root, 'server/src/red.js', 'for (const v of list) {\n  // regex-loop-ok: 夹具里就是要每轮重建\n  new RegExp(v);\n}\n');
+  r = checkLoopRegExp({ root });
+  assert.deepEqual(r.problems, [], '带豁免标记的放行（标记在上一行也算）');
   fs.rmSync(root, { recursive: true, force: true });
 });
 
