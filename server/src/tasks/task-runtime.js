@@ -13,6 +13,8 @@ import { createTaskSupervisor } from './task-supervisor.js';
 import { buildAttemptEvent } from './run-managed-attempt.js';
 import { isIrreversible } from '../capabilities.js';
 import { desktopInputSession } from '../desktop-input-session.js';
+import { shouldSealTaskRunBatch } from '../chief-summary.js';
+import { isMainChatBusy } from '../runner/chief-summary-runner.js';
 import { store } from '../store.js';
 import { reclaimTaskGrants } from './task-grant-reclaim.js';
 import { shells } from '../shells.js';

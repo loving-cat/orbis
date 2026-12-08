@@ -102,6 +102,18 @@ await test('GET 不要 nonce，并且把输入环境诊断一起给出去', asyn
   assert.ok('environment' in r.json, '用户遇到"它不动鼠标"时唯一的解释来源就是这段');
 });
 
+await test('★ 诊断真的能拿到（`desktopInputSession` 漏导时会被 catch 吞成 null）', async () => {
+  const r = await req('GET', '/api/desktop-settings');
+  assert.equal(r.status, 200);
+  // 以前这里永远是 null：路由里 `desktopInputSession()` 没 import，
+  // ReferenceError 被「探针没装配就当 null」的 try/catch 吃掉 ——
+  // 用户看到的诊断永远是空的，而且没有任何报错。
+  assert.ok(r.json.environment, 'environment 不该是 null');
+  assert.equal(typeof r.json.environment, 'object');
+  assert.equal(typeof r.json.environment.trustPhantomInput, 'boolean', '诊断里要带当前信任开关');
+  assert.ok('syntheticSource' in r.json.environment, '诊断里要带「有没有合成输入源」');
+});
+
 await test('★ 不带 nonce 改不了（这是一次放宽）', async () => {
   const r = await req('PATCH', '/api/desktop-settings', { body: { trustPhantomInput: true } });
   assert.ok(r.status >= 400, `应该被拦，实际 ${r.status}`);

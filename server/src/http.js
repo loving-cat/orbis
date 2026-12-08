@@ -8,6 +8,7 @@ import path from 'node:path';
 import { config as defaultConfig } from './config.js';
 import { modelGroups as defaultModelGroups } from './model-groups.js';
 import {
+  availableThinkingLevels,
   THINKING_FORMATS,
   THINKING_LEVELS,
   THINKING_PRESETS,
@@ -64,7 +65,7 @@ import { routeConnections } from './connections-http.js';
 import { probeLogin } from './site-probe.js';
 import { createSiteRuntime } from './site-runtime.js';
 import { planFirstRun, planFirstRunGrants, desktopStatusOf } from './onboarding.js';
-import { desktopInputPlatform } from './desktop-input-session.js';
+import { desktopInputPlatform, desktopInputSession } from './desktop-input-session.js';
 import { publicSite } from './sites.js';
 import { UploadSessions } from './upload-sessions.js';
 import { loadHooks, saveHooks, validateHook } from './hooks.js';

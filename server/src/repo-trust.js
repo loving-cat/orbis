@@ -107,13 +107,6 @@ export function repoTrustVerdict({ layout, roots = [] } = {}) {
   };
 }
 
-/** 测试用：注入 path 实现（Windows/Linux 两套分支都要能跑）。 */
-export function __setPathForTest(mod, sep) {
-  pathRelative = (from, to) => mod.relative(from, to);
-  isAbsolutePath = (p) => mod.isAbsolute(p);
-  pathSep = sep;
-}
-
 /**
  * 把一条路径解析成**真实**路径（跟随符号链接）；目标还不存在时，退到最近的
  * 存在祖先，再把剩下的相对段原样拼回去。
