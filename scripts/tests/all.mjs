@@ -7,6 +7,7 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const tests = [
   'check-legacy-test.mjs',
   'check-style-test.mjs',
+  'check-js-symbols-test.mjs',
   'check-licenses-test.mjs',
   'stage-macos-build-test.mjs',
   'prepare-macos-bundle-test.mjs',

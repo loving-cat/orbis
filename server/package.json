@@ -46,7 +46,8 @@
     "examples": "node examples/sdk/01-minimal.mjs",
     "prepack": "node scripts/prepare-pack.mjs && npm run types",
     "check:pack": "node scripts/check-pack.mjs",
-    "check:pack-install": "node scripts/check-pack-install.mjs"
+    "check:pack-install": "node scripts/check-pack-install.mjs",
+    "check:symbols": "node ../scripts/check-js-symbols.mjs"
   },
   "engines": {
     "node": ">=22.19.0"

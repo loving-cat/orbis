@@ -131,6 +131,12 @@ jobs:
         working-directory: server
         # T2.2 的验收就是这条：examples/ 里写错字段名 → 这里红
         run: npm run check:types
+      - name: JS symbol + tool signature gate
+        # PITFALLS #1/#2/#4/#6 与 coding-baseline #14 的可执行版：
+        # 漏导符号（TS2304/2552/2305/2307/2614）与单参 execute 一律判红。
+        # 这个 job 装了 devDependencies（typescript），所以门禁挂在这里 ——
+        # server job 是 --omit=dev，跑不了编译期类型表。
+        run: node scripts/check-js-symbols.mjs
       - name: Examples smoke (offline, no API key)
         working-directory: server
         # T2.8：每个示例都真跑一遍（tests/all.mjs 里也有一份，这里单独跑是为了锁住 dev 依赖环境）
