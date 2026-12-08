@@ -21,6 +21,14 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
+/**
+ * `--paths-only`：只校路径，不碰 git 历史。
+ *
+ * 给「没有 .git 的沙箱」用（`scripts/eval-agent-docs.mjs` 会造这种沙箱来验证
+ * 反面补丁会不会被拦住）。CI 不用它 —— 那儿 HISTORY 是能查的，不该放过。
+ */
+const PATHS_ONLY = process.argv.includes('--paths-only');
+
 const LEDGER_FILES = [
   'docs/DEV-RULES.md',
   'docs/spec-convergence-v1.md',
@@ -52,11 +60,13 @@ function runGit(args) {
 }
 
 let isShallow = false;
-try {
-  isShallow = runGit(['rev-parse', '--is-shallow-repository']) === 'true';
-} catch (err) {
-  console.error(`✗ 无法读取 git 仓库状态：${err?.message || err}`);
-  process.exit(1);
+if (!PATHS_ONLY) {
+  try {
+    isShallow = runGit(['rev-parse', '--is-shallow-repository']) === 'true';
+  } catch (err) {
+    console.error(`✗ 无法读取 git 仓库状态：${err?.message || err}`);
+    process.exit(1);
+  }
 }
 
 const problems = [];
@@ -72,7 +82,7 @@ for (const relDoc of PATH_DOCS) {
     problems.push(`缺少台账文档：${relDoc}`);
     continue;
   }
-  const checkShas = LEDGER_SET.has(relDoc);
+  const checkShas = !PATHS_ONLY && LEDGER_SET.has(relDoc);
 
   const lines = fs.readFileSync(fullDoc, 'utf8').split(/\r?\n/);
   let inFence = false;
