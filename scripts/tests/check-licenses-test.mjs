@@ -85,6 +85,21 @@ test('CL-1 生成后立刻 --check 通过', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('CL-1b PSF-2.0 / Python-2.0 是标准宽松许可 → 绿（版本漂移不该让 CI 变红）', () => {
+  // 踩过：`argparse` 从 1.x 漂到 3.x，许可证字段变成 PSF-2.0，
+  // 分类器不认识它 → 整个 server job 在"未知许可"上红。它本来就是 OSI 认证的宽松许可。
+  const root = makeRoot();
+  addPkg(root, 'argparse', '3.0.4', 'PSF-2.0');
+  addPkg(root, 'py-thing', '1.0.0', 'Python-2.0');
+  assert.equal(run(root).status, 0);
+  const doc = readDoc(root);
+  assert.match(doc, /\| argparse \| 3\.0\.4 \| PSF-2\.0 \| ✅ 宽松 \|/);
+  assert.match(doc, /\| py-thing \| 1\.0\.0 \| Python-2\.0 \| ✅ 宽松 \|/);
+  const check = run(root, ['--check']);
+  assert.equal(check.status, 0, check.stderr);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('CL-2 直接依赖没写进清单 → 红，并点名', () => {
   const root = makeRoot();
   addPkg(root, 'a-mit', '1.0.0', 'MIT');

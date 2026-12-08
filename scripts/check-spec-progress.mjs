@@ -72,6 +72,8 @@ if (!PATHS_ONLY) {
 const problems = [];
 const checkedShas = new Set();
 const checkedPaths = new Set();
+/** 文档里点名要存在的路径（收集完再统一判：判之前要先问一句 git「它是不是被忽略的产物」）。 */
+const claims = [];
 
 const ALL_DOCS = allDocFiles();
 const PATH_DOCS = [...new Set([...LEDGER_FILES, ...ALL_DOCS])];
@@ -128,10 +130,37 @@ for (const relDoc of PATH_DOCS) {
       // 构建产物不是“仓内源文件”：谁 clone 下来都不会有 app/build / dist，不该判红
       if (target.startsWith('dist/') || target.includes('/build/')) continue;
       checkedPaths.add(target);
-      if (!fs.existsSync(path.join(ROOT, target))) {
-        problems.push(`${relDoc}:${idx + 1} 引用的文件 \`${target}\` 不存在`);
-      }
+      claims.push({ doc: relDoc, line: idx + 1, target });
     }
+  }
+}
+
+// ---------------------------------------------------------------- 路径判定
+//
+// ★ 踩过（2026-12-08）：只看 `existsSync` 会「本机绿、CI 红」。
+//   `app/android/local.properties` 与 `server/resources/*.exe` 都是**构建产物 / 本机配置**
+//   （已在 .gitignore 里），本机有、干净 clone 没有 —— 文档引用它们完全合理。
+//   所以先问 git 一句「这个路径被忽略了吗」，被忽略的不算死路径。
+//   没有 .git 的沙箱（eval-agent-docs 造的那种）里问不出来，就当没忽略。
+function gitIgnored(paths) {
+  if (!paths.length || !fs.existsSync(path.join(ROOT, '.git'))) return new Set();
+  try {
+    const r = execFileSync('git', ['check-ignore', '--stdin'], {
+      cwd: ROOT, encoding: 'utf8', input: paths.join('\n'),
+    });
+    return new Set(String(r).split('\n').map((s) => s.trim()).filter(Boolean));
+  } catch (err) {
+    // exit 1 = 一个都没被忽略（正常情况）；其它错误别把整个门禁搞崩
+    const out = String(err?.stdout ?? '');
+    return new Set(out.split('\n').map((s) => s.trim()).filter(Boolean));
+  }
+}
+
+const ignored = gitIgnored([...checkedPaths]);
+for (const claim of claims) {
+  if (ignored.has(claim.target)) continue;
+  if (!fs.existsSync(path.join(ROOT, claim.target))) {
+    problems.push(`${claim.doc}:${claim.line} 引用的文件 \`${claim.target}\` 不存在`);
   }
 }
 
@@ -146,5 +175,6 @@ const shaNote = isShallow
   : `${checkedShas.size} 个 commit SHA 已核验`;
 console.log(
   `✓ 规格台账与仓库一致（${LEDGER_FILES.length} 份台账 / ${PATH_DOCS.length} 份文档的路径 / `
-  + `${shaNote} / ${checkedPaths.size} 个路径真实存在）`,
+  + `${shaNote} / ${checkedPaths.size} 个路径真实存在`
+  + `${ignored.size ? ` / ${ignored.size} 个构建产物（gitignore）按约定跳过` : ''}）`,
 );

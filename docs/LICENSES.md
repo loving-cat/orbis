@@ -10,7 +10,7 @@
 
 | 判定 | 包含 | 处置 |
 |---|---|---|
-| ✅ 宽松 | MIT / ISC / Apache-2.0 / BSD / 0BSD / Unlicense / CC0 | 可以随包分发 |
+| ✅ 宽松 | MIT / ISC / Apache-2.0 / BSD / 0BSD / Unlicense / CC0 / PSF-2.0 | 可以随包分发 |
 | ⚠️ 需复核 | LGPL / MPL / EPL / CDDL / CC-BY / 复合表达式 | 人看一眼：动态链接、修改义务、署名要求 |
 | ⛔ 不可用 | GPL / AGPL / SSPL | 随包分发会传染，必须换掉 |
 | ❓ 未知 | 读不到 license 字段，目录里也没 LICENSE | 当成不可用，直到核实 |

@@ -38,7 +38,7 @@
  *
  * | 判定 | 许可证 | 处置 |
  * |---|---|---|
- * | ✅ 宽松 | MIT / ISC / Apache-2.0 / BSD-2/3 / 0BSD / Unlicense / CC0 | 可以用 |
+ * | ✅ 宽松 | MIT / ISC / Apache-2.0 / BSD-2/3 / 0BSD / Unlicense / CC0 / PSF-2.0 | 可以用 |
  * | ⚠️ 需复核 | LGPL / MPL / EPL / CC-BY / 复合表达式 | 需要人看一眼（动态链接、修改义务） |
  * | ⛔ 不可用 | GPL / AGPL / SSPL | 随包分发会传染，必须换掉 |
  * | ❓ 未知 | 读不到 license 字段 / 目录里没有 LICENSE | 当成不可用 |
@@ -76,7 +76,10 @@ const VERDICT_RULES = [
   { verdict: '⚠️ 需复核', re: /^BSD$/i },
   {
     verdict: '✅ 宽松',
-    re: /^(MIT|MIT-0|ISC|Apache-2\.0|BSD-[23]-Clause|0BSD|Unlicense|CC0-1\.0|BlueOak-1\.0\.0|Zlib|Apache-2\.0 WITH LLVM-exception)$/i,
+    // PSF-2.0 / Python-2.0 是 Python 软件基金会的宽松许可（OSI 认证，允许商用与再分发）。
+    // 加它进来是因为 `argparse` 从 1.x 升到 3.x 后许可证字段变成 PSF-2.0 ——
+    // 依赖树在没有 lockfile 的情况下本来就会漂，漂来一个标准宽松许可不该让 CI 变红。
+    re: /^(MIT|MIT-0|ISC|Apache-2\.0|BSD-[23]-Clause|0BSD|Unlicense|CC0-1\.0|BlueOak-1\.0\.0|Zlib|PSF-2\.0|Python-2\.0|Apache-2\.0 WITH LLVM-exception)$/i,
   },
 ];
 
@@ -536,7 +539,7 @@ const lines = [
   '',
   '| 判定 | 包含 | 处置 |',
   '|---|---|---|',
-  '| ✅ 宽松 | MIT / ISC / Apache-2.0 / BSD / 0BSD / Unlicense / CC0 | 可以随包分发 |',
+  '| ✅ 宽松 | MIT / ISC / Apache-2.0 / BSD / 0BSD / Unlicense / CC0 / PSF-2.0 | 可以随包分发 |',
   '| ⚠️ 需复核 | LGPL / MPL / EPL / CDDL / CC-BY / 复合表达式 | 人看一眼：动态链接、修改义务、署名要求 |',
   '| ⛔ 不可用 | GPL / AGPL / SSPL | 随包分发会传染，必须换掉 |',
   '| ❓ 未知 | 读不到 license 字段，目录里也没 LICENSE | 当成不可用，直到核实 |',
