@@ -12,6 +12,7 @@ const TESTS = [
   'bot-rename-sync',
   'model-thinking',
   'models-route-thinking',
+  'eval-prompt-ablation',
   'version',
   'pi-args',
   'console-inherit',
