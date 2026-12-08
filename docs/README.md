@@ -7,9 +7,9 @@
 
 | 文件 | 讲什么 |
 |---|---|
-| [`DEV-RULES.md`](DEV-RULES.md) | **开发铁规**：有脚本把关的规则 + 评审清单 |
+| [`DEV-RULES.md`](DEV-RULES.md) | **开发铁规**：有脚本把关的规则 + 评审清单 + 提交前自检命令 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 整体结构：房间 / bot / 会话 / 工具 / 权限 |
-| [`MODULE-MAP.md`](MODULE-MAP.md) | 每个源文件干什么（改代码前先看这里） |
+| [`MODULE-MAP.md`](MODULE-MAP.md) | 每个源文件干什么（`scripts/sync-module-map.mjs` 生成，改代码前先看这里） |
 | [`PLATFORMS.md`](PLATFORMS.md) | 平台边界与共享规则（为什么平台差异不进版本号） |
 | [`PITFALLS.md`](PITFALLS.md) | 踩过的坑，按主题汇总 —— 血泪史，别踩第二遍 |
 | [`REAL-MACHINE-CHECKLIST.md`](REAL-MACHINE-CHECKLIST.md) | 真机验收清单：哪几行还挂在“静态”、用哪个脚本/哪几步把它填掉 |
@@ -76,5 +76,9 @@
 1. **写系统，不写过程。** "为什么这样设计"能写；"这次我做了什么 / 下一步做啥"不写。
 2. **不留日期快照。** 没有"某天体检""某版本评审"这种文件 —— 结论要么进对应的设计文档，
    要么进 Issues。
-3. **改代码顺手改文档。** 文档里写的路径、函数名、开关名必须能在仓库里找到
-   （`server/scripts/check-consistency.mjs` 会盯其中几项）。
+3. **改代码顺手改文档。** 文档里写的路径、函数名、开关名必须能在仓库里找到 ——
+   `scripts/check-spec-progress.mjs` 会扫全部 `docs/*.md` 里反引号中的仓内路径。
+4. **模块地图不手写。** `docs/MODULE-MAP.md` 的索引段由
+   `scripts/sync-module-map.mjs --write` 生成，职责说明取自文件头注释第一句。
+5. **能机械化的规则要配脚本。** 同一笔提交里加脚本 + 自测，再把它写进
+   `DEV-RULES.md` 第 1 节（细节见 `AGENTS.md` 的命令表）。

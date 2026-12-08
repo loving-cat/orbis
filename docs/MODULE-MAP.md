@@ -1,280 +1,547 @@
 # 模块地图
 
-> 找东西先看这张表。新增功能前先确定"它属于哪一层"，别往大文件里再塞。
+> 找东西先看下面这张全量索引。新增功能前先确定"它属于哪一层"，别往大文件里再塞。
 > 约定：`index/http/ws` 只做接线；纯逻辑单独成文件并配测试；界面只做展示。
+> 体积与拆分进度不在这里手抄 —— 单一真源是 `scripts/file-size-ratchet.json`。
 
-## 服务端 `server/src`
+## 全量索引
+
+这一段由 `node scripts/sync-module-map.mjs --write` 生成，**别手改**：
+职责说明取自每个文件开头的注释第一句，改职责就去改那个文件，下次生成自动带过来。
+CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
+
+<!-- module-map:auto:start -->
+### 服务端 `server/src`（289 个文件）
 
 | 文件 | 职责 |
 |---|---|
-| `index.js` | 入口分流：pi CLI 参数交给 pi CLI，否则加载 `server-main.js` |
-| `pi-args.js` | 判断「这次是 pi CLI 调用还是服务端」并委派；扩展派子 agent 会拿 `argv[1]` 当 pi 入口 |
-| `server-main.js` | 服务端装配：reap 一次性消息 → runner/pairing/services → HTTP/WS → 定时任务调度器 → 信号收工 |
-| `config.js` | 配置工厂（`createConfig`）与默认实例；数据目录定位与一次性迁移；优先读取 `ORBIS_*` 环境变量（兼容 `ORBIS_*`） |
-| `brand.js` | 品牌常量与 `readBrandEnv` 单一真源（`Orbis` / `loving-cat/orbis`） |
-| `bus.js` | 实例级事件总线工厂（`createBus`）与默认总线 |
-| `sdk/index.js` | 进程内 Agent SDK 门面（`createOrbisRuntime`、能力声明与 `defineTool` 重导出；2.0 已删旧别名） |
-| `sdk/client.js` | 远程 HTTP + WS 客户端 SDK（`createOrbisClient`，自动读取本机 token 与申请 nonce；2.0 已删旧别名） |
-| `services/*.js` | 领域服务层（`bots`/`rooms`/`models`/`automations`/`capabilities`/`policy`），供 UI/Jarvis/SDK 三端复用 |
-| `capabilities.js` | 能力与权限清单唯一事实源（`ACTIONS`、`TOOL_SPECS`、Jarvis 高危确认判定） |
-| `http.js` | REST 路由（鉴权、房间/消息/bot/任务/定时任务/分片上传/附件/政策） |
-| `ws.js` | WebSocket：hello 快照、send/abort/ping、事件广播 |
-| `version.js` | 服务端版本唯一来源（读 package.json） |
-| `update-check.js` | 版本比较与更新判定、按平台挑安装包（纯函数） |
-| `update-checker.js` | 查 GitHub Releases（可换镜像）、超时与缓存；只查不装 |
-| `store.js` | 实例化存储与落盘工厂（`createStore` + 延迟默认单例）：bots/rooms/devices/sessions/tasks/automations/approvals/policy。落盘有 `stateDirty` 门：纯消息变更（`scheduleSave({state:false})`）不重写 `state.json`，且只在 `writeJsonAtomic` **成功后**才清 dirty |
-| `pi-runner.js` | 运行时外观层与生命周期管理（模型注册/熔断/端点轮转/会话池/abort/reset），向 `runner/*` 子模块委派执行与编排 |
-| `runner/turn-executor.js` | 单轮会话执行主干（`executeTurn`：受管 scope/租约、主动压缩、技能与经验增量注入、流式事件、三层恢复与产物收集、单轮软截止、续跑守卫与续段标记） |
-| `runner/turn-slicing.js` | 时间片与续段接线：软截止超时（`softDeadlineTimeout`）、收尾后工具还在跑就再宽限、续跑守卫（`runContinuationGuard`）、私聊自动续段（`scheduleDmContinuation`）、`STEP_CAP_GRACE` |
-| `turn-continuation.js` | 回合收尾判定（纯函数）：`classifyTurnEnding` / `shouldNudge` / `wantsAskFirst` / `nudgePrompt` / `wrapUpPrompt` / `continuationPrompt` / `extractContinuation`，续段标记 `【未完待续】` |
-| `runner/group-retry.js` | 群聊上游故障的延时续派：`isUpstreamTransient` 口径、阶梯退避与累计上限、`GroupRetryScheduler`（不持锁、到期复核代数、可取消） |
-| `runner/group-orchestrator.js` | 部门群轮次编排（`executeGroupRound` / `dispatchGroupRound`：发言判定、并发派发、`roundEpochs` 代数打断、收尾与游标） |
-| `runner/duplex-lane.js` | 全双工旁路 Talk、连发合并与发信分流入口（`sendUserMessage` / `deliverMerged` / `consumeSideContext` / `abortTalkInRoom`） |
-| `runner/task-bridge.js` | 请求信封（`withRequestEnvelope`）、受管报告通道与阻塞核验（`collectReport` / `verifyReportWait`）、看门狗与失败升级 |
-| `runner/memory-compactor.js` | 主动压缩阈值校准与重试（`planCompaction` / `calibrateKeepRecent` / `compactIfNeeded`）与后台记忆摘要 |
-| `runner/runner-utils.js` | 无状态底层常量与辅助函数（`sessionKey` / `textOf` / `throttle` / `emitContext` 等），供 `pi-runner.js` 与 `runner/*` 共用 |
-| `session-factory.js` | 造会话：模型/工具/预算/提示词装配；扩展过滤（不加载 context-mode 类） |
-| `session-pool.js` | 会话缓存、pending 去重、LRU 驱逐 |
-| `session-refresh.js` | 配置变更后标记会话待重载；忙碌会话延后释放，取用时同步预留避免竞态 |
-| `provider-updates.js` | 按本轮选中、备用模型的实际依赖协调配置更新；未知或动态路由保留全局保护，地址与凭据成对切换 |
-| `model-request-lease.js` | 模型探测请求的超时与取消；底层请求真正结束前保留运行时使用标记，防止超时后提前切换凭据 |
-| `retry-messages.js` | 群轮次结束或中断时收尾重试占位，避免消息停留在无人处理的等待状态 |
-| `role-tools.js` | 有效负责人判定、内置与自定义工具白名单、角色配置签名（纯逻辑） |
-| `direct-message-delivery.js` | 私聊异步输入投递；会话忙时按原模式排队、保留输入并响应取消 |
-| `tools.js` | 工具定义（通用 + 主控）：派活/私信/建部门/后台进程/询问卡片… |
-| `jarvis-tools.js` | 主控总管家工具（定时任务/部门预算/知识库/本机导入/MCP/模型组与 Jev/全局策略） |
-| `chat-redact.js` | 聊天记录敏感 API Key / Token 自动识别与原地打码（纯函数） |
-| `duplex-router.js` | 全双工边干边聊分流判定（`side_reply` / `amend` / `abort_replace`，纯函数） |
-| `live-work-snapshot.js` | 旁路 Talk 读取当前后台 Work 进度与终端输出的只读快照构造 |
-| `group-prompt.js` | 群聊会话层：谁先开口、每人看到什么、提示词拼装（纯逻辑） |
-| `group-round.js` | 群轮次决策：该跳过/排队/打断/派发、收尾轮判定（纯函数） |
-| `policy-version.js` | 部门规矩的版本标识与变更影响判定：哪些字段影响授权、变更该通知哪些在跑的活（纯函数） |
-| `run-slots.js` | 全局运行槽位：同时开跑上限、给人留保底位、等待超时与取消、释放幂等（纯逻辑） |
-| `run-stats.js` | 单次运行内汇总模型用量、重试及缺失字段；有界本地明细与按日统计，不保存提示词或凭据。M1 起带长任务埋点：`endedBy`（ok / retry-exhausted / model-idle / stall / abort / auth / quota / slice）、`ttftMsP50/Max`、`sdkRetryWaitMs`、`failKinds`（`RunTiming`；旧记录缺字段照常聚合） |
-| `memory-digest.js` | 记忆材料筛选、输入裁剪及稳定消息 ID 增量游标；窗口滑动时不以数组长度替代进度。`buildSummarizePrompt` 拼递归更新提示词（有旧摘要时增量并入，不整份重写） |
-| `memory-sanitize.js` | 记忆摘要写入脱敏：抹掉邮箱、PEM 私钥块、Bearer 令牌、赋值式 key/secret；**不处理文件路径**，且不误伤「token 预算」这类正常用语（纯函数） |
-| `transcript-budget.js` | 群聊记录按字数预算裁剪、单条超长保留头尾（纯函数） |
-| `skills.js` | 技能库：规范化、SKILL.md 解析、按任务挑选（纯函数） |
-| `lessons.js` | 经验库：cue/lesson/evidence 校验、按任务挑选、**有上限的注入渲染**（一次≤3条≤600字，只有 active 参与） |
-| `lesson-reflect-prompt.js` | 复盘提示词与输出解析（纯函数）：证据必须指到真实 msgId + 原文对得上 |
-| `lesson-reflect.js` | 收尾复盘：无工具的一次性会话 → 候选经验（**只进库，等人启用**） |
-| `escalation.js` | 出事往上抬：抬给谁、回执写什么 |
-| `watchdog.js` | 心跳与卡死判定、收尾 |
-| `runner/model-idle.js` | 「等模型」的计时与计数（SPEC-PERF-V1 §4.2 b/c）：`createModelIdleGuard()` 按 `ORBIS_MODEL_IDLE_MS`（默认 180 s，锚点与 TTFT 一致：发请求 / 全部工具结束起算，工具期暂停，`message_update` 与 `auto_retry_start` 重置或顺延）判无进展并回调中止本次请求；`createSdkRetryWatch()` 把连续 2 次 SDK 级失败收敛成**一次**通路失败喂熔断；`announceSdkRetry()` 广播 `bot.retrying`（只带次数/延迟）。`wireModelWait()` 是给 `turn-executor.js` 的一行接线 |
-| `runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d）：`shouldSwitchEarly()`（连续第 2 次临时故障 / 第 1 次 `model-idle` / 所属组熔断打开；用户锁定与单链已切过一律不切）、`pickAlternateModel()`（只从已启用组挑，跳过自己/已试/熔断打开，带图要求 vision，`contextWindow` 不够就跳过，优先健康默认模型）、`planFallbackForBot()` 给编排层的一步到位版本；`disposeFallbackSession()` 释放 `${sessionKey}#fb` 的一次性内存会话（摘 sessions + 退订 + dispose，`turn-executor` 的 `finally` 调用），**绝不写 `bot.model`**；`attributeModel()` 保证熔断与统计按实际执行的模型归属 |
-| `prompt-input.js` | 拼输入：附件正文、图片、自动附图 |
-| `system-prompt.js` | 系统提示词：身份、说话规矩、部门规矩 |
-| `reply-format.js` | 回复排版规则：解释与代写正文分开，引用保持原文身份，代码块只承载代码和命令 |
-| `mentions.js` | @解析与花名册文本 |
-| `model-*.js` | 模型接线：注册（registry）/模型组（groups）/探活（health）/菜单（menu） |
-| `model-capacity.js` | 同 ID 模型元数据合并、容量优先级与正整数/最大输出校验（纯逻辑） |
-| `model-endpoints.js` | 多端点规范化与局部编辑合并；按唯一完整请求目标保留凭据，省略列表时保留备用端点（纯逻辑） |
-| `model-thinking.js` | 思考强度：`reasoning` / 七档 `thinkingLevelMap` / 上游 `thinkingFormat`，含预设与校验（纯逻辑） |
-| `model-dispatch.js` | 主控模型目录、默认规则兼容、目录变化的会话刷新及团队成员模型冲突预检 |
-| `model-recommend.js` | 按"活的性质"在已启用模型里排序推荐：Jev 判性质、本地按能力挑模型 |
-| `decision-router.js` | 快速决策路由框架：决策点注册表（权重/问题/校验器），开 Jev 走它、没开走原逻辑 |
-| `decision-credentials.js` | 决策凭据的保留、清空与加密；密钥不可用时拒绝保存新明文，保留已有密文 |
-| `jev-client.js` | TypeSafe/Jev 决策模型的传输层：请求组装、failure 归类、答案解析、探活 |
-| `mcp.js` | MCP 服务库：规范化、校验、转 pi 配置、测连接（纯逻辑 + 一个 probe） |
-| `mcp-hook.js` | 把用户配的 MCP 按 bot 选择注册进会话；给主控的能力清单 |
-| `mcp-capability.js` | MCP 能力画像：按名字/命令推断服务属于哪类能力，按任务文字推荐该挂哪几个（纯逻辑） |
-| `ego-browser.js` | 驱动用户自己的 ego lite 浏览器：定位 CLI、跑 ESM 脚本、合并 stdout/stderr 并滤掉 ego 自身提示 |
-| `mcp-credentials.js` / `mcp-library.js` | MCP 凭据加密、公共摘要、配置编辑与历史迁移；store 仅委派 |
-| `mcp-probe*.js` | 真实 MCP 初始化与工具发现、有界 HTTP/SSE、stdio 及进程树清理 |
-| `connections.js` / `connections-http.js` | 应用目录、验证结果与过期、并发限制及 Bot 分配路由 |
-| `mcp-access.js` | 外部工具分类、配置授权快照及审批摘要（纯逻辑） |
-| `local-capabilities.js` | 只读扫描本机 pi 已装的 skill / MCP，供一键导入 |
-| `spawn-command.js` | 跨平台启动用户填的命令：Windows 上按 PATHEXT 解析 `.cmd/.bat`、cmd.exe 参数转义、探测进程收尾 |
-| `site-draft.js` | 站点接入草稿：抓 → 存草稿 → 用户确认 → 才入库（草稿只在内存） |
-| `http-client.js` | 带系统代理探测的 fetch（Node 原生 fetch 不读系统代理）|
-| `merge-messages.js` | 连发消息合并：静默窗口 700ms，把"想到一句发一句"拼成一段 |
-| `model-reply.js` | 模型错误分类与脱敏展示、认证失败终止重试、真正空回复的限定模型恢复 |
-| `providers.js` | 额外 provider 注册与默认模型解析 |
-| `context-budget.js` | 上下文预算：容量覆盖、压缩阈值与保留原文上限，为压缩摘要预留空间 |
-| `attachments.js` / `extract.js` / `upload-sessions.js` | 附件存取、正文提取、**分片上传**；附件按房间存放，删除先持久化最小标记再清理文件，历史读取与实时推送统一过滤。`extract.js` 只做门面：小文本主线程读，其余交给线程池（`extract-pool.js`），`parseFileInline()` 是主线程与 worker 共用的同一份实现 |
-| `extract-pool.js` / `extract-worker.js` | 附件解析线程池：懒启动、默认 1 个 worker（可配 2）、单任务 60 s 超时、`maxOldGenerationSizeMb 1024`；超时/崩溃 terminate 并重建，返回 `extract_timeout` / `extract_crashed`；起不来时调用方回退主线程解析 |
-| `shells.js` | 后台进程注册表（启动/读/写/杀、容量与回收） |
-| `shell-policy.js` | 命令级规则：归一化、解析、通配匹配、判不了就拒绝（纯函数） |
-| `policy-hook.js` | 命令规则的执行点（pi 内联扩展，拦 `tool_call`），并在这里逐次过授权网关 |
-| — 权限与授权（P0-1）— | --- |
-| `grants.js` | 授权记录与判定（纯逻辑、无 IO）：动作/资源覆盖、派生收窄、父链、有效性 |
-| `action-catalog.js` | **动作目录**：一个动作多危险、能不能撤销、要不要认出目标、哪些工具产生它、怎么从入参认出目标 |
-| `grant-gate.js` | 授权网关：候选→有效性→父链→覆盖→审计；迁移授权与运行期补登记 |
-| `confirm.js` | 不可撤销动作的确认：通道分级（本机 vs 手机）、目标摘要绑定、有效期 |
-| `http-admin.js` | HTTP 管理门的分级表：defense/data/probe，nonce 与审计 |
-| `desktop-observe.js` | 桌面**观察**（列窗口/截指定窗口）；Windows 侧优先走原生助手的 `windows`（DWM 扩展边框 + WS_EX_TOOLWINDOW 过滤），助手不可用再回退 PowerShell |
-| `desktop-input*.js` | 桌面**输入**（`SendInput`，T2 共享桌面）：租约、接管检测、DPI、坐标校验；Windows 侧 `probeEnvironment` / `lastInputAt` / `cursorPosition` / `foregroundTitle` / `sampleInputNoise` / `perform(move·click)` 优先走原生助手，其余动作（scroll / key / text / drag）仍在 PowerShell |
-| `native/orbis-desktop-win/src/capture.rs` | 原生截图（Rust）：`PrintWindow(PW_RENDERFULLCONTENT)` 优先、内存 `is_mostly_blank` 判空白后退回屏幕 `BitBlt`；**不写盘**（只回 `pngBase64`，落盘由 Node 决定）；纯 Rust 盒滤波缩放到 `maxEdge`（默认 1600）+ `png` crate `Compression::Fast` 编码 + 轻量 base64；所有 HDC/HBITMAP 走 RAII `Drop`，**不跨请求缓存显示器/DPI/桌面句柄**（§5.4） |
-| `native/orbis-desktop-win/src/serve.rs` | 常驻模式：一行一个 `{id,cmd,payload}`、每条响应写完即 flush、非法 JSON/未知命令只回 `{ok:false}` 不退出、stdin EOF 干净退出 |
-| `desktop-helper-win.js` | Windows 桌面助手客户端（**阶段 B**：常驻 `serve` + 单次进程兜底）。`callHelperAsync()` 走常驻：按自增 id 匹配响应、按行切 stdout（≥64 MB 缓冲容纳 base64 PNG）、单请求超时（默认 15 s / `capture` 20 s）后杀进程重启、崩溃 200 ms→1 s→5 s 退避、连续 5 次异常退出**自动降级 PowerShell**（绝不无限重启风暴）；`stopDesktopHelper()` 由停机钩子与 `process.once('exit')` 调用，不留孤儿。`callHelper()`（一次性进程）保留作兜底。订阅路径 `helperCandidates`/`resolveHelper`/`verifyHelper`（**先 sha256 后版本**）/`helperState` 不变 |
-| `desktop-island.js` | 独立桌面（§5.6 T1）**纯逻辑**：档位选择、启动白名单、窗口消息计划、截帧判定 |
-| `desktop-island-win.js` | 独立桌面的 Windows 实现：每岛一个常驻 island server（按行 JSON） |
-| `desktop-island-tools.js` | 三个主控专属工具：`desktop_island_launch` / `_observe` / `_input` |
-| `git-ops.js` / `git-tools.js` | Git 适配器：G0 读 / G1 本地提交 / G2 push（要手机确认）；G3 明确拒绝 |
-| `dm.js` | 私聊开场文案、回执条件与结果、来源和调度关联的保存 |
-| `progress-senders.js` / `progress-migration.js` | 根据明确消息或调度关联规划来源补齐，再应用迁移；不通过正文猜测派活人 |
-| `hooks.js` | 工具钩子：改写入参 / 拦下（规则存 `data/hooks.json`，判定纯函数） |
-| `change-watch.js` | 工作目录快照与改动对比（本轮改了哪些文件） |
-| `artifact-watch.js` | 产物回传：只挑交付物扩展名、只挑这一轮新增/改过的、单文件/总量有上限 |
-| `automations.js` | 定时任务：排期计算、校验、调度器（时间逻辑纯函数） |
-| `coding-baseline.js` | 开发类 bot 的工程基线提示 |
-| `relay/frames.js` | 中转帧编解码（base64 + deflateRaw 无损压缩，纯函数） |
-| `relay/server.js` | 云侧中转：按 code 把 HTTP/WS 转给电脑侧（可选，默认不启动） |
-| `relay/agent.js` | 电脑侧外连客户端（可选，`npm run relay-agent`） |
-| `render-html.js` | 把附件渲染成可嵌入展示栏的 HTML：xlsx/csv 表格、docx（图片不内联，换占位）；PDF 不在此列，交给 webview 内核阅读器。sheet/docx 的解析走线程池，`renderFileAsHtmlInline()` 是 worker 与主线程共用的实现 |
-| `memory-policy.js` | 记忆摘要的自动触发策略：首次满 10 轮，之后按重要度（决策/口径/纠错/待办/路径）提前触发，琐事攒得更久；纯函数 |
-| `web.js` | 搜索与抓网页 |
-| `util.js` | id/时间/原子写/日志/错误分类 |
-| `tasks/task-dag.js` | 受控子任务 DAG（纯函数）：`normalizeDependsOn()`（去重 / 计划步骤号→真实子任务 id / 跨父与自依赖拒绝）、`detectDependencyCycle()`（DFS 三色环检测，自环与任意长度环 fail-closed）、`dependencyStatus()`（`ready` / `waiting` / `checkpoint` / `upstream_failed` 四态）、`collectUpstreamContext()`（已完成前置压成 ≤1200 字短块）、`readyDownstreamOf()` / `pendingCheckpointKids()` / `isPermanentlyFailed()`。接线在 `task-subtasks.js`（落盘前环检测）、`task-supervisor.js`（选批 + 坑位防死等 + 自动接力）、`task-prompts.js`（注入） |
-| `tasks/task-blackboard.js` | 根任务共享黑板（纯函数，数据在 `root.blackboard`）：`appendEntry()`（最多 24 条、超了先淘汰最旧的非 `constraint`、按 `taskRunId+kind+text` 幂等去重、单条 ≤240 字）、`renderBlackboard()`（≤1200 字、约束优先）、`artifactEntryOf()`（交付自动落一条产物，0 次模型调用）。写入方：`task-supervisor.deliver()`（自动）与 `task-blackboard-tool.js`（显式） |
-| `tasks/task-blackboard-tool.js` | `task_blackboard` 工具：负责人与成员都能记决定/约束/事实；目标根任务**只取受管上下文**，调用方无法指定任务 id（结构上防跨任务串写） |
-| `tasks/task-checkpoint.js` | checkpoint 放行的落地（`approveCheckpoint` / `approveCheckpointsOf` / `needsApprove`）：校验 + 写 `checkpointApprovedAt/By` + 走统一 `notify` 唤醒。不做身份核对（那是工具层）也不自己改 state；`task-supervisor` 只留一行接线 |
-| `tasks/task-critic.js` | 独立评审（Critic）纯判定（零 IO）：`CRITIC_MODE`/`resolveCriticMode`（`off|auto|all`）、`shouldRunCritic`（机械未过恒 false / `all` 全审 / `auto` 只看未评审 `expert` 与 `criticRequired`）、`criticTargetKeyOf`（`revision`+最新已结算 `attemptId`+产物指纹）、`buildCriticPrompt`、`parseCriticVerdict`（fail-closed）、`renderCriticFeedback`、`selectCriticModel`（跨组健康优先、本地不外泄）。接线在 `task-supervisor.js` 的 `doVerify` |
-| `tasks/task-worker-pool.js` | 成员分身池（纯逻辑）：`resolveCloneConfig`（`ORBIS_WORKER_CLONE`/`ORBIS_MAX_CLONES_PER_BOT`，`off` 时槽位=1）、`effectivePerBotLimit`（被根并发预算裁剪、`upstreamHealth<1` 退回串行）、`cloneLaneKey`/`parseLaneKey`/`baseBotIdOfKey`、`planWorkerSlot`（子任务才开分身；主槽空闲用主槽） |
-| `tasks/task-model-tier.js` | 任务难度模型分档（纯逻辑）：`resolveTierMode`（`off`/`explicit`/`auto`）、`tierModelOverrides`、`inferTaskTier`（确定性启发式）、`selectTierModel`（六条硬边界：standard 零扰动 / lockModel / 本地不外泄 / 熔断跳过 / 档位打分 / 同模型不覆盖）、`resolveTaskTier` |
-| `runner/session-lanes.js` | 会话泳道键唯一真源：`sessionLaneKey`（`room:bot` / `#fb` / `#clone_<id>` / `#clone_<id>#fb`）、`parseLaneKey`、`baseBotIdOfKey`（房间级中止要剥离后缀）、`releaseLaneSession` / `releaseTurnLane`（用完即焚：摘池 + 退订 + dispose） |
-| `tasks/task-worktree-policy.js` | Worktree 隔离纯策略：`WORKTREE_MODE`/`resolveWorktreeMode`、`sanitizeWorktreeId`（白名单 + 去 `..`）、`worktreeBranchOf`（`orbis/task/<safeId>`）、`worktreeRelPathOf`（`.orbis-worktrees/<safeId>`）、`shouldUseWorktree`（子任务限定 + `explicit`/`auto`）、`worktreePromptNote`、`worktreesBypassFileClaims`（**仅双方都隔离**才放宽） |
-| `tasks/task-waterfall.js` | 集群全景投影（纯逻辑）：`buildTaskWaterfall`（时间轴 + 每个子任务一条含 C1 依赖/把关、C2 Critic、C3 分身/档位、C4 worktree、token/cost）+ `telemetry`（根预算优先不双计、`byBot`/`byModel`、`counts`）+ `projectBlackboard` + `telemetrySummaryOf`（列表用极小摘要） |
-| `tasks/task-worktree.js` | Worktree 生命周期（IO）：`createWorktreeManager` → `prepareWorktree`（幂等复用）/ `mergeWorktree`（脏主仓与冲突双 fail-closed）/ `cleanupWorktree`（只清 active）/ `pruneOrphanWorktrees`。全部走 `locateGit` + `resolveRepoLayout` + `repoTrustVerdict` + 安全参数、`spawnSync` 无 shell、`withRepoWriteLock` 串行化 |
-| `runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出、原样 re-export）：`settleRunningSteps` / `applyPendingReseat` |
-| `tasks/task-critic-runner.js` | 评审执行器：`createCriticReviewer` 调 `session-factory` 的 `criticLane` 跑一轮，订阅收集文本与 `usage`，超时 `abort`，`finally` 里 `dispose` + 退订；把「评审不通过」与「评审员自身故障」分开返回（`status: reviewed | error`） |
+| `server/src/action-catalog.js` | 动作目录（**派生层**，事实来源是 `capabilities.js`） |
+| `server/src/artifact-dedup.js` | 群产物去重与「改了就要覆盖」的纯逻辑：零 IO、零 clock、不引 store/config |
+| `server/src/artifact-watch.js` | 跑完之后把**产物**直接发到群里 |
+| `server/src/attachments.js` | 附件（图片/文件）存取 |
+| `server/src/audit-query.js` | 授权审计的**检索**（纯逻辑：不读盘、不改状态、不依赖 store） |
+| `server/src/automations.js` | 定时任务：到点把一句话交给它，让它在那个会话里跑一轮 |
+| `server/src/bootstrap/task-host.js` | 生产任务宿主装配：一个 TaskRuntime + 默认验收 access + 恢复/关闭生命周期 |
+| `server/src/brand.js` | Orbis 品牌常量与统一环境变量读取助手 |
+| `server/src/bus.js` | (无文件头说明) |
+| `server/src/capabilities.js` | 能力清单（Capability Manifest）—— **每一项事实只在这里写一次** |
+| `server/src/cdp-client.js` | 极小的 CDP（Chrome DevTools Protocol）客户端 |
+| `server/src/change-watch.js` | 看工作目录"这一轮到底改了什么" |
+| `server/src/chat-redact.js` | 聊天消息中的明文凭据自动脱敏（纯函数、零 IO） |
+| `server/src/chief-summary.js` | 主控总汇总（chief summary）—— 纯逻辑：批次状态机、汇聚就绪判定、三选一动作 |
+| `server/src/child-env-typed.js` | 子进程环境的**类型化白名单**：默认什么都不继承，只注入明确列出的键 |
+| `server/src/child-env.js` | 子进程环境：只从本进程带白名单里的普通变量 |
+| `server/src/circuit-breaker.js` | 熔断器：一条通路（= 一个模型组 = 一份 baseUrl + key）坏掉时， |
+| `server/src/coding-baseline.js` | 工程基线 —— 造"开发类" bot 时**自动挂上**的那份铁律 |
+| `server/src/config.js` | Orbis server 配置 |
+| `server/src/confirm.js` | 危险动作的确认（规格 P0-4） |
+| `server/src/connections-http.js` | 连接中心路由适配，调用方负责鉴权、请求体读取与响应编码 |
+| `server/src/connections.js` | 应用连接目录、短期验证结果和 Bot 分配 |
+| `server/src/context-budget.js` | 上下文预算：模型容量覆盖 + 压缩参数 + 占用读数 |
+| `server/src/coordination/department-policy.js` | 接单路由的**纯判定**（无 IO、无时钟、无随机） |
+| `server/src/coordination/department-service.js` | 部门服务：**唯一的「建组 + 交接」操作服务** |
+| `server/src/coordination/department-spec.js` | 部门规格准备：把「模板 / 直接给的成员」统一成一份可创建规格 |
+| `server/src/coordination/handoff-host.js` | 部门交接的**宿主适配**：真实 Store I/O、按操作找回、持久确认 |
+| `server/src/coordination/intake-tool.js` | 接单工具：把这一轮已有理解结果提交为正式接单 |
+| `server/src/coordination/intake.js` | 接单应用入口：工具层唯一的业务入口 |
+| `server/src/coordination/task-admission.js` | 首次接单准入：同一次理解轮提出，宿主完成首次持久接单与组织交接 |
+| `server/src/coordination/task-context.js` | 受管提交上下文：从**实际执行作用域**取可信身份，并复用统一授权判定 |
+| `server/src/coordination/task-insight-tool.js` | 主控自然语言任务入口：进度查询 / 要求修订 |
+| `server/src/coordination/task-request-gate.js` | 请求闸门：首次接单的预约、并发抑制与收尾 |
+| `server/src/data-migration.js` | 数据目录迁移与会话路径修复（纯文件操作，不依赖 config / store，可单测） |
+| `server/src/decision-credentials.js` | (无文件头说明) |
+| `server/src/decision-router.js` | 快速决策路由框架 |
+| `server/src/delegated-delivery.js` | 派活的**交付落点**（规格之外，产品决定 2026-11-16） |
+| `server/src/department-preview.js` | 部门模板预览（纯逻辑）：**开之前先看清会开出来什么样** |
+| `server/src/desktop-helper-mac.js` | macOS 桌面助手客户端：常驻 NDJSON 进程（对齐 Windows 阶段 B） |
+| `server/src/desktop-helper-win.js` | Windows 桌面助手客户端（阶段 A：单次进程） |
+| `server/src/desktop-input-mac.js` | macOS 桌面输入实现 —— 薄包装，真正的平台调用在原生助手 `orbis-desktop-mac` 里 |
+| `server/src/desktop-input-session.js` | 桌面输入的**装配层**：把租约、接管检测、规划、平台发送串成一次动作 |
+| `server/src/desktop-input-win.js` | Windows 桌面输入（`SendInput` + `SetCursorPos` + `GetLastInputInfo`） |
+| `server/src/desktop-input.js` | 桌面输入的**纯逻辑**部分：动作怎么规划、坐标怎么换算、键怎么认 |
+| `server/src/desktop-island-tools.js` | 「独立桌面」（island，规格 §5.6 的 T1 档）的工具层 |
+| `server/src/desktop-island-win.js` | 独立桌面（规格 §5.6 的 T1 档）的 **Windows 实现** |
+| `server/src/desktop-island.js` | 独立桌面（island，规格 §5.6 的 T1 档）的**纯逻辑**部分 |
+| `server/src/desktop-lease.js` | 桌面输入租约（纯逻辑，无 IO、无时钟） |
+| `server/src/desktop-observe.js` | 桌面**观察**能力（只读）：列窗口、截图指定窗口 |
+| `server/src/desktop-takeover.js` | 用户接管检测（纯逻辑 + 探针接口） |
+| `server/src/diagnostics-log.js` | 模型失败诊断记录（有界、脱敏、可导出） |
+| `server/src/direct-message-delivery.js` | 私聊异步投递 |
+| `server/src/discovery.js` | 局域网发现：让手机端的「连接」变成"看到附近有哪些电脑"，而不是手抄 IP |
+| `server/src/dm.js` | 私聊开场与进度回执：生成文案并保存结果、来源和调度关联 |
+| `server/src/dsml-stream-rescue.js` | 上游原始 DSML 工具调用的「流式挽救」适配层（有副作用，不是纯逻辑） |
+| `server/src/duplex-router.js` | 忙时意图路由器（纯逻辑、零 IO、不读时钟） |
+| `server/src/ego-browser.js` | ego-browser 集成：让 bot 能驱动用户的 ego lite 浏览器 |
+| `server/src/escalation.js` | (无文件头说明) |
+| `server/src/exec-mode.js` | 执行模式（规格 §8）的**运行时归属**：这个会话现在实际处于哪种模式 |
+| `server/src/extract-pool.js` | 附件解析线程池（SPEC-PERF-V1 §6.2） |
+| `server/src/extract-worker.js` | 附件解析 worker（SPEC-PERF-V1 §6.2） |
+| `server/src/extract.js` | 文件正文提取：把 PDF / Excel / Word / HTML / CSV / MD ... 变成模型能读的文本 |
+| `server/src/git-ops.js` | Git 适配器：调用**用户已安装的 Git**（不随包分发），只暴露分级操作 |
+| `server/src/git-tools.js` | Git 工具：让负责人/主 Bot 在**授权项目内**做普通 Git 操作 |
+| `server/src/grant-context.js` | "这次动作是凭哪一条授权放行的" —— 一个极小的传递层 |
+| `server/src/grant-gate.js` | 授权网关：把「这次动作允不允许」收敛到一个入口（有 IO、有状态） |
+| `server/src/grant-generation.js` | 实例世代的**续期**（规格 §6.3） |
+| `server/src/grant-reconcile.js` | 授权对账（规格 §6.3 / §13.1）—— 把"手里这些授权"和"现在的事实"重新核一遍 |
+| `server/src/grant-request-tools.js` | 「Bot 申请一次权限，用户在手机上点一下」的工具层 |
+| `server/src/grant-request.js` | 「Bot 申请一次权限，用户在手机上点一下」—— 规格 §6.1 的唯一合法姿势 |
+| `server/src/grants.js` | 授权记录与判定（纯逻辑，无 IO、无时钟） |
+| `server/src/group-mode.js` | 群聊模式（Scheme B）与「谁该开口」的纯逻辑：零 IO、零 clock、不引 store/config |
+| `server/src/group-prompt.js` | 群聊的**会话层**：谁先开口、每个人能看见什么、提示词怎么拼 |
+| `server/src/group-round.js` | 群聊调度的**决策层**（纯函数：只回答"该做什么"，不执行任何副作用） |
+| `server/src/headless-browser.js` | **无头浏览器**：调研用（规格 `spec-intent-and-habits-v1.md` §1 的"后台"那一档） |
+| `server/src/hooks.js` | 工具调用前的钩子：可以**改写入参**或**直接拦下** |
+| `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
+| `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
+| `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
+| `server/src/http.js` | REST 接口 |
+| `server/src/image-watch.js` | 看着工作目录，发现 bot **自己刚生成**的图片 |
+| `server/src/index.js` | 进程入口：只做一件事 —— 判断这次是「跑子命令」「起服务端」还是「pi CLI 被当成了入口」 |
+| `server/src/island-login.js` | 把浏览器的登录态带进独立桌面（规格 §5.6 T1 的"可用性"那一半） |
+| `server/src/jarvis-tools.js` | 贾维斯（主控）对话式系统管家工具集（Jarvis Steward Tools） |
+| `server/src/jev-client.js` | TypeSafe / Jev 决策模型客户端 |
+| `server/src/lesson-reflect-prompt.js` | 复盘提示词与输出解析 —— **纯函数，不 import pi SDK** |
+| `server/src/lesson-reflect.js` | (无文件头说明) |
+| `server/src/lessons.js` | 经验库（lessons）—— 从**实际执行**里长出来的「下次别这么做 / 就这么做」 |
+| `server/src/live-work-snapshot.js` | 实时工作台只读快照投影（纯逻辑、零 IO、不读全局时钟） |
+| `server/src/local-capabilities.js` | 扫描本机 pi 已装好的技能与 MCP，让用户能一键导入而不是重新手打 |
+| `server/src/local-nonce.js` | 一次性 nonce：改安全配置的接口除了 token 还要带它 |
+| `server/src/local-token.js` | 本机 token：每次启动随机生成，写进只有当前用户可读的 0600 文件 |
+| `server/src/mcp-access.js` | 外部工具分类与会话授权快照 |
+| `server/src/mcp-approval-summary.js` | 审批卡上的 MCP 参数摘要 —— 能看到"它要干什么"，但看不到凭据 |
+| `server/src/mcp-capability.js` | MCP 能力画像：把「这个服务能干什么」变成可判定的标签 |
+| `server/src/mcp-credentials.js` | MCP 凭据的加密、编辑合并与公共摘要 |
+| `server/src/mcp-hook.js` | 把用户在「设置 → MCP」里配的服务注册进 pi 会话 |
+| `server/src/mcp-library.js` | MCP 服务库的公共投影、运行配置、迁移和原子编辑 |
+| `server/src/mcp-preset-shapes.js` | 预设形状相关 —— **已全部停用** |
+| `server/src/mcp-presets.js` | 曾经的内置 MCP 预设 —— **已全部下线** |
+| `server/src/mcp-probe-cleanup.js` | 回收本次探测拥有的进程 |
+| `server/src/mcp-probe-http.js` | 带目标校验、固定解析地址和响应上限的短时 MCP HTTP 探测 |
+| `server/src/mcp-probe-protocol.js` | MCP 探测的消息校验、资源上限和面向用户的固定错误 |
+| `server/src/mcp-probe-stdio.js` | 使用跨平台命令启动器执行有界 MCP stdio 探测，并回收探测进程 |
+| `server/src/mcp-probe.js` | 完成一次 MCP 初始化和有界工具发现 |
+| `server/src/mcp-risk.js` | 外部 MCP 工具一律需要逐次审批 —— 没有"只读免审批"这一档 |
+| `server/src/mcp-tool-registry.js` | MCP 工具名注册表：记住每个 server **最近一次 tools/list 的结果** |
+| `server/src/mcp.js` | (无文件头说明) |
+| `server/src/memory-digest.js` | 记忆摘要的"材料挑选"：纯函数，方便单测 |
+| `server/src/memory-policy.js` | 记忆摘要的**自动触发策略**：纯函数，方便单测 |
+| `server/src/memory-sanitize.js` | 记忆摘要的写入脱敏：纯函数，无 IO、无状态，方便单测 |
+| `server/src/mentions.js` | @提及解析 —— 整个组织架构的"调度信号" |
+| `server/src/merge-messages.js` | 多段消息合并 —— 用户连发几条时，让模型**一次看到完整意图** |
+| `server/src/message-payload.js` | 打开房间时的消息**瘦身**（v2.1.4 手机端省流 · 提交 7） |
+| `server/src/migrate-cli.js` | `orbis migrate` 的命令行外壳（只有参数解析与输出，干活在 `migrate-home.js`） |
+| `server/src/migrate-command.js` | 生成一条**真正能跑**的迁移命令 |
+| `server/src/migrate-home.js` | `orbis migrate`：把数据从旧品牌目录**复制**到新目录（只复制，绝不动旧目录） |
+| `server/src/migration-grants.js` | 迁移兼容授权：把升级前那份全局 policy 如实记成每个 bot 一条根授权 |
+| `server/src/model-capacity.js` | 模型元数据合并与容量校验 |
+| `server/src/model-dispatch.js` | 主控模型目录、配置刷新判定和新团队模型冲突规划 |
+| `server/src/model-endpoints.js` | 模型端点的规范化、目标匹配与局部编辑合并 |
+| `server/src/model-groups.js` | 模型组：用户自己加的一套 `baseUrl + key + 一组 modelId` |
+| `server/src/model-health.js` | 模型探活 |
+| `server/src/model-menu.js` | 模型菜单：内容来自用户启用的模型组（见 model-groups.js） |
+| `server/src/model-recommend.js` | 用决策模型给"这个活该配哪个模型"出主意 |
+| `server/src/model-registry.js` | 模型这一层的接线：认 slug、报标签、把用户配的模型组注册进 pi |
+| `server/src/model-reply.js` | 模型失败分类、可展示错误与空回复恢复 |
+| `server/src/model-request-lease.js` | 模型请求超时后通知调用方并中止网络 |
+| `server/src/model-thinking.js` | 思考强度：一个模型「会不会思考、各档位映射到上游哪个值、走哪种思考格式」 |
+| `server/src/net-guard.js` | 出站 SSRF 拦截 |
+| `server/src/onboarding.js` | 首次授权流程（规格 §13.2）—— **只算该说什么、该让用户选什么，不创建任何授权** |
+| `server/src/opening-reply.js` | 私聊开场那一轮的文案收尾（纯逻辑，无 IO、不读时钟） |
+| `server/src/overrides.js` | 用户自定义覆盖层（纯逻辑，无 IO、无时钟）—— 规格 §13.1 四层配置的第②层 |
+| `server/src/pair-requests.js` | 连接请求：手机点"附近的电脑"之后，**电脑上要弹窗问一句**才放进来 |
+| `server/src/pairing.js` | 配对码 + 二维码 |
+| `server/src/pass-marker.js` | `[PASS]` 标记的剥离（纯字符串处理，无 IO） |
+| `server/src/pending-migration.js` | 「待迁移模式」的轻量 HTTP 监听（P0-2） |
+| `server/src/pi-args.js` | 入口分发：服务端 vs pi CLI |
+| `server/src/pi-runner.js` | pi agent 运行时协调器（外观层） |
+| `server/src/policy-hook.js` | 命令策略的执行点：拦截 shell 类工具调用，命中规则就阻止执行 |
+| `server/src/policy-version.js` | 部门规矩的**版本标识**与变更影响判定（纯函数） |
+| `server/src/preferences.js` | 用户习惯（preferences）—— 规格 `docs/spec-intent-and-habits-v1.md` §3 |
+| `server/src/progress-migration.js` | (无文件头说明) |
+| `server/src/progress-senders.js` | 根据明确的消息或调度关联规划回执来源补全 |
+| `server/src/prompt-input.js` | 把「用户这句话 + 他发的附件」拼成喂给模型的一段输入 |
+| `server/src/provider-keys.js` | 当前模型要用的 provider key |
+| `server/src/provider-updates.js` | (无文件头说明) |
+| `server/src/providers.js` | 额外 provider 注册 |
+| `server/src/prune-orphans-cli.js` | `orbis prune-orphans` 的命令行外壳（只有参数解析与输出，干活在 prune-orphans.js） |
+| `server/src/prune-orphans.js` | 孤儿文件盘点与清理（`orbis prune-orphans`） |
+| `server/src/raw-tool-call.js` | 上游「原始 DSML 工具调用」泄露的识别、剥离与解析（纯逻辑，零 IO / 零时钟） |
+| `server/src/reaction-tool.js` | Bot 的表态工具 `react_message`，以及「群聊只回一个表情 → 转成表态」共用的 |
+| `server/src/reactions.js` | 表态（reaction）的纯逻辑真源：表情规范化、情绪分类、增删判定、上下文格式化 |
+| `server/src/relay-agent.js` | 电脑侧的中转客户端入口 |
+| `server/src/relay-server.js` | 中转服务器入口（放在云服务器上跑） |
+| `server/src/relay/agent.js` | 电脑侧的中转客户端（agent） |
+| `server/src/relay/frames.js` | 中转帧的编解码 |
+| `server/src/relay/server.js` | 云服务器侧的「中转」 |
+| `server/src/render-html.js` | 把附件渲染成可直接在浏览器栏里显示的 HTML |
+| `server/src/reply-format.js` | 回复中的说明、代写正文和原文引用的排版规则 |
+| `server/src/repo-lock.js` | 同一个仓库共享元数据的**写锁**（规格 §7.3） |
+| `server/src/repo-trust.js` | Git 目标的**信任域判定**（规格 §7.3） |
+| `server/src/research-browser-tools.js` | 「后台浏览器」工具：调研专用（规格 `spec-intent-and-habits-v1.md` §1） |
+| `server/src/retry-messages.js` | 调度者决定下一步后结清重试占位，不让已结束的尝试永久显示等待 |
+| `server/src/retry-policy.js` | 成员任务失败后的**重试决策**（纯函数：只回答"该怎么办"，不执行任何动作） |
+| `server/src/role-tools.js` | 角色能力判定、工具白名单与会话配置签名，不读取持久化状态 |
+| `server/src/run-slots.js` | 全局**运行槽位**（纯逻辑，无副作用）：限制同时开跑的 agent 轮次数量 |
+| `server/src/run-stats.js` | 运行统计：已报告用量、请求恢复次数及有界日汇总 |
+| `server/src/runner/chief-summary-runner.js` | 主控总汇总的**执行**薄层（Stage 2） |
+| `server/src/runner/duplex-lane.js` | 全双工双轨旁路与消息入口分流子模块 |
+| `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
+| `server/src/runner/group-orchestrator.js` | 群组（部门）多智能体并发轮次编排子模块 |
+| `server/src/runner/group-retry.js` | 群聊上游故障的**分钟级延时续派**（T4.1） |
+| `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
+| `server/src/runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d / §11·3） |
+| `server/src/runner/model-idle.js` | 「等模型」的两种可见性（SPEC-PERF-V1 §4.2 b / §4.2 c） |
+| `server/src/runner/run-settled.js` | `run.settled` 终态事件（路线图 §4 T2.4，对齐 pi 的 `agent_settled`） |
+| `server/src/runner/runner-utils.js` | 运行器共享常量与无状态工具函数 |
+| `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」去重表（Mac 实机 UX-2） |
+| `server/src/runner/session-injection.js` | T2.3 注入点的归一化（纯逻辑，不读盘、不建实例） |
+| `server/src/runner/session-lanes.js` | 会话「泳道」（lane）键：同一对 `(roomId, botId)` 可以有多个并行会话 |
+| `server/src/runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出的自包含部分） |
+| `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
+| `server/src/runner/task-bridge.js` | 任务上下文、请求作用域、阶段报告核验与看门狗升级桥接 |
+| `server/src/runner/turn-attempt.js` | 一轮执行的「受管尝试」适配层：把执行结果翻译成推进器认识的 attempt 事件 |
+| `server/src/runner/turn-draft.js` | 单轮回复草稿状态机（纯逻辑，无 IO）： |
+| `server/src/runner/turn-executor.js` | 单 Bot 单轮会话执行循环子模块 |
+| `server/src/runner/turn-failure.js` | 单轮失败收尾子模块（纯搬迁自 turn-executor.js 的 catch 块，行为零变化） |
+| `server/src/runner/turn-injection.js` | 单轮提示词的两类「按需注入」：技能库（skills）与经验库（lessons） |
+| `server/src/runner/turn-length-recovery.js` | 「被模型长度上限截断」的抢救（从 `turn-executor.js` 抽出的接线级逻辑） |
+| `server/src/runner/turn-slicing.js` | 长任务的分段与续跑（单轮执行的「时间片」机制） |
+| `server/src/sandbox-win.js` | Windows 沙箱：Node 侧对 `orbis-sandbox.exe` 的封装 |
+| `server/src/sandbox.js` | 挂了 MCP 的 bot，shell 类工具要跑在沙箱里 |
+| `server/src/sandboxed-shell.js` | 挂了 MCP 的 bot：把 pi 自带的 bash / powershell 换成沙箱版 |
+| `server/src/sdk/client.js` | Orbis 远程 HTTP / WebSocket SDK 客户端 |
+| `server/src/sdk/errors.js` | SDK 的类型化错误契约（路线图 §4 T2.5） |
+| `server/src/sdk/index.js` | Orbis 进程内 Agent SDK 门面 |
+| `server/src/sdk/stability.js` | SDK 导出的**稳定档位**（路线图 §4 T2.9） |
+| `server/src/secrets.js` | 敏感字段的加密存储（AES-256-GCM） |
+| `server/src/self-service-guard.js` | 防自杀守卫：禁止模型用 shell 杀掉/重启**正在服务它的 Orbis 服务端** |
+| `server/src/server-main.js` | (无文件头说明) |
+| `server/src/services/automation-service.js` | 定时任务领域服务（SDK / HTTP / Jarvis 工具共用） |
+| `server/src/services/bot-service.js` | Bot 与部门/会话管理领域服务（SDK / HTTP / Agent 工具共用） |
+| `server/src/services/capability-service.js` | 能力库领域服务：全局技能、经验库、MCP 服务库与本机 pi 能力导入（SDK / HTTP / Jarvis 共用） |
+| `server/src/services/index.js` | 统一领域服务聚合入口 |
+| `server/src/services/model-service.js` | 模型组、默认模型与快决策路由（Jev）领域服务（SDK / HTTP / Jarvis 工具共用） |
+| `server/src/services/policy-service.js` | 策略与桌面设置领域服务（SDK / HTTP / Jarvis 工具三端共用） |
+| `server/src/services/summary-service.js` | 主控总汇总的领域服务（HTTP / SDK / 将来的界面共用这一份） |
+| `server/src/session-factory.js` | 建会话（执行层）：把一个 bot 在某房间里"跑起来"需要的全部准备工作 |
+| `server/src/session-pool.js` | 会话池的**收尾动作**：释放一个会话条目、按条件作废、LRU 驱逐、全部释放 |
+| `server/src/session-refresh.js` | 按配置变化标记会话 |
+| `server/src/shell-policy.js` | 命令级策略：把「部门规矩」从"给不给 bash"细化到"哪些命令不许跑" |
+| `server/src/shells.js` | 后台进程注册表 |
+| `server/src/site-draft.js` | 站点接入草稿：主控抓完页面后**先把结论摊给用户看**，确认了才真入库 |
+| `server/src/site-probe.js` | 站点登录探测：自动找出「登录路径 + 账号字段 + 口令字段 + token 位置」 |
+| `server/src/site-runtime.js` | 站点运行时：管理登录态、把 bot 的查询转发到外部系统 |
+| `server/src/sites.js` | 外部 Web 系统的接入配置（纯逻辑：规范化、登录请求构造、token 提取） |
+| `server/src/skills.js` | 技能库（skill library）的规范化与匹配 —— 纯函数，无 IO |
+| `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
+| `server/src/storage-housekeeping.js` | 运行数据的**执行**层：真正删文件（路线图之外的运维需求） |
+| `server/src/storage-retention.js` | 运行数据的保留策略（**纯逻辑**，零 IO |
+| `server/src/store.js` | 内存态 + 落盘持久化 |
+| `server/src/system-prompt.js` | 拼一个 bot 的 appendSystemPrompt |
+| `server/src/task-routes.js` | 任务 HTTP 路由：鉴权接入、查询/快照与命令翻译 |
+| `server/src/task-title.js` | 派活流水 → 任务标题的规范化（纯字符串处理，无 IO） |
+| `server/src/tasks/attempt-ledger.js` | Attempt **账本**（纯逻辑，无 IO） |
+| `server/src/tasks/legacy-task-migration.js` | 旧 `TaskItem` → 历史的**判定与打标**（纯函数，无 IO、不读时钟） |
+| `server/src/tasks/run-managed-attempt.js` | 受管执行一步：预留 → 启动 → 登记 → 调用 → 结算 |
+| `server/src/tasks/task-attempt-lifecycle.js` | 执行预留的**生命周期规则**（纯逻辑：无 IO、无时钟、无随机） |
+| `server/src/tasks/task-attempt.js` | AttemptResult 的构造与**严格校验**（纯逻辑） |
+| `server/src/tasks/task-autonomy.js` | 任务自主推进标记：接单后是「一直干到有结果」，还是「每到关口先问我」 |
+| `server/src/tasks/task-blackboard-tool.js` | 共享黑板工具：负责人与成员都能把「决定 / 约束 / 事实」写进根任务的同一块黑板 |
+| `server/src/tasks/task-blackboard.js` | 根任务级「共享黑板」：全组共用的事实、约束、决定与产物（纯函数） |
+| `server/src/tasks/task-bridge.js` | 受管桥接：把生产审批/升级/执行结束事件接回原 TaskRun |
+| `server/src/tasks/task-budget-coordinator.js` | 根任务额度协调（B01 / B05：执行身份与生命周期） |
+| `server/src/tasks/task-budget.js` | 根任务预算（纯逻辑：无 IO、无时钟、无随机） |
+| `server/src/tasks/task-checkpoint.js` | checkpoint 放行的落地（账本 + 唤醒），从推进器里拆出来的一层 |
+| `server/src/tasks/task-commands.js` | 任务命令服务：命令身份、持久回执、阶段恢复与副作用确认的唯一入口 |
+| `server/src/tasks/task-contract.js` | 持续任务的**契约常量与迁移表**（纯数据，无 IO、无状态） |
+| `server/src/tasks/task-controls.js` | 任务控制：审批/输入到达、取消、改版与早到事实 |
+| `server/src/tasks/task-critic-runner.js` | 独立评审（Critic）的执行器：开一个**只读、纯内存、干净上下文**的会话跑一轮评审 |
+| `server/src/tasks/task-critic.js` | 独立评审（Critic）的纯判定层：要不要审、审什么、怎么解析、怎么回灌给执行者 |
+| `server/src/tasks/task-dag.js` | 受控子任务 DAG：依赖规范化 / 环检测 / 依赖状态 / 上游上下文压缩（纯函数） |
+| `server/src/tasks/task-expert-tool.js` | 负责人专业验收判断：只有真实部门负责人在受管验收回合可记一条 |
+| `server/src/tasks/task-file-claims.js` | 派活时的文件占用声明：把「这次要动哪些文件」变成可比较的键（纯逻辑，无 IO、无时钟） |
+| `server/src/tasks/task-goal.js` | 目标与验收条件的**统一校验**（纯逻辑） |
+| `server/src/tasks/task-grant-reclaim.js` | 任务结束时回收**临时授权**（规格 §13.2 第⑤步 / §6.3） |
+| `server/src/tasks/task-guardrails.js` | 长任务护栏（Step 3 / T6）：不可恢复错误快停 |
+| `server/src/tasks/task-member-tool.js` | 成员派活工具：负责人把工作拆成持久子任务 |
+| `server/src/tasks/task-mentions.js` | 负责人正文里的 @ 提及 → 持久子任务派工计划（纯逻辑，无 IO、无时钟） |
+| `server/src/tasks/task-model-tier.js` | 任务难度的模型分档：一次执行该用「快 / 标准 / 强」哪一档模型（纯策略） |
+| `server/src/tasks/task-next-action.js` | 下一步判定（纯函数，无 IO、无时钟、无随机） |
+| `server/src/tasks/task-plan-tool.js` | 负责人**先列计划、再按计划派活**的工具 |
+| `server/src/tasks/task-progress.js` | 运行结果的**分类与执行上下文校验**（纯逻辑：无 IO、无时钟） |
+| `server/src/tasks/task-projection.js` | TaskRun 用户投影：客户端只看这个形状，不暴露内部字段与模型路由参数 |
+| `server/src/tasks/task-prompts.js` | 任务阶段提示词与交付摘要（纯文本，无 IO） |
+| `server/src/tasks/task-recovery.js` | 恢复决策（纯函数）：把一次重启/异常后的任务归入且仅归入一种恢复阶段 |
+| `server/src/tasks/task-reduce.js` | TaskRun 的**归约器**（纯函数：无 IO、无时钟、无随机） |
+| `server/src/tasks/task-report-tool.js` | 受管执行的**阶段报告工具**（真正注册给 SDK 的那一个） |
+| `server/src/tasks/task-report.js` | 受管阶段的**报告收集**（不完成任务） |
+| `server/src/tasks/task-request-receipts.js` | 任务请求回执：首次接单前的持久去重、并发预约与崩溃恢复 |
+| `server/src/tasks/task-request-result.js` | 请求终态权威读取与发布：query、lifecycle close、publisher 共用 |
+| `server/src/tasks/task-run-factory.js` | TaskRun 的工厂与接单意图解析（纯逻辑） |
+| `server/src/tasks/task-run-store.js` | TaskRun **独立持久存储** |
+| `server/src/tasks/task-runtime.js` | 推进器的运行器接线：把 PiRunner 的受管执行接到推进器上 |
+| `server/src/tasks/task-subtasks.js` | 子任务：负责人把工作派给成员时创建的持久 TaskRun |
+| `server/src/tasks/task-supervisor.js` | 负责人持续推进器：事件驱动的内部推进、子任务调度与恢复 |
+| `server/src/tasks/task-transport.js` | TaskRun 传输 DTO（只做形状转换，不持状态机） |
+| `server/src/tasks/task-verification.js` | 可信验收（纯逻辑 + 显式注入的文件访问） |
+| `server/src/tasks/task-waterfall.js` | 集群全景投影（纯逻辑，零 IO）：时间线 + Token/费用 + C1–C4 状态徽章的聚合 |
+| `server/src/tasks/task-worker-pool.js` | 成员分身池的纯调度逻辑：配额、并发上限、泳道键、真实执行者还原 |
+| `server/src/tasks/task-worktree-policy.js` | Worktree 隔离的纯策略：要不要开、开在哪、分支叫什么、什么时候才算「互不干扰」 |
+| `server/src/tasks/task-worktree.js` | Worktree 生命周期执行层：准备 / 合入 / 清理 / 扫尾 |
+| `server/src/tls.js` | 自己签一张证书 —— 局域网里没有可信 CA，HTTPS 只能这么来 |
+| `server/src/tools.js` | bot 的工具集 |
+| `server/src/transcript-budget.js` | 把一段群聊记录裁到指定的**字符预算**内（纯函数，无 IO） |
+| `server/src/turn-continuation.js` | 回合收尾判定（纯函数，无 IO）：这一轮是「真的做完 / 真的需要用户」， |
+| `server/src/unread.js` | 房间未读数的**单一真源**（纯逻辑：无 IO、无时钟、不读 store） |
+| `server/src/update-check.js` | 版本比较与"有没有新版本"的判定（纯函数，无网络、无 IO） |
+| `server/src/update-checker.js` | 检查有没有新版本（唯一会发网络请求的一层） |
+| `server/src/upload-sessions.js` | 分片上传：大文件不再一次性塞进内存 |
+| `server/src/user-dirs.js` | 用户数据目录的**纯计算**（不建目录、不读盘、无模块级副作用） |
+| `server/src/util.js` | (无文件头说明) |
+| `server/src/version.js` | 服务端版本：唯一来源是 package.json |
+| `server/src/watchdog.js` | 心跳看门狗：让"我还活着"这件事可观测，让"卡死了"这件事被发现 |
+| `server/src/web.js` | 联网：搜索 + 抓网页 |
+| `server/src/ws-delta-coalescer.js` | WS 流式增量合并器（v2.1.4 手机端省流） |
+| `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
+| `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-新增后端能力的落点：
+### 客户端 `app/lib`（219 个文件）
 
-- 新的**数据**：加在 `store.js` 的对应 section（tasks/automations 已经这么放）；
-- 新的**纯算法**：单独文件 + `tests/` 里配测试（如 `shell-policy.js`、`automations.js`）；
-- 新的**路由**：只写参数校验与调用，逻辑放到模块里；
-- 新的**执行期拦截**：走 `policy-hook.js` 这类 pi 内联扩展，不往 runner 里塞判断；
-- 新的**能产生副作用的动作**：在 `action-catalog.js` 登记（动作条目 + 工具映射 + 目标认法），
-  否则网关看不见它。迁移授权的动作清单从目录推导，不用手改第二处。
-
-### 命令行工具 `server/tools`
-
-| 文件 | 讲什么 |
+| 文件 | 职责 |
 |---|---|
-| `perf-report.mjs` | 只读性能报告：读 `run-stats.json` 与 `sessions/*.jsonl`，输出时间花在哪、失败运行时长占比与判定耗时、`endedBy` 分布、TTFT、缓存命中。**只打聚合**，不含正文 / 路径 / 供应商身份；`--data=DIR` 指定数据目录，`--json` 出机器可读结果 |
-| `desktop-parity.mjs` | 桌面口径对拍：同一台机器上分别用 PowerShell 与原生助手取一遍屏幕/DPI/会话/光标/前台标题/窗口矩形，逐项比对并给出误差（构成 §5.5 的验收证据） |
-| `check-desktop-helper-version.mjs` | 校验助手 exe 的版本与协议号和 Node 侧常量一致（CI 与构建脚本共用，避免两边各写一份解析） |
+| `app/lib/api.dart` | 响应体超过这个大小就丢给 isolate 解码：UTF-8 + JSON 在主线程做会把帧卡住 |
+| `app/lib/app_log.dart` | 应用自身的错误日志 |
+| `app/lib/app_state.dart` | 全局状态：连接、房间、消息、流式输出 |
+| `app/lib/appearance_save_controller.dart` | 单次外观写入的固定快照 |
+| `app/lib/attachment_deletions.dart` | 按服务连接保存删除事件与快照版本，阻止旧消息重新带回已删除附件 |
+| `app/lib/attachment_external_open.dart` | 一次附件打开的状态 |
+| `app/lib/attachment_preview_request.dart` | 站内文本阅读支持的扩展名（代码 / 配置 / 表格都按纯文本读） |
+| `app/lib/avatar_appearance.dart` | 仅接受完整的 #RRGGBB |
+| `app/lib/badge_summary.dart` | 一次角标汇总：未读消息 + 待审批 + 待用户拍板的任务 |
+| `app/lib/bot_appearance_save.dart` | 外观保存绑定到原连接 |
+| `app/lib/bot_model_selection.dart` | 将模型写入队列绑定到原服务端和 Bot，成功响应只回写仍相同的连接 |
+| `app/lib/browser_navigation.dart` | 网络主框架地址的比较键 |
+| `app/lib/browser_pane_state.dart` | 展示栏状态、完整导航历史与多栏活动顺序 |
+| `app/lib/browser_platform_policy.dart` | 桌面展示栏的网页导航与原生资源限制 |
+| `app/lib/chat_input_action.dart` | 桌面回车由快捷键区分发送和换行 |
+| `app/lib/chat_layout.dart` | 聊天栏宽度超过这个值就进入「宽屏」：内容列按比例扩展、左右均分留白 |
+| `app/lib/chat_link_resolver.dart` | 聊天里一条链接的解析结果 |
+| `app/lib/chat_scroll_follow.dart` | 聊天列表的追底调度 |
+| `app/lib/clipboard_image_macos.dart` | 检查图片是否带有完整的 PNG 文件签名 |
+| `app/lib/clipboard_image.dart` | 剪贴板图片的文件名、内容和可选临时路径 |
+| `app/lib/connections_controller.dart` | 连接列表与操作请求 |
+| `app/lib/connections_draft.dart` | 验证表单草稿并生成增量配置 |
+| `app/lib/connections_filters.dart` | 非空凭据只提交新增值 |
+| `app/lib/connections_models.dart` | 连接目录提供的接入入口 |
+| `app/lib/decision_mode.dart` | 快速决策（Jev）的接入方式 |
+| `app/lib/desktop_pane_layout.dart` | 桌面栏宽分配：压缩偏好宽度，空间不足时将已打开的右栏并排浮层展示 |
+| `app/lib/desktop_shortcuts.dart` | 桌面端快捷键：按**系统习惯**绑定，不要硬编码 Ctrl |
+| `app/lib/desktop_tray.dart` | 点窗口关闭按钮时该做什么 |
+| `app/lib/discovery.dart` | 局域网发现：喊一嗓子，服务端应答，于是手机能"看到附近的电脑" |
+| `app/lib/error_text.dart` | 把任意异常转成当前语言下的可读文案 |
+| `app/lib/frame_log.dart` | 帧耗时采样 —— 只在启动时带了环境变量 `ORBIS_FRAME_LOG=<文件路径>` 才工作 |
+| `app/lib/grant_view.dart` | 授权记录的展示口径（纯逻辑，无网络、无 Widget） |
+| `app/lib/highlight.dart` | 代码高亮：一个够用就好的小分词器 |
+| `app/lib/html_preview_document.dart` | (无文件头说明) |
+| `app/lib/html_preview_environment.dart` | 有界等待原生资源 |
+| `app/lib/html_preview_loader.dart` | HTML 扩展名或附件 MIME 命中时提供网页预览，不通过内容嗅探执行其他文件 |
+| `app/lib/html_preview_platform_policy.dart` | 内部预览只承载宿主创建的空白页和隔离文档，不导航到网络或文件地址 |
+| `app/lib/ime_guard.dart` | 输入法组词状态判断 —— 中文/日文/韩文用户按回车时到底是"选候选词"还是"提交" |
+| `app/lib/l10n/app_strings.dart` | 支持的语言 |
+| `app/lib/l10n/l10n.dart` | 语言偏好：内存态 + 落盘 |
+| `app/lib/l10n/strings/area.dart` | 文案按区域拆分，每个区域一个文件、中英同放 |
+| `app/lib/l10n/strings/avatar.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/chat.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/common.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/desktop.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/errors.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/model.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/onboarding.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/panel.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/panel2.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/registry.dart` | 全部区域 |
+| `app/lib/l10n/strings/room.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/settings.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/settings2.dart` | (无文件头说明) |
+| `app/lib/library_dedup.dart` | 资料库里的一条「逻辑文件」：一个最新版 + 它包含的所有历史 id |
+| `app/lib/main.dart` | 开发用：`--dart-define=ORBIS_URL=http://127.0.0.1:8787 --dart-define=ORBIS_TOKEN=test-token` |
+| `app/lib/markdown_inline.dart` | 行内内容的可见文字、类型，以及显式链接的目标 |
+| `app/lib/mobile_alert.dart` | /// 审批 / 需要用户拍板 → true（更醒目的视觉 + 更长的自动收起时间） |
+| `app/lib/model_display.dart` | 精简且可区分模型组的模型展示信息 |
+| `app/lib/model_group_capacity.dart` | 模型容量输入 |
+| `app/lib/model_selection_save.dart` | 同一服务连接与 Bot 共用写入队列 |
+| `app/lib/models.dart` | 协议数据模型：与 server/src/*.js 一一对应 |
+| `app/lib/motion.dart` | 全局动效 token |
+| `app/lib/native.dart` | 调用 Android 原生能力：常驻前台服务 + 电池优化白名单 |
+| `app/lib/notify.dart` | 本地通知：机器人干完活时推给你，不用一直盯着 App |
+| `app/lib/onboarding_model.dart` | 首次授权页的**归类与判定**（纯逻辑，无网络、无 Widget） |
+| `app/lib/open_file.dart` | 附件文件名 → 安全的**单段**文件名（纯函数，可单测） |
+| `app/lib/overlay_focus_keeper.dart` | 浮层开合时搬运焦点 |
+| `app/lib/pair_request.dart` | 连接请求（"附近的电脑"那条路） |
+| `app/lib/paste_paths.dart` | macOS `autofs` 目录前缀：对其调用 `existsSync()` 可能触发内核阻塞等待，必须跳过 |
+| `app/lib/pinned_http.dart` | 证书指纹固定（certificate pinning） |
+| `app/lib/platform.dart` | 运行环境判断 |
+| `app/lib/progress_messages.dart` | 只有明确的完成结果才表示成功或失败 |
+| `app/lib/reaction_palette.dart` | 表态的情绪档位（与服务端 reactions.js 的 MOOD_TABLE 一致） |
+| `app/lib/reconnect_sweep.dart` | 重连之后，哪些房间的本地消息需要重新拉一次 |
+| `app/lib/request_outbox.dart` | 请求 outbox：保存完整不可变请求信封与所属服务，支持原操作重传 |
+| `app/lib/save_file.dart` | 把附件存到用户选的位置 |
+| `app/lib/scope.dart` | 用 InheritedNotifier 把 AppState 发给整棵树，避免引 provider 依赖 |
+| `app/lib/screens/bots_screen.dart` | 解析 bot 当前选的模型属于哪个模型组里的哪个模型 |
+| `app/lib/screens/chat_screen.dart` | (无文件头说明) |
+| `app/lib/screens/home_shell.dart` | 外层容器：宽屏左右分栏（左边会话列表 + 右边对话），窄屏走原来的单页导航 |
+| `app/lib/screens/host_connect_screen.dart` | 桌面端专用：本机服务端连不上时的兜底页 |
+| `app/lib/screens/migration_gate.dart` | 「数据还没迁移」的阻断页 |
+| `app/lib/screens/pair_screen.dart` | /// 手机端：广播发现的附近主机 |
+| `app/lib/screens/rooms_screen.dart` | /// 宽屏分栏里当左栏用：点会话不跳页，交给 onSelect |
+| `app/lib/screens/scan_screen.dart` | 扫出来的配对信息 |
+| `app/lib/screens/settings_screen.dart` | 设置页 |
+| `app/lib/server/health.dart` | 健康响应正文的原始字节上限 |
+| `app/lib/server/launcher.dart` | 本机服务端启动编排 |
+| `app/lib/server/local_token.dart` | 读取服务端每次启动生成的本机 token |
+| `app/lib/server/locate.dart` | 路径与运行时查找：服务端入口、node、npm、端口探活 |
+| `app/lib/server/options.dart` | 本机服务端的启动参数与结果类型 |
+| `app/lib/server/port_picker.dart` | 偏好端口被占用时，桌面端自己挑一个空闲端口 |
+| `app/lib/server/server_log.dart` | 服务端日志文件的读写封装 |
+| `app/lib/server/spawn_posix.dart` | POSIX 服务端启动脚本：独立进程组运行，日志直连文件后释放辅助进程 |
+| `app/lib/server/supervisor.dart` | 启动本机服务端，并让它独立于 App 运行 |
+| `app/lib/task_bot_name.dart` | 任务面板里的「这是谁」统一从这一处解析 |
+| `app/lib/task_kanban_model.dart` | 任务看板的**归类纯逻辑**（W5a） |
+| `app/lib/task_run_api.dart` | TaskRun HTTP API：只封装协议，不持状态 |
+| `app/lib/task_run_controller.dart` | TaskRun 控制器：绑定服务身份与连接代次，合并快照/增量，执行任务级命令 |
+| `app/lib/task_run_merge.dart` | TaskRun 纯合并：拒绝旧回包、检测缺口、按权威快照恢复 |
+| `app/lib/task_run_models.dart` | TaskRun 用户投影模型（独立于旧 TaskItem） |
+| `app/lib/task_run_waterfall_models.dart` | C5：集群全景的模型（详情接口 `GET /api/task-runs/:id` 才下发） |
+| `app/lib/taskbar_badge.dart` | 与原生通道同名（Windows: flutter_window.cpp / macOS: MainFlutterWindow.swift） |
+| `app/lib/text_utils.dart` | 把 Markdown 压成纯文本，给「列表预览 / 通知 / 单行摘要」这类地方用 |
+| `app/lib/theme_colors.dart` | 中性表面和文字不随 Bot 的个性色变化 |
+| `app/lib/theme_mode.dart` | 界面明暗模式 |
+| `app/lib/theme.dart` | 双栏布局和会话跳转共用的逻辑像素宽度阈值 |
+| `app/lib/token_count.dart` | 把带单位的写法换算成 tokens |
+| `app/lib/typing_restore.dart` | (无文件头说明) |
+| `app/lib/update_info.dart` | 更新检查的**纯逻辑**部分：解析服务端返回、判断是否值得提示 |
+| `app/lib/widgets/activity_monitor.dart` | 输入框左上角的「谁在干活」轮播 |
+| `app/lib/widgets/anchored_menu.dart` | 浮层里的一项：比 FloatingMenuEntry 多一个副标题 |
+| `app/lib/widgets/app_logo.dart` | 应用图标（黑洞） |
+| `app/lib/widgets/appear_once.dart` | 消息「第一次上屏」的入场动画（240ms / 8px 上浮） |
+| `app/lib/widgets/approval_card.dart` | 「要动手了，批不批」卡片 |
+| `app/lib/widgets/ask_card.dart` | 「要用户拿个主意」的卡片 |
+| `app/lib/widgets/attachment_actions.dart` | 完整下载原附件并交给系统程序，反馈不包含附件地址 |
+| `app/lib/widgets/attachment_preview_content.dart` | 附件的阅读内容 |
+| `app/lib/widgets/attachment_preview_router.dart` | 附件正文与展示按钮共用入口，按真实栏宽选择侧栏或二级预览 |
+| `app/lib/widgets/attachment_preview_scope.dart` | 附件入口使用的实际布局能力 |
+| `app/lib/widgets/attachment_preview_surface.dart` | 可用宽度不足时使用独立二级阅读页，不改变已打开的会话详情栏 |
+| `app/lib/widgets/attachment_view.dart` | 消息里的附件：**独立成块**（不再塞进聊天气泡里） |
+| `app/lib/widgets/automation_sheet.dart` | 定时任务面板：列出这个会话的定时任务，能加、能停、能立刻跑一次、能删 |
+| `app/lib/widgets/avatar_appearance_choices.dart` | 共用颜色选择器 |
+| `app/lib/widgets/avatar_appearance_picker.dart` | 外观草稿选择器 |
+| `app/lib/widgets/avatar_character_painter.dart` | 柔软几何角色：同色侧面、宽过渡明暗、平行胶囊眼与微表情 |
+| `app/lib/widgets/avatar_character.dart` | 角色轮廓与面部参数 |
+| `app/lib/widgets/avatar_life.dart` | 头像"活着"那部分需要的全局状态 |
+| `app/lib/widgets/avatar_projection.dart` | 归一化头像平面的透视投影 |
+| `app/lib/widgets/avatar_solid.dart` | 连续侧壁的数据：顶点色连接表面，同向实体覆盖消除内部共享边的抗锯齿接缝 |
+| `app/lib/widgets/avatar.dart` | 兼容头像入口，使用统一角色绘制并保留可访问名称 |
+| `app/lib/widgets/blob_avatar.dart` | 角色头像宿主，协调交互、动画及独立绘制模块 |
+| `app/lib/widgets/bot_appearance_controls.dart` | 形象与颜色的即时选择入口 |
+| `app/lib/widgets/bot_appearance_feedback.dart` | 外观选择的保存进度、结果和重试入口 |
+| `app/lib/widgets/bot_appearance_section.dart` | 将外观选择绑定到当前服务和 Bot 的共享保存队列 |
+| `app/lib/widgets/bot_delete_confirm.dart` | 删除助手前的二次确认 |
+| `app/lib/widgets/bot_run_section.dart` | 「运行参数」—— 面板的「详情」页里那一段：这个会话到底用谁、用什么模型、 |
+| `app/lib/widgets/browser_pane.dart` | 展示栏的网页与文档阅读界面 |
+| `app/lib/widgets/changed_files.dart` | 一轮回复下面那一行「改了哪些文件」 |
+| `app/lib/widgets/chat_mode_switch.dart` | 群聊模式的两段切换器：`lead`（负责人统筹）↔ `open`（全员群聊） |
+| `app/lib/widgets/chief_summary_card.dart` | 主控总汇总的右上角浮窗（规格 `docs/SPEC-CHIEF-SUMMARY.md` §4） |
+| `app/lib/widgets/composer_palette.dart` | 光标前是否正在输入 `@成员` 触发词 |
+| `app/lib/widgets/composer_paste_menu.dart` | 输入框右键 / 长按菜单：始终给一个「粘贴」，并统一走支持粘图的回调 |
+| `app/lib/widgets/confirmation_card.dart` | 确认卡片：不可撤销动作 / 高危动作 / 权限申请 |
+| `app/lib/widgets/connections_cards.dart` | 验证状态的文案 key |
+| `app/lib/widgets/connections_detail.dart` | 验证状态的文案 key |
+| `app/lib/widgets/connections_editor.dart` | 连接配置表单 |
+| `app/lib/widgets/connections_import.dart` | 本机连接选择与导入结果，凭据值不进入界面 |
+| `app/lib/widgets/connections_section.dart` | 应用目录、已配置连接与管理入口 |
+| `app/lib/widgets/context_chip.dart` | 会话头部那个「上下文 42%」的小圆环 |
+| `app/lib/widgets/conversation_people.dart` | 会话系统行的人员摘要 |
+| `app/lib/widgets/create_group_dialog.dart` | 「新建群」对话框 |
+| `app/lib/widgets/decision_section.dart` | 设置里的「快速决策」区块 |
+| `app/lib/widgets/default_model_picker.dart` | 配好模型组之后让用户挑一个默认模型 |
+| `app/lib/widgets/desktop_approval_section.dart` | 设置里「这台电脑上的批准与操作」面板（系统标签页，和授权面板同页） |
+| `app/lib/widgets/desktop_window_frame.dart` | 页面保持全尺寸，只在控制角绘制窗口操作 |
+| `app/lib/widgets/diagnostics_sheet.dart` | 后台诊断日志面板（Mac 实机 UX-4） |
+| `app/lib/widgets/floating_menu.dart` | 悬浮菜单里的一项 |
+| `app/lib/widgets/grants_section.dart` | 授权面板（设置在「系统」标签页里） |
+| `app/lib/widgets/group_limits_section.dart` | 设置里的「群聊轮次」区块 |
+| `app/lib/widgets/html_attachment_preview.dart` | HTML 附件的加载、预览和源码切换 |
+| `app/lib/widgets/language_card.dart` | 设置页的语言切换：点一下立即生效并落盘 |
+| `app/lib/widgets/lesson_adoption_banner.dart` | 候选经验「一键采纳」卡（C5） |
+| `app/lib/widgets/lessons_section.dart` | 经验库面板（设置在「技能」标签页里，技能库下面） |
+| `app/lib/widgets/local_capabilities_section.dart` | 「本机已装」区块：把用户在终端 pi 里已经装好的东西一键导进来 |
+| `app/lib/widgets/log_section.dart` | 设置里的「日志」：告诉用户日志在哪、一键打开目录 |
+| `app/lib/widgets/mcp_section.dart` | 兼容已有 MCP 面板入口，统一展示应用连接中心 |
+| `app/lib/widgets/md_quote.dart` | 带独立复制入口的引用正文 |
+| `app/lib/widgets/md_text.dart` | Markdown 渲染（面向 agent 输出，流式友好） |
+| `app/lib/widgets/message_actions.dart` | 长按消息 → 底部操作面板 |
+| `app/lib/widgets/message_anchor_rail.dart` | 聊天区右侧的滑轮式滚动条（可拖拽） |
+| `app/lib/widgets/mobile_alert_popup.dart` | /// 测试用：强制按移动端渲染（避免依赖真实平台） |
+| `app/lib/widgets/mobile_connect_section.dart` | 手机端「连接」页：我连的是哪台电脑 / 是不是加密 / 怎么换一台 |
+| `app/lib/widgets/model_capacity_fields.dart` | 模型卡片只展示和回传输入 |
+| `app/lib/widgets/model_group_editor.dart` | 设置里的「模型组」区块 |
+| `app/lib/widgets/model_picker_field.dart` | 给 bot 选模型 —— 精简分组辨识展示卡片 + 可展开原始编辑与列表挑选 |
+| `app/lib/widgets/model_setup_gate.dart` | 没有任何模型组时的强制引导 |
+| `app/lib/widgets/msg_quote_strip.dart` | 气泡上方的引用条：这条消息在回应谁、回应的是哪句话 |
+| `app/lib/widgets/msg_ref_chip.dart` | 展示私信接收方与往来数量，点击打开只读会话查看器 |
+| `app/lib/widgets/no_scrollbar.dart` | 不画滚动条（滚动本身照常可用） |
+| `app/lib/widgets/offline_html_view.dart` | 仅加载宿主生成的离线文档 |
+| `app/lib/widgets/pair_nearby.dart` | 附近的电脑：列表 + 搜索/重新搜索 |
+| `app/lib/widgets/pair_request_dialog.dart` | 弹在电脑上的"这台手机想连接，允许吗" |
+| `app/lib/widgets/permission_setup_gate.dart` | 首次授权页（规格 §13.2） |
+| `app/lib/widgets/progress_notice.dart` | 聚合展示部门进度回执，点击查看完整回执明细 |
+| `app/lib/widgets/reaction_bar.dart` | 把稳定 actorId 解析成当前显示名（Bot 改名后实时生效） |
+| `app/lib/widgets/room_panel.dart` | 点聊天顶部的胶囊 → 从右边滑出来的面板 |
+| `app/lib/widgets/room_pending_banner.dart` | 检测单个会话是否存在待用户确认 / 审批 / 回复的阻塞项 |
+| `app/lib/widgets/room_task_panel.dart` | 右侧面板里的任务区：这个会话当前的根任务与跟进情况 |
+| `app/lib/widgets/server_config_section.dart` | 设置里的「本机服务端」：查看并修改启动配置 |
+| `app/lib/widgets/sites_section.dart` | 系统接入面板（设置里的「系统接入」标签页） |
+| `app/lib/widgets/skeleton.dart` | 骨架屏：加载时给形状，不要留白 |
+| `app/lib/widgets/skills_library.dart` | 技能库面板（设置在「技能」标签页里） |
+| `app/lib/widgets/streaming_markdown_view.dart` | 自适应流式追字渲染器： |
+| `app/lib/widgets/task_board.dart` | 房间顶栏的「任务」浮层 —— **只读 TaskRun，不再有旧的 TaskItem 双轨 |
+| `app/lib/widgets/task_kanban.dart` | 全局任务看板（W5b）：四列 + 顶部统计 + 「只看等我的」+ 成员过滤 |
+| `app/lib/widgets/task_run_card.dart` | TaskRun 状态卡与详情：只展示状态与回调，不持状态机 |
+| `app/lib/widgets/task_run_sheet.dart` | TaskRun 详情页：状态、预算、缺项与任务级控制 |
+| `app/lib/widgets/task_waterfall_section.dart` | 集群全景：Token/费用仪表盘 + 子任务瀑布流 + 共享黑板（C5） |
+| `app/lib/widgets/teach_dialog.dart` | 「教它做一项任务」对话框 |
+| `app/lib/widgets/theme_toggle_button.dart` | 明暗模式切换按钮：一圈渐变环 + 旋转的日月图标 |
+| `app/lib/widgets/thinking_shimmer.dart` | 轻量级 Grok 风格思考流光：单层线性渐变 ShaderMask，零离屏模糊 |
+| `app/lib/widgets/thinking_slider.dart` | 粒子物理参数（确定性种子，避免每帧随机分配） |
+| `app/lib/widgets/toast.dart` | 轻提示（toast）—— 悬浮在窗口右上角，不占布局、不挡输入 |
+| `app/lib/widgets/tool_steps.dart` | 工具调用状态：默认只显示运行中提示 |
+| `app/lib/widgets/update_prompt.dart` | 更新提示：问用户要不要下载，确认后才真正开始下载 |
+| `app/lib/widgets/user_msg_error_hint.dart` | 用户气泡下方的失败提示 |
+| `app/lib/widgets/user_name_section.dart` | 设置里的「我是谁」 |
+| `app/lib/widgets/window_buttons.dart` | 角落中的轻量控制簇 |
+| `app/lib/widgets/window_escape_guard.dart` | 窗口逃生口：`Esc` 关最上面一层，`Ctrl/⌘ + Shift + Q` 退出应用 |
+| `app/lib/widgets/window_resize_overlay.dart` | 算出"拖动之后窗口该是哪块矩形"（逻辑像素） |
+| `app/lib/widgets/window_title_bar.dart` | 窗口缩放组件与几何计算的公共导出 |
+| `app/lib/window_actions.dart` | 窗口状态与原生动作端口 |
+| `app/lib/window_chrome.dart` | 整个窗口共用同一动作控制器与平台布局 |
+| `app/lib/window_escape.dart` | 窗口的**逃生口**（规格 `spec-intent-and-habits-v1.md` §2 第 3 条） |
+| `app/lib/window_state.dart` | 窗口位置/大小记忆 |
+| `app/lib/ws_frame.dart` | 共享 WS 帧解码：直连文本帧、relay 二进制 UTF-8 JSON 都接受 |
+| `app/lib/ws_presence.dart` | 手机端 / 桌面端的「可见性」口径（与服务端 `ws-presence.js` 配对） |
 
-### 「一个事实只存一份」的几处约定
+> 其中 24 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
+<!-- module-map:auto:end -->
 
-| 事实 | 唯一来源 | 谁读它 |
-|---|---|---|
-| 动作多危险 / 能不能撤销 / 要不要目标 | `action-catalog.js` 的 `ACTIONS` | 网关审计、确认框架、迁移授权 |
-| 哪些工具产生哪个动作 | `action-catalog.js` 的 `TOOLS` | 网关覆盖面、迁移授权 |
-| 只读模式放行哪些工具 | `role-tools.js` 的 `READONLY_ALLOW` | 会话工具集、迁移授权（只读档） |
-| 谁是主 Bot / 谁能单用某工具 | `role-tools.js` 的 `CHIEF_ONLY_TOOLS` | 会话工具集、迁移授权 |
-
-以前「动作多危险」被抄成三份，实测后果是审计里 risk 恒为 null、
-窄范围授权靠“认不出目标”就能绕过。加新动作时照上面四处对齐。
-
-## 客户端 `app/lib`
-
-| 位置 | 职责 |
-|---|---|
-| `app_state.dart` | 连接、房间、消息、流式、任务、定时任务、模型组…（**状态与请求**） |
-| `attachment_deletions.dart` | 附件删除版本与缓存过滤，拒绝旧请求结果；重连遗漏删除事件时使历史缓存失效 |
-| `models.dart` | 数据模型：Msg / Room / Bot / TaskItem / Automation / ChangedSummary… |
-| `task_run_models.dart` / `task_run_merge.dart` | TaskRun 用户投影解析与纯合并：revision/sequence/storeVersion、旧回包拒绝、缺口检测 |
-| `tasks/task-request-result.js` | 请求终态投影：WS request.result 与 HTTP 查询共用 |
-| `bootstrap/task-host.js` | 生产启动唯一任务宿主装配：一个 runtime、默认验收 access、recover/关闭生命周期 |
-| `coordination/task-insight-tool.js` | 主控自然语言任务进度查询/修订工具；稳定命令身份与重放 |
-| `tasks/task-expert-tool.js` | 负责人专业验收判断记录；机械验收消费同任务/版本/条件判断 |
-| `relay/agent.js` | relay 本地桥接；诊断 path query 脱敏 |
-| `tasks/task-commands.js` | 命令回执/阶段恢复/应用事实/作用域预检唯一入口；路由只翻译 HTTP |
-| `request_outbox.dart` | 请求完整信封持久化、原操作重传、服务归属与 ACK 阶段清理 |
-| `task_run_api.dart` / `task_run_controller.dart` | 任务 HTTP 协议与控制器：连接 epoch、快照/增量、幂等命令；协议见 `docs/TASK-RUN-PROTOCOL.md` |
-| `widgets/task_run_card.dart` / `widgets/task_run_sheet.dart` | 聊天入口状态卡与任务详情/任务级控制；只展示与回调。C5 起详情弹窗打开即 `fetchDetail` 并嵌入瀑布流 |
-| `widgets/task_waterfall_section.dart` | 集群全景面板：Token/费用仪表盘（预算进度、按成员/模型消耗）+ 子任务瀑布流（甘特条、分身/档位/复核/worktree 徽章、「放行」）+ 共享黑板 |
-| `widgets/lesson_adoption_banner.dart` | 候选经验「一键采纳卡」：0 条时 0 像素；无证据禁用采纳；最多 2 条 + 「还有 N 条」 |
-| `task_run_waterfall_models.dart` | C5 明细模型（`TaskRunWaterfall` / `Item` / `Telemetry` / `Critic` / `Worktree` / `BlackboardEntry`）；经 `task_run_models.dart` re-export，外部 import 不变 |
-| `ws_frame.dart` | 共享 WS 帧解码：文本/合法 UTF-8 二进制 JSON，直连与 relay 共用 |
-| `api.dart` | HTTP 封装（含分片上传 `uploadChunked`） |
-| `update_info.dart` | 更新响应解析 + 要不要提示的规则（纯逻辑，有测试） |
-| `widgets/update_prompt.dart` | 更新提示弹窗、带进度下载、下载完成提示 |
-| `widgets/skills_library.dart` | 技能库面板：搜索/增删改/启停/导入 SKILL.md |
-| `connections_models.dart` / `connections_filters.dart` / `connections_controller.dart` | 应用连接模型、搜索与状态判定、请求和会话切换防护 |
-| `widgets/connections_*.dart` | 应用连接目录、卡片、编辑、导入及工具与 Bot 分配详情；说明见 `docs/APP-CONNECTIONS.md` |
-| `app/lib/server/options.dart` | 启动配置、端口与数据目录的环境变量映射、启动结果 |
-| `app/lib/server/locate.dart` | 服务端/Node/npm 定位；支持 macOS App Resources、Windows 的 nvm-windows / fnm / Volta / Scoop、PATH 与用户覆盖；版本目录按数值降序 |
-| `app/lib/server/health.dart` | 有大小上限的健康响应读取与服务身份格式校验（纯逻辑） |
-| `app/lib/server/spawn_posix.dart` | POSIX 独立进程组启动脚本，日志直写文件并释放辅助进程 |
-| `app/lib/server/supervisor.dart` / `app/lib/server/launcher.dart` / `app/lib/server/server_log.dart` | 进程与 PID 管理、启动编排及日志；Windows/POSIX 平台分流 |
-| `model_group_capacity.dart` | 模型卡片草稿、稳定行标识、容量解析与保存协议（纯逻辑） |
-| `model_selection_save.dart` / `bot_model_selection.dart` | 模型即时保存的串行队列、最后选择优先、响应未知处理与服务端标识同步 |
-| `html_preview_*.dart` / `widgets/html_attachment_preview.dart` / `widgets/offline_html_view.dart` | 有界HTML读取、隔离文档、平台策略与预览界面；说明及验收入口见 `docs/HTML-PREVIEW.md` |
-| `chat_scroll_follow.dart` | 聊天追底调度：帧后挂载、有限补跳、用户滚动取消和内容尺寸变化跟随 |
-| `chat_input_action.dart` | 聊天输入的平台动作：桌面保留原生换行，移动软键盘使用发送；按键发送仍由输入组件处理 |
-| `progress_messages.dart` | 回执结果判定、发送人去重和连续回执分组（纯逻辑） |
-| `widgets/progress_notice.dart` / `widgets/conversation_people.dart` | 回执入口与明细、限宽的人员摘要；状态及分组规则来自逻辑层 |
-| `widgets/model_group_editor.dart` | 模型组编辑装配：接口配置、独立模型卡片、思考强度选项拉取、连接测试与保存 |
-| `widgets/model_capacity_fields.dart` | 模型卡片与列表摘要展示；单独编辑 ID、显示名、上下文窗口、最大输出与思考强度，向上回传操作 |
-| `widgets/server_config_section.dart` | 共用本机启动配置对话框，保存后调用状态层重启并报告结果 |
-| `screens/host_connect_screen.dart` | 宿主启动与失败页；重试、查看日志和打开启动配置 |
-| `screens/` | 页面：home_shell / chat_screen / rooms_screen / bots_screen / settings / pair / scan |
-| `widgets/` | 可复用组件：`tool_steps`、`changed_files`、`task_board`、`automation_sheet`、`ask_card`、**`approval_card`**、`md_text`、`attachment_view`、`avatar*`、`desktop_window_frame`… |
-| `widgets/avatar_character.dart` / `widgets/avatar_character_painter.dart` | 稳定角色参数与缓存的伪三维绘制；不管理交互或动画资源 |
-| `widgets/avatar_projection.dart` | 视线到yaw/pitch的透视变换，供前脸、眼睛与侧壁共用（纯逻辑） |
-| `widgets/avatar_solid.dart` | 连续侧壁网格、顶点颜色及同向实体覆盖面，按深度排列三角面 |
-| `widgets/blob_avatar.dart` / `widgets/avatar_life.dart` | 头像交互、动画生命周期、指针阻尼与群成员组合；设计约束见 `docs/AVATAR.md` |
-| `theme.dart` | 颜色/字号/圆角；新增图标需核对当前依赖字体的实际字形 |
-| `theme_colors.dart` | 从主控头像色派生按钮、用户气泡、链接和选中颜色；按文字与背景对比度调整亮度，状态色独立 |
-| `avatar_appearance.dart` / `widgets/avatar_appearance_picker.dart` | 头像颜色与形状校验、种子回退和外观编辑草稿；保存复用 Bot 更新接口 |
-| `appearance_save_controller.dart` / `bot_appearance_save.dart` | 按服务连接与 Bot 共用外观自动保存队列；连续选择合并为最后一次，失败可重试 |
-| `widgets/bot_appearance_section.dart` / `widgets/bot_appearance_controls.dart` | 头像下的形象和颜色入口，连接保存状态；私聊详情、群聊成员与花名册共用 |
-| `markdown_inline.dart` / `widgets/md_quote.dart` | 共用行内文本解析、邮箱识别、引用正文复制和引用块展示；选择范围由 `md_text` 统一管理 |
-| `clipboard_image.dart` / `clipboard_image_macos.dart` | 剪贴板图片平台分流；Windows PowerShell、macOS PNG/TIFF 读取与临时文件清理 |
-| `l10n/` | 界面文案：区域化扁平 key 词表（中英同放）、语言切换与查询；`L10n.s(context).t(key)` 取值，`tf` 做插值 |
-| `token_count.dart` | 容量单位换算：`1M` / `256K` / 纯数字三种写法等价；裸小数不合法 |
-| `paste_paths.dart` | 粘贴文本里的文件路径识别：整段路径与「文字+路径」两种形态，只认真实存在的文件，完整链接不参与路径匹配 |
-| `error_text.dart` | 服务端错误码 → 当前语言文案；词表缺该 code 时退回服务端原文 |
-| `widgets/model_setup_gate.dart` / `widgets/default_model_picker.dart` | 无模型组时的配置引导与默认模型选择 |
-| `window_state.dart` | 窗口位置/大小记忆：编码、解析、夹回可见区（纯函数） |
-| `window_actions.dart` | 共用窗口动作控制器，处理原生放大/还原、最小化、关闭、拖动及全屏状态 |
-| `window_chrome.dart` | 分栏边缘归属、标题工具区局部避让和空白拖拽区，不预留全宽标题行 |
-| `widgets/desktop_window_frame.dart` / `widgets/window_buttons.dart` | 全高页面与角落自绘窗口控制簇；Mac 左侧、Windows 右侧，共用主题和操作符 |
-| `widgets/window_resize_overlay.dart` | Windows/Linux 原生缩放热区和几何函数；Mac 不挂载此覆盖层 |
-| `browser_pane_state.dart` | 右侧通用展示栏状态：开关、历史、网页/文件模式与交互活动记录 |
-| `browser_navigation.dart` | 同一 WebView 内的导航序号、主框架地址链和错误归属判定，规范化空根路径并保留查询区别 |
-| `desktop_pane_layout.dart` | 桌面实际栏宽分配、偏好压缩与附件内联预览的可用空间判定（纯逻辑） |
-| `attachment_external_open.dart` | 附件外部打开状态、并发请求合并及下载到系统程序的交接 |
-| `attachment_preview_request.dart` | 不可变附件预览请求、格式识别与原始/展示地址派生 |
-| `widgets/attachment_preview_scope.dart` / `attachment_preview_router.dart` | 真实布局约束下的统一附件入口，选择右侧阅读栏或独立二级页 |
-| `widgets/attachment_preview_content.dart` / `attachment_preview_surface.dart` | 两种阅读位置共用的文件内容与二级预览容器，HTML保持离线沙箱 |
-| `widgets/attachment_actions.dart` | 文件预览工具栏中的下载、系统打开与状态反馈 |
-| `browser_platform_policy.dart` | 展示栏的导航与 webview 策略（放开 cookies/localStorage 以便登录，但禁 file:/JS bridge）；与附件预览沙箱是两套配置 |
-| `widgets/browser_pane.dart` | 展示栏界面：地址栏 + 前进后退 + webview；PDF 交内核阅读器渲染真版式 |
-| `app_log.dart` | 界面层错误落盘（app.log）、打开日志目录 |
-
-界面约定：
-
-- 面板类组件拆成 `widgets/xxx_sheet.dart`：组件只做展示与回调，
-  "打开面板"的装配写成同文件的 `showXxxSheet(context, state, room)`；
-  页面里只留一行调用。
-- 新增图标一律用 `LucideIcons.*`（不用 Material 的 `Icons.*`）。MaterialIcons 字体
-  已被 tree-shake 到 ~2.7KB，混用有"真机空白、组件测试发现不了"的风险；
-  确已存在且能渲染的旧 `Icons.*` 不必回改。详见 `docs/PITFALLS.md` 第 7 条。
-- 加完图标要 `flutter clean` 后再 release 构建并验真机。
-
-## 已知偏大的文件（下次优先拆）
-
-| 文件 | 行数 | 计划拆法 |
-|---|---|---|
-| `app/lib/screens/chat_screen.dart` | ~3747 | 消息列表 / 输入区 / 顶栏 三块独立；消息气泡单独成文件 |
-| `app/lib/app_state.dart` | ~3464 | 连接、消息、任务与设置模块拆成协作者 |
-| `server/src/pi-runner.js` | ~5290 | Phase 2 拆分目标：`runtime/model-hub.js` + `runtime/turn-runner.js` + `runtime/memory-compactor.js` |
-| `server/src/store.js` | ~2870 | 按域拆：rooms / bots / tasks / automations / persist（保持 `createStore` 单一入口） |
-
-## 测试地图
-
-| 层 | 命令 |
-|---|---|
-| 服务端统一入口 | `cd server && node tests/all.mjs`（无需真实模型，具体文件以入口列表为准） |
-| 额外本机中转回归 | `cd server && node tests/relay.mjs`、`node tests/relay-limits.mjs`（随机端口与假服务端） |
-| 自建样本解析 | `cd server && node tests/extract.mjs`（不设置外部样本环境变量时只读自建样本） |
-| 客户端全量 | `cd app && flutter test` |
-| 静态检查 | `cd app && flutter analyze` |
-| macOS 打包 | `./scripts/pack-macos.sh`（完整 Xcode 原生构建；`--no-build` 复用已有 Release App） |
-| Windows 打包 | `powershell -File scripts/pack-windows.ps1`（临时目录干净构建后回填 Release；扫描本机路径与 `.pdb`；`-NoBuild` 复用、`-WithNode` 带 node.exe、`-Zip` 出压缩包） |
-| 打包脚本单测 | `node scripts/tests/all.mjs`；macOS 分支 `bash scripts/tests/pack-macos-test.sh`；Windows 分支 `powershell -File scripts/tests/pack-windows-test.ps1` |
-| `tasks/task-guardrails.js` | 长任务护栏（T6）：`classifyNonRetriableFailure()` 判定「不必再试」的失败（`decideRetry` 的 auth/quota/aborted + 模型配置缺失 + 执行器显式 `impossible`/`nonRetriable` + 审批被拒），**明确放行** 429/5xx/model-idle/空回复/context_length/普通工具错；`handBackBlockedBy()` 判断父任务是否该跳过「取消并交回负责人重排」。纯函数，接线在 `task-supervisor.js`（`stopForNonRetriable`）与 `task-controls.js` |
+## 测试地图
+
+| 层 | 命令 |
+|---|---|
+| 服务端统一入口 | `cd server && node tests/all.mjs`（无需真实模型，具体文件以入口列表为准） |
+| 额外本机中转回归 | `cd server && node tests/relay.mjs`、`node tests/relay-limits.mjs`（随机端口与假服务端） |
+| 自建样本解析 | `cd server && node tests/extract.mjs`（不设置外部样本环境变量时只读自建样本） |
+| 客户端全量 | `cd app && flutter test` |
+| 静态检查 | `cd app && flutter analyze` |
+| macOS 打包 | `./scripts/pack-macos.sh`（完整 Xcode 原生构建；`--no-build` 复用已有 Release App） |
+| Windows 打包 | `powershell -File scripts/pack-windows.ps1`（临时目录干净构建后回填 Release；扫描本机路径与 `.pdb`；`-NoBuild` 复用、`-WithNode` 带 node.exe、`-Zip` 出压缩包） |
+| 打包脚本单测 | `node scripts/tests/all.mjs`；macOS 分支 `bash scripts/tests/pack-macos-test.sh`；Windows 分支 `powershell -File scripts/tests/pack-windows-test.ps1` |
+| `tasks/task-guardrails.js` | 长任务护栏（T6）：`classifyNonRetriableFailure()` 判定「不必再试」的失败（`decideRetry` 的 auth/quota/aborted + 模型配置缺失 + 执行器显式 `impossible`/`nonRetriable` + 审批被拒），**明确放行** 429/5xx/model-idle/空回复/context_length/普通工具错；`handBackBlockedBy()` 判断父任务是否该跳过「取消并交回负责人重排」。纯函数，接线在 `task-supervisor.js`（`stopForNonRetriable`）与 `task-controls.js` |

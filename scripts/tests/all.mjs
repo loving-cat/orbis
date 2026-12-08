@@ -9,6 +9,7 @@ const tests = [
   'check-style-test.mjs',
   'check-js-symbols-test.mjs',
   'check-release-meta-test.mjs',
+  'sync-module-map-test.mjs',
   'check-licenses-test.mjs',
   'stage-macos-build-test.mjs',
   'prepare-macos-bundle-test.mjs',

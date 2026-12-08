@@ -89,6 +89,9 @@ jobs:
           # 发版元数据红线（版本号一致且纯 semver / 三个平台的应用标识锁定）。
           # 这些改错了不会立刻报错，只会在发版那天变成「装不上 / 权限全失效 / 装出两份」。
           node scripts/check-release-meta.mjs
+          # 模块地图（docs/MODULE-MAP.md 的全量索引段）必须和源码一致：
+          # 文件加了没登记、文件头改了没同步，都在这里红。修法见输出的那一行。
+          node scripts/sync-module-map.mjs --check
       - name: Third-party license ledger
         # 两件事：① 不许 GPL/AGPL/未声明许可证随包分发（规格 §14.2）；
         # ② 清单必须跟机器对得上 —— 加了依赖、忘了重新生成 docs/LICENSES.md 就红。

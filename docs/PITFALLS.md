@@ -6,32 +6,22 @@
 
 ## 1. pi SDK：`execute` 的第一个参数是 `toolCallId`，不是 `params`
 
-**症状**：所有自定义工具拿到的参数都是 `undefined`，建出来的 bot 全叫「新 Bot」，模型也全是默认。
+> **已由门禁自动拦截**：`scripts/check-js-symbols.mjs` 扫工具定义对象的 `execute` 形参，
+> 恰好 1 个形参直接红。
 
-**根因**：pi 1.2.0 的签名是
-```ts
-execute(toolCallId: string, params: Static<TParams>, signal, onUpdate, ctx)
-```
-写 `execute: async (params) => {...}` 时，`params` 实际拿到的是那个 id 字符串。
-
-**修法**：`execute: async (_toolCallId, params) => {...}`。
+签名是 `execute(toolCallId, params, signal, onUpdate, ctx)`。写成 `async (params)` 时那个变量
+拿到的是 id 字符串 —— 症状是所有工具参数都是 `undefined`，建出来的 bot 全叫「新 Bot」。
+修法：永远写 `async (_toolCallId, params) => …`。
 
 ---
 
 ## 2. pi SDK：工具返回值必须是 `{content:[{type:'text',text}], details}`
 
-**症状**：工具执行了（日志有记录），但模型说"list_models 全程返回空内容，我拿不到可用的 slug"。
+> **已由门禁覆盖一半**：`check-js-symbols` 的 TS2305/2614 拦「导错成员/默认导出」；
+> 返回形状本身靠下面两个工厂，别再手写对象。
 
-**根因**：写成了 `{ text: '...', details: {} }`。`AgentToolResult` 的定义是
-```ts
-interface AgentToolResult<T> {
-  content: (TextContent | ImageContent)[];   // ← 模型看到的是这个
-  details: T;
-  isError?: boolean;
-}
-```
+模型看到的是 `content`，`{ text, details }` 这种写法在日志里是「成功」、模型那边是空内容。
 
-**修法**：
 ```js
 const ok   = (text, details = {}) => ({ content: [{ type: 'text', text }], details });
 const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], details, isError: true });
@@ -51,11 +41,10 @@ const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], detai
 
 ## 4. `xlsx` 的 ESM 导入：`readFile` 只在 default 导出上
 
-**症状**：`XLSX.readFile is not a function`。
+> **已由门禁自动拦截**：`check-js-symbols` 的 TS2305/2614 —— 命名空间里没有 `readFile`，
+> 编译期就红，不用等 `XLSX.readFile is not a function`。
 
-**根因**：`import * as XLSX from 'xlsx'` 拿到的命名空间里只有 `read/write/utils/...`，`readFile` 挂在 default 上。
-
-**修法**：`import XLSX from 'xlsx'`。
+修法：`import XLSX from 'xlsx'`（`read/write/utils` 在命名空间上，`readFile` 只在 default 上）。
 
 ---
 
@@ -85,26 +74,23 @@ mammoth.convertToMarkdown({ path: file }, {
 
 ## 6. `pdf-parse` 新版 API 完全不同
 
-v2 是 `new PDFParse({ data: buffer })` + `await parser.getText()`，没有 `pdf-parse/lib/pdf-parse.js` 这个子路径（`exports` 里没暴露，import 会报 "Package subpath not defined"）。
+> **已由门禁自动拦截**：`check-js-symbols` 的 TS2307/2305 —— 子路径不在 `exports` 里、
+> 命名导出对不上，编译期先红。
+
+v2 是 `new PDFParse({ data: buffer })` + `await parser.getText()`；`pdf-parse/lib/pdf-parse.js`
+这个子路径已经不存在（运行期才报 "Package subpath not defined"）。
 
 ---
 
 ## 7. Flutter 图标 tree-shaking 缓存：新增图标后不清缓存会渲染成空白
 
-**症状**：新加了一个设置齿轮按钮，圆圈里什么都没有。字体只有 6660 字节。
+> **已由门禁自动拦截**：`scripts/style-guards.mjs`（经 `check-style.mjs`）的 `Icons.*` 棘轮 ——
+> 存量 7 个文件 11 处只降不升，新增一律红，提示改用 `LucideIcons.*`。
 
-**根因**：release 构建会把 MaterialIcons 从 1.6MB tree-shake 到几 KB。**新增图标后如果没清缓存，Windows 构建会直接复用上一次 tree-shake 出来的字体**，新图标的字形不在里面。
-
-**修法**：`flutter clean` 后重建（字体变成 8288 字节就对了）。**以后加图标记得 clean**。
-
-**规则（2026-10 更新）**：
-- 新代码**只用 `LucideIcons.*`**，不用 `Icons.*`（Material）。项目 UI 统一 Lucide，
-  MaterialIcons 字体长期被 tree-shake 到约 2.7KB（几乎是空壳），混用就有"真机空白、
-  组件测试发现不了"的风险。
-- 已经存在的 `Icons.*` 不用专门去改（`settings_screen` / `app_logo` 等处还在用，
-  它们能正常渲染说明字形被保留住了）；**新增的一律用 Lucide**。
-- 加完图标跑一次 `flutter clean && flutter build windows --release` 再验真机，
-  别只在热重载里看。
+症状：新加一个设置齿轮按钮，圆圈里什么都没有，字体只有 6660 字节。release 会把
+MaterialIcons 从 1.6MB tree-shake 到几 KB，**新增图标后没清缓存就复用上一次的字体**。
+修法：`flutter clean` 后重建（字体 8288 字节就对了）；新代码**只用 `LucideIcons.*`**，
+加完图标跑一次 `flutter clean && flutter build windows --release` 再验真机。
 
 ---
 
@@ -808,46 +794,15 @@ DNS rebinding 防护只认本机名和局域网 IP，带对 token 的请求也�
 
 ## 46. 本机的 `PUB_HOSTED_URL` 会把 `pubspec.lock` 全染成镜像地址
 
-**症状**：`flutter clean` 之后跑 `flutter pub get`（在 `app/` 里），接着 `pack-windows.ps1`
-直接失败：
+> **已由门禁自动拦截**：`scripts/check-licenses.mjs --check` 把 lockfile 的源（pubspec / cargo）
+> 按版本严比，镜像地址漂移会红；`app/pubspec.lock` 也必须是 0 diff。
 
-```
-ERROR: locked dependency resolution failed (65)
-```
-
-`git diff app/pubspec.lock` 能看到 100 多处改动，全是同一行：
-`url: "https://pub.dev"` → `url: "https://pub.flutter-io.cn"`。
-
-**根因**：`pub get` 会把**当前生效的 hosted URL** 写进锁文件。本机如果设了
-`PUB_HOSTED_URL=https://pub.flutter-io.cn`（国内镜像），锁文件就被整体改写。
-而 `pack-windows.ps1` 在构建前会比对 `pubspec.lock` 的 SHA256
-（脚本里 `flutter pub get --enforce-lockfile` 那段），锁文件被改过就直接停 ——
-这是为了防「锁定依赖被悄悄升级」，副作用是本机镜像也会触发它。
-
-**为什么会漏**：打包脚本自己会 `$env:PUB_HOSTED_URL = "https://pub.dev"`（构建期临时覆盖，
-结束后还原），所以**走脚本是安全的**。踩坑的是中间那一步手工操作 ——
-`flutter clean` 之后顺手在 `app/` 里跑了个 `flutter pub get` 补依赖，
-那一次没带覆盖、用了本机镜像，锁文件当场被改写。构建脚本再比对 SHA 就炸了。
-
-（`FLUTTER_STORAGE_BASE_URL` 脚本没管，但它只影响 artifact 下载源，不写进锁文件。）
-
-**修法**：
-```bash
-# clean 之后要手动补依赖时，强制走公网（和打包脚本保持一致）
-PUB_HOSTED_URL=https://pub.dev flutter pub get
-
-# 万一已经被污染，直接还原（锁文件本来就是提交进仓库的）
-git checkout -- app/pubspec.lock
-```
-
-**别做的事**：把污染后的锁文件提交上去 —— 那会让所有走 pub.dev 的机器（含 CI）
-解析到镜像地址，等于把发布链路绑死在某台机器的本地配置上。
-
-**自查**：
-```bash
-git status --porcelain app/pubspec.lock   # 应该没有输出
-grep -c "pub.flutter-io.cn" app/pubspec.lock   # 应该是 0
-```
+症状：`pack-windows.ps1` 报 `locked dependency resolution failed (65)`，`git diff app/pubspec.lock`
+一百多处同一行 `https://pub.dev` → `https://pub.flutter-io.cn`。
+根因：`pub get` 会把**当前生效的 hosted URL** 写进锁文件；打包脚本构建期临时覆盖成 pub.dev
+（所以走脚本是安全的），踩坑的是中间那步手工 `flutter clean` 之后顺手跑的 `flutter pub get`。
+修法：`PUB_HOSTED_URL=https://pub.dev flutter pub get`；已被污染就 `git checkout -- app/pubspec.lock`。
+**别把污染后的锁文件提交上去** —— 那会把所有走 pub.dev 的机器（含 CI）绑死在某台机器的本地配置上。
 
 ---
 

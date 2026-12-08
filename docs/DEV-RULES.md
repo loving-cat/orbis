@@ -1,4 +1,4 @@
-# Orbis 开发铁规（v1.1）
+# Orbis 开发铁规（v1.2）
 
 > 给人和 AI Agent 的**入口页**：这里只写规则本身，细节在别处。
 >
@@ -118,13 +118,50 @@
   发现不兼容许可证就先换依赖或停用，别只改清单蒙过去；新依赖的一笔提交里
   一起补清单。
 
+### 1.13 符号必须导得进来、工具 `execute` 必须两参
+
+- **规则**：`server/src` 里不许有「用了没导」「导了对方没有」「模块路径写错」；
+  工具定义的 `execute` 要么是 `(_toolCallId, params)` 起步，要么是真无参 / 恒拒绝的占位工具。
+  这一类事故的共同点是**编译期就能判、运行期才炸**（被 try/catch 吞掉，或只在某条分支上）。
+- **检查**：`node scripts/check-js-symbols.mjs`（TS2304/2552/2305/2307/2614 + AST 形参检查；
+  CI 挂在装了 devDependencies 的 sdk-types job）
+- **红了怎么办**：漏导就补 import；路径写错就改路径；工具形参按 SDK 签名写。
+  别用 try/catch 把它藏起来 —— 被吞掉的 ReferenceError 只会变成「功能静默失效」。
+
+### 1.14 Flutter 图标只用 Lucide、循环里不重新编译正则
+
+- **规则**：新代码一律 `LucideIcons.*`（存量 `Icons.*` 只降不升，基线在
+  `scripts/style-guards.mjs` 的 `ICONS_BASELINE`）；`for` / `while` / `do` 的**循环体**里
+  不许 `new RegExp(...)` / `RegExp(...)`（循环头里构造只编译一次，允许）。
+- **检查**：`node scripts/check-style.mjs`（风格守卫部分，判定在 `scripts/style-guards.mjs`）
+- **红了怎么办**：图标换成 `LucideIcons.*`；正则提到函数顶部/模块级 `final` 缓存起来。
+  确实必须每轮重建的，在那一行（或上一行）写 `regex-loop-ok: <原因>` 并说明为什么。
+
+### 1.15 发版元数据锁定
+
+- **规则**：`server/package.json` 与 `app/pubspec.yaml` 版本一致且都是纯 semver；
+  Android `applicationId`、macOS `PRODUCT_BUNDLE_IDENTIFIER`、Windows Inno `AppId` 三个
+  身份标识不许改（后果见 `docs/RELEASE.md` §6）。
+- **检查**：`node scripts/check-release-meta.mjs`（CI 的 server job）
+- **红了怎么办**：版本号只改一处就补另一处；三个标识确实要改，先读 `docs/RELEASE.md`
+  确认你接受「装不上更新 / 权限全失效 / 并列装两份」的后果。
+
+### 1.16 模块地图必须与源码一致
+
+- **规则**：`docs/MODULE-MAP.md` 的全量索引段由生成器维护（文件清单 + 文件头首句），
+  不许手改；加文件、改文件头之后要重新生成。
+- **检查**：`node scripts/sync-module-map.mjs --check`
+- **红了怎么办**：`node scripts/sync-module-map.mjs --write` 重新生成并一起提交。
+  想改某个文件的职责说明，去改那个文件开头的注释。
+
 ## 2. 评审清单（不自动检查，review 时逐条看）
 
 - **新业务域不进那 7 个超大文件。** 拆大文件时先抽接口、再搬实现，同一步里不改行为。
 - **模型/外部系统的结构化输出**必须过「解析 → 白名单或 schema 校验 → 归一与降级」，
   不能直接写进状态或 UI。用一个“乱输出”的假实现跑一遍，系统应该降级而不是崩。
 - **改系统提示或工具描述要带回归测试。** 能用机制或 promptSnippet 解决的，不加静态规则。
-- **控制流尽量平**（卫语句、查表）。热路径上不做 IO；不在循环里 `new RegExp` 或做序列化。
+- **控制流尽量平**（卫语句、查表）。热路径上不做 IO，也不做序列化
+  （「循环里 `new RegExp`」已经从这一节升到 1.14 的硬门禁）。
 - **注释写“为什么”和外部平台的怪癖。** 改代码时顺手清掉过时或错位的注释；
   插入新函数时别把旧 JSDoc 挤离它原来的函数。
 - **日志和错误信息不回显 token、凭据、本机私密路径**，包括 URL 里的 `?token=`。
@@ -135,8 +172,11 @@
 ## 3. 提交前自检（可直接复制，与 `.github/workflows/ci.yml` 一致）
 
 ```powershell
+node scripts/check-js-symbols.mjs
 node scripts/check-style.mjs
 node scripts/check-spec-progress.mjs
+node scripts/check-release-meta.mjs
+node scripts/sync-module-map.mjs --check
 node scripts/check-legacy.mjs --strict
 node scripts/check-secrets.mjs
 node scripts/check-licenses.mjs --check
@@ -166,5 +206,6 @@ cd app; $env:PUB_HOSTED_URL='https://pub.dev'; flutter pub get --enforce-lockfil
 
 | 版本 | 主要变迁 |
 |---|---|
+| v1.2 | 新增 1.13「符号与工具签名」（`scripts/check-js-symbols.mjs`，编译期拦漏导/坏路径/单参 execute）、1.14「图标与循环正则」（`scripts/style-guards.mjs`）、1.15「发版元数据锁定」（`scripts/check-release-meta.mjs`）、1.16「模块地图同步」（`scripts/sync-module-map.mjs --check`）；「不在循环里 `new RegExp`」从第 2 节升到 1.14；第 3 节自检同步加四条命令。 |
 | v1.1 | 补 1.12「第三方许可证清单与代码一致」（`scripts/check-licenses.mjs --check` 已是真闸门，进 CI 的 server job 与 app job），第 3 节提交前自检同步加入该命令。 |
 | v1.0 | 首版：把散在 check-style / check-capability-drift / check-consistency / check-spec-progress / check-legacy / check-secrets 里的铁规收拢成一页；新增文件体积棘轮（500 行上限 + 历史大文件只降不升 + `ratchet-raise` 口子）；评审清单与提交前自检独立成节。 |
