@@ -59,6 +59,10 @@ export function createDeltaCoalescer({
       }
       byMsg.delete(msgId);
     }
+    // ★ 发完就把它从 pending 里摘掉：留一个空 Map 在 pending 里，
+    //   `flush()` 的 `pending.size === 0` 永远不成立 → 定时器每 250ms 空转一次
+    //   （一窗发完之后还在跑，直到这个客户端断开）。
+    if (byMsg.size === 0) pending.delete(client);
   };
 
   const flush = () => {
@@ -98,6 +102,8 @@ export function createDeltaCoalescer({
       if (!byMsg || !msgId) return false;
       const hit = byMsg.delete(msgId);
       if (byMsg.size === 0) pending.delete(client);
+      // 最后一帧也被丢掉了：没有待发帧就别让定时器空转
+      if (pending.size === 0) stop();
       return hit;
     },
 
@@ -116,12 +122,15 @@ export function createDeltaCoalescer({
         if (!slot.delta && !slot.steps) byMsg.delete(msgId);
       }
       if (byMsg.size === 0) pending.delete(client);
+      if (pending.size === 0) stop();
       return dropped;
     },
 
     /** 客户端断开：清掉它的全部待发帧。 */
     dropClient(client) {
-      return pending.delete(client);
+      const hit = pending.delete(client);
+      if (pending.size === 0) stop();
+      return hit;
     },
 
     /** 立即发完并停表（测试与优雅退出用）。 */

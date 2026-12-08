@@ -111,6 +111,12 @@ cd .. && node scripts/check-style.mjs && node scripts/check-spec-progress.mjs \
 git commit -am "chore(release): X.Y.Z" && git tag vX.Y.Z && git push origin main vX.Y.Z
 
 # 4. 各平台构建（从 tag 对应的提交构建，不要从半路的分支）
+# 4a. Windows 原生 helper 先编（干净机器上必须做；产物在 server/resources/）
+#     没改 native/ 时可以跳过 —— 前提是 server/resources/*.exe 已齐、
+#     且与当前版本一致（check-spec-progress 会核这些路径，缺了就是本地文档对不上）
+powershell -File scripts/build-sandbox-win.ps1      # → server/resources/orbis-sandbox.exe
+powershell -File scripts/build-desktop-win.ps1      # → server/resources/orbis-desktop-win.exe
+# 4b. 安装包与客户端产物
 powershell -File scripts/pack-windows.ps1 -WithNode -Zip   # dist/orbis-windows{,.zip}
 powershell -File scripts/pack-windows-setup.ps1            # dist/orbis-windows-v<版本>-setup.exe
 ./scripts/pack-macos.sh                                    # dist/orbis-macos-v<版本>.dmg

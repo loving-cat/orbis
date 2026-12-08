@@ -38,6 +38,15 @@ bool visibleForPlatform({
     ? mobileVisibleFor(lifecycle)
     : desktopVisibleFor(lifecycle: lifecycle, minimized: minimized, hiddenInTray: hiddenInTray);
 
+/// 服务端到底认不认 `presence` 这条命令。
+///
+/// ★ 为什么必须问一句再发：≤2.1.3 的老服务端没有这条命令，收到就是
+/// `unknown command: presence` —— 用户那边弹一个错误框，而我们只是想省流。
+/// 新版服务端在 hello 里声明 `capabilities: { presence: true }`；
+/// 没有这个字段（老服务端）就当**不支持**，一个字节都别发。
+bool serverSupportsPresence(Map<String, dynamic> hello) =>
+    (hello['capabilities'] as Map?)?['presence'] == true;
+
 /// 把「我在前台吗 / 正在看哪个房间」上报给服务端。
 ///
 /// 服务端据此决定流式增量（`msg.delta` / `msg.steps`）对不对这台设备发：
@@ -61,7 +70,12 @@ class PresenceReporter {
     //   初始化这两个字段**不触发** onActivate（重连不是"刚变可见"）。
     bool initialVisible = true,
     String? initialRoomId,
-  })  : _visible = initialVisible,
+    // ★ hello 之前该不该发：真连上之前我们并不知道对端是老服务端还是新的。
+    //   默认 true 保持既有单测零破坏；AppState 里显式传 false ——
+    //   「收到 hello 之后再决定」，绝不先偷发一帧。
+    bool initialSupported = true,
+  })  : _supported = initialSupported,
+        _visible = initialVisible,
         _roomId = initialRoomId;
 
   /// 真正发一帧的命令通道（通常是 `channel.sink.add(jsonEncode(payload))`）。
@@ -73,6 +87,8 @@ class PresenceReporter {
   /// 去抖窗口。
   final Duration debounce;
 
+  /// 对端是否支持 presence（见 [serverSupportsPresence]）。
+  bool _supported;
   bool _visible;
   String? _roomId;
   Map<String, dynamic>? _lastSent;
@@ -91,19 +107,28 @@ class PresenceReporter {
   void setVisible(bool value) {
     if (value == _visible) return;
     _visible = value;
-    if (value) onActivate?.call(_roomId);
+    if (value && _supported) onActivate?.call(_roomId);
     _emit();
   }
 
   void setRoom(String? id) {
     if (id == _roomId) return;
     _roomId = id;
-    if (_visible && id != null) onActivate?.call(id);
+    if (_supported && _visible && id != null) onActivate?.call(id);
     _emit();
   }
 
   /// 连接建立 / 重连（hello）：服务端手里的 presence 是空的，强制补发一次。
-  void onHello() {
+  ///
+  /// 传入 hello 就顺带判定对端能力：老服务端不认这条命令，发了只是弹窗。
+  void onHello([Map<String, dynamic>? hello]) {
+    if (hello != null) _supported = serverSupportsPresence(hello);
+    if (!_supported) {
+      _timer?.cancel();
+      _timer = null;
+      _lastSent = null;
+      return;
+    }
     _lastSent = null;
     _flush();
   }
@@ -114,6 +139,7 @@ class PresenceReporter {
   }
 
   void _emit() {
+    if (!_supported) return;
     _timer?.cancel();
     if (debounce <= Duration.zero) {
       _flush();
@@ -125,6 +151,7 @@ class PresenceReporter {
   void _flush() {
     _timer?.cancel();
     _timer = null;
+    if (!_supported) return;
     final next = payload();
     final last = _lastSent;
     if (last != null && last['visible'] == next['visible'] && last['roomId'] == next['roomId']) {

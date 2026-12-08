@@ -188,6 +188,104 @@ void main() {
     });
   });
 
+  group('④ 老服务端兼容（hello.capabilities.presence）', () {
+    test('serverSupportsPresence：只认 capabilities.presence === true', () {
+      expect(serverSupportsPresence(<String, dynamic>{'t': 'hello'}), isFalse);
+      expect(serverSupportsPresence(<String, dynamic>{'t': 'hello', 'version': '2.1.3'}), isFalse);
+      expect(serverSupportsPresence(<String, dynamic>{'capabilities': null}), isFalse);
+      expect(serverSupportsPresence(<String, dynamic>{'capabilities': <String, dynamic>{}}), isFalse);
+      expect(serverSupportsPresence(<String, dynamic>{'capabilities': <String, dynamic>{'presence': 'true'}}),
+          isFalse, reason: '字符串不算真（服务端只会发布尔）');
+      expect(serverSupportsPresence(<String, dynamic>{'capabilities': <String, dynamic>{'presence': false}}),
+          isFalse);
+      expect(serverSupportsPresence(<String, dynamic>{'capabilities': <String, dynamic>{'presence': true}}),
+          isTrue);
+    });
+
+    test('(a) initialSupported=false：收到 hello 之前一帧都不发', () {
+      final sent = <Map<String, dynamic>>[];
+      final activated = <String?>[];
+      final r = PresenceReporter(
+        send: sent.add,
+        onActivate: activated.add,
+        debounce: Duration.zero,
+        initialSupported: false,
+      );
+      r.setRoom('r1');
+      r.setVisible(false);
+      r.setVisible(true);
+      expect(sent, isEmpty, reason: '还不知道对端认不认 presence，绝不先偷发一帧');
+      expect(activated, isEmpty, reason: '老服务端本来就全量推 delta，不需要补拉');
+      r.dispose();
+    });
+
+    test('(b) 老服务端 hello（没有 capabilities）：之后一律不发 presence', () {
+      final sent = <Map<String, dynamic>>[];
+      final activated = <String?>[];
+      final r = PresenceReporter(
+        send: sent.add,
+        onActivate: activated.add,
+        debounce: Duration.zero,
+        initialSupported: false,
+        initialRoomId: 'r1',
+      );
+      r.onHello(<String, dynamic>{'t': 'hello', 'version': '2.1.3', 'server': <String, dynamic>{}});
+      expect(sent, isEmpty, reason: 'hello 本身也不补发（对端没有这条命令）');
+      r.setRoom('r2');
+      r.setVisible(false);
+      r.setVisible(true);
+      r.onHello(<String, dynamic>{'t': 'hello', 'version': '2.1.2'});
+      expect(sent, isEmpty, reason: '≤2.1.3 的服务端收到 presence 就是 unknown command 弹窗');
+      expect(activated, isEmpty, reason: '不支持时不补拉（老服务端全量推）');
+      r.dispose();
+    });
+
+    test('(c) 新服务端 hello（capabilities.presence=true）：立即补发并恢复正常上报', () {
+      final sent = <Map<String, dynamic>>[];
+      final activated = <String?>[];
+      final r = PresenceReporter(
+        send: sent.add,
+        onActivate: activated.add,
+        debounce: Duration.zero,
+        initialSupported: false,
+        initialRoomId: 'r1',
+      );
+      r.onHello(<String, dynamic>{'t': 'hello', 'capabilities': <String, dynamic>{'presence': true}});
+      expect(sent.length, 1, reason: '重连后服务端手里的 presence 是空的，必须补发一次');
+      expect(sent.single, {'t': 'presence', 'visible': true, 'roomId': 'r1'});
+
+      r.setRoom('r2');
+      expect(sent.length, 2, reason: '支持之后按原逻辑正常上报');
+      expect(sent.last['roomId'], 'r2');
+      expect(activated, ['r2'], reason: '支持时切进房间要补拉');
+
+      r.setVisible(false);
+      expect(sent.length, 3);
+      expect(sent.last, {'t': 'presence', 'visible': false, 'roomId': null});
+      r.dispose();
+    });
+
+    test('(d) 重连回老服务端：切回不支持并停止上报', () {
+      final sent = <Map<String, dynamic>>[];
+      final r = PresenceReporter(
+        send: sent.add,
+        debounce: Duration.zero,
+        initialSupported: false,
+        initialRoomId: 'r1',
+      );
+      r.onHello(<String, dynamic>{'t': 'hello', 'capabilities': <String, dynamic>{'presence': true}});
+      expect(sent.length, 1);
+
+      // 同一台手机换到一台老服务端上：能力要跟着 hello 走，不是一次性决定
+      r.onHello(<String, dynamic>{'t': 'hello', 'version': '2.1.3'});
+      expect(sent.length, 1, reason: '对面不支持，hello 不补发');
+      r.setRoom('r2');
+      r.setVisible(false);
+      expect(sent.length, 1, reason: '切回老服务端后必须彻底停发');
+      r.dispose();
+    });
+  });
+
   group('③ AppState 接线', () {
     test('refreshVisibleRoom：房间有在跑的消息才 force 拉取', () async {
       final state = _State();

@@ -513,8 +513,11 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 系统动效开关变了要立刻停/恢复（无障碍设置是随时可改的）
-    final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    // 系统动效开关变了要立刻停/恢复（无障碍设置是随时可改的）。
+    // ★ 用 maybeDisableAnimationsOf 而不是 maybeOf().disableAnimations：
+    //   后者订阅整个 MediaQueryData —— 键盘高度、安全区一变就重建，
+    //   而这里只关心 disableAnimations 这一个 aspect。
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (reduce != _reduceMotion) {
       _reduceMotion = reduce;
       _syncAnimationMode();
