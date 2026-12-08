@@ -139,7 +139,8 @@
 
 ### 1.15 发版元数据锁定
 
-- **规则**：`server/package.json` 与 `app/pubspec.yaml` 版本一致且都是纯 semver；
+- **规则**：`server/package.json` 与 `app/pubspec.yaml` 版本一致且都是合法 semver
+  （允许标准预发布 `X.Y.Z-alpha|beta|rc.N`，禁 `-win` / `-macos` / 日期后缀）；
   Android `applicationId`、macOS `PRODUCT_BUNDLE_IDENTIFIER`、Windows Inno `AppId` 三个
   身份标识不许改（后果见 `docs/RELEASE.md` §6）。
 - **检查**：`node scripts/check-release-meta.mjs`（CI 的 server job）

@@ -143,6 +143,14 @@ jobs:
         # 这个 job 装了 devDependencies（typescript），所以门禁挂在这里 ——
         # server job 是 --omit=dev，跑不了编译期类型表。
         run: node scripts/check-js-symbols.mjs
+      - name: Symbol gate + docs-eval self-tests (needs typescript)
+        # 这两份自测都要 typescript：符号门禁的编译期类型表来自它，
+        # eval-agent-docs 的 6 条夹具里有 2 条走 symbols 门禁。
+        # server / macos job 是 --omit=dev，那里只会跑「跳过 symbols」的 4 条，
+        # 全量 9/9 + 6/6 就在这里锁住。
+        run: |
+          node scripts/tests/check-js-symbols-test.mjs
+          node scripts/tests/eval-agent-docs-test.mjs
       - name: Examples smoke (offline, no API key)
         working-directory: server
         # T2.8：每个示例都真跑一遍（tests/all.mjs 里也有一份，这里单独跑是为了锁住 dev 依赖环境）

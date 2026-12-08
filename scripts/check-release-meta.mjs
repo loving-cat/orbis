@@ -7,8 +7,9 @@
  *
  * 四条都是"改错了不会立刻报错，只会在发版那天变成事故"的东西：
  *
- *   1. **版本号三处一致且是纯 semver**：`server/package.json`、`app/pubspec.yaml`
- *      两处的核心版本必须相同；不许出现 `-win` / `-macos` / 日期后缀。
+ *   1. **版本号三处一致且是合法 semver**：`server/package.json`、`app/pubspec.yaml`
+ *      两处的核心版本必须相同；只允许 `X.Y.Z` 与标准预发布 `X.Y.Z-alpha|beta|rc.N`，
+ *      不许出现 `-win` / `-macos` / 日期后缀。
  *      踩过的坑：为了区分平台产物给版本号加后缀，结果应用内更新比较版本时永远
  *      认为"有新版本"（或永远不更新），而且 Flutter 的 `+build` 也跟着乱。
  *   2. **Android applicationId 锁定 `com.pibot.pi_bot`**：改了它等于换了一个应用 ——
@@ -34,8 +35,14 @@ export const LOCKED = Object.freeze({
   windowsAppId: '{{7A31C4E8-5B2D-4C1A-9F6E-2E4D8C1A7B93}',
 });
 
-/** 纯 semver：三段数字，不许预发布/构建后缀。 */
-const SEMVER = /^\d+\.\d+\.\d+$/;
+/**
+ * 合法版本号：`X.Y.Z` 或标准预发布 `X.Y.Z-alpha.N` / `-beta.N` / `-rc.N`。
+ *
+ * 口径与 docs/RELEASE.md 一致（那里写着预发布是合法 semver，但必须勾 Pre-release）。
+ * 仍然拦截平台后缀与日期后缀：`server/src/update-check.js` 按 semver 比较，
+ * `-win` / `-macos` / 日期尾巴会让这个版本对所有已装用户**永久不可见**。
+ */
+const SEMVER = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 
 function readText(file) {
   try {
@@ -103,7 +110,7 @@ export function checkReleaseMeta({ root = ROOT } = {}) {
   const problems = [];
   const info = {};
 
-  // ① 版本号：两处一致 + 纯 semver
+  // ① 版本号：两处一致 + 合法 semver（允许标准预发布）
   const pkgFile = path.join(root, 'server', 'package.json');
   const pubspecFile = path.join(root, 'app', 'pubspec.yaml');
   const pkgVersion = parsePackageVersion(readText(pkgFile));
@@ -115,11 +122,12 @@ export function checkReleaseMeta({ root = ROOT } = {}) {
   else if (!pkgVersion) problems.push('server/package.json 里没有 version 字段');
   if (!exists(pubspecFile)) problems.push('读不到 app/pubspec.yaml（文件不存在）');
   else if (!pubspec) problems.push('app/pubspec.yaml 里没有 version 字段');
+  const SEMVER_HINT = '只允许 X.Y.Z 或 X.Y.Z-alpha|beta|rc.N；禁止 -win / -macos / 日期后缀';
   if (pkgVersion && !SEMVER.test(pkgVersion)) {
-    problems.push(`server/package.json 的 version "${pkgVersion}" 不是纯 semver（禁止 -win / -macos / 日期后缀）`);
+    problems.push(`server/package.json 的 version "${pkgVersion}" 不是合法 semver（${SEMVER_HINT}）`);
   }
   if (pubspec && !SEMVER.test(pubspec.core)) {
-    problems.push(`app/pubspec.yaml 的 version "${pubspec.raw}" 核心部分不是纯 semver（禁止平台后缀）`);
+    problems.push(`app/pubspec.yaml 的 version "${pubspec.raw}" 核心部分不是合法 semver（${SEMVER_HINT}）`);
   }
   if (pubspec?.build != null && !/^\d+$/.test(pubspec.build)) {
     problems.push(`app/pubspec.yaml 的 build 号 "${pubspec.build}" 必须是纯数字（Flutter 的 +N 只认整数）`);

@@ -5,6 +5,12 @@ library;
 
 import 'dart:io';
 
+/// 路径分隔符（`/` 或 `\`）：提到顶层，别在遍历目录的循环里每轮重建。
+final _pathSepRe = RegExp(r'[\\/]');
+
+/// `vX.Y.Z` 目录名 -> 三段数字。同样提到顶层（原来在循环体里）。
+final _semverDirRe = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)');
+
 /// 按品牌规则读环境变量：**只认 `ORBIS_*`**（2.0 起与服务端一致，旧前缀已删）。
 ///
 /// 注意 `<后缀>` 是**去掉前缀后**的名字：`readBrandEnv(env, 'SERVER')` 读的是
@@ -89,8 +95,8 @@ List<Directory> versionDirsDescending(String root) {
     final dirs = dir.listSync().whereType<Directory>().toList();
     final versioned = <(List<int>, Directory)>[];
     for (final item in dirs) {
-      final name = item.path.split(RegExp(r'[\\/]')).last;
-      final m = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)').firstMatch(name);
+      final name = item.path.split(_pathSepRe).last;
+      final m = _semverDirRe.firstMatch(name);
       if (m == null) continue;
       versioned.add((
         [

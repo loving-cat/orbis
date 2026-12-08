@@ -100,6 +100,20 @@ export function stripCode(src) {
       out.push(' ');
       continue;
     }
+    // Dart 原始字符串 `r'...'` / `r"""..."""`：反斜杠**不**是转义符。不先认出它，
+    // `r'\'` 的闭引号会被吃掉，后面的真实代码整段变成字符串（RegExp / Icons 全漏报）。
+    if (c === 'r' && !IDENT.test(src[i - 1] ?? ' ') && (src[i + 1] === '\'' || src[i + 1] === '"')) {
+      const mark = src[i + 1];
+      const triple = src.startsWith(mark.repeat(3), i + 1);
+      const close = triple ? mark.repeat(3) : mark;
+      const rawStart = i;
+      i += 1 + close.length;
+      while (i < n && !src.startsWith(close, i)) i += 1;
+      i += close.length;
+      out.push('\n'.repeat(src.slice(rawStart, i).split('\n').length - 1) || ' ');
+      prev = '"';
+      continue;
+    }
     if (c === '\'' || c === '"' || c === '`') {
       const quoteStart = i;
       const triple = src.startsWith(c.repeat(3), i);

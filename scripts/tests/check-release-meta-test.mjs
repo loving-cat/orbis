@@ -96,12 +96,36 @@ test('★ 版本号不一致必红', () => {
   assert.match(problems[0], /版本号不一致：server 2\.1\.4 ≠ app 2\.1\.3/);
 });
 
-test('★ 平台后缀 / 日期后缀必红（不是纯 semver）', () => {
+test('★ 标准预发布是合法 semver：2.2.0-rc.1 必须绿灯', () => {
+  const r = check({
+    'server/package.json': '{"version":"2.2.0-rc.1"}',
+    'app/pubspec.yaml': 'version: 2.2.0-rc.1+37\n',
+  });
+  assert.deepEqual(r.problems, [], r.problems.join(' | '));
+  assert.equal(r.info.serverVersion, '2.2.0-rc.1');
+  assert.equal(r.info.appVersion, '2.2.0-rc.1+37');
+});
+
+test('★ 日期后缀必红（-20261208 不是合法预发布）', () => {
+  const r = check({
+    'server/package.json': '{"version":"2.1.3-20261208"}',
+    'app/pubspec.yaml': 'version: 2.1.3-20261208+36\n',
+  });
+  assert.ok(r.problems.some((p) => /不是合法 semver/.test(p)), r.problems.join(' | '));
+});
+
+test('★ 平台后缀 / 其它非标后缀必红（不是合法 semver）', () => {
   let r = check({ 'server/package.json': '{"version":"2.1.3-win"}' });
-  assert.ok(r.problems.some((p) => /不是纯 semver/.test(p)), r.problems.join(' | '));
+  assert.ok(r.problems.some((p) => /不是合法 semver/.test(p)), r.problems.join(' | '));
 
   r = check({ 'app/pubspec.yaml': 'version: 2.1.3-macos\n' });
-  assert.ok(r.problems.some((p) => /核心部分不是纯 semver/.test(p)), r.problems.join(' | '));
+  assert.ok(r.problems.some((p) => /核心部分不是合法 semver/.test(p)), r.problems.join(' | '));
+
+  // 预发布形态必须是 alpha/beta/rc + 数字：-rc / -rc.x / -preview.1 都不行
+  r = check({ 'server/package.json': '{"version":"2.2.0-rc"}' });
+  assert.ok(r.problems.some((p) => /不是合法 semver/.test(p)), r.problems.join(' | '));
+  r = check({ 'server/package.json': '{"version":"2.2.0-preview.1"}' });
+  assert.ok(r.problems.some((p) => /不是合法 semver/.test(p)), r.problems.join(' | '));
 
   r = check({ 'app/pubspec.yaml': 'version: 2.1.3+36b\n' });
   assert.ok(r.problems.some((p) => /build 号 .* 必须是纯数字/.test(p)), r.problems.join(' | '));

@@ -41,8 +41,9 @@ server/package.json    "version": "2.1.3"
 app/pubspec.yaml       version: 2.1.3+36
 ```
 
-**两处都必须过 `node scripts/check-release-meta.mjs`**：核心版本一致、纯 semver
-（禁 `-win` / `-macos` / 日期后缀）、`+N` 只能是纯数字。只 bump 一处就是红。
+**两处都必须过 `node scripts/check-release-meta.mjs`**：核心版本一致、合法 semver ——
+允许标准预发布 `X.Y.Z-alpha|beta|rc.N`（如 `2.2.0-rc.1`），禁 `-win` / `-macos` / 日期后缀；
+`+N` 只能是纯数字。只 bump 一处就是红。
 
 读取方：`server/src/version.js`（`/health`、ws hello、serverInfo 都用它）与各打包脚本（产物名取自它）。
 

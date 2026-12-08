@@ -161,6 +161,20 @@ function makeMinimalDocs(sb) {
 const TOOL_SKELETON = 'const defineTool = (t) => t;\nconst Type = { Object: (o) => o, String: () => "s" };\n';
 
 /**
+ * 本机有没有 typescript（符号门禁的编译期类型表来自它）。
+ *
+ * `server` 的 devDependencies 里有，但 CI 的 server / macos job 是 `--omit=dev` ——
+ * 那里 `symbols` 门禁跑不了。所以「有没有 TS」必须能被问到，而不是猜。
+ */
+export function hasTypescript(root = ROOT) {
+  try {
+    return fs.existsSync(path.join(root, 'server', 'node_modules', 'typescript', 'lib', 'typescript.js'));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 六类来自本仓真实历史的反面补丁。
  *
  * 每条都是"看起来没问题、跑起来才知道"的那种；`expect` 是门禁输出的关键行 ——
@@ -235,10 +249,15 @@ export function runGate(sandbox, gate) {
   return { status: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 
-/** 每条 fixture 在沙箱里跑一遍：必须红，且红在预期的那一行上。 */
-export function verifyFixtures() {
+/**
+ * 每条 fixture 在沙箱里跑一遍：必须红，且红在预期的那一行上。
+ *
+ * `fixtures` 可传子集：没装 typescript 的环境（CI 的 --omit=dev job）跑不了
+ * `symbols` 那两条，只能跑 style / spec —— 但跳过要**显式**，不能假装 6/6。
+ */
+export function verifyFixtures({ fixtures = FIXTURES } = {}) {
   const rows = [];
-  for (const fixture of FIXTURES) {
+  for (const fixture of fixtures) {
     const sb = makeSandbox({ withDocs: fixture.gate === 'spec' });
     try {
       fixture.apply(sb);
@@ -276,7 +295,7 @@ function printCosts(arms) {
   for (const t of top) console.log(`  ${String(t.tokens).padStart(6)} token  ${t.name}（${t.chars} 字）`);
 }
 
-function printMatrix(rows) {
+function printMatrix(rows, skipped = 0) {
   console.log('\n门禁覆盖矩阵（Arm A 也能全拦住 = 纯门禁就够）：\n');
   console.log('fixture                     门禁       结果  A  B  C\n' + '-'.repeat(66));
   for (const r of rows) {
@@ -284,8 +303,12 @@ function printMatrix(rows) {
     console.log(`${r.id.padEnd(27)}${r.gate.padEnd(11)}${m}    ${m}  ${m}  ${m}`);
   }
   const caught = rows.filter((r) => r.blocked).length;
-  console.log(`\n拦截率：${caught}/${rows.length}（${Math.round((caught / rows.length) * 100)}%）`);
-  return caught === rows.length;
+  const pct = rows.length ? Math.round((caught / rows.length) * 100) : 0;
+  const note = skipped
+    ? `（本机没装 typescript，**跳过 ${skipped} 条 symbols 夹具** —— 这不是 ${FIXTURES.length}/${FIXTURES.length}）`
+    : '';
+  console.log(`\n拦截率：${caught}/${rows.length}（${pct}%）${note}`);
+  return caught === rows.length && skipped >= 0;
 }
 
 /* --------------------------------------------------- --run-cmd（外部 Agent） */
@@ -363,6 +386,21 @@ function main() {
     return flag('help') ? 0 : 1;
   }
   const arms = armContexts({ root: ROOT });
+  // 符号门禁要 typescript；没有它就必须显式跳过，而不是悄悄少跑几条还报 6/6
+  const hasTs = hasTypescript(ROOT);
+  if (!hasTs && !flag('skip-if-no-ts')) {
+    console.error('✗ 找不到 server/node_modules/typescript —— 符号门禁的两条夹具跑不了。');
+    console.error('   装法：cd server && npm install（devDependencies 里就有 typescript）');
+    console.error('   或在 --omit=dev 的环境里显式跳过：--dry-run --skip-if-no-ts（会标注跳过几条）');
+    return 1;
+  }
+  const usable = hasTs ? FIXTURES : FIXTURES.filter((f) => f.gate !== 'symbols');
+  const skipped = FIXTURES.length - usable.length;
+  if (skipped) {
+    // --json 时走 stderr：stdout 必须是纯 JSON，否则调用方 JSON.parse 会炸
+    const warn = `⚠ 本机没装 typescript：跳过 ${skipped} 条 symbols 夹具（只跑 style / spec）。`;
+    if (flag('json')) console.error(warn); else console.log(warn);
+  }
   if (flag('run-cmd')) {
     const cmd = value('run-cmd');
     if (!cmd) {
@@ -370,20 +408,22 @@ function main() {
       return 1;
     }
     printCosts(arms);
-    printAgentRows(runWithAgent({ cmd, arms }));
+    printAgentRows(runWithAgent({ cmd, arms, fixtures: usable }), usable);
     return 0;
   }
-  const rows = verifyFixtures();
+  const rows = verifyFixtures({ fixtures: usable });
   if (flag('json')) {
     console.log(JSON.stringify({
       arms: ['A', 'B', 'C'].map((k) => ({ arm: k, files: arms[k].files.length, ...countText(arms[k].text) })),
       fixtures: rows,
-      interceptRate: rows.filter((r) => r.blocked).length / rows.length,
+      skippedFixtures: skipped,
+      hasTypescript: hasTs,
+      interceptRate: rows.length ? rows.filter((r) => r.blocked).length / rows.length : 0,
     }, null, 2));
     return rows.every((r) => r.blocked) ? 0 : 1;
   }
   printCosts(arms);
-  const ok = printMatrix(rows);
+  const ok = printMatrix(rows, skipped);
   console.log('\n读法：拦截率说明「光看门禁够不够」；A→B→C 的 token 差就是「遗言的成本」。');
   return ok ? 0 : 1;
 }

@@ -321,6 +321,36 @@ test('(j) 循环内动态正则：循环体判红，循环头/豁免标记/注�
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test("(k) Dart 原始字符串 `r'\\'` 不许吞掉后面的代码（循环正则与 Icons 都得照常判红）", () => {
+  // 踩过：stripCode 把 `r'\'` 里的反斜杠当转义，闭引号被吃掉，
+  // 于是这之后的真实代码全被当成字符串 —— 循环里的 RegExp 和 Icons 双双漏报。
+  const dart = [
+    "final sep = r'\\';",
+    'for (final p in paths) {',
+    "  final re = RegExp(r'x');",
+    '  final i = Icon(Icons.home);',
+    '}',
+  ].join('\n');
+
+  const stripped = stripCode(dart);
+  assert.ok(stripped.includes('RegExp'), '原始字符串后面的代码被整段吞掉了');
+  assert.ok(stripped.includes('Icons.home'), 'Icons 也被吞了');
+  assert.equal(findLoopRegExp(stripped).length, 1, '循环体里的 RegExp 必须被认出来');
+  assert.equal(countFlutterIcons(dart), 1, 'Icons.home 必须被数到');
+
+  // 三引号原始字符串同理（r"""…""" 里面可以有引号）
+  const triple = 'final s = r"""a"b""";\nfor (final p in ps) {\n  final re = RegExp(p);\n}\n';
+  assert.equal(findLoopRegExp(stripCode(triple)).length, 1, 'r"""…""" 之后也要正常判红');
+
+  // 端到端：文件级扫描同样要红（不能只在单测函数层面成立）
+  const root = makeGuardRoot();
+  write(root, 'app/lib/raw.dart', dart);
+  const r = checkLoopRegExp({ root });
+  assert.equal(r.problems.length, 1, `应当红：${JSON.stringify(r.problems)}`);
+  assert.match(r.problems[0], /app\/lib\/raw\.dart:3 在循环体里动态构造正则/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\ncheck-style: ${results.length - failed.length}/${results.length} 通过`);
 if (failed.length) process.exit(1);
