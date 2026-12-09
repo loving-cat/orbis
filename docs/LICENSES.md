@@ -4,7 +4,7 @@
 > 来源是"真的装在机器上的东西"（`server/node_modules`、`app/.dart_tool`、`native/*/Cargo.lock`），
 > 不是手写的依赖列表 —— 规格 §14.2 要求核对的是锁文件与打包清单，不是记忆。
 
-生成时间：2026-12-03　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
+生成时间：2026-12-09　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
 
 ## 判定规则
 
@@ -203,7 +203,7 @@
 | isarray | 1.0.0 | MIT | ✅ 宽松 | node_modules |
 | isexe | 2.0.0 | ISC | ✅ 宽松 | node_modules |
 | jiti | 2.7.0 | MIT | ✅ 宽松 | node_modules |
-| jni | 1.2.0 | MIT | ✅ 宽松 | pubspec |
+| jni | 1.2.1 | MIT | ✅ 宽松 | pubspec |
 | jni_util | 1.0.0 | MIT | ✅ 宽松 | pubspec |
 | json_annotation | 4.12.0 | MIT | ✅ 宽松 | pubspec |
 | json-bigint | 1.0.0 | MIT | ✅ 宽松 | node_modules |
