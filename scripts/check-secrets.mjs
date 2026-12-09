@@ -36,10 +36,19 @@ const ALLOW = [
   /example\.(com|test|org)/i,
   /fixture[-_]?(credential|secret|password|token)/i,
   /<[^>]*(用户|your|token|key)[^>]*>/i,
-  // 自动化工具的署名行（地址是工具本身的，不含个人信息）
-  /^Co-authored-by: Cursor Agent <cursoragent@cursor\.com>$/,
   // 第三方翻译文件的维护者联系方式：译者自带、上游 MIT 发布，与仓库作者无关
   /847320916@qq\.com/i,
+];
+
+/**
+ * 自动化工具的署名行（地址是工具本身的，不含个人信息）：**整行**精确匹配才放行。
+ * 不能放进上面的 ALLOW —— 那里只拿命中片段（一个邮箱）去比，认不出"这是一整行署名"。
+ * 同一行再夹带别的地址就不是整行匹配，照常逐条扫。
+ */
+const TOOL_COAUTHOR_LINES = [
+  /^Co-authored-by: Cursor Agent <cursoragent@cursor\.com>$/,
+  // Claude Code：名字只许 Claude + 可选的型号词与版本号（如 Claude Opus 5.5），地址只认 Anthropic 的 noreply
+  /^Co-[Aa]uthored-[Bb]y: Claude(?: [A-Z][a-z]+)*(?: \d+(?:\.\d+)*)? <noreply@anthropic\.com>$/,
 ];
 
 /** 只报"确定是凭据"的形状；宁可少报也不要把每个 password 字样都算上 */
@@ -259,7 +268,7 @@ function scanText(where, text, { isMeta = false } = {}) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.length > 2000) continue;
-    if (/^Co-authored-by: Cursor Agent <cursoragent@cursor\.com>$/.test(line)) continue;
+    if (TOOL_COAUTHOR_LINES.some((re) => re.test(line))) continue;
     for (const rule of RULES) {
       if (rule.fileOnly && isMeta) continue;
       const matches = line.matchAll(new RegExp(rule.re.source, rule.re.flags.replaceAll('g', '') + 'g'));

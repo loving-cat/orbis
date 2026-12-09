@@ -74,6 +74,20 @@ b6="$(git -C "$d4" rev-parse HEAD)"
 commit "$d4" 1+someone@users.noreply.github.com "msg"$'\n\n'"Co-authored-by: Orbis <$gh_noreply> Someone <$real_mail>"
 expect "real address on the same github noreply line is caught" 1 "$d4" "$b6" HEAD
 
+# Claude Code 的署名行：整行精确才放行；地址换成别的、或同一行夹带别的地址，照样红
+claude_mail="noreply${at}anthropic.com"
+d6="$(new_repo)"
+commit "$d6" 1+someone@users.noreply.github.com "clean"
+b8="$(git -C "$d6" rev-parse HEAD)"
+commit "$d6" 1+someone@users.noreply.github.com "msg"$'\n\n'"Co-Authored-By: Claude Opus 5.5 <$claude_mail>"
+expect "claude co-author trailer passes" 0 "$d6" "$b8" HEAD
+b9="$(git -C "$d6" rev-parse HEAD)"
+commit "$d6" 1+someone@users.noreply.github.com "msg"$'\n\n'"Co-Authored-By: Claude <$real_mail>"
+expect "claude name with a real address is caught" 1 "$d6" "$b9" HEAD
+b10="$(git -C "$d6" rev-parse HEAD)"
+commit "$d6" 1+someone@users.noreply.github.com "msg"$'\n\n'"Co-Authored-By: Claude Opus 5.5 <$claude_mail> Someone <$real_mail>"
+expect "real address on the same claude line is caught" 1 "$d6" "$b10" HEAD
+
 # ---- 历史豁免是“绑 sha”的，不是“绑内容”的 ----
 #
 # 仓库里有几条历史提交，信息里刻意举了反例（说明扫描器自己的规则），
@@ -88,6 +102,6 @@ b7="$(git -C "$d5" rev-parse HEAD)"
 commit "$d5" 1+someone@users.noreply.github.com "doc"$'\n\n'"写死了本机路径 ${sl}Users/alex/code/... → 命中"
 expect "doc-style example in a NEW commit is still caught (exemption is sha-bound)" 1 "$d5" "$b7" HEAD
 
-rm -rf "$d" "$d2" "$d3" "$d4" "$d5"
+rm -rf "$d" "$d2" "$d3" "$d4" "$d5" "$d6"
 if [ "$fail" = 0 ]; then echo "check-secrets --push: all passed"; else echo "check-secrets --push: FAILED"; fi
 exit "$fail"
