@@ -280,8 +280,10 @@ export function startRelayAgent({
     }
     const headers = { 'x-pi-relay': '1' };
     if (frame.headers?.authorization) headers.authorization = frame.headers.authorization;
-    // 本地服务端把回环当主人；这里照实带上 token（若有）
-    const stream = new WebSocket(url, { headers, maxPayload: MAX_FRAME_TEXT_BYTES });
+    // 本地服务端把回环当主人；这里照实带上 token（若有）。
+    // 回环这一跳不压缩：本地服务端压一遍、这里再解一遍，纯属白耗两边 CPU
+    // （真正省手机流量的是中转 → 手机那一跳，见 relay/server.js 的 phoneWss）。
+    const stream = new WebSocket(url, { headers, maxPayload: MAX_FRAME_TEXT_BYTES, perMessageDeflate: false });
     streams.set(frame.id, stream);
     stream.on('open', () => {
       log(`WS 桥接已建立：${redactRelayPath(path)}`);

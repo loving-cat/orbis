@@ -203,6 +203,29 @@ await test('★ 顶号时先清理旧房间：手机侧 WS 被关（4409）、�
   }
 });
 
+await test('★ 手机侧 WS 协商跨帧压缩（中转 → 手机才是手机流量），agent 那一跳不协商', async () => {
+  const { relay, url } = await startRelay('sec-4');
+  const code = 'dddddddddddd';
+  try {
+    // ws 客户端默认就报价 permessage-deflate —— 与手机上的 dart:io 一样
+    const agent = await connectAgent(url, { code, secret: 'sec-4' });
+    assert.equal(agent.closed, null, 'agent 应该挂着');
+    assert.equal(agent.ws.extensions, '', 'agent 那一跳不协商（帧体已按帧压过）');
+
+    const phone = new WebSocket(`${url}/${code}/ws`);
+    await new Promise((resolve, reject) => {
+      phone.on('open', resolve);
+      phone.on('error', reject);
+    });
+    assert.match(phone.extensions, /permessage-deflate/, '手机侧必须协商出 permessage-deflate');
+
+    phone.close();
+    agent.ws.close();
+  } finally {
+    await relay.close();
+  }
+});
+
 console.log(`\n${failed ? '✗' : '✓'} ${passed} 通过，${failed} 失败`);
 fs.rmSync(root, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

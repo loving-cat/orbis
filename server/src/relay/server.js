@@ -72,6 +72,19 @@ export function createRelay({ secret = '', port = 8788, host = '0.0.0.0' } = {})
   // maxPayload：帧文本上限。超过的直接被 ws 层关掉（1009），
   // 不会进到 packBody/unpackBody 里 —— 那两处 throw 会带崩整个中转。
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_TEXT_BYTES });
+  // ★ 手机侧单独一个 wss，开跨帧压缩（参数与 ws.js 直连那套相同；ws 库服务端默认不开）。
+  //   中转 → 手机这一跳才是手机流量：流式 delta 每帧都是全文，不压时手机实收约为原始量的
+  //   35%（只吃到服务端的 250ms 合并），压了约 1.6%。agent 那一跳不动（帧体已按帧压过）。
+  const phoneWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_FRAME_TEXT_BYTES,
+    perMessageDeflate: {
+      threshold: 1024,
+      zlibDeflateOptions: { level: 3 },
+      serverNoContextTakeover: false,
+      clientNoContextTakeover: true,
+    },
+  });
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://relay.local');
@@ -86,7 +99,7 @@ export function createRelay({ secret = '', port = 8788, host = '0.0.0.0' } = {})
       socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
       return socket.destroy();
     }
-    return wss.handleUpgrade(req, socket, head, (ws) => onClientWs(ws, room, url, code, req.headers));
+    return phoneWss.handleUpgrade(req, socket, head, (ws) => onClientWs(ws, room, url, code, req.headers));
   });
 
   /**
@@ -358,9 +371,11 @@ export function createRelay({ secret = '', port = 8788, host = '0.0.0.0' } = {})
         } catch {}
       }
       rooms.clear();
-      try {
-        wss.close();
-      } catch {}
+      for (const w of [wss, phoneWss]) {
+        try {
+          w.close();
+        } catch {}
+      }
       // 别等 keep-alive 自然断开（否则 close() 会挂住）
       return new Promise((resolve) => {
         server.close(() => resolve());

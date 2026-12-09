@@ -44,7 +44,12 @@ const local = http.createServer((req, res) => {
   res.end('{"local":true}');
 });
 const localWss = new WebSocketServer({ server: local, path: '/ws' });
-localWss.on('connection', (ws) => ws.on('message', (d) => ws.send(`echo:${d}`)));
+/** agent 桥接到本地时报价的 WS 扩展（回环这一跳不该报价压缩） */
+const localWsOffers = [];
+localWss.on('connection', (ws, req) => {
+  localWsOffers.push(req.headers['sec-websocket-extensions'] ?? null);
+  ws.on('message', (d) => ws.send(`echo:${d}`));
+});
 await listen(local, '127.0.0.1');
 const localPort = local.address().port;
 
@@ -133,6 +138,11 @@ await test('ws-open path=/ws → 正常桥接到本地', async () => {
   assert.equal(unpackBody(msg).toString(), 'echo:hi');
   assert.ok(!frames.some((f) => f?.t === 'ws-close' && f.id === 'ok-1'), '不应被关闭');
   agentSock.send(encodeFrame({ t: 'ws-close', id: 'ok-1', code: 1000 }));
+});
+
+await test('桥接到本地的 WS 不报价压缩（回环上压一遍再解一遍是白耗 CPU）', () => {
+  assert.ok(localWsOffers.length > 0, '应当建过本地桥接');
+  assert.ok(localWsOffers.every((offer) => offer === null), `不该报价：${JSON.stringify(localWsOffers)}`);
 });
 
 await test('req path=http://127.0.0.2:<port>/x（绝对 URL）→ 只打到本地，不外连', async () => {
