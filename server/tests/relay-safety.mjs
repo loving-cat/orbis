@@ -6,6 +6,7 @@
  *   · 拿到泄露 code 的人先连上就能把主人踢掉，手机配对 token 随之落到对方手里
  */
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -94,6 +95,7 @@ await test('设了 secret 就能对外监听', async () => {
 // ---- 同 code 顶号：直接测 createRelay 的行为 ----
 
 const { createRelay } = await import('../src/relay/server.js');
+const { decodeFrame, encodeFrame, packBody, unpackBody } = await import('../src/relay/frames.js');
 const { WebSocket } = await import('ws');
 
 /** 起一个 relay，返回 {relay, port, url} */
@@ -203,28 +205,52 @@ await test('★ 顶号时先清理旧房间：手机侧 WS 被关（4409）、�
   }
 });
 
-await test('★ 手机侧 WS 协商跨帧压缩（中转 → 手机才是手机流量），agent 那一跳不协商', async () => {
-  const { relay, url } = await startRelay('sec-4');
-  const code = 'dddddddddddd';
-  try {
-    // ws 客户端默认就报价 permessage-deflate —— 与手机上的 dart:io 一样
-    const agent = await connectAgent(url, { code, secret: 'sec-4' });
-    assert.equal(agent.closed, null, 'agent 应该挂着');
-    assert.equal(agent.ws.extensions, '', 'agent 那一跳不协商（帧体已按帧压过）');
+for (const strict of [false, true]) {
+  const mode = strict ? '客户端要求服务端逐条重置窗口' : '服务端默认复用窗口';
+  await test(`手机侧 WS 压缩协商（${mode}）后能双向转发`, async () => {
+    const secret = 'sec-4';
+    const code = 'dddddddddddd';
+    const { relay, url } = await startRelay(secret);
+    try {
+      const wait = { signal: AbortSignal.timeout(4000) };
+      const agent = new WebSocket(`${url}/agent?code=${code}&secret=${secret}`);
+      const [hello] = await once(agent, 'message', wait);
+      assert.deepEqual(decodeFrame(hello), { t: 'hello', code });
+      assert.equal(agent.extensions, '', 'agent 那一跳不协商（帧体已按帧压过）');
 
-    const phone = new WebSocket(`${url}/${code}/ws`);
-    await new Promise((resolve, reject) => {
-      phone.on('open', resolve);
-      phone.on('error', reject);
-    });
-    assert.match(phone.extensions, /permessage-deflate/, '手机侧必须协商出 permessage-deflate');
+      const phone = new WebSocket(`${url}/${code}/ws`, {
+        perMessageDeflate: strict ? { serverNoContextTakeover: true } : true,
+      });
+      const [[response], [rawOpen]] = await Promise.all([
+        once(phone, 'upgrade', wait), once(agent, 'message', wait), once(phone, 'open', wait),
+      ]);
+      const header = response.headers['sec-websocket-extensions'] ?? '';
+      const [extension, ...params] = header.split(/\s*;\s*/);
+      assert.equal(extension, 'permessage-deflate');
+      assert.equal(params.includes('server_no_context_takeover'), strict);
+      const stream = decodeFrame(rawOpen);
+      assert.equal(stream.t, 'ws-open');
+      assert.equal(stream.path, '/ws');
+      assert.ok(stream.id, '手机连接要分配流 id');
 
-    phone.close();
-    agent.ws.close();
-  } finally {
-    await relay.close();
-  }
-});
+      const request = Buffer.from('手机请求'.repeat(128));
+      phone.send(request);
+      const [rawRequest] = await once(agent, 'message', wait);
+      const frame = decodeFrame(rawRequest);
+      assert.equal(frame.t, 'ws-msg');
+      assert.equal(frame.dir, 'c2s');
+      assert.equal(frame.id, stream.id);
+      assert.deepEqual(unpackBody(frame), request);
+
+      const reply = Buffer.from('电脑应答'.repeat(128));
+      agent.send(encodeFrame({ t: 'ws-msg', dir: 's2c', id: frame.id, ...packBody(reply) }));
+      const [received] = await once(phone, 'message', wait);
+      assert.deepEqual(received, reply);
+    } finally {
+      await relay.close();
+    }
+  });
+}
 
 console.log(`\n${failed ? '✗' : '✓'} ${passed} 通过，${failed} 失败`);
 fs.rmSync(root, { recursive: true, force: true });

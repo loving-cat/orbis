@@ -106,15 +106,14 @@ export function attachWs(server, { runner }) {
     server,
     path: '/ws',
     verifyClient: (info) => verifyWsClient(info, config),
-    // ★ 跨帧压缩（手机端省流）：只压超过 1KB 的帧。
+    // ★ 跨帧压缩（手机端省流），服务端按消息重置窗口时才应用 1 KB 阈值。
     //   level 3 实测比 level 1 **体积小约 10 倍**、CPU 反而更低 —— 流式增量的
     //   重复率极高，低压缩级别会产出「二次膨胀」的块，多压一点反而省事。
-    //   clientNoContextTakeover 让手机不必存压缩窗口（省内存），服务端仍复用窗口。
+    //   ws 将 serverNoContextTakeover 显式设为 false 时会对要求逐条重置的客户端回 HTTP 400，省略后默认仍复用窗口。
     perMessageDeflate: {
       threshold: 1024,
       zlibDeflateOptions: { level: 3 },
-      serverNoContextTakeover: false,
-      clientNoContextTakeover: true,
+      clientNoContextTakeover: true, // 手机发送时逐条重置压缩窗口
     },
   });
   // 远程客户端的流式增量按 250ms 合并（本机回环客户端不走这条路，行为完全不变）

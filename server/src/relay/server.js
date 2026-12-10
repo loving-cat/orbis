@@ -78,10 +78,10 @@ export function createRelay({ secret = '', port = 8788, host = '0.0.0.0' } = {})
   const phoneWss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_FRAME_TEXT_BYTES,
+    // ws 将 serverNoContextTakeover 显式设为 false 时会对要求逐条重置的客户端回 HTTP 400，省略后默认仍复用窗口。
     perMessageDeflate: {
       threshold: 1024,
       zlibDeflateOptions: { level: 3 },
-      serverNoContextTakeover: false,
       clientNoContextTakeover: true,
     },
   });

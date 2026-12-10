@@ -45,11 +45,14 @@ async function test(name, fn) {
 }
 
 /** 打开一条 WS；relay=true 时带 x-pi-relay（服务端据此判「远程」）。 */
-function openWs({ token, relay = false, deflate = false } = {}) {
+function openWs({ token, relay = false, perMessageDeflate = false } = {}) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`, {
       headers: relay ? { 'x-pi-relay': '1' } : {},
-      perMessageDeflate: deflate ? { threshold: 0 } : false,
+      perMessageDeflate,
+    });
+    ws.once('upgrade', ({ headers }) => {
+      ws.extensionHeader = headers['sec-websocket-extensions'];
     });
     ws.events = [];
     ws.wireBytes = 0;
@@ -99,7 +102,7 @@ await test('① 回环客户端（本机桌面端）一帧不少，且不合并'
 });
 
 await test('② 远程前台本房间：delta 被合并，最后一帧是全文，msg.done 一条不少', async () => {
-  const ws = await openWs({ token: phone.token, relay: true, deflate: true });
+  const ws = await openWs({ token: phone.token, relay: true, perMessageDeflate: { threshold: 0 } });
   await waitFor(ws, (e) => e.t === 'hello');
   ws.send(JSON.stringify({ t: 'presence', visible: true, roomId }));
   await sleep(80);
@@ -175,7 +178,7 @@ await test('④ 老客户端（不报 presence）不被按可见性丢弃：帧�
 await test('⑤ 合成 8230 字全文增量：远程前台线上字节 <= 未压缩未合并的 5%', async () => {
   // 基线：回环 + 不压缩（每条 delta 都原样发出去）
   const base = await openWs({ token: LOCAL_TOKEN });
-  const remote = await openWs({ token: phone.token, relay: true, deflate: true });
+  const remote = await openWs({ token: phone.token, relay: true, perMessageDeflate: { threshold: 0 } });
   await waitFor(base, (e) => e.t === 'hello');
   await waitFor(remote, (e) => e.t === 'hello');
   remote.send(JSON.stringify({ t: 'presence', visible: true, roomId }));
@@ -251,6 +254,27 @@ await test('⑦ 坏 presence（非法字段）不破坏连接：仍按老客户�
   assert.equal(ws.events.filter((e) => e.t === 'msg.delta').length, 1, '非法 presence 不生效，退回"全收"');
   ws.close();
 });
+
+for (const strict of [false, true]) {
+  const mode = strict ? '客户端要求服务端逐条重置窗口' : '服务端默认复用窗口';
+  await test(`直连 /ws 压缩协商（${mode}）后能收发 ping/pong`, async () => {
+    const ws = await openWs({
+      token: LOCAL_TOKEN,
+      perMessageDeflate: strict ? { serverNoContextTakeover: true } : true,
+    });
+    try {
+      const [extension, ...params] = (ws.extensionHeader ?? '').split(/\s*;\s*/);
+      assert.equal(extension, 'permessage-deflate');
+      assert.equal(params.includes('server_no_context_takeover'), strict);
+      const ts = Date.now();
+      ws.send(JSON.stringify({ t: 'ping', ts }));
+      const pong = await waitFor(ws, (event) => event.t === 'pong');
+      assert.equal(pong?.ts, ts, '应用层 pong 要带回本次 ping 的时间戳');
+    } finally {
+      ws.close();
+    }
+  });
+}
 
 // ---------------------------------------------------------------- 汇总
 wss.close();
