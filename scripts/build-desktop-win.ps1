@@ -49,16 +49,23 @@ $version = Get-ExpectedVersion
 Write-Host "desktop helper version: $version"
 
 if ($Check) {
-  if (-not (Test-Path -LiteralPath $exe)) { Fail "helper not built: $exe" }
-  $reported = (& $exe version 2>&1) -join " "
-  Write-Host "reported: $reported"
-  if ($reported -notmatch [regex]::Escape($version)) { Fail "version mismatch" }
-  $want = (Get-Content -LiteralPath $sha -Raw -ErrorAction SilentlyContinue)
-  if ($want) {
-    $got = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
-    if ($got -ne $want.Trim().ToLower().Split(" ")[0]) { Fail "sha256 mismatch" }
-    Write-Host "sha256 ok"
+  try {
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { Fail "helper not built: $exe" }
+    if (-not (Test-Path -LiteralPath $sha -PathType Leaf)) { Fail "missing sha256 manifest: $sha" }
+    $manifest = Get-Content -LiteralPath $sha -Raw
+    if ([string]::IsNullOrWhiteSpace($manifest)) { Fail "empty sha256 manifest: $sha" }
+    $expected = ($manifest.Trim() -split '\s+', 2)[0]
+    if ($expected -cnotmatch '\A[0-9a-fA-F]{64}\z') { Fail "invalid sha256 in manifest: $sha" }
+    $actual = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    if ($actual -ine $expected) { Fail "sha256 mismatch" }
+
+    $reported = (& $exe version 2>&1) -join " "
+    Write-Host "reported: $reported"
+    if ($reported -notmatch [regex]::Escape($version)) { Fail "version mismatch" }
+  } catch {
+    Fail "artifact check failed: $($_.Exception.Message)"
   }
+  Write-Host "sha256 ok"
   Write-Host "OK"
   exit 0
 }
