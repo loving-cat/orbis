@@ -305,7 +305,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（219 个文件）
+### 客户端 `app/lib`（220 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -366,6 +366,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/library_dedup.dart` | 资料库里的一条「逻辑文件」：一个最新版 + 它包含的所有历史 id |
 | `app/lib/main.dart` | 开发用：`--dart-define=ORBIS_URL=http://127.0.0.1:8787 --dart-define=ORBIS_TOKEN=test-token` |
 | `app/lib/markdown_inline.dart` | 行内内容的可见文字、类型，以及显式链接的目标 |
+| `app/lib/message_snapshot_merge.dart` | 合并房间消息的 HTTP 快照与请求期间收到的 WebSocket 更新 |
 | `app/lib/mobile_alert.dart` | /// 审批 / 需要用户拍板 → true（更醒目的视觉 + 更长的自动收起时间） |
 | `app/lib/model_display.dart` | 精简且可区分模型组的模型展示信息 |
 | `app/lib/model_group_capacity.dart` | 模型容量输入 |

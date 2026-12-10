@@ -13,6 +13,7 @@ import 'task_run_controller.dart';
 import 'ws_frame.dart';
 import 'attachment_preview_request.dart';
 import 'browser_pane_state.dart';
+import 'message_snapshot_merge.dart';
 import 'models.dart';
 import 'ws_presence.dart';
 import 'reaction_palette.dart';
@@ -2447,39 +2448,33 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadMessages(String roomId, {bool force = false}) async {
     final client = api;
-    if (client == null) return;
-    if (!force && messages.containsKey(roomId)) return;
+    if (client == null || (!force && messages.containsKey(roomId))) return;
     _attachmentDeletions.bind(client);
     final deletionEpoch = _attachmentDeletions.epoch;
+    bool isStale() => _disposed || !identical(api, client) ||
+        deletionEpoch != _attachmentDeletions.epoch;
+    final snap = MessageSnapshot.capture(messages[roomId]);
     try {
       final res = await client.get(
         '/api/rooms/$roomId/messages',
         // steps=lite：已完成消息只带 stepCount（步骤详情等点开再看），老服务端忽略该参数
         query: {'limit': '200', 'steps': 'lite'},
       );
-      if (_disposed ||
-          !identical(api, client) ||
-          deletionEpoch != _attachmentDeletions.epoch)
-        return;
+      if (isStale()) return;
       final list = ((res['messages'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(_visibleMessage)
-          .where((m) => !m.isInternal)
           .toList();
-      messages[roomId] = list;
+      final merged = snap.merge(current: messages[roomId], fetched: list);
+      messages[roomId] = merged;
       _notify();
       // 空私聊：让 bot 自己开口（自我介绍 + 询问卡片）。
       // 服务端按房间标记只做一次，重复调用无副作用。
       final room = rooms.where((r) => r.id == roomId).firstOrNull;
       final botId = (room?.kind == 'dm') ? room?.botIds.firstOrNull : null;
-      if (list.isEmpty && botId != null) {
-        unawaited(ensureDm(botId));
-      }
+      if (merged.isEmpty && botId != null) unawaited(ensureDm(botId));
     } catch (err) {
-      if (_disposed ||
-          !identical(api, client) ||
-          deletionEpoch != _attachmentDeletions.epoch)
-        return;
+      if (isStale()) return;
       lastError = '$err';
       _notify();
     }
