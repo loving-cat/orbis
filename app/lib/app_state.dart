@@ -4071,9 +4071,8 @@ class AppState extends ChangeNotifier {
   /// 判据与 blob 头像/角标共用同一套口径（正文非空或带附件、非 [PASS]）。
   void _onDoneForUnread(Msg msg) {
     if (msg.authorType != 'bot' || msg.status != 'done') return;
-    // 团队进展回执（meta.progress）是过程播报，不是给用户的消息：
-    // 计入未读会让每个成员私聊永远挂着红点。
-    if (msg.isProgress) return;
+    // 团队进展回执（meta.progress）与群内中间协作（meta.groupInternal 且非待决策）不计未读/提醒。
+    if (msg.isProgress || (msg.isGroupInternal && !msg.isDecisionCard)) return;
     final text = msg.text.trim();
     final countable = (text.isNotEmpty && !_isPassText(text)) ||
         msg.attachments.isNotEmpty;
@@ -4093,7 +4092,7 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    final urgent = msg.isApproval || msg.isAsk || msg.isConfirmation;
+    final urgent = msg.isDecisionCard;
     // 前台强提醒（手机）：紧急拍板，或别的房间来了有效回复
     if (foreground && (urgent || !activeHere)) {
       activeMobileAlert.value = MobileAlert(
@@ -4113,8 +4112,8 @@ class AppState extends ChangeNotifier {
 
   void _maybeNotify(Msg msg) {
     if (msg.authorType != 'bot') return;
-    // 进展回执不弹系统通知 / 前台强提醒（同上：它不是一条「回复」）
-    if (msg.isProgress) return;
+    // 进展回执与群内中间协作不弹系统通知（同上：它不是给用户的终态汇报/决策）
+    if (msg.isProgress || (msg.isGroupInternal && !msg.isDecisionCard)) return;
     final text = msg.text.trim();
     if (text.isEmpty) return;
     // ★ PASS 不弹通知。
@@ -4133,7 +4132,7 @@ class AppState extends ChangeNotifier {
       body: preview(text, 120),
       roomId: msg.roomId,
       // 审批 / 询问卡片走高优通道（后台也要响铃振动）
-      urgent: msg.isApproval || msg.isAsk || msg.isConfirmation,
+      urgent: msg.isDecisionCard,
     );
   }
 
@@ -4149,6 +4148,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _touchRoom(String roomId, Msg msg) {
+    if (msg.isProgress) return;
     final idx = rooms.indexWhere((r) => r.id == roomId);
     if (idx >= 0) {
       final room = rooms[idx];

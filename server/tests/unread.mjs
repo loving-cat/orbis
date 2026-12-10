@@ -30,10 +30,12 @@ globalThis.fetch = () => {
 };
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
-const { isCountableUnreadMessage, computeRoomUnread } = await import(src('unread.js'));
+const { isCountableUnreadMessage, isDecisionMessage, isGroupInternalReply, computeRoomUnread } = await import(src('unread.js'));
 const { store } = await import(src('store.js'));
 const { createHttpServer } = await import(src('http.js'));
 const { Pairing } = await import(src('pairing.js'));
+const { PiRunner } = await import(src('pi-runner.js'));
+const { executeTurn } = await import(src('runner/turn-executor.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -304,6 +306,130 @@ await test('进展回执（meta.progress）不计入成员私聊未读', () => {
     roomId: room.id, authorType: 'bot', authorName: bot.name, text: '做好了', status: 'done',
   });
   assert.equal(store.roomSummary(store.state.rooms[room.id]).unreadCount, 1, '真正的回复仍然计 1');
+});
+
+await test('isGroupInternalReply & isCountableUnreadMessage：群内中间协作不算未读，决策与收尾汇报才算', () => {
+  assert.equal(isGroupInternalReply({ groupTurn: false, groupPeerTurn: true, hasLead: true }), false, '私聊不算群内中间协作');
+  assert.equal(isGroupInternalReply({ groupTurn: true, handedOff: true }), true, '负责人/成员中间 @ 交接属于内部协作');
+  assert.equal(isGroupInternalReply({ groupTurn: true, continuing: true }), true, '自动续段中间态属于内部协作');
+  assert.equal(
+    isGroupInternalReply({ groupTurn: true, groupPeerTurn: true, hasLead: true, isLead: false }),
+    true,
+    '有负责人的部门里，成员接同伴派活后的回复属于内部协作',
+  );
+  assert.equal(
+    isGroupInternalReply({ groupTurn: true, groupClosing: true, handedOff: true }),
+    false,
+    '团队收尾汇报必须对外算气泡',
+  );
+  assert.equal(
+    isGroupInternalReply({ groupTurn: true, groupPeerTurn: true, hasLead: true, isLead: false, waitingUser: true }),
+    false,
+    '停下来等用户做决定必须算气泡',
+  );
+  assert.equal(
+    isGroupInternalReply({ groupTurn: true, groupPeerTurn: false, hasLead: true, isLead: true, handedOff: false }),
+    false,
+    '负责人波次复盘不再 @ 任何人（直接收口汇报）必须算气泡',
+  );
+  assert.equal(
+    isGroupInternalReply({ groupTurn: true, groupPeerTurn: false, hasLead: true, isLead: false, handedOff: false }),
+    false,
+    '用户直接点名成员且无下游交接必须算气泡',
+  );
+
+  assert.equal(isDecisionMessage({ kind: 'approval' }), true);
+  assert.equal(isDecisionMessage({ kind: 'ask' }), true);
+  assert.equal(isDecisionMessage({ kind: 'confirmation' }), true);
+  assert.equal(isDecisionMessage({ meta: { needsUser: true } }), true);
+  assert.equal(isDecisionMessage(botMsg()), false);
+
+  assert.equal(
+    isCountableUnreadMessage(botMsg({ text: '已交给测试同事核对', meta: { groupInternal: true } })),
+    false,
+    'groupInternal 普通回复不计未读',
+  );
+  assert.equal(
+    isCountableUnreadMessage(botMsg({ kind: 'approval', text: '请批准删除', meta: { groupInternal: true, approvalId: 'a1' } })),
+    true,
+    '即使带 groupInternal，决策卡仍必须计未读',
+  );
+  assert.equal(
+    isCountableUnreadMessage(botMsg({ text: '团队全部做完，这是最终结论', meta: { groupClosing: true } })),
+    true,
+    'groupClosing 收尾汇报必须计未读',
+  );
+});
+
+await test('★ store：群进度镜像写进成员私聊后，不顶掉私聊 lastMessageAt 与 lastMessage 预览', () => {
+  const bot = store.createBot({ name: '进度不顶私聊测试员', persona: 't' });
+  const dm = store.ensureDm(bot.id);
+  const directReply = store.appendMessage({
+    roomId: dm.id, authorType: 'bot', authorId: bot.id, authorName: bot.name,
+    text: '这是你刚才问我的私聊结论', status: 'done', createdAt: 1000,
+  });
+  store.markRoomRead(dm.id, { readAt: 1500 });
+  const mirror = store.appendMessage({
+    roomId: dm.id, authorType: 'bot', authorId: bot.id, authorName: bot.name,
+    text: '在项目群里跑完第 3 轮细节检查', status: 'done', createdAt: 9999,
+    meta: { progress: true, fromRoomId: 'g_1', phase: 'done' },
+  });
+  assert.equal(mirror.meta.progress, true);
+  const summary = store.roomSummary(store.state.rooms[dm.id]);
+  assert.equal(summary.lastMessageAt, 1000, 'progress 回执绝不能把成员私聊顶到侧边栏最上面');
+  assert.equal(summary.lastMessage?.id, directReply.id, '私聊预览不能被群进度回执抢走');
+  assert.equal(summary.unreadCount, 0, 'progress 回执不计未读');
+});
+
+await test('★ executeTurn 端到端：成员中间回复标 groupInternal 且跳过自动摘要；收尾汇报标 groupClosing 并计 1 条未读', async () => {
+  const lead = store.createBot({ name: '端到端组长', persona: 't' });
+  const worker = store.createBot({ name: '端到端成员', persona: 't' });
+  const group = store.createGroup({ name: '端到端未读群', botIds: [lead.id, worker.id], leadBotId: lead.id });
+  store.appendMessage({ roomId: group.id, authorType: 'user', authorName: '我', text: '做个小检查', status: 'done', createdAt: 1000 });
+  store.markRoomRead(group.id, { readAt: 1000 });
+
+  const sumCalls = [];
+  const turnRunner = new PiRunner();
+  turnRunner.model = { provider: 'fixture', id: 'fixture', contextWindow: 16000, maxTokens: 1000 };
+  turnRunner.modelRuntime = { completeSimple: async () => ({ role: 'assistant', content: [] }) };
+  turnRunner.config = { ...turnRunner.config, runSlotWaitMs: 0, maxConcurrentRuns: 0, abortGraceMs: 20, sessionBuildTimeoutMs: 20 };
+  turnRunner.maybeAutoSummarize = (rid, bid) => sumCalls.push([rid, bid]);
+
+  const fakeSession = (botObj, replyText) => {
+    let emit = null;
+    return {
+      bot: botObj,
+      busy: false,
+      session: {
+        model: turnRunner.model,
+        subscribe(fn) { emit = fn; return () => { emit = null; }; },
+        dispose() {},
+        async abort() {},
+        async prompt() {
+          emit?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: replyText } });
+        },
+      },
+    };
+  };
+
+  turnRunner.sessions.set(`${group.id}:${worker.id}`, fakeSession(worker, '已核对第 4 章细节，请组长复核'));
+  const peerRes = await executeTurn(turnRunner, group.id, worker.id, '同伴派的活', {
+    groupTurn: true, groupPeerTurn: true,
+  });
+  const peerMsg = store.getMessage(group.id, peerRes.messageId);
+  assert.equal(peerMsg?.meta?.groupInternal, true, '成员接同伴活必须落 groupInternal');
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 0, '成员中间回复不能算群未读');
+  assert.equal(sumCalls.length, 0, 'groupInternal 回合不该触发 maybeAutoSummarize');
+
+  turnRunner.sessions.set(`${group.id}:${lead.id}`, fakeSession(lead, '团队已完成核对并交付结论。'));
+  const closeRes = await executeTurn(turnRunner, group.id, lead.id, '收尾汇报', {
+    groupTurn: true, groupClosing: true, noContinueGuard: true,
+  });
+  const closeMsg = store.getMessage(group.id, closeRes.messageId);
+  assert.equal(closeMsg?.meta?.groupClosing, true, '收尾汇报必须落 groupClosing');
+  assert.equal(closeMsg?.meta?.groupInternal, undefined);
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 1, '收尾汇报才算 1 条未读');
+  assert.equal(sumCalls.length, 1, '收尾汇报才允许检查自动摘要');
 });
 
 server.close();

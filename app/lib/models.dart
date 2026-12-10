@@ -322,6 +322,10 @@ class Msg {
   /// 部门进度回执，用于聚合展示与明细查看。
   bool get isProgress => meta?['progress'] == true;
 
+  /// 群内团队中间协作消息（bot 互派/讨论）：不算未读气泡、不弹通知。
+  bool get isGroupInternal => meta?['groupInternal'] == true;
+  bool get isDecisionCard => isApproval || isAsk || isConfirmation || meta?['needsUser'] == true;
+
   /// 这条消息在回应哪条（服务端写 meta.re）。null = 不是回应，是主动发言。
   ///
   /// 有它才能在气泡上方画引用条，让「谁在接谁的话」看得出来。

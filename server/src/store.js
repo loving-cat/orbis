@@ -3648,7 +3648,8 @@ export class Store {
     this.dirtyRooms.add(roomId);
     const room = this.state.rooms[roomId];
     if (room) {
-      room.lastMessageAt = msg.createdAt;
+      // 团队群镜像到成员私聊的进度回执只做旁路审计，不顶掉私聊摘要与侧边栏排序。
+      if (msg.meta?.progress !== true) room.lastMessageAt = msg.createdAt;
       // ★ 未读真源的写入侧：
       //   · 用户发言 = 他自己看过了 → 游标推进、手动未读清掉；
       //   · 老房间（无 lastReadAt）首次收到可计数 Bot 消息 → 游标锚在它前 1ms，
@@ -3908,6 +3909,10 @@ export class Store {
     // 直接读数组尾部/长度，避免两次 slice(-1)/(-500)
     const list = this.messages.get(room.id) ?? [];
     const lead = this.state.bots[room.leadBotId];
+    let lastMessage = null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i]?.meta?.progress !== true) { lastMessage = list[i]; break; }
+    }
     return {
       ...room,
       // 私聊没有群聊模式（返回 null，App 就不会当它可切换）
@@ -3915,7 +3920,7 @@ export class Store {
       leadName: lead?.name ?? null,
       leadEmoji: lead?.emoji ?? null,
       botNames: room.botIds.map((id) => this.state.bots[id]?.name).filter(Boolean),
-      lastMessage: list.length ? list[list.length - 1] : null,
+      lastMessage,
       messageCount: list.length,
       // ★ 未读数由纯函数算，前端只读不算（跨端单一真源）
       lastReadAt: room.lastReadAt ?? null,

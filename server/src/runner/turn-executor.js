@@ -49,6 +49,7 @@ import { LENGTH_NOTICE, readContext } from '../context-budget.js';
 import { recoverFromLengthTruncation } from './turn-length-recovery.js';
 import { releaseTurnLane, sessionLaneKey } from './session-lanes.js';
 import { handleTurnFailure } from './turn-failure.js';
+import { isGroupInternalReply } from '../unread.js';
 
 /** 执行一次 bot 会话回合（带 provider 配置更新租约与受管报告通道作用域） */
 export async function executeTurn(runner, roomId, botId, prompt, options = {}) {
@@ -90,6 +91,8 @@ async function runWithLease(
      */
     borrowedAttachments = [],
     groupTurn = false,
+    groupPeerTurn = false,
+    groupClosing = false,
     retryManaged = false,
     taskRunId = newId('run_'),
     attemptIndex = 1,
@@ -122,6 +125,7 @@ async function runWithLease(
   // 只有「真的跑完并落出回复」才值得评估注入的经验。
   // 429 / 超时 / 用户终止进的是 catch → finally，那时评估等于拿没跑通的对话给经验打分。
   let turnSucceeded = false;
+  let turnGroupInternal = false;
   const approvalsAtStart = new Set(
     (runner.store.state.approvals ?? []).filter((a) => a.status === 'pending').map((a) => a.id),
   );
@@ -1052,12 +1056,25 @@ async function runWithLease(
 
     settleRunningSteps(steps, '本轮结束，这一步没有返回结果');
     const changed = changes();
+    const hasLead = Boolean(room?.leadBotId);
+    const isLead = Boolean(hasLead && bot.id === room.leadBotId);
+    turnGroupInternal = isGroupInternalReply({
+      groupTurn, groupClosing, groupPeerTurn, hasLead, isLead,
+      handedOff: handoffNow, continuing, waitingUser: userWaiting,
+    });
     const settled = settleTurnExit({
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
       continuing, artifacts: replyAttachments.length, hasVisibleText, steps, usage, attachments: replyAttachments,
       text: continuing || !stepCapHit ? finalText : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
       claimOrder: finalText ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
-      meta: { ...(botMsg.meta ?? {}), ...(changed ? { changed } : {}), ...(continuing ? { continuing: true } : {}), ...(emptyRecovered ? { emptyRecovered: true } : {}) },
+      meta: {
+        ...(botMsg.meta ?? {}),
+        ...(changed ? { changed } : {}),
+        ...(continuing ? { continuing: true } : {}),
+        ...(emptyRecovered ? { emptyRecovered: true } : {}),
+        ...(turnGroupInternal ? { groupInternal: true } : {}),
+        ...(groupTurn && groupClosing ? { groupClosing: true } : {}),
+      },
     });
     nextBeforeFiles = settled.nextBeforeFiles;
     runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
@@ -1088,6 +1105,7 @@ async function runWithLease(
     continuationPlan = handled.continuationPlan;
     nextBeforeFiles = handled.nextBeforeFiles;
     turnSucceeded = handled.turnSucceeded;
+    if (handled.groupInternal) turnGroupInternal = true;
     return handled.attempt;
   } finally {
     // 定时器回调可能还挂着：标记结束，回调里一律不再动会话（不再 steer / abort）
@@ -1178,7 +1196,7 @@ async function runWithLease(
     if (bot.role === 'main') {
       try { runner.store.redactRoomSecrets(roomId, [], { limit: 8 }); } catch {}
     }
-    runner.maybeAutoSummarize(roomId, bot.id);
+    if (!turnGroupInternal) runner.maybeAutoSummarize(roomId, bot.id);
     // 生命周期（T2.4）：这一轮结束 → 房间真的安静下来时发 `run.settled`。
     // 去抖与"安静"判定都在 PiRunner.scheduleRunSettled 里：finally 里还会
     // setTimeout(0) 去 drain 排队请求 / 主控汇总，同步发会误报。

@@ -689,7 +689,7 @@ export async function executeGroupRound(
             }
             if (!overrideModel) log(`【${room.name}】${bot.name} 跳过：${gateCheck.reason}`);
             res = overrideModel ? await runner.run(roomId, bot.id, prompt, {
-              groupTurn: true, retryManaged: true, taskRunId, attemptIndex: 1,
+              groupTurn: true, groupPeerTurn: Boolean(item.fromId), retryManaged: true, taskRunId, attemptIndex: 1,
               attachments, managedContext: itemManaged, modelOverride: overrideModel,
               noAutoContinue: isFinalBudgetTurn,
               ...(item.beforeFiles ? { beforeFilesSnapshot: item.beforeFiles } : {}),
@@ -712,6 +712,7 @@ export async function executeGroupRound(
           } else {
             res = await runner.run(roomId, bot.id, prompt, {
               groupTurn: true,
+              groupPeerTurn: Boolean(item.fromId),
               retryManaged: true,
               taskRunId, attemptIndex: 1,
               attachments,
@@ -776,6 +777,7 @@ export async function executeGroupRound(
                   settleRetryMessage(runner.store, roomId, res, { willRetry: true });
                   res = await runner.run(roomId, bot.id, prompt, {
                     groupTurn: true,
+                    groupPeerTurn: Boolean(item.fromId),
                     retryManaged: true,
                     taskRunId, attemptIndex: attempt,
                     attachments,
@@ -866,6 +868,7 @@ export async function executeGroupRound(
             }
             res = await runner.run(roomId, bot.id, hinted + prompt, {
               groupTurn: true,
+              groupPeerTurn: Boolean(item.fromId),
               retryManaged: true,
               taskRunId, attemptIndex: attempt,
               attachments,
@@ -1179,7 +1182,7 @@ export async function executeGroupRound(
           closing: true,
         });
         // 收尾轮本来就是「最后一条消息」：不催继续、不自动续段
-        const res = await runner.run(roomId, lead.id, prompt, { groupTurn: true, noContinueGuard: true });
+        const res = await runner.run(roomId, lead.id, prompt, { groupTurn: true, groupClosing: true, noContinueGuard: true });
         closingResult = res;
         if (res.ok && res.text.trim()) {
           log(`【${room.name}】✅ 收尾完成（${res.text.trim().length} 字）`);

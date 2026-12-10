@@ -331,6 +331,132 @@ void main() {
       });
       expect(state.badgeSummary.pendingApprovals, 2);
     });
+
+    test('群内中间协作（groupInternal）不算未读也不弹强提醒；收尾汇报与决策卡正常算气泡', () {
+      final state = _BadgeState()
+        ..rooms = [_room(lastReadAt: 50)]
+        ..bots = [
+          Bot(id: 'b1', name: '负责人', role: 'dept'),
+          Bot(id: 'b2', name: '开发成员', role: 'dept'),
+        ]
+        ..foreground = true;
+      addTearDown(state.dispose);
+
+      // 中间成员互相讨论 / 派活：有 groupInternal，绝不能加未读或弹前台卡
+      state.handleFrameForTest({
+        't': 'msg.done',
+        'msg': {
+          'id': 'm_internal',
+          'roomId': _roomId,
+          'authorType': 'bot',
+          'authorId': 'b2',
+          'authorName': '开发成员',
+          'text': '已跑完第 4 章测试，@负责人 请审阅',
+          'status': 'done',
+          'createdAt': 100,
+          'doneAt': 120,
+          'meta': {'groupInternal': true},
+        },
+      });
+      expect(state.rooms.first.unreadCount, 0, reason: '群内中间讨论不该加未读气泡');
+      expect(state.activeMobileAlert.value, isNull, reason: '群内中间讨论不该弹强提醒');
+
+      // 整个团队完成后的收尾汇报（groupClosing）：必须加未读并提醒
+      state.handleFrameForTest({
+        't': 'msg.done',
+        'msg': {
+          'id': 'm_closing',
+          'roomId': _roomId,
+          'authorType': 'bot',
+          'authorId': 'b1',
+          'authorName': '负责人',
+          'text': '团队已全部完成并验收通过。',
+          'status': 'done',
+          'createdAt': 200,
+          'doneAt': 220,
+          'meta': {'groupClosing': true},
+        },
+      });
+      expect(state.rooms.first.unreadCount, 1, reason: '团队收尾汇报必须算 1 条未读');
+      expect(state.activeMobileAlert.value?.id, 'm_closing');
+      expect(state.activeMobileAlert.value?.urgent, isFalse);
+
+      // 中途需要人做决定（approval / ask / confirmation）：即使带 groupInternal 也必须算未读并强提醒
+      state.handleFrameForTest({
+        't': 'msg.new',
+        'msg': {
+          'id': 'm_decide',
+          'roomId': _roomId,
+          'authorType': 'bot',
+          'authorId': 'b2',
+          'authorName': '开发成员',
+          'kind': 'ask',
+          'text': '是否跳过未发布章节？',
+          'status': 'done',
+          'createdAt': 300,
+          'meta': {'groupInternal': true},
+        },
+      });
+      expect(state.rooms.first.unreadCount, 2);
+      expect(state.activeMobileAlert.value?.id, 'm_decide');
+      expect(state.activeMobileAlert.value?.urgent, isTrue);
+    });
+
+    test('成员私聊收到团队进度回执（meta.progress）不覆盖 lastMessage、不把成员顶上侧边栏', () {
+      final dmOld = Room(
+        id: 'dm_worker',
+        name: '开发成员',
+        kind: 'dm',
+        botIds: const ['b2'],
+        lastMessageAt: 100,
+        lastMessage: Msg(
+          id: 'dm_direct',
+          roomId: 'dm_worker',
+          authorType: 'bot',
+          authorId: 'b2',
+          authorName: '开发成员',
+          text: '私聊正文结论',
+          status: 'done',
+          createdAt: 100,
+        ),
+      );
+      final groupActive = Room(
+        id: 'r_group',
+        name: '研究组',
+        kind: 'group',
+        botIds: const ['b1', 'b2'],
+        leadBotId: 'b1',
+        lastMessageAt: 500,
+      );
+      final state = _BadgeState()
+        ..rooms = [groupActive, dmOld]
+        ..bots = [
+          Bot(id: 'b1', name: '负责人', role: 'dept'),
+          Bot(id: 'b2', name: '开发成员', role: 'dept'),
+        ];
+      addTearDown(state.dispose);
+
+      state.handleFrameForTest({
+        't': 'msg.new',
+        'msg': {
+          'id': 'm_prog',
+          'roomId': 'dm_worker',
+          'authorType': 'bot',
+          'authorId': 'b2',
+          'authorName': '开发成员',
+          'text': '在群里交完了第 11 件事',
+          'status': 'done',
+          'createdAt': 9000,
+          'meta': {'progress': true, 'fromRoomId': 'r_group'},
+        },
+      });
+
+      final dm = state.rooms.firstWhere((r) => r.id == 'dm_worker');
+      expect(dm.lastMessage?.id, 'dm_direct', reason: 'progress 回执不能抢占私聊摘要');
+      expect(dm.lastMessageAt, 100, reason: 'progress 回执不能改写私聊时间');
+      expect(state.rooms.first.id, 'r_group', reason: '成员私聊不能被进度回执顶到群聊前面');
+      expect(dm.unreadCount, 0);
+    });
   });
 
   group('RoomsScreen 数字胶囊', () {

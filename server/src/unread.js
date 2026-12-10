@@ -18,6 +18,48 @@
 const PASS_ONLY = /^\[?PASS\]?$/i;
 
 /**
+ * 这条消息是不是"等用户拍板/回答"的决策请求？
+ *
+ * 团队协作里，成员之间的中间讨论/汇报不算未读气泡，
+ * 但一旦遇到需要人拍板（审批 / 询问 / 确认 / 显式标 needsUser），必须算未读并提醒。
+ *
+ * @param {object} msg
+ * @returns {boolean}
+ */
+export function isDecisionMessage(msg) {
+  if (!msg) return false;
+  return msg.kind === 'approval' || msg.kind === 'ask' || msg.kind === 'confirmation'
+    || msg.meta?.needsUser === true;
+}
+
+/**
+ * 判定群聊里刚结束的一轮是不是"团队内部中间协作"（不需要给用户冒未读/通知）。
+ *
+ * 只有需要人做决定（waitingUser）或整个团队做完向外汇报（groupClosing / 无交接的终点回复）
+ * 才算给用户的有效消息；成员接同伴的活在群里回复、负责人中间派活给同事、
+ * 或还要继续自动续段，都属于内部流转。
+ *
+ * @param {object} p
+ * @returns {boolean}
+ */
+export function isGroupInternalReply({
+  groupTurn = false,
+  groupClosing = false,
+  groupPeerTurn = false,
+  hasLead = false,
+  isLead = false,
+  handedOff = false,
+  continuing = false,
+  waitingUser = false,
+} = {}) {
+  if (!groupTurn) return false;
+  if (groupClosing || waitingUser) return false;
+  if (handedOff || continuing) return true;
+  if (groupPeerTurn && hasLead && !isLead) return true;
+  return false;
+}
+
+/**
  * 这条消息该不该算一条未读？
  *
  * @param {object} msg
@@ -29,6 +71,8 @@ export function isCountableUnreadMessage(msg) {
   // 团队群镜像到成员私聊的「进展回执」（meta.progress）不算未读：
   // 那是过程播报，不是给用户的消息 —— 计入只会让每个成员私聊都挂着红点。
   if (msg.meta?.progress === true) return false;
+  // 群内 bot 之间的中间协作消息不算未读：只有等用户决策或团队收尾汇报才算。
+  if (msg.meta?.groupInternal === true && !isDecisionMessage(msg)) return false;
   const text = String(msg.text ?? '').trim();
   const hasText = text.length > 0 && !PASS_ONLY.test(text);
   const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
