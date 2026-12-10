@@ -8,7 +8,9 @@
  * 这里只测**纯函数**（buildSummarizePrompt），不碰网络和存储。
  */
 import assert from 'node:assert/strict';
-import { buildMemoryDigest, buildSummarizePrompt } from '../src/memory-digest.js';
+import {
+  buildMemoryDigest, buildSummarizePrompt, isGroupMemoryMaterial, memoryConversation, memoryProgress,
+} from '../src/memory-digest.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -101,6 +103,81 @@ test('开关关闭时：材料回到整窗口 digest，且不含【已有记忆�
   assert.ok(!prompt.includes('【已有记忆】'), '关闭开关后不该有【已有记忆】');
   assert.ok(prompt.includes('早先的结论 A'), '整窗口材料应包含更早的内容');
   assert.ok(prompt.includes('后来的补充 B'));
+});
+
+test('群聊记忆材料过滤：只保留用户发言、团队收尾与待用户决策，踢掉成员内部讨论', () => {
+  const leadId = 'b_lead';
+  const workerId = 'b_worker';
+  const msgs = [
+    { id: 'm1', authorType: 'user', authorName: '我', text: '做流放2插件，不要编造未公布章节', status: 'done' },
+    { id: 'm2', authorType: 'bot', authorId: leadId, authorName: '项目负责人', text: '@工具开发 先核对第四章', status: 'done', meta: { groupInternal: true } },
+    { id: 'm3', authorType: 'bot', authorId: workerId, authorName: '工具开发', text: '物理前缀权重 6300/44755（历史无 groupInternal，但带 reFrom）', status: 'done', meta: { reFrom: leadId } },
+    { id: 'm4', authorType: 'bot', authorId: workerId, authorName: '工具开发', text: 'Heavy Bow 攻速后缀 3900/54275', status: 'done', meta: { groupInternal: true } },
+    { id: 'm5', authorType: 'bot', authorId: workerId, authorName: '工具开发', kind: 'approval', text: '是否批准发布构建？', status: 'done', meta: { approvalId: 'a1' } },
+    { id: 'm6', authorType: 'bot', authorId: leadId, authorName: '项目负责人', text: '团队汇报：离线原型已交付并通过 30 项检查', status: 'done', meta: { groupClosing: true } },
+  ];
+  assert.equal(isGroupMemoryMaterial(msgs[0], { leadBotId: leadId }), true);
+  assert.equal(isGroupMemoryMaterial(msgs[1], { leadBotId: leadId }), false);
+  assert.equal(isGroupMemoryMaterial(msgs[2], { leadBotId: leadId }), false);
+  assert.equal(isGroupMemoryMaterial(msgs[3], { leadBotId: leadId }), false);
+  assert.equal(isGroupMemoryMaterial(msgs[4], { leadBotId: leadId }), true);
+  assert.equal(isGroupMemoryMaterial(msgs[5], { leadBotId: leadId }), true);
+
+  const conv = memoryConversation(msgs, { roomKind: 'group', leadBotId: leadId });
+  assert.deepEqual(conv.map((m) => m.id), ['m1', 'm5', 'm6']);
+
+  // 已汇总到 m6 后，又来了两条内部讨论 m7/m8 → group memoryProgress 的 newMessages 必须为空
+  const after = [
+    ...msgs,
+    { id: 'm7', authorType: 'bot', authorId: workerId, authorName: '工具开发', text: '内部再核一遍 1.0 规则', status: 'done', meta: { groupInternal: true } },
+    { id: 'm8', authorType: 'bot', authorId: workerId, authorName: '测试工程', text: '附议：再跑一组数值对比', status: 'done', meta: { groupInternal: true } },
+  ];
+  const prog = memoryProgress(after, { text: '已有记忆', lastId: 'm6', count: 1 }, { roomKind: 'group', leadBotId: leadId });
+  assert.equal(prog.newMessages.length, 0, '只有内部协作消息时，不该算新增待摘要材料');
+
+  const digest = buildMemoryDigest(msgs, { roomKind: 'group', leadBotId: leadId });
+  assert.match(digest, /用户：做流放2插件/);
+  assert.match(digest, /待用户决策（工具开发）：是否批准发布构建？/);
+  assert.match(digest, /团队汇报（项目负责人）：团队汇报：离线原型已交付/);
+  assert.doesNotMatch(digest, /6300\/44755/);
+  assert.doesNotMatch(digest, /3900\/54275/);
+});
+
+test('★ 群聊材料超长时优先保护用户发言，绝不被海量主流程/bot 消息挤出窗口', () => {
+  const leadId = 'b_lead';
+  const many = [
+    { id: 'u1', authorType: 'user', authorName: '我', text: '红线：不要编造第5和第6章数据', status: 'done' },
+    ...Array.from({ length: 80 }, (_, i) => ({
+      id: `l${i}`,
+      authorType: 'bot',
+      authorId: leadId,
+      authorName: '项目负责人',
+      text: `主流程里程碑第 ${i} 轮交付结果已完成验证 ${'x'.repeat(200)}`,
+      status: 'done',
+      meta: { groupClosing: true },
+    })),
+  ];
+  const digest = buildMemoryDigest(many, {
+    roomKind: 'group', leadBotId: leadId, maxMessages: 10, maxChars: 1500,
+  });
+  assert.ok(digest.includes('红线：不要编造第5和第6章数据'), '80 条 bot 汇报后仍必须保留用户原话');
+  assert.ok(digest.length <= 1500, `总长必须受控：${digest.length}`);
+  assert.ok(digest.indexOf('用户：红线') < digest.indexOf('团队汇报'), '按原有时序排在汇报前面');
+});
+
+test('群聊摘要提示词：禁记 bot 内部数值争论，且增量更新时要求清掉旧污染', () => {
+  const prompt = buildSummarizePrompt({
+    botName: '项目负责人',
+    roomKind: 'group',
+    roomName: '流放之路2 插件开发研究组',
+    previousText: '旧污染：攻速后缀 3900/54275',
+    digest: '用户：只看核心结论',
+  });
+  assert.match(prompt, /流放之路2 插件开发研究组/);
+  assert.match(prompt, /已过滤成员间内部讨论/);
+  assert.match(prompt, /严禁记录 bot 之间的内部争论/);
+  assert.match(prompt, /混入了 bot 内部讨论的中间数字或细节，本次必须删掉/);
+  assert.match(prompt, /【新增主流程记录】/);
 });
 
 console.log(`\n记忆摘要提示词：${passed}/${passed} 通过`);

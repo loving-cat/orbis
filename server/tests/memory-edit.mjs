@@ -354,6 +354,86 @@ await test('自动总结（force: false）只落盘、不重建会话；「重�
   assert.deepEqual(rebuilt, [bot.id], '用户点「重新整理」要立刻生效：重建会话');
 });
 
+await test('群聊：bot 内部协作不触发自动摘要；手动重新整理按主流程重算并丢弃被污染的旧摘要', async () => {
+  const lead = store.createBot({ name: '群组长', persona: 't' });
+  const worker = store.createBot({ name: '群成员', persona: 't' });
+  const group = store.createGroup({ name: '群记忆测试组', botIds: [lead.id, worker.id], leadBotId: lead.id });
+  const userMsg = store.appendMessage({
+    roomId: group.id, authorType: 'user', authorName: '用户', text: '目标：只做离线工具，不抓外网', status: 'done',
+  });
+  const baseLead = store.appendMessage({
+    roomId: group.id, authorType: 'bot', authorId: lead.id, authorName: lead.name,
+    text: '首轮方案已确认，交给成员开发。', status: 'done', meta: { groupClosing: true },
+  });
+  store.setMemorySummary(group.id, lead.id, {
+    text: '旧污染摘要：Heavy Bow 物理前缀权重 6300/44755',
+    lastId: baseLead.id,
+    count: 1,
+    turns: 1,
+    at: Date.now() - 10 * 60 * 1000,
+  });
+
+  // 后面连着来 25 条内部协作讨论：countTurns >= 10 若按私聊口径会误触发自动总结
+  for (let i = 0; i < 25; i += 1) {
+    store.appendMessage({
+      roomId: group.id, authorType: 'bot', authorId: worker.id, authorName: worker.name,
+      text: `决定改成 权重 ${i}/99999（内部讨论）`, status: 'done', meta: { groupInternal: true },
+    });
+  }
+  assert.ok(userMsg.id);
+
+  let spawned = 0;
+  let capturedPrompt = '';
+  const fake = {
+    store,
+    constructor: { MEMORY_WINDOW: 400 },
+    config: {},
+    model: { provider: 'fixture', id: 'fixture' },
+    resolveModel: () => null,
+    flushProviderUpdates() {},
+    providerUpdates: { withLease: async (fn) => fn({ restrictTo() {} }) },
+    withBackgroundSlot: (_label, fn) => {
+      spawned += 1;
+      return fn();
+    },
+    modelRuntime: {
+      completeSimple: async (_model, req) => {
+        capturedPrompt = String(req?.messages?.[0]?.content ?? '');
+        return { content: [{ type: 'text', text: '1) 用户目标：仅做离线工具，不抓外网。' }] };
+      },
+    },
+    reloadSessionForBot: () => {},
+  };
+
+  maybeAutoSummarize(fake, group.id, lead.id);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(spawned, 0, '只有群内 bot 内部讨论时，不应触发后台自动摘要');
+
+  const res = await summarizeMemory(fake, group.id, lead.id, { force: true });
+  assert.equal(spawned, 1);
+  assert.equal(capturedPrompt.includes('【已有记忆】'), false, '群聊手动重新整理不应再把被污染旧摘要传给模型');
+  assert.equal(capturedPrompt.includes('Heavy Bow'), false);
+  assert.equal(capturedPrompt.includes('权重 20/99999'), false, '内部讨论参数必须被过滤掉');
+  assert.ok(capturedPrompt.includes('只做离线工具，不抓外网'), '用户核心目标必须保留在输入里');
+  assert.match(String(res?.text ?? ''), /离线工具/);
+
+  // GET /memory 的 stale 口径：群聊只来 groupInternal 讨论不标过期，来用户消息/收尾才标过期
+  const g1 = await request('GET', `/api/rooms/${group.id}/memory?botId=${lead.id}`);
+  assert.equal(g1.status, 200);
+  assert.equal(g1.json.stale, false);
+  store.appendMessage({
+    roomId: group.id, authorType: 'bot', authorId: worker.id, authorName: worker.name,
+    text: '再加一条内部讨论，不应该让摘要过期', status: 'done', meta: { groupInternal: true },
+  });
+  const g2 = await request('GET', `/api/rooms/${group.id}/memory?botId=${lead.id}`);
+  assert.equal(g2.json.stale, false, 'groupInternal 不该把群记忆标成过期');
+  store.appendMessage({
+    roomId: group.id, authorType: 'user', authorName: '用户', text: '新增硬要求：加上导出功能', status: 'done',
+  });
+  const g3 = await request('GET', `/api/rooms/${group.id}/memory?botId=${lead.id}`);
+  assert.equal(g3.json.stale, true, '用户发言到达后，群记忆必须标成过期');
+});
+
 server.close();
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {

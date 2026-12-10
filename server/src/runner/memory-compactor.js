@@ -123,12 +123,14 @@ export function maybeAutoSummarize(runner, roomId, botId) {
   try {
     const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
     const all = runner.store.listMessages(roomId, { limit: windowLimit });
+    const room = runner.store.getRoom(roomId);
     const summary = runner.store.memorySummaryFor(roomId, botId);
     // ★ 用户手动定稿的记忆绝不后台悄悄覆写：他刚在记忆页改完，
     //   再让自动总结整篇重写等于白改。只有他主动点「重新整理」
     //   （force: true）才重新生成。
     if (summary?.manual === true) return;
-    const { conversation, newMessages, totalTurns } = memoryProgress(all, summary);
+    const digestOpts = room?.kind === 'group' ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {};
+    const { conversation, newMessages, totalTurns } = memoryProgress(all, summary, digestOpts);
     if (!conversation.length || !newMessages.length) return;
     const verdict = shouldAutoSummarize({
       summary,
@@ -178,19 +180,24 @@ async function summarizeMemoryNow(runner, roomId, botId, { force = false, lease 
   const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
   const all = runner.store.listMessages(roomId, { limit: windowLimit });
   const cached = runner.store.memorySummaryFor(roomId, botId);
-  const { conversation, newMessages, lastId, totalTurns } = memoryProgress(all, cached);
+  const isGroup = room.kind === 'group';
+  const digestOpts = isGroup ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {};
+  const { conversation, newMessages, lastId, totalTurns } = memoryProgress(all, cached, digestOpts);
   if (!conversation.length) return { text: '', at: null, count: 0, stale: false, lastId };
   if (!force && cached && cached.lastId === lastId) return cached;
 
   const cachedText = String(cached?.text ?? '').trim();
-  const recursive = runner.config.memoryRecursive !== false && Boolean(cachedText);
+  // 群聊手动「重新整理」直接按过滤后的主流程重算，不拖着先前被内部讨论污染的旧摘要。
+  const recursive = runner.config.memoryRecursive !== false && Boolean(cachedText) && !(isGroup && force);
   const digestMessages = recursive && newMessages.length ? newMessages : all;
-  const digest = buildMemoryDigest(digestMessages);
+  const digest = buildMemoryDigest(digestMessages, digestOpts);
 
   const prompt = buildSummarizePrompt({
     botName: bot.name,
     previousText: recursive ? cachedText : '',
     digest,
+    roomKind: room.kind,
+    roomName: room.name,
   });
 
   const model = (bot.model ? runner.resolveModel(bot.model) : null) ?? runner.model;

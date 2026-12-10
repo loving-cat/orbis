@@ -2000,11 +2000,16 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         }
         const rec = store.memorySummaryFor(roomId, botId);
         const lastId = store.listMessages(roomId, { limit: 1 })[0]?.id ?? null;
+        const stale = room.kind === 'group'
+          ? (!rec || memoryProgress(store.listMessages(roomId, { limit: 400 }), rec, {
+              roomKind: 'group', leadBotId: room.leadBotId ?? null,
+            }).newMessages.length > 0)
+          : (!rec || rec.lastId !== lastId);
         return send(res, 200, {
           summary: rec?.text ?? '',
           at: rec?.at ?? null,
           count: rec?.count ?? null,
-          stale: !rec || rec.lastId !== lastId,
+          stale,
           botId,
           manual: rec?.manual === true,
         });
@@ -2051,6 +2056,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         const all = store.listMessages(roomId, { limit: windowLimit });
         const { lastId, totalTurns } = memoryProgress(
           all, store.memorySummaryFor(roomId, botId),
+          room.kind === 'group' ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {},
         );
         const rec = store.setMemorySummary(roomId, botId, {
           text: summary,
