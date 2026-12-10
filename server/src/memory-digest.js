@@ -5,7 +5,9 @@
  * 引用指针、压缩提示条都不进摘要，否则几百条回执会把结论挤掉。
  */
 
+import { createHash } from 'node:crypto';
 import { countTurns } from './memory-policy.js';
+import { isDecisionMessage } from './unread.js';
 
 const DECISION_LABELS = {
   approved: '已批准',
@@ -15,23 +17,16 @@ const DECISION_LABELS = {
   consumed: '已执行',
 };
 
-function isDecisionCard(message) {
-  if (!message) return false;
-  return (
-    message.kind === 'approval' || message.kind === 'ask'
-    || message.kind === 'confirmation' || message.meta?.needsUser === true
-  );
+function singleLine(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function decisionOutcome(message) {
-  const answer = String(message?.meta?.answer ?? '').replace(/\s+/g, ' ').trim();
-  if (answer) return { resolved: true, note: `用户回答：${answer}` };
-  const decision = String(message?.meta?.decision ?? '').trim();
-  if (decision && decision.toLowerCase() !== 'pending') {
-    const label = DECISION_LABELS[decision.toLowerCase()] ?? decision;
-    return { resolved: true, note: `处理结果：${label}` };
-  }
-  return { resolved: false, note: '' };
+function decisionState(message) {
+  const answer = singleLine(message.meta?.answer);
+  const raw = singleLine(message.meta?.decision);
+  const key = raw.toLowerCase();
+  const decision = key === 'pending' ? '' : (Object.hasOwn(DECISION_LABELS, key) ? DECISION_LABELS[key] : raw);
+  return { answer, decision };
 }
 
 export function isMemoryMaterial(message) {
@@ -43,44 +38,151 @@ export function isMemoryMaterial(message) {
   return true;
 }
 
-/**
- * 群聊记忆材料过滤：只保留用户发言、主流程结论与待用户决策项。
- *
- * 过滤掉群内 bot 之间的中间派活/讨论（`meta.groupInternal === true`），
- * 对升级前落盘、尚未带新标记的历史消息也按 `meta.reFrom` 与是否负责人回复兜底过滤，
- * 避免几十轮成员内部争论把用户要求和主目标挤出记忆摘要。
- */
-export function isGroupMemoryMaterial(message, { leadBotId = null } = {}) {
-  if (!isMemoryMaterial(message)) return false;
-  if (message.authorType === 'user') return true;
-  if (isDecisionCard(message)) return true;
-  if (message.meta?.groupClosing === true || message.meta?.groupUserFacing === true) return true;
-  if (message.meta?.groupInternal === true) return false;
-  if (message.meta?.reFrom) return false;
-  if (leadBotId) return message.authorId === leadBotId;
-  return true;
+/** 群聊一次索引整个来源窗口。增量里可能只有 v2.1.3 的答复，父用户消息在游标之前。 */
+function sourceIndex(messages) {
+  return new Map(messages.filter((m) => m?.id).map((m) => [m.id, m]));
 }
 
-export function memoryConversation(messages = [], { roomKind = null, leadBotId = null } = {}) {
-  if (roomKind === 'group') {
-    return messages.filter((m) => isGroupMemoryMaterial(m, { leadBotId }));
+function hiddenInGroup(message) {
+  const meta = message.meta ?? {};
+  return meta.internal === true || meta.progress === true || (meta.groupInternal === true && !isDecisionMessage(message));
+}
+
+function isDelegatedDelivery(message) {
+  return message.kind === 'delegated' && message.meta?.via === 'message_bot' && message.meta.delegated === true;
+}
+
+function isLiveReply(message) {
+  return message?.authorType === 'bot' && (message.status === 'streaming' || message.status === 'retrying');
+}
+
+function materialRole(message, sources, leadBotId) {
+  if (!isMemoryMaterial(message)) return null;
+  const meta = message.meta ?? {};
+  // 群里的可见性和最终正文在收尾时才确定。占位和草稿不能确认成交付。
+  if (sources && (hiddenInGroup(message) || isLiveReply(message))) return null;
+  if (message.authorType === 'user') return 'user';
+  if (isDecisionMessage(message)) return 'decision';
+  if (!sources) return 'other'; // 私聊沿用原有材料范围。
+  if (meta.groupClosing === true || meta.groupUserFacing === true) return 'delivery';
+  if (isDelegatedDelivery(message)) return 'delivery';
+  if (meta.reFrom != null) return null;
+  const parent = sources.get(meta.re);
+  if (parent) {
+    const fromUser = parent.authorType === 'user' && parent.roomId === message.roomId && !hiddenInGroup(parent);
+    return fromUser ? 'delivery' : null;
   }
-  return messages.filter(isMemoryMaterial);
+  return leadBotId && message.authorId === leadBotId ? 'other' : null;
 }
 
-/** 用已处理消息 ID 定位增量；游标不在窗口时处理当前可见材料，避免窗口滑动后停更。 */
+export function isGroupMemoryMaterial(message, { leadBotId = null, sourceMessages = [] } = {}) {
+  return materialRole(message, sourceIndex(sourceMessages), leadBotId) !== null;
+}
+
+function materialRows(messages, { roomKind, leadBotId, sourceMessages = messages }, earlierMessages = []) {
+  const sources = roomKind === 'group' ? sourceIndex(sourceMessages) : null;
+  const rows = [];
+  // 页外只比对同房可见卡，额外指纹最多为一个窗口。读旧到新的聊天顺序，优先保留最近的卡。
+  if (sources && earlierMessages.length) {
+    for (let i = earlierMessages.length - 1; i >= 0 && rows.length < messages.length; i--) {
+      const message = earlierMessages[i];
+      if (isDecisionMessage(message) && materialRole(message, sources, leadBotId) === 'decision') {
+        rows.push({ index: -1, message, role: 'decision' });
+      }
+    }
+    rows.reverse();
+  }
+  for (const [index, message] of messages.entries()) {
+    const role = materialRole(message, sources, leadBotId);
+    if (role) rows.push({ index, message, role });
+  }
+  return rows;
+}
+
+export function memoryConversation(messages = [], opts = {}) {
+  return materialRows(messages, opts).map((row) => row.message);
+}
+
+function checkpointMap(checkpoint) {
+  if (checkpoint?.v !== 1 || !Array.isArray(checkpoint.cards)) return null;
+  const cards = new Map();
+  for (const entry of checkpoint.cards) {
+    if (!Array.isArray(entry)) return null;
+    const [id, hash] = entry;
+    if (typeof id !== 'string' || typeof hash !== 'string' || !/^[\da-f]{64}$/.test(hash)) return null;
+    cards.set(id, hash);
+  }
+  return cards;
+}
+
+/** 旧摘要缺指纹时补算已决卡，普通待答卡随下次写入建立基线。 */
 export function memoryProgress(messages = [], summary = null, opts = {}) {
-  const conversation = memoryConversation(messages, opts);
   const cursor = summary?.lastId;
-  const index = cursor ? messages.findIndex((message) => message.id === cursor) : -1;
-  const newMessages = memoryConversation(index >= 0 ? messages.slice(index + 1) : messages, opts);
+  const cursorIndex = cursor ? messages.findIndex((message) => message.id === cursor) : -1;
+  const group = opts.roomKind === 'group';
+  const previous = group ? checkpointMap(summary?.decisionCheckpoint) : null;
+  // 活跃气泡可原地收尾，message_bot 也可插在它之前。在这种快照里登记已定稿的可见材料。
+  const streamMaterialIds = group && messages.some(isLiveReply) ? [] : null;
+  const previousMaterials = group && Array.isArray(summary?.streamMaterialIds) ? new Set(summary.streamMaterialIds) : null;
+  const cards = [];
+  const changedDecisionIds = [];
+  const conversation = [];
+  const added = [];
+  const newMessages = [];
+  for (const { index, message, role } of materialRows(messages, opts, opts.earlierMessages)) {
+    const outside = index < 0;
+    let isNew = !outside && index > cursorIndex;
+    let changed = false;
+    if (group && role !== 'decision' && message.id) {
+      streamMaterialIds?.push(message.id);
+      if (previousMaterials) isNew = !previousMaterials.has(message.id);
+      else if (!previous && cursorIndex >= 0 && isLiveReply(messages[cursorIndex]) && isDelegatedDelivery(message)) {
+        // 老摘要未登记派活交付；流式游标前的可见交付随首次增量补齐。
+        isNew = true;
+      }
+    }
+    if (group && role === 'decision' && message.id) {
+      const { answer, decision } = decisionState(message);
+      const fields = [message.kind ?? 'text', singleLine(message.text), answer, decision];
+      const hash = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+      cards.push([message.id, hash]);
+      if (previous?.has(message.id)) {
+        isNew = false; // 聊天顺序可因插队/移位变化，已经见过的卡不能再算一轮。
+        changed = previous.get(message.id) !== hash;
+      } else if (summary?.text) {
+        // v1 游标之前缺卡意味着上批漏选。旧格式没有明细，只能补算可能已写成「待定」的结果。
+        const historical = index <= cursorIndex;
+        changed = previous && !outside ? historical : (historical || cursorIndex < 0) && Boolean(answer || decision);
+      }
+      if (changed) changedDecisionIds.push(message.id);
+    }
+    if (!outside || changed) conversation.push(message);
+    if (isNew) added.push(message);
+    if (isNew || changed) newMessages.push(message);
+  }
   const previousTurns = Math.max(0, Number(summary?.count) || 0);
   return {
-    conversation,
-    newMessages,
+    conversation, newMessages, changedDecisionIds,
+    cursorFound: cursorIndex >= 0,
+    decisionCheckpoint: group ? { v: 1, cards } : null,
+    streamMaterialIds,
     lastId: messages.at(-1)?.id ?? null,
-    totalTurns: summary?.text ? previousTurns + countTurns(newMessages) : countTurns(conversation),
+    totalTurns: summary?.text ? previousTurns + countTurns(added) : countTurns(conversation),
   };
+}
+
+/** 只确认实际表达过的变化。跳过的卡保留旧指纹；超出观察范围或已删除的卡释放指纹。 */
+export function checkpointForDigest(progress, previousCheckpoint, digestResult) {
+  if (!progress.decisionCheckpoint) return null;
+  const previous = checkpointMap(previousCheckpoint);
+  const updates = new Set(progress.newMessages.map((m) => m.id));
+  const covered = new Set(digestResult.coveredDecisionIds);
+  const cards = [];
+  for (const [id, current] of progress.decisionCheckpoint.cards) {
+    const hash = !updates.has(id) || covered.has(id) ? current : previous?.get(id);
+    if (hash) cards.push([id, hash]);
+  }
+  return { v: 1, cards };
 }
 
 
@@ -153,98 +255,118 @@ export function buildSummarizePrompt({
   return parts.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
-function formatDigestLine(m, { roomKind = null, maxCharsPerMessage = 500 } = {}) {
-  const name = m.authorType === 'user' ? '用户' : (m.authorName || 'bot');
-  const decisionCard = m.authorType !== 'user' && isDecisionCard(m);
-  const outcome = decisionCard ? decisionOutcome(m) : { resolved: false, note: '' };
+function describeLine({ message, role, index }, group) {
+  const name = role === 'user' ? '用户' : (message.authorName || 'bot');
   let who = name;
-  if (roomKind === 'group' && m.authorType !== 'user') {
-    if (decisionCard) {
-      who = outcome.resolved ? `用户已决策（${name}）` : `待用户决策（${name}）`;
-    } else if (m.meta?.groupClosing === true) {
-      who = `团队汇报（${name}）`;
-    }
+  let note = '';
+  let category = role;
+  let requiredNoteChars = 0;
+  if (role === 'decision') {
+    const { answer, decision } = decisionState(message);
+    const reply = answer ? `用户回答：${answer}` : '';
+    const verdict = decision ? `处理结果：${decision}` : '';
+    note = group ? [verdict, reply].filter(Boolean).join('；') : (reply || verdict);
+    category = note ? 'resolved' : 'pending';
+    // 「已」不能代替「已拒绝」。自由回答可截短，但必须留下实质内容；两者都有时先送固定结论。
+    requiredNoteChars = !answer && Object.values(DECISION_LABELS).includes(decision)
+      ? note.length : note.length - (answer || decision).length + 1;
+    if (group) who = `${note ? '用户已决策' : '待用户决策'}（${name}）`;
+  } else if (group && role === 'delivery' && message.meta?.groupClosing === true) {
+    who = `团队汇报（${name}）`;
   }
-  const suffix = outcome.resolved
-    ? `【${outcome.note.slice(0, Math.max(20, maxCharsPerMessage - 2))}】`
-    : '';
-  const bodyCap = suffix ? Math.max(20, maxCharsPerMessage - suffix.length) : maxCharsPerMessage;
-  const body = String(m.text ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, bodyCap);
-  return `${who}：${body}${suffix}`;
+  return { index, id: message.id, category, prefix: `${who}：`, body: singleLine(message.text), note, requiredNoteChars };
 }
 
-/** 拼成给模型的摘要材料；按条数/单条/总字数三重截断（群聊预留最新待决策与交付，再优先保护用户原话）。 */
-export function buildMemoryDigest(
-  messages = [],
-  { roomKind = null, leadBotId = null, maxMessages = 60, maxCharsPerMessage = 500, maxChars = 12000 } = {},
-) {
-  const conv = memoryConversation(messages, { roomKind, leadBotId });
-  if (roomKind !== 'group') {
-    const picked = conv.slice(-maxMessages);
-    const text = picked
-      .map((m) => formatDigestLine(m, { maxCharsPerMessage }))
-      .join('\n');
-    return text.length <= maxChars ? text : text.slice(-maxChars);
-  }
+function fitLine(item, group, perMessage, lineCap = Infinity) {
+  const { prefix, body, note } = item;
+  const cap = Math.min(perMessage, Math.max(0, lineCap - prefix.length));
+  // 群里一条卡的预算包含问题与结果。长问题让出结论的位置，长回答也留一小段问题供模型辨认。
+  // 私聊沿用原字符串 API 对决策卡正文的 20 字保留量。
+  const reservedBody = Math.min(20, body.length, Math.floor(cap / 3));
+  const noteCap = group ? Math.max(0, cap - reservedBody - 2) : Math.max(20, cap - 2);
+  const shownNote = note.slice(0, noteCap);
+  const suffix = shownNote ? `【${shownNote}】` : '';
+  const bodyCap = !group && suffix ? Math.max(20, cap - suffix.length) : cap - suffix.length;
+  const shownBody = body.slice(0, bodyCap);
+  const line = (prefix + shownBody + suffix).slice(0, lineCap);
+  const covered = item.category === 'pending' ? shownBody.length > 0
+    : item.category === 'resolved' && shownNote.length >= item.requiredNoteChars;
+  return { ...item, line, covered, clipped: shownBody !== body || shownNote !== note };
+}
 
-  const items = conv.map((m, idx) => {
-    const isUser = m.authorType === 'user';
-    const decisionCard = !isUser && isDecisionCard(m);
-    return {
-      idx,
-      isUser,
-      isPendingDecision: decisionCard && !decisionOutcome(m).resolved,
-      isDelivery: !isUser && !decisionCard && (m.meta?.groupClosing === true || m.meta?.groupUserFacing === true),
-      line: formatDigestLine(m, { roomKind, maxCharsPerMessage }),
-    };
-  });
-  const selected = [];
-  const taken = new Set();
-  let usedChars = 0;
-  const tryTake = (item, { slotCap = maxMessages, charCap = maxChars } = {}) => {
-    if (taken.has(item.idx) || selected.length >= slotCap) return false;
-    const extra = (selected.length ? 1 : 0) + item.line.length;
-    if (usedChars + extra <= charCap) {
-      taken.add(item.idx);
-      selected.push(item);
-      usedChars += extra;
-      return true;
-    }
-    if (charCap === maxChars && selected.length === 0 && maxChars > 0) {
-      taken.add(item.idx);
-      selected.push({ ...item, line: item.line.slice(0, maxChars) });
-      usedChars = Math.min(item.line.length, maxChars);
-      return true;
-    }
-    return false;
+function digestResult(items, count, text, clipped = false) {
+  return {
+    text,
+    truncated: clipped || items.length < count || items.some((item) => item.clipped),
+    selectedIds: items.map((item) => item.id).filter(Boolean),
+    coveredDecisionIds: items.filter((item) => item.covered).map((item) => item.id).filter(Boolean),
   };
+}
 
-  // 先为最近待用户拍板事项与最新交付结论留出少量席位和字符预算，避免纯聊天把尾部结论全部挤出窗口。
-  const hasUser = items.some((item) => item.isUser);
-  const reserveSlotCap = !hasUser
-    ? maxMessages
-    : (maxMessages > 1 ? Math.min(maxMessages - 1, Math.max(1, Math.min(Math.floor(maxMessages / 4), 6))) : 0);
-  const pendingSlotCap = !hasUser ? maxMessages : Math.max(1, Math.ceil(reserveSlotCap / 2));
-  const reserveCharCap = hasUser ? Math.floor(maxChars * 0.4) : maxChars;
+function dmDigest(rows, maxMessages, maxChars, perMessage) {
+  const tail = maxMessages > 0 ? rows.slice(-maxMessages) : [];
+  const selected = tail.map((row) => fitLine(describeLine(row, false), false, perMessage));
+  const full = selected.map((item) => item.line).join('\n');
+  const start = Math.max(0, full.length - maxChars);
+  let offset = 0;
+  const kept = [];
+  for (const item of selected) {
+    const end = offset + item.line.length;
+    if (end > start) kept.push(offset < start ? { ...item, covered: false } : item);
+    offset = end + 1;
+  }
+  return digestResult(kept, rows.length, full.slice(start), start > 0);
+}
 
-  let pendingTaken = 0;
-  for (let i = items.length - 1; i >= 0 && pendingTaken < pendingSlotCap && selected.length < reserveSlotCap; i -= 1) {
-    if (items[i].isPendingDecision && tryTake(items[i], { slotCap: reserveSlotCap, charCap: reserveCharCap })) {
-      pendingTaken += 1;
-    }
+function groupDigest(items, { maxMessages, maxChars, perMessage, changedDecisionIds }) {
+  const latest = items.slice().reverse();
+  const changedIds = new Set(changedDecisionIds);
+  const changed = latest.filter((item) => changedIds.has(item.id));
+  const latestOf = (category) => changed.find((item) => item.category === category)
+    ?? latest.find((item) => item.category === category);
+  const priorities = ['user', 'delivery', 'pending', 'resolved'].map(latestOf).filter(Boolean);
+  if (!priorities.length && latest.length) priorities.push(latest[0]);
+  const reserved = priorities.slice(0, Math.min(maxMessages, Math.ceil(maxChars / 2)));
+  // 先满足短记录，剩余字符均分给较长的必选项。换行和作者标签也占预算。
+  reserved.sort((a, b) => a.line.length - b.line.length);
+  let available = maxChars - Math.max(0, reserved.length - 1);
+  const selected = new Map();
+  for (const [i, item] of reserved.entries()) {
+    const share = Math.floor(available / (reserved.length - i));
+    const fitted = item.line.length <= share ? item : fitLine(item, true, perMessage, share);
+    selected.set(item.index, fitted);
+    available -= fitted.line.length;
   }
-  for (let i = items.length - 1; i >= 0 && selected.length < reserveSlotCap; i -= 1) {
-    if (items[i].isDelivery) tryTake(items[i], { slotCap: reserveSlotCap, charCap: reserveCharCap });
-  }
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    if (items[i].isUser) tryTake(items[i]);
-  }
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    if (!items[i].isUser) tryTake(items[i]);
-  }
-  selected.sort((a, b) => a.idx - b.idx);
-  return selected.map((item) => item.line).join('\n');
+  const take = (item) => {
+    if (selected.has(item.index) || selected.size >= maxMessages) return;
+    const extra = item.line.length + (selected.size ? 1 : 0);
+    if (extra > available) return;
+    selected.set(item.index, item);
+    available -= extra;
+  };
+  for (const item of latest) if (item.category === 'user') take(item);
+  for (const item of changed) take(item);
+  for (const item of latest) take(item);
+  const ordered = Array.from(selected.values()).sort((a, b) => a.index - b.index);
+  return digestResult(ordered, items.length, ordered.map((item) => item.line).join('\n'));
+}
+
+function budget(value, fallback) {
+  const limit = Number(value ?? fallback);
+  return Number.isNaN(limit) ? fallback : Math.max(0, Math.floor(limit));
+}
+
+/** 给调用方返回实际选材及三个预算的截断事实；被可见性过滤的消息不算截断。 */
+export function buildMemoryDigestResult(messages = [], opts = {}) {
+  const maxMessages = budget(opts.maxMessages, 60);
+  const maxChars = budget(opts.maxChars, 12000);
+  const perMessage = budget(opts.maxCharsPerMessage, 500);
+  const rows = materialRows(messages, opts);
+  if (opts.roomKind !== 'group') return dmDigest(rows, maxMessages, maxChars, perMessage);
+  const items = rows.map((row) => fitLine(describeLine(row, true), true, perMessage));
+  return groupDigest(items, { maxMessages, maxChars, perMessage, changedDecisionIds: opts.changedDecisionIds });
+}
+
+export function buildMemoryDigest(messages = [], opts = {}) {
+  return buildMemoryDigestResult(messages, opts).text;
 }

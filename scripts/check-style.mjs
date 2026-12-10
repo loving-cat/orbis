@@ -56,6 +56,7 @@ const PURE_MODULES = [
   'retry-policy.js',
   'circuit-breaker.js',
   'memory-policy.js',
+  'memory-digest.js',
   'model-thinking.js',
   'brand.js',
   'chat-redact.js',

@@ -145,6 +145,7 @@ const TESTS = [
   'render-html',
   'memory-policy',
   'memory-prompt',
+  'memory-digest',
   'memory-sanitize',
   'policy-version',
   'run-slots',
