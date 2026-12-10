@@ -33,7 +33,7 @@ import {
 import { lanAddresses } from './pairing.js';
 import { timingSafeEqual, log } from './util.js';
 import { readLocalToken } from './local-token.js';
-import { memoryProgress } from './memory-digest.js';
+import { currentMemory, memoryInput, MEMORY_WINDOW } from './memory-persistence.js';
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
 import { planAdminRoute } from './http-admin.js';
@@ -1998,20 +1998,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         if (requested && !(room.botIds ?? []).includes(requested)) {
           return fail(res, 400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
         }
-        const rec = store.memorySummaryFor(roomId, botId);
-        const lastId = store.listMessages(roomId, { limit: 1 })[0]?.id ?? null;
-        const stale = room.kind === 'group'
-          ? (!rec || memoryProgress(store.listMessages(roomId, { limit: 400 }), rec, {
-              roomKind: 'group', leadBotId: room.leadBotId ?? null,
-            }).newMessages.length > 0)
-          : (!rec || rec.lastId !== lastId);
+        const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
+        const rec = currentMemory(store, room, botId, limit);
         return send(res, 200, {
-          summary: rec?.text ?? '',
-          at: rec?.at ?? null,
-          count: rec?.count ?? null,
-          stale,
-          botId,
-          manual: rec?.manual === true,
+          summary: rec.text, savedSummary: rec.savedSummary, at: rec.at, count: rec.count, stale: rec.stale, botId, manual: rec.manual,
         });
       }
       // 记忆摘要（PUT）：用户手动编辑。
@@ -2042,39 +2032,26 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
             `记忆摘要最多 ${MAX_MEMORY_SUMMARY_CHARS} 字（当前 ${summary.length} 字）`,
           );
         }
-        if (!summary) {
-          store.clearMemorySummary(roomId, botId);
-          await runner.reloadSessionForBot?.(botId);
-          return send(res, 200, {
-            ok: true, summary: '', at: null, count: null, stale: false,
-            botId, manual: false,
+        const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
+        if (summary) {
+          const { cached, progress } = memoryInput(store, room, botId, limit);
+          const { lastId, totalTurns, decisionCheckpoint, streamMaterialIds } = progress;
+          const saved = store.setMemorySummary(roomId, botId, {
+            text: summary, lastId, count: totalTurns, turns: totalTurns, manual: true, at: Date.now(),
+            ...(decisionCheckpoint ? { decisionCheckpoint } : {}),
+            ...(streamMaterialIds ? { streamMaterialIds } : {}),
           });
+          if (!saved || saved === cached) return fail(res, 500, 'MEMORY_SAVE_FAILED', '记忆摘要未保存');
+        } else {
+          store.clearMemorySummary(roomId, botId);
         }
-        // 手动写下的就是“当前全部记忆”：游标推到最新一条，
-        // 否则下一次自动总结会把用户刚写的内容当增量重复并入。
-        const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? 400;
-        const all = store.listMessages(roomId, { limit: windowLimit });
-        const { lastId, totalTurns } = memoryProgress(
-          all, store.memorySummaryFor(roomId, botId),
-          room.kind === 'group' ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {},
-        );
-        const rec = store.setMemorySummary(roomId, botId, {
-          text: summary,
-          lastId,
-          count: totalTurns,
-          turns: totalTurns,
-          at: Date.now(),
-          manual: true,
-        });
-        await runner.reloadSessionForBot?.(botId);
+        // 重载期间也可能有下一次保存/清空。按此刻的已存值作答。
+        const version = store.memoryVersionFor(roomId, botId);
+        try { await runner.reloadSessionForBot?.(botId); }
+        catch (err) { if (version === store.memoryVersionFor(roomId, botId)) throw err; }
+        const rec = currentMemory(store, room, botId, limit, { emptyStale: false });
         return send(res, 200, {
-          ok: true,
-          summary: rec?.text ?? '',
-          at: rec?.at ?? null,
-          count: rec?.count ?? null,
-          stale: false,
-          botId,
-          manual: true,
+          ok: true, summary: rec.text, savedSummary: rec.savedSummary, at: rec.at, count: rec.count, stale: rec.stale, botId, manual: rec.manual,
         });
       }
 
@@ -2094,9 +2071,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         const rec = await runner.summarizeMemory(roomId, botId, { force: !incremental, incremental });
         return send(res, 200, {
           summary: rec?.text ?? '',
+          savedSummary: rec?.savedSummary,
           at: rec?.at ?? null,
           count: rec?.count ?? null,
-          stale: false,
+          stale: rec?.stale === true,
           error: rec?.error ?? null,
           botId,
           manual: rec?.manual === true,

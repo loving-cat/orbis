@@ -13,6 +13,7 @@ import 'task_run_controller.dart';
 import 'ws_frame.dart';
 import 'attachment_preview_request.dart';
 import 'browser_pane_state.dart';
+import 'memory_requests.dart';
 import 'message_snapshot_merge.dart';
 import 'models.dart';
 import 'ws_presence.dart';
@@ -123,6 +124,7 @@ class AppState extends ChangeNotifier {
   set api(Api? next) {
     if (identical(_api, next)) return;
     _api = next;
+    _memoryRequests.reset();
     _roomPreviewReads.clear();
     // API/凭据/服务代次切换：旧 hello 的设备绑定立即失效；
     // 当前 HTTP 认证结果不依赖旧 WS 身份也能正确消费。
@@ -451,7 +453,13 @@ class AppState extends ChangeNotifier {
   final AttachmentDeletions _attachmentDeletions = AttachmentDeletions();
 
   /// 记忆摘要缓存（roomId → 摘要）
-  final Map<String, MemorySummary> memorySummaries = {};
+  late final _memoryRequests = MemoryRequests(
+    () => _disposed ? null : api,
+    (roomId) => rooms.where((room) => room.id == roomId).firstOrNull?.botIds.firstOrNull,
+    _notify,
+    (err) => lastError = '$err',
+  );
+  Map<String, MemorySummary> get memorySummaries => _memoryRequests.summaries;
   /// 正在发言/干活的 Bot（roomId → botId 集合）。
   ///
   /// 以前只记 roomId → bool：知道「有人在写」，但不知道**是谁**。
@@ -2484,71 +2492,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  String _memoryKey(String roomId, String? botId) =>
-      botId == null ? roomId : '$roomId:$botId';
+  Future<MemorySummary?> loadMemory(String roomId, {String? botId}) =>
+      _memoryRequests.load(roomId, botId);
 
-  /// 读某个会话的记忆摘要（群聊可指定 botId）
-  Future<MemorySummary?> loadMemory(String roomId, {String? botId}) async {
-    final client = api;
-    if (client == null) return null;
-    try {
-      final query = botId == null
-          ? ''
-          : '?botId=${Uri.encodeQueryComponent(botId)}';
-      final res = await client.get('/api/rooms/$roomId/memory$query');
-      final m = MemorySummary.fromJson(res);
-      memorySummaries[_memoryKey(roomId, botId)] = m;
-      _notify();
-      return m;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
-  }
+  Future<MemorySummary?> refreshMemory(String roomId, {String? botId, bool incremental = false}) =>
+      _memoryRequests.refresh(roomId, botId, incremental);
 
-  /// 重新整理记忆摘要（会调模型，可能几秒；群聊可指定 botId）
-  Future<MemorySummary?> refreshMemory(String roomId, {String? botId, bool incremental = false}) async {
-    final client = api;
-    if (client == null) return null;
-    try {
-      final res = await client.post('/api/rooms/$roomId/memory/refresh', {
-        if (botId != null) 'botId': botId,
-        if (incremental) 'incremental': true,
-      });
-      final m = MemorySummary.fromJson(res);
-      memorySummaries[_memoryKey(roomId, botId)] = m;
-      _notify();
-      return m;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
-  }
-
-  /// 手动保存记忆摘要（空串 = 清空）。服务端已脱敏并作废会话缓存，
-  /// 这里只负责把新值写回缓存、让记忆页立刻显示新内容。
-  Future<MemorySummary?> saveMemory(
-    String roomId,
-    String summary, {
-    String? botId,
-  }) async {
-    final client = api;
-    if (client == null) return null;
-    try {
-      final res = await client.saveMemory(roomId, summary, botId: botId);
-      final m = MemorySummary.fromJson(res);
-      memorySummaries[_memoryKey(roomId, botId)] = m;
-      _notify();
-      return m;
-    } catch (err) {
-      // 保存失败要把原因抛回去：编辑器里的内容还在，用户得知道为什么没存上
-      lastError = '$err';
-      _notify();
-      rethrow;
-    }
-  }
+  Future<MemorySummary?> saveMemory(String roomId, String summary, {String? botId}) =>
+      _memoryRequests.save(roomId, botId, summary);
 
   /// 「请切到某个会话」的一次性请求 —— 点 @提及 / 点引用气泡 / 点通知这些
   /// **外部入口**用。

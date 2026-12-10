@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（290 个文件）
+### 服务端 `server/src`（291 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -124,6 +124,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-tool-registry.js` | MCP 工具名注册表：记住每个 server **最近一次 tools/list 的结果** |
 | `server/src/mcp.js` | (无文件头说明) |
 | `server/src/memory-digest.js` | 记忆摘要的"材料挑选"：纯函数，方便单测 |
+| `server/src/memory-persistence.js` | 记忆读写共用同一个历史窗口和可见性 |
 | `server/src/memory-policy.js` | 记忆摘要的**自动触发策略**：纯函数，方便单测 |
 | `server/src/memory-sanitize.js` | 记忆摘要的写入脱敏：纯函数，无 IO、无状态，方便单测 |
 | `server/src/mentions.js` | @提及解析 —— 整个组织架构的"调度信号" |
@@ -306,7 +307,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（221 个文件）
+### 客户端 `app/lib`（222 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -367,6 +368,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/library_dedup.dart` | 资料库里的一条「逻辑文件」：一个最新版 + 它包含的所有历史 id |
 | `app/lib/main.dart` | 开发用：`--dart-define=ORBIS_URL=http://127.0.0.1:8787 --dart-define=ORBIS_TOKEN=test-token` |
 | `app/lib/markdown_inline.dart` | 行内内容的可见文字、类型，以及显式链接的目标 |
+| `app/lib/memory_requests.dart` | 记忆页的 GET、生成与人工保存共享一个房间/成员状态 |
 | `app/lib/message_snapshot_merge.dart` | 合并房间消息的 HTTP 快照与请求期间收到的 WebSocket 更新 |
 | `app/lib/mobile_alert.dart` | /// 审批 / 需要用户拍板 → true（更醒目的视觉 + 更长的自动收起时间） |
 | `app/lib/model_display.dart` | 精简且可区分模型组的模型展示信息 |

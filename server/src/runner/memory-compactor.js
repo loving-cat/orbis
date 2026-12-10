@@ -18,7 +18,8 @@ import {
   estimateUsagePercent,
   SMALL_CONTEXT_WINDOW,
 } from '../context-budget.js';
-import { buildMemoryDigest, buildSummarizePrompt, memoryProgress } from '../memory-digest.js';
+import { buildMemoryDigestResult, buildSummarizePrompt, checkpointForDigest } from '../memory-digest.js';
+import { currentMemory, memoryInput, MEMORY_WINDOW } from '../memory-persistence.js';
 import { sanitizeMemoryText } from '../memory-sanitize.js';
 import { shouldAutoSummarize } from '../memory-policy.js';
 import {
@@ -28,7 +29,7 @@ import {
   textOf,
 } from './runner-utils.js';
 
-export const MEMORY_WINDOW = 400;
+export { MEMORY_WINDOW };
 export const TARGET_RECENT_TOKENS = 200_000;
 export const TARGET_RECENT_TOKENS_LIGHT = 80_000;
 export const COMPACT_PROMPT = null;
@@ -122,15 +123,11 @@ export function maybeAutoSummarize(runner, roomId, botId) {
   if (runner.memoryAutoDisabled) return;
   try {
     const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
-    const all = runner.store.listMessages(roomId, { limit: windowLimit });
     const room = runner.store.getRoom(roomId);
-    const summary = runner.store.memorySummaryFor(roomId, botId);
-    // ★ 用户手动定稿的记忆绝不后台悄悄覆写：他刚在记忆页改完，
-    //   再让自动总结整篇重写等于白改。只有他主动点「重新整理」
-    //   （force: true）才重新生成。
-    if (summary?.manual === true) return;
-    const digestOpts = room?.kind === 'group' ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {};
-    const { conversation, newMessages, totalTurns } = memoryProgress(all, summary, digestOpts);
+    if (!room) return;
+    const { cached: summary, progress } = memoryInput(runner.store, room, botId, windowLimit);
+    if (summary?.manual) return;
+    const { conversation, newMessages, totalTurns, changedDecisionIds } = progress;
     if (!conversation.length || !newMessages.length) return;
     const verdict = shouldAutoSummarize({
       summary,
@@ -138,9 +135,10 @@ export function maybeAutoSummarize(runner, roomId, botId) {
       newMessages,
       now: Date.now(),
     });
-    if (!verdict.due) return;
+    const decisionDue = changedDecisionIds.length > 0 && verdict.reason !== 'cooldown';
+    if (!verdict.due && !decisionDue) return;
     log(
-      `🧾 自动记忆总结（${verdict.reason}）：轮数 ${totalTurns}，` +
+      `🧾 自动记忆总结（${decisionDue ? '决策更新' : verdict.reason}）：轮数 ${totalTurns}，` +
         `新增 ${newMessages.length} 条，重要度 ${verdict.score}`,
     );
     summarizeMemory(runner, roomId, botId).catch((err) =>
@@ -153,59 +151,64 @@ export function maybeAutoSummarize(runner, roomId, botId) {
 
 /** 记忆摘要入口（单飞复用 + 强制重算走后台槽位与模型配置租约） */
 export async function summarizeMemory(runner, roomId, botId, { force = false, incremental = false } = {}) {
-  const jobKey = `${roomId}:${botId}`;
-  if (!runner.memoryJobs) runner.memoryJobs = new Map();
-  if (!force && runner.memoryJobs.has(jobKey)) return runner.memoryJobs.get(jobKey);
-  runner.flushProviderUpdates();
-  const job = runner.withBackgroundSlot(`记忆摘要 · ${roomId}`, () => {
-    runner.flushProviderUpdates();
-    return runner.providerUpdates.withLease((lease) =>
-      summarizeMemoryNow(runner, roomId, botId, { force, incremental, lease }),
-    );
-  });
-  runner.memoryJobs.set(jobKey, job);
-  try {
-    return await job;
-  } finally {
-    if (runner.memoryJobs.get(jobKey) === job) runner.memoryJobs.delete(jobKey);
+  const { store } = runner;
+  const room = store.getRoom(roomId);
+  if (!room) return { error: '会话不存在' };
+  const bot = store.getBot(botId);
+  if (!bot) return { error: 'bot 不存在' };
+  const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
+  const full = force && !incremental;
+  const view = (error = null) => currentMemory(store, room, botId, limit, { emptyStale: false, error });
+  if (!full && store.memorySummaryFor(roomId, botId)?.manual) return view();
+
+  // 在后台槽与 provider 租约排队之前取样。新版本或显式重算不能搭旧增量的便车。
+  const key = `${roomId}:${botId}`;
+  const version = store.memoryVersionFor(roomId, botId);
+  const jobs = runner.memoryJobs ??= new Map();
+  const active = jobs.get(key);
+  if (active?.version === version && (active.full || !full)) return active.promise;
+  const job = { full, version };
+  jobs.set(key, job);
+  const current = () => jobs.get(key) === job && store.memoryVersionFor(roomId, botId) === job.version;
+  async function run() {
+    let error = null;
+    try {
+      runner.flushProviderUpdates();
+      await runner.withBackgroundSlot(`记忆摘要 · ${roomId}`, () => {
+        if (!current()) return;
+        runner.flushProviderUpdates();
+        return runner.providerUpdates.withLease((lease) => {
+          if (current()) return summarizeMemoryNow(runner, room, bot, { store, limit, job, current, lease });
+        });
+      });
+    } catch (err) {
+      error = String(err?.message || err);
+    }
+    // 重载会话也可能让出执行权。迟到的响应（含模型/租约错误）以当前人工值作答。
+    return view(current() ? error : null);
   }
+  job.promise = run().finally(() => { if (jobs.get(key) === job) jobs.delete(key); });
+  return job.promise;
 }
 
-async function summarizeMemoryNow(runner, roomId, botId, { force = false, incremental = false, lease = null } = {}) {
-  const room = runner.store.getRoom(roomId);
-  if (!room) return { error: '会话不存在' };
-  const bot = runner.store.getBot(botId);
-  if (!bot) return { error: 'bot 不存在' };
-
-  const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
-  const all = runner.store.listMessages(roomId, { limit: windowLimit });
-  const cached = runner.store.memorySummaryFor(roomId, botId);
-  const cachedText = String(cached?.text ?? '').trim();
+async function summarizeMemoryNow(runner, room, bot, { store, limit, job, current, lease }) {
+  const { all, cached, progress, options } = memoryInput(store, room, bot.id, limit);
+  const { newMessages, lastId, totalTurns, changedDecisionIds } = progress;
+  if (!progress.conversation.length || (!job.full && cached?.manual)) return;
   const isGroup = room.kind === 'group';
-  const digestOpts = isGroup ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {};
-  const { conversation, newMessages, lastId, totalTurns } = memoryProgress(all, cached, digestOpts);
-  if (!conversation.length) {
-    return cachedText
-      ? { ...cached, stale: false }
-      : { text: '', at: null, count: 0, stale: false, lastId };
-  }
-  if (!force && cached && cached.lastId === lastId) return cached;
-  if (isGroup && (!force || incremental) && cachedText && !newMessages.length) {
-    return { ...cached, stale: false };
-  }
+  if (!job.full && cached && (isGroup ? !newMessages.length : cached.lastId === lastId)) return;
 
-  // 群聊手动「重新整理」且全量消息仍在窗口内时从过滤后的主流程重算（清理旧污染）；
-  // 打开记忆页静默补齐（incremental）或历史已滑出 400 条窗口时沿用已有记忆增量更新，避免长期约束被覆盖。
-  const windowTruncated = all.length >= windowLimit;
-  const rebuildFromScratch = isGroup && force && !incremental && !windowTruncated;
-  const recursive = runner.config.memoryRecursive !== false && Boolean(cachedText) && !rebuildFromScratch;
-  const digestMessages = recursive && newMessages.length ? newMessages : all;
-  const digest = buildMemoryDigest(digestMessages, digestOpts);
-
+  const recursive = runner.config.memoryRecursive !== false && Boolean(cached?.text);
+  const rebuildGroup = isGroup && job.full;
+  const materials = !rebuildGroup && recursive && newMessages.length ? newMessages : progress.conversation;
+  const digest = buildMemoryDigestResult(materials, { ...options, changedDecisionIds });
+  const completeWindow = rebuildGroup && all.length < limit && progress.cursorFound && !digest.truncated;
+  const previousText = recursive && !completeWindow ? cached.text : '';
+  const decisionCheckpoint = isGroup ? checkpointForDigest(progress, cached?.decisionCheckpoint, digest) : null;
   const prompt = buildSummarizePrompt({
     botName: bot.name,
-    previousText: recursive ? cachedText : '',
-    digest,
+    previousText,
+    digest: digest.text,
     roomKind: room.kind,
     roomName: room.name,
   });
@@ -226,34 +229,21 @@ async function summarizeMemoryNow(runner, roomId, botId, { force = false, increm
       },
       { maxTokens: 1200, signal: controller.signal },
     );
+    if (!current()) return;
     const raw = textOf(reply).trim();
-    if (!raw) {
-      return { ...(cached ?? {}), error: '模型没有返回内容', stale: true };
-    }
+    if (!raw) throw new Error('模型没有返回内容');
     let text;
-    try {
-      text = sanitizeMemoryText(raw);
-    } catch (err) {
-      return {
-        ...(cached ?? {}),
-        error: `脱敏失败：${err?.message || err}`,
-        stale: true,
-      };
-    }
-    const saved = runner.store.setMemorySummary(roomId, botId, {
-      text,
-      lastId,
-      count: totalTurns,
-      turns: totalTurns,
-      at: Date.now(),
+    try { text = sanitizeMemoryText(raw); }
+    catch (err) { throw new Error(`脱敏失败：${err?.message || err}`, { cause: err }); }
+    const saved = store.setMemorySummary(room.id, bot.id, {
+      text, lastId, count: totalTurns, turns: totalTurns, at: Date.now(),
+      ...(decisionCheckpoint ? { decisionCheckpoint } : {}),
+      ...(progress.streamMaterialIds ? { streamMaterialIds: progress.streamMaterialIds } : {}),
     });
-    // 系统提示是建会话时算好的：用户点「重新整理」（force）要立刻生效，才重建会话。
-    // 后台自动总结只落盘不重建：重建会换掉系统提示，整段对话的提示词缓存都要重算；
-    // 新摘要等下次自然重建时生效（它描述的内容本来就还在会话历史里）。
-    if (force && !incremental) await runner.reloadSessionForBot?.(botId);
-    return saved;
-  } catch (err) {
-    return { ...(cached ?? {}), error: String(err?.message || err), stale: true };
+    if (!saved || saved === cached) throw new Error('记忆摘要未保存');
+    job.version = store.memoryVersionFor(room.id, bot.id);
+    // 显式整理立即更新系统提示，后台摘要在下次自然建会话时注入。
+    if (job.full) await runner.reloadSessionForBot?.(bot.id);
   } finally {
     clearTimeout(timer);
   }

@@ -1339,14 +1339,31 @@ class _MemoryTabState extends State<_MemoryTab> {
 
   /// 群聊：当前看的是哪个 bot 的记忆
   String? _botId;
+  int _revision = 0;
+  Object? _owner;
+  Object? _connection;
+
+  bool _current(int revision) {
+    if (!mounted || revision != _revision) return false;
+    final state = AppScope.read(context);
+    return identical(_owner, state) && identical(_connection, state.api);
+  }
 
   @override
   void initState() {
     super.initState();
-    _botId = _defaultBotId();
-    // 焦点进出时要重画外框（accentBright ↔ borderSecondary）
     _editorFocus.addListener(_onEditorFocus);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = AppScope.of(context);
+    if (identical(_owner, state) && identical(_connection, state.api)) return;
+    _owner = state;
+    _connection = state.api;
+    _reset(_defaultBotId());
+    _scheduleLoad();
   }
 
   @override
@@ -1356,6 +1373,12 @@ class _MemoryTabState extends State<_MemoryTab> {
     super.dispose();
   }
 
+  MemorySummary? get _visibleMemory {
+    final roomId = widget.room.id;
+    final key = _botId == null ? roomId : '$roomId:$_botId';
+    return AppScope.read(context).memorySummaries[key] ?? _data;
+  }
+
   String? _defaultBotId() => widget.room.isGroup
       ? (widget.room.leadBotId ?? widget.room.botIds.firstOrNull)
       : widget.room.botIds.firstOrNull;
@@ -1363,84 +1386,55 @@ class _MemoryTabState extends State<_MemoryTab> {
   @override
   void didUpdateWidget(_MemoryTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // ★ 兜底：正常情况下父级用 ValueKey(room.id) 让这个 State 随会话重建
-    //   （见 room_panel.dart 里 _MemoryTab 的 key）。这里再守一道 ——
-    //   万一以后有人去掉那个 key，至少不会出现「新房间配旧 botId」
-    //   （刷新会把 A 的 bot 记忆写到 B 房间的请求里）。
     if (oldWidget.room.id != widget.room.id) {
-      _botId = _defaultBotId();
-      _data = null;
-      _loading = true;
-      _editing = false;
-      _saving = false;
-      _editor.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+      _reset(_defaultBotId());
+      _scheduleLoad();
     }
   }
 
+  void _reset(String? botId) {
+    _revision++;
+    _botId = botId;
+    _data = null;
+    _loading = true;
+    _editing = _saving = _generating = false;
+    _editor.clear();
+  }
+
+  void _scheduleLoad() {
+    final revision = _revision;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_current(revision)) _bootstrap();
+    });
+  }
+
   Future<void> _bootstrap() async {
-    // 记下这一轮是给「哪个房间 + 哪个成员」要的：await 期间用户可能切了
-    // 房间或切了成员，回来的过期结果必须丢掉 —— 否则 A 的记忆会写进 B 的
-    // 界面，甚至把 B 的正文盖成 A 的。
-    final reqRoom = widget.room.id;
-    final reqBot = _botId;
-    final m = await AppScope.read(context).loadMemory(reqRoom, botId: reqBot);
-    if (!mounted || reqRoom != widget.room.id || reqBot != _botId) return;
+    final revision = ++_revision;
+    final m = await AppScope.read(context).loadMemory(widget.room.id, botId: _botId);
+    if (!_current(revision)) return;
     setState(() {
       _data = m;
       _loading = false;
     });
-    // 用户已经在编辑了：别用自动整理打断他（编辑器里的内容会被换掉）
-    if (_editing) return;
-    // 第一次进来还没有摘要 → 自动整理一份（会调模型，几秒）
-    if (m == null || m.isEmpty) {
-      await _refresh();
-    } else if (m.stale && !m.manual) {
-      // 有新消息：后台悄悄补一份新的，界面先显示旧的（不用用户手动点）
-      //
-      // ★ 用户手写过的（manual）**不能**静默覆盖：他刚改完就被模型整篇
-      //   重写，等于白改。这种情况留给他自己点「重新整理」。
-      await _refresh(silent: true);
-    }
+    // 初次生成和补齐过期摘要都是自动请求，PUT 定稿在服务端同样有优先权。
+    if (m != null && !m.manual && m.stale) await _refresh(automatic: true);
   }
 
-  Future<void> _refresh({bool silent = false}) async {
-    if (_generating) return;
-    final reqRoom = widget.room.id;
-    final reqBot = _botId;
-    if (!silent) setState(() => _generating = true);
-    final m = await AppScope.read(context).refreshMemory(
-      reqRoom,
-      botId: reqBot,
-      incremental: silent,
-    );
-    if (!mounted) return;
-    if (reqRoom != widget.room.id || reqBot != _botId) {
-      // 过期结果：只复位加载态，绝不写数据
-      setState(() => _generating = false);
-      return;
-    }
-    if (_editing) {
-      // 编辑中：后台整理的结果先不摆上界面（用户正在写，别抽走上下文）
-      setState(() => _generating = false);
-      return;
-    }
+  Future<void> _refresh({bool automatic = false}) async {
+    if (_generating || _editing) return;
+    final revision = ++_revision;
+    if (!automatic || _visibleMemory?.isEmpty == true) setState(() => _generating = true);
+    final m = await AppScope.read(context).refreshMemory(widget.room.id, botId: _botId, incremental: automatic);
+    if (!_current(revision)) return;
     setState(() {
-      _data = m;
+      if (m != null) _data = m;
       _generating = false;
     });
   }
 
   void _selectBot(String botId) {
     if (botId == _botId) return;
-    setState(() {
-      _botId = botId;
-      _data = null;
-      _loading = true;
-      _editing = false;
-      _saving = false;
-      _editor.clear();
-    });
+    setState(() => _reset(botId));
     _bootstrap();
   }
 
@@ -1450,7 +1444,10 @@ class _MemoryTabState extends State<_MemoryTab> {
 
   void _startEdit() {
     setState(() {
-      _editor.text = _data?.summary ?? '';
+      _revision++;
+      _generating = false;
+      final memory = _visibleMemory;
+      _editor.text = memory?.savedSummary ?? memory?.summary ?? '';
       _editor.selection = TextSelection.collapsed(
         offset: _editor.text.length,
       );
@@ -1481,6 +1478,7 @@ class _MemoryTabState extends State<_MemoryTab> {
       );
       return;
     }
+    final revision = ++_revision;
     setState(() => _saving = true);
     try {
       final m = await AppScope.read(context).saveMemory(
@@ -1488,7 +1486,11 @@ class _MemoryTabState extends State<_MemoryTab> {
         text,
         botId: _botId,
       );
-      if (!mounted) return;
+      if (!mounted || !_current(revision)) return;
+      if (m == null) {
+        setState(() => _saving = false);
+        return;
+      }
       setState(() {
         _data = m;
         _saving = false;
@@ -1496,9 +1498,9 @@ class _MemoryTabState extends State<_MemoryTab> {
       });
       toast(context, s.t('room.memorySaved'), kind: ToastKind.success);
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || !_current(revision)) return;
       setState(() => _saving = false);
-      // 失败保留编辑器内容：用户写的东西不能因为一次网络抖动就没了
+      // 失败保留编辑器内容:用户写的东西不能因为一次网络抖动就没了
       toast(
         context,
         s.tf('room.memorySaveFailed', {'err': '$err'}),
@@ -1523,6 +1525,8 @@ class _MemoryTabState extends State<_MemoryTab> {
 
   Future<void> _showFull(MemorySummary m) async {
     final s = L10n.s(context);
+    final previous = m.savedSummary;
+    final fullText = previous == null ? m.summary : '${m.summary}\n\n**${s.t('room.previousMemory')}**\n\n$previous';
     final botName =
         AppScope.read(context).botById(_botId)?.name ?? widget.room.name;
     await showDialog<void>(
@@ -1573,7 +1577,7 @@ class _MemoryTabState extends State<_MemoryTab> {
                   // 记忆摘要是模型写的 markdown（**一、偏好…** / - 列表）：
                   // 用 MdText 真渲染，别把星号和行首破折号当正文给用户看。
                   child: MdText(
-                    m.summary,
+                    fullText,
                     style: TextStyle(
                       fontSize: PB.fsSm,
                       height: 1.7,
@@ -1598,6 +1602,7 @@ class _MemoryTabState extends State<_MemoryTab> {
     // ★ 外框是**唯一**一层边框：内层 TextField 显式关掉 filled/border，
     //   否则全局 inputDecorationTheme 会再描一圈（双层框压住光标与占位符）。
     final focusColor = PB.colors(context).accentBright;
+    final memory = _visibleMemory;
     return Container(
       key: const ValueKey('memory-editor'),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -1616,6 +1621,10 @@ class _MemoryTabState extends State<_MemoryTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (memory?.savedSummary != null) Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(memory!.summary, style: TextStyle(fontSize: PB.fsXs, color: PB.textSecondary)),
+          ),
           SizedBox(
             height: 220,
             child: TextField(
@@ -1714,7 +1723,7 @@ class _MemoryTabState extends State<_MemoryTab> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    final m = _data;
+    final m = _visibleMemory;
     final state = AppScope.of(context);
     final bots = widget.room.botIds
         .map((id) => state.botById(id))

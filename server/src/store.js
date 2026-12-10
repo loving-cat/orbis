@@ -3525,49 +3525,45 @@ export class Store {
 
   // ---------- 记忆摘要 ----------
 
+  #memoryVersions = new Map();
+
+  // 生成任务排队前取样。每次写入/清空都换代，包括空记录清空和同毫秒定稿。
+  memoryVersionFor(roomId, botId) {
+    const key = `${roomId}:${botId}`;
+    if (!this.#memoryVersions.has(key)) this.#memoryVersions.set(key, Symbol());
+    return this.#memoryVersions.get(key);
+  }
+
   memorySummaryFor(roomId, botId) {
-    const all = this.state.memorySummaries ?? {};
-    return all[`${roomId}:${botId}`] ?? null;
+    return this.state.memorySummaries?.[`${roomId}:${botId}`] ?? null;
   }
 
   clearMemorySummary(roomId, botId) {
-    const all = this.state.memorySummaries;
-    if (!all) return;
-    delete all[`${roomId}:${botId}`];
+    const key = `${roomId}:${botId}`;
+    this.#memoryVersions.delete(key);
+    if (this.state.memorySummaries) delete this.state.memorySummaries[key];
     this.scheduleSave();
   }
 
-  /** 会话重置（开新会话）时，这个房间所有 bot 的摘要一起作废 */
+  #clearMemorySummaries(matches) {
+    for (const key of this.#memoryVersions.keys()) {
+      if (matches(key)) this.#memoryVersions.delete(key);
+    }
+    for (const key of Object.keys(this.state.memorySummaries ?? {})) {
+      if (matches(key)) delete this.state.memorySummaries[key];
+    }
+    this.scheduleSave();
+  }
+
   clearMemorySummariesForRoom(roomId) {
-    const all = this.state.memorySummaries;
-    if (!all) return;
-    for (const key of Object.keys(all)) {
-      if (key.startsWith(`${roomId}:`)) delete all[key];
-    }
-    this.scheduleSave();
+    this.#clearMemorySummaries((key) => key.startsWith(`${roomId}:`));
   }
 
-  /** 某个 bot 被重置记忆时，它在所有房间的摘要都作废 */
   clearMemorySummariesForBot(botId) {
-    const all = this.state.memorySummaries;
-    if (!all) return;
-    for (const key of Object.keys(all)) {
-      if (key.endsWith(`:${botId}`)) delete all[key];
-    }
-    this.scheduleSave();
+    this.#clearMemorySummaries((key) => key.endsWith(`:${botId}`));
   }
 
-  /**
-   * 写入记忆摘要。
-   *
-   * ★ 落盘前过一遍脱敏：摘要是长期留存、跨会话复用的，
-   *   模型总结时可能把对话里的邮箱、令牌原文带进来。
-   *   这里和 #summarizeMemoryNow 各过一次（双重把关），
-   *   包形状不变（仍是 { text, lastId, count, turns, at }）。
-   *
-   * ★ 脱敏器抛异常时**不写入**，保留旧值 ——
-   *   宁可摘要不更新，也不要把可能含凭据的文本落盘。
-   */
+  /** 长期保存前再脱敏一次。脱敏失败保留旧值和版本，允许任务重试。 */
   setMemorySummary(roomId, botId, record) {
     if (!this.state.memorySummaries) this.state.memorySummaries = {};
     let text;
@@ -3578,7 +3574,9 @@ export class Store {
       return this.memorySummaryFor(roomId, botId);
     }
     const next = { ...record, text, at: record.at ?? now() };
-    this.state.memorySummaries[`${roomId}:${botId}`] = next;
+    const key = `${roomId}:${botId}`;
+    this.state.memorySummaries[key] = next;
+    this.#memoryVersions.delete(key);
     this.scheduleSave();
     return next;
   }

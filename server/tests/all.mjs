@@ -104,6 +104,7 @@ const TESTS = [
   'group-delegation',
   'unread',
   'memory-edit',
+  'memory-persistence',
   'group-mode',
   'artifact-dedup',
   'shells',

@@ -1373,6 +1373,7 @@ class MsgRef {
 class MemorySummary {
   MemorySummary({
     this.summary = '',
+    this.savedSummary,
     this.at,
     this.count,
     this.stale = false,
@@ -1381,6 +1382,8 @@ class MemorySummary {
   });
 
   final String summary;
+  /// 决策刚变化时，summary 先显示处理结果，编辑仍使用上一次保存的完整正文。
+  final String? savedSummary;
   final int? at;
   final int? count;
 
@@ -1395,6 +1398,7 @@ class MemorySummary {
 
   factory MemorySummary.fromJson(Map<String, dynamic> json) => MemorySummary(
     summary: (json['summary'] as String?) ?? '',
+    savedSummary: json['savedSummary'] as String?,
     at: (json['at'] as num?)?.toInt(),
     count: (json['count'] as num?)?.toInt(),
     stale: json['stale'] == true,
