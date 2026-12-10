@@ -2090,7 +2090,8 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         if (requested && !(room.botIds ?? []).includes(requested)) {
           return fail(res, 400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
         }
-        const rec = await runner.summarizeMemory(roomId, botId, { force: true });
+        const incremental = body.incremental === true;
+        const rec = await runner.summarizeMemory(roomId, botId, { force: !incremental, incremental });
         return send(res, 200, {
           summary: rec?.text ?? '',
           at: rec?.at ?? null,

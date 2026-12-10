@@ -2504,12 +2504,13 @@ class AppState extends ChangeNotifier {
   }
 
   /// 重新整理记忆摘要（会调模型，可能几秒；群聊可指定 botId）
-  Future<MemorySummary?> refreshMemory(String roomId, {String? botId}) async {
+  Future<MemorySummary?> refreshMemory(String roomId, {String? botId, bool incremental = false}) async {
     final client = api;
     if (client == null) return null;
     try {
       final res = await client.post('/api/rooms/$roomId/memory/refresh', {
         if (botId != null) 'botId': botId,
+        if (incremental) 'incremental': true,
       });
       final m = MemorySummary.fromJson(res);
       memorySummaries[_memoryKey(roomId, botId)] = m;
@@ -3778,9 +3779,13 @@ class AppState extends ChangeNotifier {
             //   这时把 lastMessage 置 null / lastMessageAt 置 0，
             //   左侧预览会变空白、房间排序也会沉到底部 —— 比留着旧值更糟。
             if (left != null && left.isNotEmpty) {
+              final nextLast = left.reversed.where((m) => !m.isProgress).firstOrNull;
               final room = rooms[at];
-              room.lastMessage = left.last;
-              room.lastMessageAt = left.last.createdAt;
+              room.lastMessage = nextLast;
+              if (nextLast != null) {
+                room.lastMessageAt = nextLast.createdAt;
+                rooms = [...rooms]..sort(_roomOrder);
+              }
             }
             // left 为空：保持原值不动。
           }

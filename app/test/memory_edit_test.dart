@@ -26,6 +26,7 @@ class _State extends AppState {
 
   final MemorySummary initial;
   int refreshCalls = 0;
+  final List<bool> refreshIncrementalFlags = [];
   final List<String> saved = [];
   String? savedBotId;
 
@@ -43,8 +44,13 @@ class _State extends AppState {
       initial;
 
   @override
-  Future<MemorySummary?> refreshMemory(String roomId, {String? botId}) async {
+  Future<MemorySummary?> refreshMemory(
+    String roomId, {
+    String? botId,
+    bool incremental = false,
+  }) async {
     refreshCalls += 1;
+    refreshIncrementalFlags.add(incremental);
     return MemorySummary(summary: '模型重新整理的版本', stale: false);
   }
 
@@ -164,5 +170,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(state.refreshCalls, 1, reason: '模型生成的过期摘要照旧后台补一份');
+    expect(state.refreshIncrementalFlags, [true], reason: '打开页自动补齐必须走 incremental=true 增量模式');
+
+    // 用户显式点刷新按钮时才走全量重整（incremental: false）
+    await tester.tap(find.byTooltip('重新整理'));
+    await tester.pumpAndSettle();
+    expect(state.refreshCalls, 2);
+    expect(state.refreshIncrementalFlags, [true, false]);
   });
 }

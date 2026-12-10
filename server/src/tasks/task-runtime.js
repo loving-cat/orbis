@@ -229,9 +229,11 @@ export function createTaskRuntime({
       });
       return withDispatch(result);
     }
+    const isPeerSubtask = Boolean(taskRun?.parentTaskId || phase === 'member');
     const raw = await runner.runRound(route.roomId, {
       openerText: prompt,
       openerBotId: null,
+      ...(isPeerSubtask ? { groupPeerTurn: true } : {}),
       kickoff: true,
       taskPrompt: prompt,
       managedContext,

@@ -180,4 +180,93 @@ test('群聊摘要提示词：禁记 bot 内部数值争论，且增量更新时
   assert.match(prompt, /【新增主流程记录】/);
 });
 
+test('直呼普通成员给用户的回复（groupUserFacing）保留进群记忆；已回答/已拒绝决策卡写出真实结论', () => {
+  const leadId = 'b_lead';
+  const engId = 'b_eng';
+  const msgs = [
+    { id: 'u1', authorType: 'user', authorName: '我', text: '@工程师 验收多少项通过？', status: 'done' },
+    {
+      id: 'm_direct',
+      authorType: 'bot',
+      authorId: engId,
+      authorName: '工程师',
+      text: '31 项全部通过',
+      status: 'done',
+      meta: { groupUserFacing: true },
+    },
+    {
+      id: 'c_ask_done',
+      authorType: 'bot',
+      authorId: engId,
+      authorName: '工程师',
+      kind: 'ask',
+      text: '走方案 A 还是方案 B？',
+      status: 'done',
+      meta: { answer: '选 B' },
+    },
+    {
+      id: 'c_conf_denied',
+      authorType: 'bot',
+      authorId: leadId,
+      authorName: '负责人',
+      kind: 'confirmation',
+      text: '执行强制清理并重建',
+      status: 'done',
+      meta: { decision: 'denied' },
+    },
+    {
+      id: 'c_ask_open',
+      authorType: 'bot',
+      authorId: leadId,
+      authorName: '负责人',
+      kind: 'ask',
+      text: '是否发布 2.1.4？',
+      status: 'done',
+    },
+  ];
+  assert.equal(isGroupMemoryMaterial(msgs[1], { leadBotId: leadId }), true, '直呼成员的对外答复不能被漏掉');
+  const digest = buildMemoryDigest(msgs, { roomKind: 'group', leadBotId: leadId });
+  assert.match(digest, /工程师：31 项全部通过/);
+  assert.match(digest, /用户已决策（工程师）：走方案 A 还是方案 B？【用户回答：选 B】/);
+  assert.match(digest, /用户已决策（负责人）：执行强制清理并重建【处理结果：已拒绝】/);
+  assert.match(digest, /待用户决策（负责人）：是否发布 2\.1\.4？/);
+});
+
+test('★ 60 条短用户消息后跟团队收尾与待答卡，默认预算仍为最新结论与待决策预留位置', () => {
+  const leadId = 'b_lead';
+  const msgs = [
+    ...Array.from({ length: 60 }, (_, i) => ({
+      id: `u_${i}`,
+      authorType: 'user',
+      authorName: '我',
+      text: `短确认 ${i}`,
+      status: 'done',
+    })),
+    {
+      id: 'c_close',
+      authorType: 'bot',
+      authorId: leadId,
+      authorName: '负责人',
+      text: '团队最终交付：安装包已签名并通过验真',
+      status: 'done',
+      meta: { groupClosing: true },
+    },
+    {
+      id: 'c_wait',
+      authorType: 'bot',
+      authorId: leadId,
+      authorName: '负责人',
+      kind: 'ask',
+      text: '请确认发布时间窗口',
+      status: 'done',
+    },
+  ];
+  const digest = buildMemoryDigest(msgs, { roomKind: 'group', leadBotId: leadId });
+  assert.match(digest, /团队最终交付：安装包已签名并通过验真/);
+  assert.match(digest, /待用户决策（负责人）：请确认发布时间窗口/);
+  assert.match(digest, /用户：短确认 59/);
+  assert.ok(digest.indexOf('短确认 59') < digest.indexOf('团队最终交付'));
+  assert.ok(digest.indexOf('团队最终交付') < digest.indexOf('请确认发布时间窗口'));
+});
+
 console.log(`\n记忆摘要提示词：${passed}/${passed} 通过`);

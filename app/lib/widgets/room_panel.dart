@@ -1409,7 +1409,11 @@ class _MemoryTabState extends State<_MemoryTab> {
     final reqRoom = widget.room.id;
     final reqBot = _botId;
     if (!silent) setState(() => _generating = true);
-    final m = await AppScope.read(context).refreshMemory(reqRoom, botId: reqBot);
+    final m = await AppScope.read(context).refreshMemory(
+      reqRoom,
+      botId: reqBot,
+      incremental: silent,
+    );
     if (!mounted) return;
     if (reqRoom != widget.room.id || reqBot != _botId) {
       // 过期结果：只复位加载态，绝不写数据

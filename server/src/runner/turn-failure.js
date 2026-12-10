@@ -123,6 +123,7 @@ export function handleTurnFailure(err, ctx) {
     const capChanged = changes();
     const capPartial = extractContinuation(partial).text;
     const groupInternal = Boolean(groupTurn && (isManaged || capContinue || dispatchSettle));
+    const groupUserFacing = Boolean(groupTurn && !groupInternal);
     const capSettled = settleTurnExit({
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
       continuing: isManaged || capContinue, artifacts: collectedArtifacts.length, steps, usage,
@@ -131,7 +132,12 @@ export function handleTurnFailure(err, ctx) {
       // ★ afterFiles 必须取「changes() 刚拍完的那一份」：按值传进来的是调用前的旧值
       claimOrder: capPartial ? claimOrder : null, beforeFiles,
       afterFiles: getAfterFiles?.() ?? afterFiles, continuationPlan,
-      meta: { ...(botMsg.meta ?? {}), ...(capChanged ? { changed: capChanged } : {}), ...(groupInternal ? { groupInternal: true } : {}) },
+      meta: {
+        ...(botMsg.meta ?? {}),
+        ...(capChanged ? { changed: capChanged } : {}),
+        ...(groupInternal ? { groupInternal: true } : {}),
+        ...(groupUserFacing ? { groupUserFacing: true } : {}),
+      },
     });
     nextBeforeFiles = capSettled.nextBeforeFiles;
     runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),

@@ -53,7 +53,11 @@ class _State extends AppState {
       );
 
   @override
-  Future<MemorySummary?> refreshMemory(String roomId, {String? botId}) async =>
+  Future<MemorySummary?> refreshMemory(
+    String roomId, {
+    String? botId,
+    bool incremental = false,
+  }) async =>
       loadMemory(roomId, botId: botId);
 }
 

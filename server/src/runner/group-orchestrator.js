@@ -141,6 +141,7 @@ async function runManagedOnce(runner, {
   managedContext,
   openerText = '',
   openerBotId = null,
+  groupPeerTurn = false,
   openerName = '用户',
   attachments = [],
   attachmentContext = null,
@@ -182,6 +183,7 @@ async function runManagedOnce(runner, {
   try {
     const res = await runner.run(roomId, botId, attachmentContext ? attachmentContext + '\n\n' + composed : composed, {
       groupTurn: true,
+      groupPeerTurn: Boolean(groupPeerTurn || openerBotId),
       retryManaged: true,
       taskRunId: newId('run_'),
       attemptIndex: 1,
@@ -215,6 +217,7 @@ export async function executeGroupRound(
   {
     openerText = '',
     openerBotId = null,
+    groupPeerTurn = false,
     openerMessageId = null,
     openerName = '用户',
     kickoff = false,
@@ -265,6 +268,7 @@ export async function executeGroupRound(
       managedContext,
       openerText,
       openerBotId,
+      groupPeerTurn,
       openerName,
       attachments,
       attachmentContext,

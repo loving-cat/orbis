@@ -2689,8 +2689,8 @@ export class Store {
       const aPin = a.kind === 'dm' && a.botIds[0] === mainId ? 1 : 0;
       const bPin = b.kind === 'dm' && b.botIds[0] === mainId ? 1 : 0;
       if (aPin !== bPin) return bPin - aPin;
-      // 3) 其余按最新消息
-      return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
+      // 3) 其余按最新非进度消息
+      return this.effectiveLastMessage(b).lastMessageAt - this.effectiveLastMessage(a).lastMessageAt;
     });
   }
 
@@ -3905,14 +3905,24 @@ export class Store {
     return payload;
   }
 
+  effectiveLastMessage(room) {
+    const list = this.messages.get(room.id) ?? [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i]?.meta?.progress !== true) {
+        return { lastMessage: list[i], lastMessageAt: Number(list[i].createdAt) || 0 };
+      }
+    }
+    const fallbackAt = list.length > 0
+      ? (Number(room.createdAt) || 0)
+      : (Number(room.lastMessageAt) || Number(room.createdAt) || 0);
+    return { lastMessage: null, lastMessageAt: fallbackAt };
+  }
+
   roomSummary(room) {
     // 直接读数组尾部/长度，避免两次 slice(-1)/(-500)
     const list = this.messages.get(room.id) ?? [];
     const lead = this.state.bots[room.leadBotId];
-    let lastMessage = null;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i]?.meta?.progress !== true) { lastMessage = list[i]; break; }
-    }
+    const { lastMessage, lastMessageAt } = this.effectiveLastMessage(room);
     return {
       ...room,
       // 私聊没有群聊模式（返回 null，App 就不会当它可切换）
@@ -3921,6 +3931,7 @@ export class Store {
       leadEmoji: lead?.emoji ?? null,
       botNames: room.botIds.map((id) => this.state.bots[id]?.name).filter(Boolean),
       lastMessage,
+      lastMessageAt,
       messageCount: list.length,
       // ★ 未读数由纯函数算，前端只读不算（跨端单一真源）
       lastReadAt: room.lastReadAt ?? null,
@@ -4033,6 +4044,8 @@ export class Store {
         else delete cursors[botId];
       }
     }
+    const room = this.state.rooms[roomId];
+    if (room) room.lastMessageAt = this.effectiveLastMessage(room).lastMessageAt;
     this.dirtyRooms.add(roomId);
     this.scheduleSave();
     this.bus.emit('event', { t: 'msg.deleted', roomId, msgId: messageId });

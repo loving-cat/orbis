@@ -434,6 +434,97 @@ await test('群聊：bot 内部协作不触发自动摘要；手动重新整理�
   assert.equal(g3.json.stale, true, '用户发言到达后，群记忆必须标成过期');
 });
 
+await test('★ 打开群记忆页自动刷新（HTTP incremental=true）及滑出 400 条窗口：必须保留旧约束，0 材料不清空', async () => {
+  const lead = store.createBot({ name: '离线约束组长', persona: 't' });
+  const worker = store.createBot({ name: '离线约束成员', persona: 't' });
+  const group = store.createGroup({ name: '离线约束群', botIds: [lead.id, worker.id], leadBotId: lead.id });
+  const initUser = store.appendMessage({
+    roomId: group.id, authorType: 'user', authorName: '我', text: '长期红线：必须离线验收', status: 'done',
+  });
+  store.setMemorySummary(group.id, lead.id, {
+    text: '1) 核心红线：必须离线验收。',
+    lastId: initUser.id,
+    count: 1,
+    turns: 1,
+    at: Date.now() - 60_000,
+  });
+
+  // 400 条内部讨论把 initUser 挤出 400 条窗口，只留下最后一条打包汇报
+  for (let i = 0; i < 400; i += 1) {
+    store.appendMessage({
+      roomId: group.id, authorType: 'bot', authorId: worker.id, authorName: worker.name,
+      text: `内部压测第 ${i} 轮`, status: 'done', meta: { groupInternal: true },
+    });
+  }
+
+  let llmCalls = 0;
+  let capturedPrompt = '';
+  const httpFake = {
+    store,
+    constructor: { MEMORY_WINDOW: 400 },
+    config: {},
+    model: { provider: 'fixture', id: 'fixture' },
+    resolveModel: () => null,
+    flushProviderUpdates() {},
+    providerUpdates: { withLease: async (fn) => fn({ restrictTo() {} }) },
+    withBackgroundSlot: (_label, fn) => fn(),
+    modelRuntime: {
+      completeSimple: async (_model, req) => {
+        llmCalls += 1;
+        capturedPrompt = String(req?.messages?.[0]?.content ?? '');
+        const hasPrev = capturedPrompt.includes('必须离线验收');
+        const hasPack = capturedPrompt.includes('离线打包已完成');
+        return {
+          content: [{
+            type: 'text',
+            text: `${hasPrev ? '1) 核心红线：必须离线验收。\n' : ''}${hasPack ? '2) 里程碑：离线打包已完成。' : ''}`.trim(),
+          }],
+        };
+      },
+    },
+    reloadSessionForBot: () => {},
+  };
+
+  runner.summarizeMemory = (rid, bid, opts) => summarizeMemory(httpFake, rid, bid, opts);
+  try {
+    // 窗口里全被过滤成 0 条材料时：绝不能把已有记忆清成空串
+    const emptyGuard = await request('POST', `/api/rooms/${group.id}/memory/refresh`, {
+      botId: lead.id, incremental: true,
+    });
+    assert.equal(emptyGuard.status, 200);
+    assert.match(emptyGuard.json.summary, /必须离线验收/);
+    assert.equal(llmCalls, 0, '过滤后 0 材料直接复用已有记忆，不调用模型');
+
+    // 再来一条团队打包汇报 → GET 显示 stale 且仍保留旧约束；POST incremental=true 增量并入
+    store.appendMessage({
+      roomId: group.id, authorType: 'bot', authorId: lead.id, authorName: lead.name,
+      text: '团队汇报：离线打包已完成', status: 'done', meta: { groupClosing: true },
+    });
+    const before = await request('GET', `/api/rooms/${group.id}/memory?botId=${lead.id}`);
+    assert.equal(before.json.stale, true);
+    assert.match(before.json.summary, /必须离线验收/);
+
+    const inc = await request('POST', `/api/rooms/${group.id}/memory/refresh`, {
+      botId: lead.id, incremental: true,
+    });
+    assert.equal(inc.status, 200);
+    assert.equal(llmCalls, 1);
+    assert.ok(capturedPrompt.includes('【已有记忆】'), '页面自动刷新必须带上已有记忆');
+    assert.ok(capturedPrompt.includes('必须离线验收'), '旧约束必须在输入中');
+    assert.ok(capturedPrompt.includes('离线打包已完成'), '新打包汇报必须在输入中');
+    assert.match(inc.json.summary, /必须离线验收/);
+    assert.match(inc.json.summary, /离线打包已完成/);
+
+    // 即使老端不传 incremental 直接点重建，因 400 条窗口已截断旧历史，也不能丢已有记忆
+    const fullAtCap = await request('POST', `/api/rooms/${group.id}/memory/refresh`, { botId: lead.id });
+    assert.equal(fullAtCap.status, 200);
+    assert.ok(capturedPrompt.includes('【已有记忆】'));
+    assert.match(fullAtCap.json.summary, /必须离线验收/);
+  } finally {
+    delete runner.summarizeMemory;
+  }
+});
+
 server.close();
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {

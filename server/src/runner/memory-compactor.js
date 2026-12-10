@@ -152,7 +152,7 @@ export function maybeAutoSummarize(runner, roomId, botId) {
 }
 
 /** 记忆摘要入口（单飞复用 + 强制重算走后台槽位与模型配置租约） */
-export async function summarizeMemory(runner, roomId, botId, { force = false } = {}) {
+export async function summarizeMemory(runner, roomId, botId, { force = false, incremental = false } = {}) {
   const jobKey = `${roomId}:${botId}`;
   if (!runner.memoryJobs) runner.memoryJobs = new Map();
   if (!force && runner.memoryJobs.has(jobKey)) return runner.memoryJobs.get(jobKey);
@@ -160,7 +160,7 @@ export async function summarizeMemory(runner, roomId, botId, { force = false } =
   const job = runner.withBackgroundSlot(`记忆摘要 · ${roomId}`, () => {
     runner.flushProviderUpdates();
     return runner.providerUpdates.withLease((lease) =>
-      summarizeMemoryNow(runner, roomId, botId, { force, lease }),
+      summarizeMemoryNow(runner, roomId, botId, { force, incremental, lease }),
     );
   });
   runner.memoryJobs.set(jobKey, job);
@@ -171,7 +171,7 @@ export async function summarizeMemory(runner, roomId, botId, { force = false } =
   }
 }
 
-async function summarizeMemoryNow(runner, roomId, botId, { force = false, lease = null } = {}) {
+async function summarizeMemoryNow(runner, roomId, botId, { force = false, incremental = false, lease = null } = {}) {
   const room = runner.store.getRoom(roomId);
   if (!room) return { error: '会话不存在' };
   const bot = runner.store.getBot(botId);
@@ -180,15 +180,25 @@ async function summarizeMemoryNow(runner, roomId, botId, { force = false, lease 
   const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
   const all = runner.store.listMessages(roomId, { limit: windowLimit });
   const cached = runner.store.memorySummaryFor(roomId, botId);
+  const cachedText = String(cached?.text ?? '').trim();
   const isGroup = room.kind === 'group';
   const digestOpts = isGroup ? { roomKind: 'group', leadBotId: room.leadBotId ?? null } : {};
   const { conversation, newMessages, lastId, totalTurns } = memoryProgress(all, cached, digestOpts);
-  if (!conversation.length) return { text: '', at: null, count: 0, stale: false, lastId };
+  if (!conversation.length) {
+    return cachedText
+      ? { ...cached, stale: false }
+      : { text: '', at: null, count: 0, stale: false, lastId };
+  }
   if (!force && cached && cached.lastId === lastId) return cached;
+  if (isGroup && (!force || incremental) && cachedText && !newMessages.length) {
+    return { ...cached, stale: false };
+  }
 
-  const cachedText = String(cached?.text ?? '').trim();
-  // 群聊手动「重新整理」直接按过滤后的主流程重算，不拖着先前被内部讨论污染的旧摘要。
-  const recursive = runner.config.memoryRecursive !== false && Boolean(cachedText) && !(isGroup && force);
+  // 群聊手动「重新整理」且全量消息仍在窗口内时从过滤后的主流程重算（清理旧污染）；
+  // 打开记忆页静默补齐（incremental）或历史已滑出 400 条窗口时沿用已有记忆增量更新，避免长期约束被覆盖。
+  const windowTruncated = all.length >= windowLimit;
+  const rebuildFromScratch = isGroup && force && !incremental && !windowTruncated;
+  const recursive = runner.config.memoryRecursive !== false && Boolean(cachedText) && !rebuildFromScratch;
   const digestMessages = recursive && newMessages.length ? newMessages : all;
   const digest = buildMemoryDigest(digestMessages, digestOpts);
 
@@ -240,7 +250,7 @@ async function summarizeMemoryNow(runner, roomId, botId, { force = false, lease 
     // 系统提示是建会话时算好的：用户点「重新整理」（force）要立刻生效，才重建会话。
     // 后台自动总结只落盘不重建：重建会换掉系统提示，整段对话的提示词缓存都要重算；
     // 新摘要等下次自然重建时生效（它描述的内容本来就还在会话历史里）。
-    if (force) await runner.reloadSessionForBot?.(botId);
+    if (force && !incremental) await runner.reloadSessionForBot?.(botId);
     return saved;
   } catch (err) {
     return { ...(cached ?? {}), error: String(err?.message || err), stale: true };

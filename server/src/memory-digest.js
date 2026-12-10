@@ -7,6 +7,33 @@
 
 import { countTurns } from './memory-policy.js';
 
+const DECISION_LABELS = {
+  approved: '已批准',
+  denied: '已拒绝',
+  rejected: '已拒绝',
+  expired: '已过期',
+  consumed: '已执行',
+};
+
+function isDecisionCard(message) {
+  if (!message) return false;
+  return (
+    message.kind === 'approval' || message.kind === 'ask'
+    || message.kind === 'confirmation' || message.meta?.needsUser === true
+  );
+}
+
+function decisionOutcome(message) {
+  const answer = String(message?.meta?.answer ?? '').replace(/\s+/g, ' ').trim();
+  if (answer) return { resolved: true, note: `用户回答：${answer}` };
+  const decision = String(message?.meta?.decision ?? '').trim();
+  if (decision && decision.toLowerCase() !== 'pending') {
+    const label = DECISION_LABELS[decision.toLowerCase()] ?? decision;
+    return { resolved: true, note: `处理结果：${label}` };
+  }
+  return { resolved: false, note: '' };
+}
+
 export function isMemoryMaterial(message) {
   if (!message) return false;
   if (!(message.text ?? '').trim()) return false;
@@ -26,11 +53,8 @@ export function isMemoryMaterial(message) {
 export function isGroupMemoryMaterial(message, { leadBotId = null } = {}) {
   if (!isMemoryMaterial(message)) return false;
   if (message.authorType === 'user') return true;
-  if (
-    message.kind === 'approval' || message.kind === 'ask'
-    || message.kind === 'confirmation' || message.meta?.needsUser === true
-  ) return true;
-  if (message.meta?.groupClosing === true) return true;
+  if (isDecisionCard(message)) return true;
+  if (message.meta?.groupClosing === true || message.meta?.groupUserFacing === true) return true;
   if (message.meta?.groupInternal === true) return false;
   if (message.meta?.reFrom) return false;
   if (leadBotId) return message.authorId === leadBotId;
@@ -130,25 +154,29 @@ export function buildSummarizePrompt({
 }
 
 function formatDigestLine(m, { roomKind = null, maxCharsPerMessage = 500 } = {}) {
-  let who = m.authorType === 'user' ? '用户' : (m.authorName || 'bot');
+  const name = m.authorType === 'user' ? '用户' : (m.authorName || 'bot');
+  const decisionCard = m.authorType !== 'user' && isDecisionCard(m);
+  const outcome = decisionCard ? decisionOutcome(m) : { resolved: false, note: '' };
+  let who = name;
   if (roomKind === 'group' && m.authorType !== 'user') {
-    const name = m.authorName || 'bot';
-    if (m.kind === 'approval' || m.kind === 'ask' || m.kind === 'confirmation' || m.meta?.needsUser === true) {
-      who = `待用户决策（${name}）`;
+    if (decisionCard) {
+      who = outcome.resolved ? `用户已决策（${name}）` : `待用户决策（${name}）`;
     } else if (m.meta?.groupClosing === true) {
       who = `团队汇报（${name}）`;
-    } else {
-      who = name;
     }
   }
+  const suffix = outcome.resolved
+    ? `【${outcome.note.slice(0, Math.max(20, maxCharsPerMessage - 2))}】`
+    : '';
+  const bodyCap = suffix ? Math.max(20, maxCharsPerMessage - suffix.length) : maxCharsPerMessage;
   const body = String(m.text ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, maxCharsPerMessage);
-  return `${who}：${body}`;
+    .slice(0, bodyCap);
+  return `${who}：${body}${suffix}`;
 }
 
-/** 拼成给模型的摘要材料；按条数/单条/总字数三重截断（群聊优先保护用户原话不被挤掉）。 */
+/** 拼成给模型的摘要材料；按条数/单条/总字数三重截断（群聊预留最新待决策与交付，再优先保护用户原话）。 */
 export function buildMemoryDigest(
   messages = [],
   { roomKind = null, leadBotId = null, maxMessages = 60, maxCharsPerMessage = 500, maxChars = 12000 } = {},
@@ -162,22 +190,31 @@ export function buildMemoryDigest(
     return text.length <= maxChars ? text : text.slice(-maxChars);
   }
 
-  const items = conv.map((m, idx) => ({
-    idx,
-    isUser: m.authorType === 'user',
-    line: formatDigestLine(m, { roomKind, maxCharsPerMessage }),
-  }));
+  const items = conv.map((m, idx) => {
+    const isUser = m.authorType === 'user';
+    const decisionCard = !isUser && isDecisionCard(m);
+    return {
+      idx,
+      isUser,
+      isPendingDecision: decisionCard && !decisionOutcome(m).resolved,
+      isDelivery: !isUser && !decisionCard && (m.meta?.groupClosing === true || m.meta?.groupUserFacing === true),
+      line: formatDigestLine(m, { roomKind, maxCharsPerMessage }),
+    };
+  });
   const selected = [];
+  const taken = new Set();
   let usedChars = 0;
-  const tryTake = (item) => {
-    if (selected.length >= maxMessages) return false;
+  const tryTake = (item, { slotCap = maxMessages, charCap = maxChars } = {}) => {
+    if (taken.has(item.idx) || selected.length >= slotCap) return false;
     const extra = (selected.length ? 1 : 0) + item.line.length;
-    if (usedChars + extra <= maxChars) {
+    if (usedChars + extra <= charCap) {
+      taken.add(item.idx);
       selected.push(item);
       usedChars += extra;
       return true;
     }
-    if (selected.length === 0 && maxChars > 0) {
+    if (charCap === maxChars && selected.length === 0 && maxChars > 0) {
+      taken.add(item.idx);
       selected.push({ ...item, line: item.line.slice(0, maxChars) });
       usedChars = Math.min(item.line.length, maxChars);
       return true;
@@ -185,6 +222,23 @@ export function buildMemoryDigest(
     return false;
   };
 
+  // 先为最近待用户拍板事项与最新交付结论留出少量席位和字符预算，避免纯聊天把尾部结论全部挤出窗口。
+  const hasUser = items.some((item) => item.isUser);
+  const reserveSlotCap = !hasUser
+    ? maxMessages
+    : (maxMessages > 1 ? Math.min(maxMessages - 1, Math.max(1, Math.min(Math.floor(maxMessages / 4), 6))) : 0);
+  const pendingSlotCap = !hasUser ? maxMessages : Math.max(1, Math.ceil(reserveSlotCap / 2));
+  const reserveCharCap = hasUser ? Math.floor(maxChars * 0.4) : maxChars;
+
+  let pendingTaken = 0;
+  for (let i = items.length - 1; i >= 0 && pendingTaken < pendingSlotCap && selected.length < reserveSlotCap; i -= 1) {
+    if (items[i].isPendingDecision && tryTake(items[i], { slotCap: reserveSlotCap, charCap: reserveCharCap })) {
+      pendingTaken += 1;
+    }
+  }
+  for (let i = items.length - 1; i >= 0 && selected.length < reserveSlotCap; i -= 1) {
+    if (items[i].isDelivery) tryTake(items[i], { slotCap: reserveSlotCap, charCap: reserveCharCap });
+  }
   for (let i = items.length - 1; i >= 0; i -= 1) {
     if (items[i].isUser) tryTake(items[i]);
   }

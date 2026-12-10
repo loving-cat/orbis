@@ -457,6 +457,55 @@ void main() {
       expect(state.rooms.first.id, 'r_group', reason: '成员私聊不能被进度回执顶到群聊前面');
       expect(dm.unreadCount, 0);
     });
+
+    test('msg.deleted 删除临时气泡时，回退到最新一条非进度消息并重排，绝不退回 progress 回执', () {
+      Msg mkMsg(String id, int createdAt, {bool progress = false, String text = '正文'}) => Msg(
+        id: id,
+        roomId: 'dm_worker',
+        authorType: 'bot',
+        authorId: 'b2',
+        authorName: '开发成员',
+        text: text,
+        status: 'done',
+        createdAt: createdAt,
+        meta: progress ? {'progress': true, 'fromRoomId': 'r_group'} : null,
+      );
+
+      final direct = mkMsg('dm_direct', 100, text: '直接对话结论');
+      final prog = mkMsg('m_prog', 200, progress: true, text: '群里交完第 3 件事');
+      final temp = mkMsg('m_temp', 300, text: '[PASS]');
+
+      final dmRoom = Room(
+        id: 'dm_worker',
+        name: '开发成员',
+        kind: 'dm',
+        botIds: const ['b2'],
+        lastMessageAt: 300,
+        lastMessage: temp,
+      );
+      final other = Room(
+        id: 'r_other',
+        name: '其他会话',
+        kind: 'dm',
+        botIds: const ['b1'],
+        lastMessageAt: 150,
+      );
+      final state = _BadgeState()..rooms = [dmRoom, other];
+      addTearDown(state.dispose);
+      state.messages['dm_worker'] = [direct, prog, temp];
+
+      state.handleFrameForTest({'t': 'msg.deleted', 'roomId': 'dm_worker', 'msgId': 'm_temp'});
+      final dm = state.rooms.firstWhere((r) => r.id == 'dm_worker');
+      expect(dm.lastMessage?.id, 'dm_direct', reason: '必须跳过 progress 回执退回直接对话');
+      expect(dm.lastMessageAt, 100);
+      expect(state.rooms.first.id, 'r_other', reason: '时间回退后排序要让位给 150 的会话');
+
+      // 若剩下的已加载消息全是 progress 回执，则清空预览，绝不让 progress 占住预览
+      state.messages['dm_worker'] = [prog, temp];
+      dm.lastMessage = temp;
+      state.handleFrameForTest({'t': 'msg.deleted', 'roomId': 'dm_worker', 'msgId': 'm_temp'});
+      expect(dm.lastMessage, isNull);
+    });
   });
 
   group('RoomsScreen 数字胶囊', () {

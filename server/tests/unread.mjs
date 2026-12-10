@@ -31,11 +31,16 @@ globalThis.fetch = () => {
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const { isCountableUnreadMessage, isDecisionMessage, isGroupInternalReply, computeRoomUnread } = await import(src('unread.js'));
+const { isGroupMemoryMaterial } = await import(src('memory-digest.js'));
 const { store } = await import(src('store.js'));
 const { createHttpServer } = await import(src('http.js'));
 const { Pairing } = await import(src('pairing.js'));
 const { PiRunner } = await import(src('pi-runner.js'));
 const { executeTurn } = await import(src('runner/turn-executor.js'));
+const { executeGroupRound } = await import(src('runner/group-orchestrator.js'));
+const { createTaskRun } = await import(src('tasks/task-run-factory.js'));
+const { reduceTaskRun } = await import(src('tasks/task-reduce.js'));
+const { reserveRootBudget, startRootBudget } = await import(src('tasks/task-budget-coordinator.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -364,6 +369,8 @@ await test('isGroupInternalReply & isCountableUnreadMessage：群内中间协作
 await test('★ store：群进度镜像写进成员私聊后，不顶掉私聊 lastMessageAt 与 lastMessage 预览', () => {
   const bot = store.createBot({ name: '进度不顶私聊测试员', persona: 't' });
   const dm = store.ensureDm(bot.id);
+  // 锚定到早先的已读位，避免 createBot/ensureDm 初始化的 now() 把测试用的 createdAt: 1000 抬成现在时间
+  store.state.rooms[dm.id].lastReadAt = 500;
   const directReply = store.appendMessage({
     roomId: dm.id, authorType: 'bot', authorId: bot.id, authorName: bot.name,
     text: '这是你刚才问我的私聊结论', status: 'done', createdAt: 1000,
@@ -430,6 +437,167 @@ await test('★ executeTurn 端到端：成员中间回复标 groupInternal 且�
   assert.equal(closeMsg?.meta?.groupInternal, undefined);
   assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 1, '收尾汇报才算 1 条未读');
   assert.equal(sumCalls.length, 1, '收尾汇报才允许检查自动摘要');
+
+  // 直呼普通成员：groupTurn=true & groupPeerTurn=false → 标 groupUserFacing、计未读且进群记忆
+  store.markRoomRead(group.id, { readAt: Date.now() + 1 });
+  turnRunner.sessions.set(`${group.id}:${worker.id}`, fakeSession(worker, '31 项已通过验收'));
+  const directMemberRes = await executeTurn(turnRunner, group.id, worker.id, '@端到端成员 验收结果？', {
+    groupTurn: true, groupPeerTurn: false,
+  });
+  const directMemberMsg = store.getMessage(group.id, directMemberRes.messageId);
+  assert.equal(directMemberMsg?.meta?.groupUserFacing, true, '直呼成员答复必须落 groupUserFacing');
+  assert.equal(directMemberMsg?.meta?.groupInternal, undefined);
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 1, '直呼成员答复要计未读');
+  assert.equal(isGroupMemoryMaterial(directMemberMsg, { leadBotId: lead.id }), true, '直呼成员答复必须进群记忆');
+});
+
+await test('★ 受管等待依赖与受管子任务交回均属内部协作，不给用户冒未读气泡', async () => {
+  const lead = store.createBot({ name: '受管组长', persona: 't' });
+  const worker = store.createBot({ name: '受管成员', persona: 't' });
+  const group = store.createGroup({ name: '受管未读测试群', botIds: [lead.id, worker.id], leadBotId: lead.id });
+  store.appendMessage({ roomId: group.id, authorType: 'user', authorName: '我', text: '把受管任务跑完', status: 'done', createdAt: 1000 });
+  store.markRoomRead(group.id, { readAt: 1000 });
+
+  async function seedManagedRun({ id, botId, attemptId }) {
+    const built = createTaskRun({
+      id,
+      requestId: `rq_${id}`,
+      requesterId: 'local',
+      at: Date.now(),
+      origin: { roomId: group.id },
+      owner: { departmentId: group.id, leadBotId: botId },
+      budget: { maxRuns: null },
+      goal: { requirement: `任务 ${id}`, verification: [{ id: 'v1', kind: 'expert', description: '确认' }] },
+    });
+    assert.equal(built.ok, true, built.text ?? '');
+    await store.taskRuns.acceptRequest({
+      requesterId: 'local',
+      requestId: `rq_${id}`,
+      fingerprint: `fp_${id}`,
+      build: () => built.taskRun,
+      at: Date.now(),
+    });
+    const at = Date.now();
+    const resv = await reserveRootBudget({
+      store: store.taskRuns, rootTaskId: id, taskRunId: id, attemptId, botId, revision: 1, at,
+    });
+    assert.equal(resv.ok, true, resv.text ?? '');
+    const reg = await store.taskRuns.mutate(id, {
+      mutate: (cur) => {
+        const res = reduceTaskRun(cur, {
+          type: 'dispatch', revision: 1, at, attemptId, botId, sequence: cur.sequence + 1,
+        });
+        return res.ok ? res.taskRun : { __reject: res };
+      },
+    });
+    assert.equal(reg.ok, true, reg.text ?? '');
+    const started = await startRootBudget({
+      store: store.taskRuns, rootTaskId: id, taskRunId: id, attemptId, botId, revision: 1, at,
+    });
+    assert.equal(started.ok, true, started.text ?? '');
+    return { taskRunId: id, revision: 1, attemptId, botId };
+  }
+
+  const leadCtx = await seedManagedRun({ id: 'tr_lead_wait', botId: lead.id, attemptId: 'att_lead_1' });
+  const subCtx = await seedManagedRun({ id: 'tr_sub_dep', botId: worker.id, attemptId: 'att_sub_1' });
+  const subCtx2 = await seedManagedRun({ id: 'tr_sub_dep_2', botId: worker.id, attemptId: 'att_sub_2' });
+
+  const turnRunner = new PiRunner();
+  turnRunner.model = { provider: 'fixture', id: 'fixture', contextWindow: 16000, maxTokens: 1000 };
+  turnRunner.modelRuntime = { completeSimple: async () => ({ role: 'assistant', content: [] }) };
+  turnRunner.config = { ...turnRunner.config, runSlotWaitMs: 0, maxConcurrentRuns: 0, abortGraceMs: 20, sessionBuildTimeoutMs: 20 };
+  turnRunner.maybeAutoSummarize = () => {};
+  turnRunner.run = (rid, bid, txt, opts) => executeTurn(turnRunner, rid, bid, txt, opts);
+
+  const installSession = (botObj, { replyText, waitDepId = null }) => {
+    let emit = null;
+    turnRunner.sessions.set(`${group.id}:${botObj.id}`, {
+      bot: botObj,
+      busy: false,
+      session: {
+        model: turnRunner.model,
+        subscribe(fn) { emit = fn; return () => { emit = null; }; },
+        dispose() {},
+        async abort() {},
+        async prompt() {
+          if (waitDepId) {
+            const verdict = turnRunner.collectReport(group.id, botObj.id, {
+              phase: 'waiting_dependency',
+              summary: '等待成员子任务完成',
+              waitFor: { dependencyTaskId: waitDepId },
+            });
+            assert.equal(verdict.ok, true, verdict.why ?? '');
+          }
+          emit?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: replyText } });
+        },
+      },
+    });
+  };
+
+  // (a) 负责人上报 waiting_dependency（未 @ 也非等用户决策）：不算用户未读
+  installSession(lead, { replyText: '已拆分任务，正在等待子任务结果。', waitDepId: 'tr_sub_dep' });
+  const waitRes = await executeTurn(turnRunner, group.id, lead.id, '安排工作', {
+    groupTurn: true, managedContext: leadCtx,
+  });
+  const waitMsg = store.getMessage(group.id, waitRes.messageId);
+  assert.equal(waitMsg?.meta?.groupInternal, true, 'waiting_dependency 是等成员子任务，必须标 groupInternal');
+  assert.equal(waitMsg?.meta?.groupUserFacing, undefined);
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 0);
+
+  // (b) 受管子任务入口 executeGroupRound（带 openerBotId 或 groupPeerTurn=true）：成员回复同样标 groupInternal
+  installSession(worker, { replyText: '子任务模块已完成并交回组长验收。' });
+  const subRes = await executeGroupRound(turnRunner, group.id, {
+    openerText: '请完成子任务模块',
+    openerBotId: lead.id,
+    openerName: lead.name,
+    managedContext: subCtx,
+  });
+  const subMsg = store.getMessage(group.id, subRes.messageId);
+  assert.equal(subMsg?.meta?.groupInternal, true, '受管子任务（openerBotId）必须透传 groupPeerTurn 并标 groupInternal');
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 0);
+
+  installSession(worker, { replyText: '另一条子任务也已完成。' });
+  const subRes2 = await executeGroupRound(turnRunner, group.id, {
+    openerText: '子任务 2',
+    openerBotId: null,
+    groupPeerTurn: true,
+    managedContext: subCtx2,
+  });
+  const subMsg2 = store.getMessage(group.id, subRes2.messageId);
+  assert.equal(subMsg2?.meta?.groupInternal, true, 'task-runtime 传 groupPeerTurn=true 时也必须标 groupInternal');
+  assert.equal(store.roomSummary(store.state.rooms[group.id]).unreadCount, 0);
+});
+
+await test('★ store：升级前残留的进度回执时间戳不顶起成员私聊排序与 roomSummary.lastMessageAt', () => {
+  const bOld = store.createBot({ name: '老状态成员', persona: 't' });
+  const bNew = store.createBot({ name: '活跃成员', persona: 't' });
+  const dmOld = store.ensureDm(bOld.id);
+  const dmNew = store.ensureDm(bNew.id);
+  store.state.rooms[dmOld.id].lastReadAt = 500;
+  store.state.rooms[dmNew.id].lastReadAt = 500;
+
+  const directOld = store.appendMessage({
+    roomId: dmOld.id, authorType: 'bot', authorId: bOld.id, authorName: bOld.name,
+    text: '私聊旧正文', status: 'done', createdAt: 1000,
+  });
+  store.appendMessage({
+    roomId: dmOld.id, authorType: 'bot', authorId: bOld.id, authorName: bOld.name,
+    text: '在群里交活的回执', status: 'done', createdAt: 9000, meta: { progress: true },
+  });
+  // 模拟老版服务端曾把 progress 时间戳写进 state.json 的 room.lastMessageAt
+  store.state.rooms[dmOld.id].lastMessageAt = 9000;
+
+  store.appendMessage({
+    roomId: dmNew.id, authorType: 'bot', authorId: bNew.id, authorName: bNew.name,
+    text: '私聊较新对话', status: 'done', createdAt: 5000,
+  });
+
+  const summaryOld = store.roomSummary(store.state.rooms[dmOld.id]);
+  assert.equal(summaryOld.lastMessage?.id, directOld.id);
+  assert.equal(summaryOld.lastMessageAt, 1000, 'roomSummary.lastMessageAt 必须以最新非进度消息为准');
+
+  const dmIds = store.listRooms().filter((r) => r.id === dmOld.id || r.id === dmNew.id).map((r) => r.id);
+  assert.deepEqual(dmIds, [dmNew.id, dmOld.id], '侧边栏排序不能被历史 progress 时间戳顶到前面');
 });
 
 server.close();

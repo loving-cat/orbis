@@ -1041,7 +1041,11 @@ async function runWithLease(
     const hasVisibleText = Boolean(marked.wanted ? marked.text : rawFinalText);
     if (marked.wanted) finalText = marked.text || '（这一段先做到这里）';
     // ★ 软截止默认续段：只有「整体完成 / 等授权 / 已交接 / 纯提问」才停，不再要求写暗号。
-    const userWaiting = Boolean(reportWaiting('need_approval') || reportWaiting('need_input') || reportWaiting('waiting_dependency') || newApproval() || askedUser);
+    const waitingDependency = Boolean(reportWaiting('waiting_dependency'));
+    const waitingDecision = Boolean(
+      reportWaiting('need_approval') || reportWaiting('need_input') || newApproval() || askedUser,
+    );
+    const userWaiting = Boolean(waitingDecision || waitingDependency);
     const handoffNow = hasGroupHandOff({ store: runner.store, roomId, botId, text: finalText, managed: isManaged, delegated });
     const continueWanted = !isManaged && autoContinueOn && guardAutonomous && (stepCapHit
       || shouldContinueAfterSlice({
@@ -1060,8 +1064,9 @@ async function runWithLease(
     const isLead = Boolean(hasLead && bot.id === room.leadBotId);
     turnGroupInternal = isGroupInternalReply({
       groupTurn, groupClosing, groupPeerTurn, hasLead, isLead,
-      handedOff: handoffNow, continuing, waitingUser: userWaiting,
+      handedOff: handoffNow || waitingDependency, continuing, waitingUser: waitingDecision,
     });
+    const groupUserFacing = Boolean(groupTurn && !turnGroupInternal);
     const settled = settleTurnExit({
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
       continuing, artifacts: replyAttachments.length, hasVisibleText, steps, usage, attachments: replyAttachments,
@@ -1073,6 +1078,7 @@ async function runWithLease(
         ...(continuing ? { continuing: true } : {}),
         ...(emptyRecovered ? { emptyRecovered: true } : {}),
         ...(turnGroupInternal ? { groupInternal: true } : {}),
+        ...(groupUserFacing ? { groupUserFacing: true } : {}),
         ...(groupTurn && groupClosing ? { groupClosing: true } : {}),
       },
     });

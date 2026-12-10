@@ -45,7 +45,11 @@ class _State extends AppState {
       MemorySummary(summary: '旧记忆', at: 1, error: '上一轮模型报的错', stale: true);
 
   @override
-  Future<MemorySummary?> refreshMemory(String roomId, {String? botId}) async =>
+  Future<MemorySummary?> refreshMemory(
+    String roomId, {
+    String? botId,
+    bool incremental = false,
+  }) async =>
       loadMemory(roomId, botId: botId);
 }
 
