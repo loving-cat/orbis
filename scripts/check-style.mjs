@@ -38,6 +38,7 @@ const PURE_MODULES = [
   'reactions.js',
   // 未读数单一真源：判定什么算未读、怎么数，无 IO 无时钟
   'unread.js',
+  'room-activity.js',
   // 群聊模式（Scheme B）：模式规范化 / 自然群呼判定 / 首波派发 / 收尾必要性
   'group-mode.js',
   // 群产物去重：逻辑键 / 房间产物索引 / 附加-跳过-覆盖判定

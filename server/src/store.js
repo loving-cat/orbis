@@ -25,6 +25,7 @@ import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.
 import { normalizeRules } from './shell-policy.js';
 import * as preferencesDomain from './preferences.js';
 import { sanitizeMemoryText } from './memory-sanitize.js';
+import { roomActivity, roomsByActivity } from './room-activity.js';
 import { normalizeGroupChatMode } from './group-mode.js';
 import { redactChatSecrets } from './chat-redact.js';
 import { TaskRunStore } from './tasks/task-run-store.js';
@@ -2679,19 +2680,9 @@ export class Store {
 
   // ---------- 房间 ----------
 
-  listRooms() {
-    const rooms = Object.values(this.state.rooms);
-    const mainId = this.mainBot()?.id;
-    return rooms.sort((a, b) => {
-      // 1) 用户手动置顶的最前（右键菜单里那个「置顶」）
-      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-      // 2) 没手动置顶时，主控 DM 默认在最上面
-      const aPin = a.kind === 'dm' && a.botIds[0] === mainId ? 1 : 0;
-      const bPin = b.kind === 'dm' && b.botIds[0] === mainId ? 1 : 0;
-      if (aPin !== bPin) return bPin - aPin;
-      // 3) 其余按最新非进度消息
-      return this.effectiveLastMessage(b).lastMessageAt - this.effectiveLastMessage(a).lastMessageAt;
-    });
+  listRooms({ summaries = false } = {}) {
+    const summarize = summaries ? (room, preview) => this.roomSummary(room, preview) : null;
+    return roomsByActivity(Object.values(this.state.rooms), this.mainBot()?.id, (room) => this.effectiveLastMessage(room), summarize);
   }
 
   getRoom(id) {
@@ -3643,13 +3634,15 @@ export class Store {
     const list = this.messages.get(roomId);
     // 插队：落在"正在写的那条"之前；没有正在写的就按普通追加
     const at = beforeStreaming ? insertionPoint(list) : list.length;
+    const insertBefore = list[at]?.id ?? null;
     list.splice(at, 0, msg);
-    if (list.length > this.config.maxMessagesPerRoom) list.splice(0, list.length - this.config.maxMessagesPerRoom);
+    const excess = list.length - this.config.maxMessagesPerRoom;
+    const evicted = excess > 0 ? list.splice(0, excess) : null;
+    const evictedActivity = evicted?.some((m) => m && m.meta?.progress !== true);
     this.dirtyRooms.add(roomId);
     const room = this.state.rooms[roomId];
+    let roomPreview;
     if (room) {
-      // 团队群镜像到成员私聊的进度回执只做旁路审计，不顶掉私聊摘要与侧边栏排序。
-      if (msg.meta?.progress !== true) room.lastMessageAt = msg.createdAt;
       // ★ 未读真源的写入侧：
       //   · 用户发言 = 他自己看过了 → 游标推进、手动未读清掉；
       //   · 老房间（无 lastReadAt）首次收到可计数 Bot 消息 → 游标锚在它前 1ms，
@@ -3667,14 +3660,17 @@ export class Store {
       } else if (isCountableUnreadMessage(msg) && !(Number(room.lastReadAt) > 0)) {
         room.lastReadAt = Math.max(0, createdAt - 1);
       }
+      // 用同毫秒校正后的时间。插队或裁掉活动来源时，客户端局部页不足以还原顺序。
+      if (msg.meta?.progress !== true || evictedActivity) {
+        const previousAt = room.lastMessageAt;
+        const preview = this.#syncRoomPreview(room);
+        if (insertBefore || (evictedActivity && (!preview.lastMessage || preview.lastMessageAt < previousAt))) {
+          roomPreview = preview;
+        }
+      }
     }
     this.scheduleSave();
-    if (!silent) {
-      // 落点要一起告诉客户端 —— 不然它按"追加"放到最后，
-      // 本地看到的顺序和重新加载后的顺序就不一样了。
-      const insertBefore = at < list.length - 1 ? list[at + 1].id : null;
-      this.bus.emit('event', { t: 'msg.new', msg, insertBefore });
-    }
+    if (!silent) this.bus.emit('event', { t: 'msg.new', msg, insertBefore, ...(roomPreview && { roomPreview }) });
     return msg;
   }
 
@@ -3705,10 +3701,11 @@ export class Store {
     if (touch) msg.createdAt = now();
     msg.updatedAt = now();
     this.dirtyRooms.add(roomId);
-    // 只改了房间消息，state.json 没变（§8.2）
-    this.scheduleSave({ state: false });
-    // 带上消息本体：客户端要按新的 createdAt 重建这条
-    this.bus.emit('event', { t: 'msg.moved', roomId, msgId, afterId: afterMsgId, msg });
+    const room = this.getRoom(roomId);
+    const previousAt = room?.lastMessageAt;
+    const roomPreview = room && this.#syncRoomPreview(room);
+    this.scheduleSave({ state: roomPreview?.lastMessageAt !== previousAt });
+    this.bus.emit('event', { t: 'msg.moved', roomId, msgId, afterId: afterMsgId, msg, roomPreview });
     return msg;
   }
 
@@ -3716,19 +3713,28 @@ export class Store {
     const msg = this.getMessage(roomId, messageId);
     if (!msg) return null;
     const wasDone = msg.status === 'done';
+    const oldCreatedAt = msg.createdAt;
+    const wasProgress = msg.meta?.progress === true;
     Object.assign(msg, patch, { updatedAt: now() });
     // ★ 未读按「说完的时刻」算：占位气泡开跑时就建好了，createdAt 会早于用户中途
     //   看过一眼的已读位 —— 跑完的长任务就漏计了。每次转为 done 都重记一次。
-    if (!wasDone && msg.status === 'done') msg.doneAt = patch.doneAt ?? now();
     const room = this.state.rooms[roomId];
-    if (room && isCountableUnreadMessage(msg) && !(Number(room.lastReadAt) > 0)) {
+    const countable = room && isCountableUnreadMessage(msg);
+    if (!wasDone && msg.status === 'done') {
+      // 已读后同毫秒收尾也要计入，新完成时间越过游标；调用方给的历史时间原样保留。
+      const readAt = countable ? Number(room.lastReadAt) || 0 : 0;
+      msg.doneAt = patch.doneAt ?? Math.max(now(), readAt + 1);
+    }
+    if (countable && !(Number(room.lastReadAt) > 0)) {
       // 流式消息在这里才变成 done：老房间同样先锚定，避免历史倒灌
       room.lastReadAt = Math.max(0, (Number(msg.doneAt) || Number(msg.createdAt) || now()) - 1);
     }
     this.dirtyRooms.add(roomId);
-    // 流式输出的热路径：每 80 ms 一次，绝不能带着整份 state.json 重写（§8.2）
-    this.scheduleSave({ state: false });
-    if (!silent) this.bus.emit('event', { t: 'msg.updated', msg });
+    // 普通流式更新只写房间消息，只有活动时间或 progress 身份改变才重算投影。
+    const changedActivity = oldCreatedAt !== msg.createdAt || wasProgress !== (msg.meta?.progress === true);
+    const roomPreview = changedActivity && room && this.#syncRoomPreview(room);
+    this.scheduleSave({ state: Boolean(roomPreview) });
+    if (!silent) this.bus.emit('event', { t: 'msg.updated', msg, ...(roomPreview && { roomPreview }) });
     return msg;
   }
 
@@ -3905,24 +3911,20 @@ export class Store {
     return payload;
   }
 
-  effectiveLastMessage(room) {
-    const list = this.messages.get(room.id) ?? [];
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i]?.meta?.progress !== true) {
-        return { lastMessage: list[i], lastMessageAt: Number(list[i].createdAt) || 0 };
-      }
-    }
-    const fallbackAt = list.length > 0
-      ? (Number(room.createdAt) || 0)
-      : (Number(room.lastMessageAt) || Number(room.createdAt) || 0);
-    return { lastMessage: null, lastMessageAt: fallbackAt };
+  effectiveLastMessage(room, options) {
+    return roomActivity(room, this.messages.get(room.id) ?? [], options);
   }
 
-  roomSummary(room) {
-    // 直接读数组尾部/长度，避免两次 slice(-1)/(-500)
+  #syncRoomPreview(room, options) {
+    const preview = this.effectiveLastMessage(room, options);
+    room.lastMessageAt = preview.lastMessageAt;
+    return preview;
+  }
+
+  roomSummary(room, preview = this.effectiveLastMessage(room)) {
     const list = this.messages.get(room.id) ?? [];
     const lead = this.state.bots[room.leadBotId];
-    const { lastMessage, lastMessageAt } = this.effectiveLastMessage(room);
+    const { lastMessage, lastMessageAt } = preview;
     return {
       ...room,
       // 私聊没有群聊模式（返回 null，App 就不会当它可切换）
@@ -4045,10 +4047,10 @@ export class Store {
       }
     }
     const room = this.state.rooms[roomId];
-    if (room) room.lastMessageAt = this.effectiveLastMessage(room).lastMessageAt;
+    const roomPreview = room && this.#syncRoomPreview(room, { afterDelete: true });
     this.dirtyRooms.add(roomId);
     this.scheduleSave();
-    this.bus.emit('event', { t: 'msg.deleted', roomId, msgId: messageId });
+    this.bus.emit('event', { t: 'msg.deleted', roomId, msgId: messageId, roomPreview });
     return true;
   }
 

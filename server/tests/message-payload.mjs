@@ -7,13 +7,19 @@
  *   2. 路由：?steps=lite 的形状、不带参数逐字节不变、gzip 四情形与解压一致；
  *   3. 体积：138 条合成群聊（步骤约占 46%）—— lite <= 全量 50%、lite+gzip <= 全量 18%。
  */
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
+import WebSocket from 'ws';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 
-process.env.ORBIS_HOME = path.join(process.cwd(), 'data', '_unit_test_message_payload');
-const fs = await import('node:fs');
-fs.rmSync(process.env.ORBIS_HOME, { recursive: true, force: true });
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-message-payload-'));
+Object.assign(process.env, {
+  ORBIS_HOME: home, ORBIS_WORKSPACE: path.join(home, 'workspace'), PI_CODING_AGENT_DIR: path.join(home, 'agent'),
+  ORBIS_PROBE: '0',
+});
 
 const { createHttpServer } = await import('../src/http.js');
 import { installLocalToken } from './_local-token.mjs';
@@ -190,9 +196,30 @@ await test('(8) 解压结果与明文逐字节一致（用 138 条合成群聊�
   assert.deepEqual(JSON.parse(zlib.gunzipSync(compressed).toString('utf8')), lite.body);
 });
 
-await test('(9) hello 里的 rooms[].lastMessage 也走瘦身（改 ws.js 的投影，不碰 store）', () => {
-  const text = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'ws.js'), 'utf8');
-  assert.match(text, /lastMessage: liteMessage\(summary\.lastMessage\)/, 'hello 的 lastMessage 必须过 liteMessage');
+await test('(9) 真实 WS hello 瘦身已完成的预览，并保留流式预览的步骤', async () => {
+  const done = store.appendMessage({ roomId: room.id, authorType: 'bot', text: '完成', steps: stepsOf(5) });
+  const other = store.createGroup({ name: '正在运行', botIds: [] });
+  const live = store.appendMessage({ roomId: other.id, authorType: 'bot', text: '正在写', status: 'streaming', steps: stepsOf(2) });
+  const { attachWs } = await import('../src/ws.js');
+  const wss = attachWs(server, { runner });
+  const { token } = store.addDevice('预览测试');
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    const [raw] = await once(socket, 'message', { signal: AbortSignal.timeout(5000) });
+    const hello = JSON.parse(raw);
+    assert.equal(hello.t, 'hello');
+    const completedPreview = hello.rooms.find((r) => r.id === room.id).lastMessage;
+    assert.equal(completedPreview.id, done.id);
+    assert.deepEqual(completedPreview.steps, []);
+    assert.equal(completedPreview.stepCount, 5);
+    assert.equal(done.steps.length, 5);
+    const streamingPreview = hello.rooms.find((r) => r.id === other.id).lastMessage;
+    assert.equal(streamingPreview.id, live.id);
+    assert.deepEqual(streamingPreview.steps, live.steps);
+  } finally {
+    socket.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+  }
 });
 
 // ---------------------------------------------------------------- 汇总

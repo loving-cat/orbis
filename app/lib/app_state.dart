@@ -38,6 +38,8 @@ import 'text_utils.dart';
 import 'update_info.dart';
 import 'typing_restore.dart';
 
+part 'room_activity.dart';
+
 /// 全局状态：连接、房间、消息、流式输出。
 /// 把新成员接到名单后面：去重、保持原有顺序。
 ///
@@ -121,6 +123,7 @@ class AppState extends ChangeNotifier {
   set api(Api? next) {
     if (identical(_api, next)) return;
     _api = next;
+    _roomPreviewReads.clear();
     // API/凭据/服务代次切换：旧 hello 的设备绑定立即失效；
     // 当前 HTTP 认证结果不依赖旧 WS 身份也能正确消费。
     _deviceId = null;
@@ -204,6 +207,7 @@ class AppState extends ChangeNotifier {
 
   ServerInfo? serverInfo;
   List<Room> rooms = const [];
+  final _roomPreviewReads = <String, _RoomPreviewRead>{};
   List<Bot> bots = const [];
 
   /// 用户自己配的模型组（key 是打码的 —— 真 key 不出服务端）
@@ -3366,8 +3370,10 @@ class AppState extends ChangeNotifier {
   void applyServerEvent(Map<String, dynamic> ev) => _dispatchServerEvent(ev);
 
   void _dispatchServerEvent(Map<String, dynamic> ev) {
+    _roomPreviewReads[ev['roomId']]?.record(ev);
     switch (ev['t'] as String?) {
       case 'hello':
+        _roomPreviewReads.clear();
         connectionsRevision++;
         _presence?.onHello(ev);
         link = LinkState.online;
@@ -3572,7 +3578,7 @@ class AppState extends ChangeNotifier {
             list.add(msg);
           }
         }
-        _touchRoom(msg.roomId, msg);
+        _touchRoom(msg, appended: true, insertBefore: ev['insertBefore'] as String?, projection: ev['roomPreview']);
         // 审批 / 询问 / 确认卡是服务端建好的终态消息，直接以 msg.new 到达
         // （没有 msg.delta → msg.done 的过程），未读与强提醒要在这里补一次。
         if (msg.status == 'done') {
@@ -3582,46 +3588,12 @@ class AppState extends ChangeNotifier {
         break;
 
       case 'msg.moved':
-        {
-          // 插话重排：服务端把"正在写的那条回复"挪到用户插话后面。
-          // 事件带消息本体（createdAt 可能也被 touch 过），本地整条替换。
-          final roomId = ev['roomId'] as String? ?? '';
-          final list = messages[roomId];
-          final msgId = ev['msgId'] as String?;
-          final raw = ev['msg'];
-          if (list == null || msgId == null || raw is! Map) break;
-          final idx = list.indexWhere((m) => m.id == msgId);
-          if (idx < 0) break;
-          list.removeAt(idx);
-          final afterId = ev['afterId'] as String?;
-          final after = afterId == null
-              ? -1
-              : list.indexWhere((m) => m.id == afterId);
-          final moved = _visibleMessage(raw.cast<String, dynamic>());
-          if (moved.isInternal) break;
-          list.insert(
-            after >= 0 ? after + 1 : list.length,
-            moved,
-          );
-          _notify();
-        }
+        _moveRoomMessage(ev);
         break;
 
       case 'msg.delta':
-        final msg = _find(ev['roomId'] as String, ev['msgId'] as String);
-        _bumpRoomActivity(ev['roomId'] as String?);
-        if (msg != null) {
-          final wasEmpty = msg.text.trim().isEmpty;
-          msg.text = ev['text'] as String? ?? msg.text;
-          msg.status = 'streaming';
-          streamTick.value++;
-          _bumpStreamTick(msg.id);
-          if (wasEmpty && msg.text.trim().isNotEmpty) {
-            _notify();
-          }
-          return; // 仅首字上屏触发列表重建，后续增量走局部 tick
-        }
-        break;
+        _applyRoomDelta(ev['roomId'] as String, ev['msgId'] as String, ev['text'] as String?);
+        return;
 
       case 'taskRun.updated':
         taskRuns.applyEvent(ev);
@@ -3685,7 +3657,7 @@ class AppState extends ChangeNotifier {
               _clearRetrying('${msg.roomId}:${msg.authorId}');
             }
           }
-          _replace((ev['msg'] as Map).cast<String, dynamic>());
+          _replace((ev['msg'] as Map).cast<String, dynamic>(), projection: ev['roomPreview']);
           // 只有真正的「一条回复完成」才计入未读/弹窗：msg.updated 是对
           // 已存在消息的修订（补正文、改状态），重复走一遍会多加未读、
           // 长任务里还会同一句话弹两次。
@@ -3758,38 +3730,7 @@ class AppState extends ChangeNotifier {
         }
 
       case 'msg.deleted':
-        final roomId = ev['roomId'] as String?;
-        final msgId = ev['msgId'] as String?;
-        if (msgId != null) _retireStreamTick(msgId);
-        if (roomId != null && msgId != null) {
-          messages[roomId]?.removeWhere((m) => m.id == msgId);
-          // ★ 左边会话列表的预览也要跟着退。
-          //
-          //   原来只删了 messages 里的那条，room.lastMessage 还指着它 ——
-          //   于是列表里继续显示一条已经不存在的消息（典型场景：成员的
-          //   「[PASS]」被删了，左侧预览还挂着 [PASS]）。
-          //   这里在被删的正好是"最后一条"时，退回该房间剩下的最后一条。
-          final at = rooms.indexWhere((r) => r.id == roomId);
-          if (at >= 0 && rooms[at].lastMessage?.id == msgId) {
-            final left = messages[roomId];
-            // ★ 只有拿到确切的新"最后一条"才替换。
-            //
-            //   messages[roomId] 为空**不代表这个房间没消息** ——
-            //   可能只是没打开过、列表里还没加载过（或者被 [PASS] 一条条删空）。
-            //   这时把 lastMessage 置 null / lastMessageAt 置 0，
-            //   左侧预览会变空白、房间排序也会沉到底部 —— 比留着旧值更糟。
-            if (left != null && left.isNotEmpty) {
-              final nextLast = left.reversed.where((m) => !m.isProgress).firstOrNull;
-              final room = rooms[at];
-              room.lastMessage = nextLast;
-              if (nextLast != null) {
-                room.lastMessageAt = nextLast.createdAt;
-                rooms = [...rooms]..sort(_roomOrder);
-              }
-            }
-            // left 为空：保持原值不动。
-          }
-        }
+        _deleteRoomMessage(ev);
         break;
 
       case 'user.updated':
@@ -3940,6 +3881,7 @@ class AppState extends ChangeNotifier {
       case 'room.created':
       case 'room.updated':
         final room = Room.fromJson((ev['room'] as Map).cast<String, dynamic>());
+        _roomPreviewReads.remove(room.id);
         final idx = rooms.indexWhere((r) => r.id == room.id);
         if (idx >= 0) {
           rooms = [...rooms]..[idx] = room;
@@ -3971,6 +3913,7 @@ class AppState extends ChangeNotifier {
       case 'room.deleted':
         final roomId = ev['roomId'] as String?;
         if (roomId != null) {
+          _roomPreviewReads.remove(roomId);
           rooms = rooms.where((r) => r.id != roomId).toList();
           messages.remove(roomId);
         }
@@ -4152,31 +4095,6 @@ class AppState extends ChangeNotifier {
     return t.isNotEmpty && RegExp(r'^\[?PASS\]?$', caseSensitive: false).hasMatch(t);
   }
 
-  void _touchRoom(String roomId, Msg msg) {
-    if (msg.isProgress) return;
-    final idx = rooms.indexWhere((r) => r.id == roomId);
-    if (idx >= 0) {
-      final room = rooms[idx];
-      room.lastMessage = msg;
-      room.lastMessageAt = msg.createdAt;
-      rooms = [...rooms]..sort(_roomOrder);
-    }
-  }
-
-  /// 主控 DM 最前，其次用户置顶，其余按最新消息时间倒序
-  int _roomOrder(Room a, Room b) {
-    final mainId = bots.where((x) => x.isMain).map((x) => x.id).firstOrNull;
-    int rank(Room r) {
-      if (!r.isGroup && mainId != null && r.botIds.contains(mainId)) return 2;
-      if (r.pinned) return 1;
-      return 0;
-    }
-
-    final diff = rank(b) - rank(a);
-    if (diff != 0) return diff;
-    return b.lastMessageAt.compareTo(a.lastMessageAt);
-  }
-
   /// 仅用于测试：直接喂入一帧服务端事件。
   @visibleForTesting
   void handleFrameForTest(Map<String, dynamic> ev) =>
@@ -4295,7 +4213,7 @@ class AppState extends ChangeNotifier {
     return _attachmentDeletions.filter(Msg.fromJson(json));
   }
 
-  void _replace(Map<String, dynamic> json) {
+  void _replace(Map<String, dynamic> json, {Object? projection}) {
     final msg = _visibleMessage(json);
     // ★ 有些服务端回包（续段/打断）不带 reactions：保留本地已有的，
     //   别让一次正文更新把用户刚点的表情抹掉。
@@ -4321,10 +4239,11 @@ class AppState extends ChangeNotifier {
     } else {
       list.add(msg);
     }
-    _touchRoom(msg.roomId, msg);
+    _touchRoom(msg, projection: projection);
   }
 
   void _onClosed(String reason) {
+    _roomPreviewReads.clear();
     _channel = null;
     _sub = null;
     if (_disposed) return;
@@ -4348,6 +4267,7 @@ class AppState extends ChangeNotifier {
   }
 
   void disconnect({bool keepConfig = false}) {
+    _roomPreviewReads.clear();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _pingWatchTimer?.cancel();

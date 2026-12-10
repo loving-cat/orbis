@@ -236,10 +236,9 @@ export function attachWs(server, { runner }) {
         server: serverInfo(runner),
         device,
         // 房间摘要里的 lastMessage 同样瘦身：hello 是手机上最重的一帧
-        rooms: store.listRooms().map((r) => {
-          const summary = store.roomSummary(r);
-          return summary.lastMessage ? { ...summary, lastMessage: liteMessage(summary.lastMessage) } : summary;
-        }),
+        rooms: store.listRooms({ summaries: true }).map((room) => ({
+          ...room, lastMessage: liteMessage(withoutDeletedAttachments(room.lastMessage)),
+        })),
         bots: store.listBots(),
         attachmentDeletionRevision: attachmentDeletionRevision(),
         taskRuns: snap.taskRuns,
@@ -337,7 +336,13 @@ export function attachWs(server, { runner }) {
       }
       return;
     }
-    const outgoing = event.msg ? { ...event, msg: withoutDeletedAttachments(event.msg) } : event;
+    let outgoing = event.msg ? { ...event, msg: withoutDeletedAttachments(event.msg) } : event;
+    const last = event.roomPreview?.lastMessage;
+    if (last) {
+      // 房间侧栏不展示工具步骤。即使预览指向仍在流式的气泡，也只发计数。
+      const lastMessage = { ...withoutDeletedAttachments(last), steps: [], stepCount: last.stepCount ?? last.steps?.length ?? 0 };
+      outgoing = { ...outgoing, roomPreview: { ...event.roomPreview, lastMessage } };
+    }
     const stream = isStreamEvent(outgoing);
     // 非流式事件只序列化一次（热路径）；流式事件在合并窗口关闭时才序列化
     const payload = stream ? null : JSON.stringify(outgoing);

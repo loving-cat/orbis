@@ -683,7 +683,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           serverName: config.serverName,
           server: serverInfo(runner),
           device,
-          rooms: store.listRooms().map((r) => store.roomSummary(r)),
+          rooms: store.listRooms({ summaries: true }),
           bots: store.listBots(),
           attachmentDeletionRevision: attachmentDeletionRevision(),
           // 每个活着的会话的上下文占用（key 是 '房间:bot'）。

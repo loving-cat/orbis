@@ -264,7 +264,7 @@ export function createBotService({
 
   const rooms = {
     list() {
-      return store.listRooms().map((r) => store.roomSummary(r));
+      return store.listRooms({ summaries: true });
     },
 
     get(id) {
