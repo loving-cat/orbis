@@ -1,0 +1,97 @@
+name: Bug / 问题产出
+description: 用 Orbis 时撞到的问题。先堆进 v2.1.4 里程碑，攒够了统一发版。
+title: "[bug] "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        填完会自动进 **v2.1.4** 的问题池。判断是「2.1.3 用出来的坑」还是「新玩法需求」不用你纠结，`triage` 标签就是留给这步的。
+
+        > 只填你确实看到的。猜的原因写在最后那栏，别混进「实际表现」。
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 设置页 / 关于里看到的版本号（含 `+` 后面的 build 号）
+      placeholder: 2.1.3+36
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 在哪儿出的
+      multiple: true
+      options:
+        - Windows 桌面端
+        - macOS 桌面端
+        - Android 手机端
+        - 服务端（orbis-agent / 中转）
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开 app 开始，一步一步写。能稳定复现的和偶发的分开说。
+      placeholder: |
+        1. 打开 A 房间
+        2. @ 某个 bot 让它做 X
+        3. 消息发出后 Y 秒
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际表现
+      description: 报错原文、截图、卡在哪一步。别在这里写原因猜测。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 多久出一次
+      options:
+        - 每次都出
+        - 经常（一半以上）
+        - 偶尔
+        - 只出过一次
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 粘贴关键几行就够，不要整份日志。贴之前把 token、cookie、绝对路径、内网地址删掉。
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: guess
+    attributes:
+      label: 猜测（可选）
+      description: 你觉得可能跟哪块有关（WS / 中继 / runner / 头像 / 打包…）。写错也没关系，只是给分诊一个起点。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: dedupe
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我搜过已有 issue，不是重复的
+          required: true
