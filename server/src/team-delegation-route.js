@@ -1,9 +1,12 @@
 /**
  * 团队成员派活路由与校验（从 `tools.js` 拆出：共享校验 + 主控汇总登记 + 团队群直达）。
  *
- * 背景：mainbot（在主控私聊里）调用 `message_bot` / `dispatch_bot` / `reply_bot`
- * 找属于某个团队群的成员时，直接在对应团队群里发一条 `@成员` 消息推进，
- * 既避免成员在自己的私聊窗口刷屏冒未读红点，也避免同步调用把主会话卡死，同时并入主控统一汇总。
+ * 背景：mainbot（在主控私聊里）用 `message_bot` / `dispatch_bot` 给属于某个团队群的成员派活时，
+ * 改成在对应团队群里发一条 `@成员` 消息推进：用户看得见谁领了什么活，同步调用也不再把主会话卡死，
+ * 同时并入主控统一汇总。`reply_bot` 只问一句、不开工，照旧私信（那条记录标 progress，不挂红点）。
+ *
+ * 与 `dispatch_to_department` 守同一组规矩：接单理解轮不起群轮（报错里给出能走的路），
+ * 主控在受管执行里也不起无任务的旧群轮（调用方照旧私信）。
  */
 import { log, newId } from './util.js';
 
@@ -151,8 +154,16 @@ export async function redirectToTeamGroup({
   if (isSummaryTurn) {
     return { error: summaryTurnBlockMessage || '汇总交卷轮不允许再派活。' };
   }
+  // ★ 接单理解轮：和 dispatch_to_department 一样不起旧群轮（会和随后的受管执行抢同一个会话）。
+  //   用户在主私聊里发的每句话都是理解轮 —— 只说「不行」主控就无路可走，所以把能走的路写全。
   if (typeof runner?.currentRequestScope === 'function' && runner.currentRequestScope(roomId, botId)) {
-    return { error: '本轮是接单请求，团队派活请通过 accept_task 提案；不要私信群成员。' };
+    return {
+      error:
+        `「${target?.name ?? '对方'}」是团队「${teamGroup?.name ?? ''}」的成员，本轮是接单理解轮：不私信团队成员，也不直接起群轮。` +
+        `看团队进度用 read_department（groupId=${teamGroup?.id ?? ''}）；` +
+        `要团队接着干，用 accept_task（routing.type=existing，departmentId=${teamGroup?.id ?? ''}）；` +
+        '只想问它一句，用 reply_bot。',
+    };
   }
   const body = formatGroupMentionText(target?.name, text);
   const { summary, summaryTarget } = registerChiefGroupSummaryTarget({

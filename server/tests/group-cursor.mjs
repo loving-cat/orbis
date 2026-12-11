@@ -337,7 +337,7 @@ await test('房间没超过窗口时 droppedCount 只来自内部预算', async 
   assert.equal(t.droppedCount, 0, '小房间不该有窗口外省略，实际 ' + t.droppedCount);
 });
 
-await test('★ 受管群提示词禁用 [PASS]；mainbot 私信/问团队成员自动直发进团队群并 @ 对方', async () => {
+await test('★ 受管群提示词禁用 [PASS]；mainbot 给团队成员派活改发团队群 @（理解轮给去处、受管执行不起旧群轮、reply_bot 照旧私信）', async () => {
   const { room: team, lead, a, members } = dept('R');
   const prompt = composeGroupPrompt(team, lead, [], { isLead: true, members, leadId: lead.id, managed: true });
   assert.equal(/不要输出 \[PASS\]/.test(prompt), true);
@@ -364,49 +364,85 @@ await test('★ 受管群提示词禁用 [PASS]；mainbot 私信/问团队成员
     at: Date.now(),
   });
 
-  const dispatches = [];
-  let dmRuns = 0;
-  let lastRunMeta = null;
-  const routeRunner = {
-    isBusy: () => false,
-    isSummaryTurn: () => false,
-    currentTurnKey: () => `msg:chief_route`,
-    dispatchToGroup: async (args) => {
-      dispatches.push(args);
-      return { ok: true, messageId: `m_grp_${dispatches.length}` };
-    },
-    runBotOnce: async (args) => {
-      dmRuns += 1;
-      lastRunMeta = args.meta;
-      return { ok: true, text: '独立助手答复', ms: 5 };
-    },
+  // 只记账的 runner：scope = 接单作用域（理解轮）；ctx = 主控自己的受管执行上下文
+  const makeRoute = ({ scope = null, ctx = null } = {}) => {
+    const rec = { dispatches: [], dmRuns: [] };
+    const runner = {
+      isBusy: () => false,
+      isSummaryTurn: () => false,
+      currentTurnKey: () => 'msg:chief_route',
+      currentRequestScope: () => scope,
+      currentTaskContext: () => ctx,
+      dispatchToGroup: async (args) => {
+        rec.dispatches.push(args);
+        return { ok: true, messageId: `m_grp_${rec.dispatches.length}` };
+      },
+      runBotOnce: async (args) => {
+        rec.dmRuns.push(args);
+        return { ok: true, text: '成员答复', ms: 5 };
+      },
+    };
+    const tools = buildCommonTools({ runner, roomId: mainDm.id, botId: chief.id, isMain: true });
+    return { rec, tool: (name) => tools.find((t) => t.name === name) };
   };
+  const textOf = (r) => (r?.content ?? []).map((c) => c.text).join('');
 
-  const tools = buildCommonTools({ runner: routeRunner, roomId: mainDm.id, botId: chief.id, isMain: true });
-  const msgTool = tools.find((t) => t.name === 'message_bot');
-  const dspTool = tools.find((t) => t.name === 'dispatch_bot');
-  const repTool = tools.find((t) => t.name === 'reply_bot');
+  // ① 平常轮次：派活（message_bot / dispatch_bot）直发团队群 @；reply_bot 只问一句 → 照旧私信、标 progress
+  {
+    const { rec, tool } = makeRoute();
+    const r1 = await tool('message_bot').execute('c_msg', { botId: a.id, task: '继续核对工作册 sha256 并交回' });
+    const r2 = await tool('dispatch_bot').execute('c_dsp', { botId: lead.id, task: '把最终汇总发出来' });
+    const r3 = await tool('reply_bot').execute('c_rep', { botId: a.id, text: '你现在卡在哪个文件？' });
+    assert.equal(rec.dispatches.length, 2, '两次派活都直发团队群');
+    assert.equal(rec.dispatches[0].roomId, team.id);
+    assert.match(rec.dispatches[0].text, new RegExp(`^@${a.name}\\s`));
+    assert.match(rec.dispatches[1].text, new RegExp(`^@${lead.name}\\s`));
+    assert.equal(r1.details.redirectedToGroup, true);
+    assert.equal(r2.details.redirectedToGroup, true);
+    assert.notEqual(r3.isError, true);
+    assert.equal(r3.details?.redirectedToGroup, undefined, 'reply_bot 只问一句，不能改成群里 @ 起一整轮');
+    assert.equal(rec.dmRuns.length, 1);
+    assert.equal(rec.dmRuns[0].meta?.progress, true, '成员私聊里的问答标 progress：不挂红点、不顶屏');
+  }
 
-  const r1 = await msgTool.execute('c_msg', { botId: a.id, task: '继续核对工作册 sha256 并交回' });
-  const r2 = await dspTool.execute('c_dsp', { botId: lead.id, task: '把最终汇总发出来' });
-  const r3 = await repTool.execute('c_rep', { botId: a.id, text: '你现在卡在哪个文件？' });
+  // ② 接单理解轮（主私聊里用户发的每句话都是）：不起群轮也不私信派活，报错里给出能走的路；reply_bot 照常能问
+  {
+    const { rec, tool } = makeRoute({ scope: { requesterId: 'dev', requestId: 'rq_understand' } });
+    const r1 = await tool('message_bot').execute('c_msg2', { botId: a.id, task: '继续核对工作册' });
+    const r2 = await tool('dispatch_bot').execute('c_dsp2', { botId: lead.id, task: '把最终汇总发出来' });
+    for (const r of [r1, r2]) {
+      assert.equal(r.isError, true);
+      assert.match(textOf(r), new RegExp(`read_department（groupId=${team.id}）`));
+      assert.match(textOf(r), new RegExp(`accept_task（routing\\.type=existing，departmentId=${team.id}）`));
+      assert.match(textOf(r), /reply_bot/);
+    }
+    assert.equal(rec.dispatches.length, 0, '理解轮不能起旧群轮');
+    assert.equal(rec.dmRuns.length, 0, '理解轮也不能绕开团队群私信成员派活');
+    const r3 = await tool('reply_bot').execute('c_rep2', { botId: a.id, text: 'test_agent.py 用的什么框架？' });
+    assert.notEqual(r3.isError, true, '只问一句，理解轮里也得能问');
+    assert.equal(rec.dmRuns.length, 1);
+  }
 
-  assert.equal(dmRuns, 0, '团队成员绝不能再走成员私聊 runBotOnce');
-  assert.equal(dispatches.length, 3, '三次调用均应直发团队群');
-  assert.equal(dispatches[0].roomId, team.id);
-  assert.match(dispatches[0].text, new RegExp(`^@${a.name}\\s`));
-  assert.match(dispatches[1].text, new RegExp(`^@${lead.name}\\s`));
-  assert.match(dispatches[2].text, new RegExp(`^@${a.name}\\s`));
-  assert.equal(r1.details.redirectedToGroup, true);
-  assert.equal(r2.details.redirectedToGroup, true);
-  assert.equal(r3.details.redirectedToGroup, true);
+  // ③ 主控正在受管执行里：不起无任务的旧群轮（与 dispatch_to_department 同一条规矩），照旧私信（标 progress）
+  {
+    const { rec, tool } = makeRoute({ ctx: { taskRunId: 'tr_chief_direct', revision: 1, attemptId: 'att_1', botId: chief.id } });
+    const r1 = await tool('message_bot').execute('c_msg3', { botId: a.id, task: '帮我核对一下数据口径' });
+    assert.notEqual(r1.isError, true, textOf(r1));
+    assert.equal(rec.dispatches.length, 0, '受管执行里不能起旧群轮');
+    assert.equal(rec.dmRuns.length, 1);
+    assert.equal(rec.dmRuns[0].meta?.progress, true);
+  }
 
-  // 非团队成员的跨部门私信仍走 runBotOnce，且带 meta.progress=true 不顶起成员私聊
-  const solo = store.createBot({ name: '独立跨部门专家', persona: '顾问' });
-  const rSolo = await msgTool.execute('c_solo', { botId: solo.id, task: '帮我看下独立问题，交回一句话结论' });
-  assert.notEqual(rSolo.isError, true);
-  assert.equal(dmRuns, 1);
-  assert.equal(lastRunMeta?.progress, true, '独立私信也要标 progress=true，避免在成员私聊挂红点');
+  // ④ 非团队成员的跨部门私信仍走私信，且带 meta.progress=true 不顶起成员私聊
+  {
+    const { rec, tool } = makeRoute();
+    const solo = store.createBot({ name: '独立跨部门专家', persona: '顾问' });
+    const rSolo = await tool('message_bot').execute('c_solo', { botId: solo.id, task: '帮我看下独立问题，交回一句话结论' });
+    assert.notEqual(rSolo.isError, true);
+    assert.equal(rec.dispatches.length, 0);
+    assert.equal(rec.dmRuns.length, 1);
+    assert.equal(rec.dmRuns[0].meta?.progress, true, '独立私信也要标 progress=true，避免在成员私聊挂红点');
+  }
 });
 
 let failed = 0;

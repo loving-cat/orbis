@@ -271,12 +271,20 @@ export function buildCommonTools({
     store, roomId, botId, targetId, task, maxTaskChars: MAX_TASK_CHARS,
   });
 
+  /**
+   * 主控私聊里给团队成员派活（message_bot / dispatch_bot）→ 改到团队群 @。reply_bot 只问一句，不走这里。
+   * 返回 null = 不改道，照旧私信（成员私聊那条已标 progress：不挂红点、不顶屏）。
+   */
   async function tryRedirectTeamMember({ target, text }) {
     if (typeof runner?.dispatchToGroup !== 'function') return null;
     const teamGroup = findTargetTeamGroup({
       store, callerRoomId: roomId, targetBotId: target?.id, isChiefInMainDm: isChiefInMainDm(),
     });
     if (!teamGroup) return null;
+    // ★ 主控正在受管执行里：不起无任务的旧群轮（与 dispatch_to_department 同一条规矩）
+    if (readManagedSubmission({ runner, taskRuns: store.taskRuns, roomId, botId, laneKey }).kind !== SUBMISSION.legacy) {
+      return null;
+    }
     const routed = await redirectToTeamGroup({
       store, runner, roomId, botId, target, teamGroup, text,
       isChiefInMainDm: isChiefInMainDm(),
@@ -1268,8 +1276,6 @@ export function buildCommonTools({
         const text = String(params.text ?? '').trim();
         if (!text) return fail('要说点什么');
         if (text.length > 800) return fail('一句话别超过 800 字：这是对话，不是报告');
-        const redirected = await tryRedirectTeamMember({ target, text });
-        if (redirected) return redirected;
 
         // ★ 唯一硬边界：单次对话最多 10 分钟。
         //
