@@ -203,17 +203,48 @@ export function attemptHasOutcome(attempt) {
 }
 
 /**
- * 识别受管执行里的「空转复读」（例如只输出 `[PASS]`、或反复声明无新活/无改动却既不交卷也不派人），
- * 防止它靠重算校验/轻微改文件把 `didWork` 保持为 true 而连续复读 12 段。
+ * 一段正文的指纹（去空白、标点、大小写后取 FNV-1a）：判「连续两段说的是同一番话」。
+ *
+ * 只认**字面相同**，数字保留（「第 3 章写完」和「第 4 章写完」是两件事）。
+ * 措辞换了的复读不在这里猜 —— 交给提示词（受管不许 [PASS]、缺信息报 need_input）
+ * 和里程碑停滞上限兜底，免得误伤正在干活的段。
+ *
+ * @param {string} text
+ * @returns {string} 空正文返回 ''
  */
-export function isNoopCompletionRepeat(rawResult) {
+export function segmentTextKey(text) {
+  const norm = String(text ?? '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  if (!norm) return '';
+  let h = 0x811c9dc5;
+  for (const ch of norm) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${norm.length}:${h.toString(16)}`;
+}
+
+/**
+ * 识别受管执行里的「空转复读」：只认运行层事实，不猜正文措辞。
+ *
+ *   · 模型用了 PASS 暗号：整条 `[PASS]`，或混贴在正文前后（执行器剥标记前记下 `passMarked`）；
+ *   · 这一段正文和上一段**字面相同**（`segmentTextKey` 一致）。
+ *
+ * 派了人（@ 落成子任务）或报了 apply_completion 的段一律不算。
+ * ★ 不按「全部完成 / 无改动 / 没有新活」这类字眼判：真在干活的汇报也常这么写
+ *   （「单测还没全部完成…」「交付完成后再做…」），连着两段就会被当成卡住挂起。
+ *
+ * @param {object} rawResult 执行器原始返回
+ * @param {{previousTextKey?: string|null}} [opts] 上一段的 `segmentTextKey`
+ * @returns {boolean}
+ */
+export function isNoopCompletionRepeat(rawResult, { previousTextKey = null } = {}) {
   if (!rawResult || rawResult.ok !== true || rawResult.stop !== 'returned') return false;
   if (Number(rawResult.mentionDispatch?.created ?? 0) > 0) return false;
   if (rawResult.attemptEvent?.attempt?.phaseKind === 'apply_completion') return false;
   const text = String(rawResult.text ?? '').trim();
-  if (!text) return false;
-  if (isBarePass(text)) return true;
-  return /(?:无待派|没有新活|无新活|没有可派|无改动|没有新改动|交付已完成|交付完成|全部已完成|全部完成)/.test(text);
+  if (rawResult.passMarked === true || isBarePass(text)) return true;
+  const key = segmentTextKey(text);
+  return Boolean(key) && key === previousTextKey;
 }
 
 export { STATE, STOP, ATTEMPT_STATE };

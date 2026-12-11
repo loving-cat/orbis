@@ -36,7 +36,7 @@ const { createTaskRun } = await import(src('tasks/task-run-factory.js'));
 const { createChildTask } = await import(src('tasks/task-subtasks.js'));
 const { createTaskSupervisor, bumpStall, workDoneBy } = await import(src('tasks/task-supervisor.js'));
 const { reduceTaskRun } = await import(src('tasks/task-reduce.js'));
-const { isNoopCompletionRepeat } = await import(src('tasks/task-next-action.js'));
+const { isNoopCompletionRepeat, segmentTextKey } = await import(src('tasks/task-next-action.js'));
 const { EVENT } = await import(src('tasks/task-contract.js'));
 const { buildLeadPrompt, buildMemberPrompt, continuationNote, AUTONOMY_RULE } = await import(src('tasks/task-prompts.js'));
 const { resolveAutonomy, detectAutonomy } = await import(src('tasks/task-autonomy.js'));
@@ -186,44 +186,80 @@ await test('workDoneBy：只认运行层事实（改了文件 / 登记了产物�
   assert.equal(workDoneBy({ work: { files: 0 }, artifacts: [] }), false);
 });
 
-await test('★ 空转复读（反复输出「全部完成/无新活/无改动」或 PASS 且不交卷）：2 轮即拦，不再空烧 12 段', async () => {
+await test('★ 空转复读只认事实：PASS 暗号 / 与上一段字面相同；「全部完成/无改动」这类字眼不算', () => {
+  const seg = (text, extra = {}) => ({ ok: true, stop: 'returned', work: { files: 2, tools: 6 }, text, ...extra });
+  // 真在干活的汇报里常见的字眼（含否定句、将来时）：不能因为措辞被当成空转
+  for (const t of [
+    '单测还没全部完成，这一段修了 3 个文件，下一段接着跑集成测试',
+    '数据清洗交付完成后再做可视化，这一段先把清洗脚本写好了',
+    '接口改造全部完成，前端还差两个页面，继续',
+    '无改动的旧模块先不碰，这一段重写了 agent.py 的路由',
+  ]) assert.equal(isNoopCompletionRepeat(seg(t)), false, `正常汇报被误判成空转：${t}`);
+  // 事实一：PASS 暗号（整条 PASS，或混贴在正文旁 → 执行器剥标记前记下 passMarked）
+  assert.equal(isNoopCompletionRepeat(seg('[PASS]')), true);
+  assert.equal(isNoopCompletionRepeat(seg('两份回执已签收，余项等老师。', { passMarked: true })), true);
+  // 事实二：与上一段字面相同（空白/标点不同也算同一番话；数字不同是两件事）
+  const said = '两份回执已签收（工作册 8.4.1）。没有新活，余项等老师。';
+  const prev = segmentTextKey(said);
+  assert.equal(isNoopCompletionRepeat(seg('两份回执已签收 工作册8.4.1 没有新活 余项等老师'), { previousTextKey: prev }), true);
   assert.equal(
-    isNoopCompletionRepeat({
-      ok: true, stop: 'returned', work: { files: 1, tools: 2 },
-      text: '全部完成，两份回执已签收（工作册 8.4.1）。无新活可派。无改动。',
-    }),
-    true,
-  );
-  assert.equal(
-    isNoopCompletionRepeat({
-      ok: true, stop: 'returned', work: { files: 1 },
-      text: '全部完成，已提交验收',
-      attemptEvent: { attempt: { phaseKind: 'apply_completion' } },
-    }),
+    isNoopCompletionRepeat(seg('第 4 章初稿写完，已写进工作册'), { previousTextKey: segmentTextKey('第 3 章初稿写完，已写进工作册') }),
     false,
-    '真正报了 apply_completion 不能算空转复读',
+    '数字不同是两件事，不是复读',
   );
+  // 交了卷 / 派了人的段不算
+  assert.equal(isNoopCompletionRepeat(seg('[PASS]', { attemptEvent: { attempt: { phaseKind: 'apply_completion' } } })), false);
+  assert.equal(isNoopCompletionRepeat(seg(said, { mentionDispatch: { created: 1 } }), { previousTextKey: prev }), false);
+});
 
+await test('★ 受管空转复读（同一番话 / PASS 暗号，顺手改一行记录续命）：2 轮即拦，不再空烧 12 段', async () => {
+  for (const mode of ['same_text', 'pass_marker']) {
+    const id = await makeTask();
+    let execs = 0;
+    const sup = makeSupervisor({
+      maxStallRounds: 2,
+      maxMilestoneRounds: 12,
+      execute: async () => {
+        execs += 1;
+        return mode === 'same_text'
+          ? { ok: true, stop: 'returned', work: { files: 1, tools: 2 }, text: '两份回执已签收。没有待派的活，余项等老师。' }
+          // 措辞每段都换，但每段都带 PASS 暗号（截图里那种「[PASS] + 正文」）
+          : { ok: true, stop: 'returned', work: { files: 1, tools: 2 }, passMarked: true, text: `第 ${execs} 次核对：回执已签收，余项等老师。` };
+      },
+    });
+    sup.notify(id);
+    const run = await drive(sup, id, (r) => r.state === 'blocked');
+    sup.dispose();
+    assert.equal(run.state, 'blocked', `${mode}：应被拦下`);
+    assert.ok(execs <= 3, `${mode}：复读空转必须在 2-3 段内停下（旧版要跑 12+ 段），实际跑了 ${execs} 段`);
+  }
+});
+
+await test('★ 真在干活的段（措辞带「全部完成/交付完成」、每段内容不同）不被当成空转挂起', async () => {
+  const reports = [
+    '单测还没全部完成，这一段修了 3 个文件，下一段接着跑集成测试',
+    '接口改造全部完成，前端还差两个页面，继续',
+    '数据清洗交付完成后再做可视化，这一段先把清洗脚本写好了',
+    '第 2 章初稿全部完成，已写进工作册，接下来写第 3 章',
+    '第 3 章初稿全部完成，已写进工作册，接下来写第 4 章',
+  ];
   const id = await makeTask();
   let execs = 0;
   const sup = makeSupervisor({
     maxStallRounds: 2,
     maxMilestoneRounds: 12,
     execute: async () => {
+      const text = reports[execs % reports.length];
       execs += 1;
-      return {
-        ok: true,
-        stop: 'returned',
-        work: { files: 1, tools: 2 },
-        text: '全部完成，两份回执已签收。没有待派的活，无改动。',
-      };
+      return { ok: true, stop: 'returned', work: { files: 2, tools: 6 }, text };
     },
   });
   sup.notify(id);
-  const run = await drive(sup, id, (r) => r.state === 'blocked');
+  const run = await drive(sup, id, () => execs >= reports.length);
   sup.dispose();
-  assert.equal(run.state, 'blocked');
-  assert.ok(execs <= 3, `复读空转必须在 2-3 段内停下（旧版要跑 12+ 段），实际跑了 ${execs} 段`);
+  assert.ok(execs >= reports.length, `应当一直推进，实际只跑了 ${execs} 段`);
+  assert.notEqual(run.state, 'blocked', `正常推进被误判卡住：stall=${JSON.stringify(run.stall)}`);
+  assert.equal(run.stall?.rounds ?? 0, 0, '干了活的段不该累计「卡住」');
 });
 
 // ---------------------------------------------------------------------------

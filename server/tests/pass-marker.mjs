@@ -13,7 +13,7 @@
  */
 import assert from 'node:assert/strict';
 
-const { isBarePass, stripTrailingPassMarker, stripPassMarkers } = await import('../src/pass-marker.js');
+const { isBarePass, stripTrailingPassMarker, stripPassMarkers, hasPassMarker } = await import('../src/pass-marker.js');
 
 let passed = 0;
 let failed = 0;
@@ -62,6 +62,15 @@ test('★ stripPassMarkers：开头与结尾混贴的 [PASS] 一并剥干净，�
   assert.equal(stripPassMarkers('[PASS]\n正文内容\n[PASS]（无需接）'), '正文内容');
   assert.equal(stripPassMarkers('[PASS]'), '[PASS]');
   assert.equal(stripPassMarkers('[PASS]（轮不到我）'), '[PASS]（轮不到我）');
+});
+
+test('★ hasPassMarker：整条 / 开头 / 结尾的 PASS 暗号都算用过（推进器据此判空转复读），正文里提到不算', () => {
+  assert.equal(hasPassMarker('[PASS]'), true);
+  assert.equal(hasPassMarker('[PASS]\n\n两份回执已签收，余项等老师。'), true);
+  assert.equal(hasPassMarker('报告写完了。\n【PASS】（不需要接）'), true);
+  assert.equal(hasPassMarker('他回了 [PASS]，我来接这件事'), false, '正文中间提到 PASS 不算暗号');
+  assert.equal(hasPassMarker('普通正文'), false);
+  assert.equal(hasPassMarker(''), false);
 });
 
 console.log(`\nPASS 标记剥离：${passed}/${passed + failed} 通过`);

@@ -12,7 +12,7 @@ import { log, newId } from '../util.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
 import { formatReactionNote, isReactionOnlySteps } from '../reactions.js';
 import { shouldContinueAfterSlice } from '../turn-continuation.js';
-import { stripPassMarkers } from '../pass-marker.js';
+import { stripPassMarkers, hasPassMarker } from '../pass-marker.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
 import { readForModel, saveFromPath } from '../attachments.js';
@@ -1032,6 +1032,8 @@ async function runWithLease(
 
     const rawFinalText = finalText; // 兜底句之前：这一段到底有没有真实正文
     if (!finalText) finalText = '（在群里动手步数到上限，先收住）';
+    // 剥标记之前记下「模型用了 PASS 暗号」这个事实：推进器据此判受管空转复读
+    const passMarked = groupTurn && hasPassMarker(rawFinalText);
     if (groupTurn) finalText = stripPassMarkers(finalText);
     const rawVisibleText = groupTurn ? stripPassMarkers(rawFinalText) : rawFinalText;
     if (emptyRecovered) log(`[${bot.name}] 首次空回复已由兜底重试补齐（不写进正文：那句尾巴会污染后续上下文）`);
@@ -1095,6 +1097,7 @@ async function runWithLease(
       ...settled.tail,
       // 推进器据此区分干活与卡住：只读工具也算干活（Phase 2.8）
       work: { files: Number(changed?.total ?? 0), tools: toolCalls },
+      ...(passMarked ? { passMarked: true } : {}),
     }, {
       usage: meter.snapshot(), artifacts: artifactPathsOf(replyAttachments),
       stepCapHit: stepCapHit || sliceYield, needsApproval: newApproval(),

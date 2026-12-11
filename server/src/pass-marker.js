@@ -72,3 +72,18 @@ export function stripPassMarkers(text) {
   }
   return stripTrailingPassMarker(out) || clean;
 }
+
+/**
+ * 模型这一段有没有用 PASS 暗号（整条 PASS，或开头/结尾混贴在正文旁边）。
+ *
+ * 这是运行层看得见的**事实**（模型自己宣告"这轮不该我出手"），
+ * 推进器拿它判受管执行的「空转复读」—— 不去猜正文里的措辞。
+ *
+ * @param {string} text 模型原话（剥标记之前）
+ * @returns {boolean}
+ */
+export function hasPassMarker(text) {
+  const clean = String(text ?? '');
+  if (!clean.trim()) return false;
+  return isBarePass(clean) || LEADING_PASS_RE.test(clean) || TRAILING_PASS_RE.test(clean);
+}

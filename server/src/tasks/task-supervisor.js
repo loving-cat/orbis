@@ -10,7 +10,7 @@
  */
 import { EVENT, STATE, STOP } from './task-contract.js';
 import { reduceTaskRun } from './task-reduce.js';
-import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat } from './task-next-action.js';
+import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat, segmentTextKey } from './task-next-action.js';
 import { verifyTaskRun } from './task-verification.js';
 import { remainingRuns } from './task-budget.js';
 import { TaskRunStore } from './task-run-store.js';
@@ -1948,8 +1948,12 @@ export function createTaskSupervisor({
 
     // 这一段有没有真实干活：改了工作区文件，或者登记了产物。
     // 停滞计数据此分两档（见 bumpStall / stallVerdict）：干了活就不算「卡住」。
-    const didWork = workDoneBy(rawResult) && !isNoopCompletionRepeat(rawResult);
-    await patch(taskRun.id, { nextAction: null, retryAt: null, retry: null, stall: bumpStall(after ?? taskRun, { didWork }) });
+    // 空转复读（PASS 暗号 / 与上一段字面相同）改了文件也不算：靠改一行记录续命的复读 2 轮即拦。
+    const stallBase = after ?? taskRun;
+    const didWork = workDoneBy(rawResult)
+      && !isNoopCompletionRepeat(rawResult, { previousTextKey: stallBase?.stall?.lastTextKey ?? null });
+    const textKey = segmentTextKey(rawResult?.text);
+    await patch(taskRun.id, { nextAction: null, retryAt: null, retry: null, stall: bumpStall(stallBase, { didWork, textKey }) });
     await reconcileEarlyControls({ taskRuns, taskRunId: taskRun.id, settle, patch, notify, clock });
     await releaseDependencyFor(read(taskRun.id) ?? taskRun);
     // ★ 只唤醒子任务，**绝不 notify 自己**。
@@ -3259,18 +3263,21 @@ export function createTaskSupervisor({
  *     「是不是真卡住了」。
  *
  * 不传 didWork（验收、失败善后等非执行路径）时两档一起按签名累计，与旧行为一致。
+ * `textKey`（这一段正文指纹）只有执行路径传；不传就沿用上一段的，供下一段判「字面复读」。
  *
  * @param {object} taskRun
- * @param {{didWork?:boolean}} [opts]
+ * @param {{didWork?:boolean, textKey?:string}} [opts]
  */
-export function bumpStall(taskRun, { didWork = false } = {}) {
+export function bumpStall(taskRun, { didWork = false, textKey } = {}) {
   const sig = progressSignature(taskRun);
   const prev = taskRun?.stall ?? { rounds: 0, lastSignature: null, milestoneRounds: 0 };
-  if (prev.lastSignature !== sig) return { rounds: 0, lastSignature: sig, milestoneRounds: 0 };
+  const lastTextKey = textKey === undefined ? prev.lastTextKey : textKey;
+  const keep = lastTextKey ? { lastTextKey } : {};
+  if (prev.lastSignature !== sig) return { rounds: 0, lastSignature: sig, milestoneRounds: 0, ...keep };
   // 旧记录没有 milestoneRounds：按 rounds 起算，别让升级后的第一轮把计数清零
   const milestoneRounds = Number(prev.milestoneRounds ?? prev.rounds ?? 0) + 1;
   const rounds = didWork ? 0 : Number(prev.rounds ?? 0) + 1;
-  return { rounds, lastSignature: sig, milestoneRounds };
+  return { rounds, lastSignature: sig, milestoneRounds, ...keep };
 }
 
 /**
