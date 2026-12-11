@@ -116,6 +116,26 @@ await test('★ 问进度就是旁路问答（即使没有问号）', () => {
   assert.equal(fallbackBusyInput({ text: '顺便把按钮改成蓝色' }).kind, DUPLEX_KIND.amend);
 });
 
+await test('★ 口语追问词出现在指令里不算追问：不能被吞成只读旁路（交给 Jev / 兜底当补充）', () => {
+  for (const t of [
+    '别等什么老师确认了，直接按 4 人一组排',
+    '不用等谁了，组员名字先用占位符',
+    '什么情况都先记到工作册里，最后一起给我',
+    '不管怎么回事，先把第二部分写完',
+    '怎么了吗，我说了直接用默认时间',
+  ]) {
+    const r = classifyBusyInputSync({ text: t });
+    assert.notEqual(r.kind, DUPLEX_KIND.sideReply, `${t} 是吩咐，不能被规则直接判成旁路问答`);
+    assert.equal(fallbackBusyInput({ text: t }).kind, DUPLEX_KIND.amend, `${t} 兜底应当作补充送进正在干的活`);
+  }
+  // 「为什么还卡着」后面又跟了一句吩咐：兜底也要送进去，不能只答一句
+  assert.equal(fallbackBusyInput({ text: '为什么还卡在这，直接按默认值往下做' }).kind, DUPLEX_KIND.amend);
+  // 整句就是那一问（带语气词、问号）仍然是旁路
+  for (const t of ['到底在等什么？', '现在什么情况了', '怎么回事啊']) {
+    assert.equal(classifyBusyInputSync({ text: t }).kind, DUPLEX_KIND.sideReply, `${t} 应当是旁路问答`);
+  }
+});
+
 await test('★ 新任务不当补充，加一句约束才当补充', () => {
   assert.equal(looksLikeSupplement('把范围收窄到 A 股，只看最近一个月'), true);
   assert.equal(looksLikeSupplement('第二轮需求'), false);

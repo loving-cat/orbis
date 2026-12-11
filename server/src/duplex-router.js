@@ -36,9 +36,23 @@ const GREETING_OR_STATUS_EXACT_RE =
   /^(?:在吗|在不在|你好|嗨|hello|hi|hey|ping|status|progress)[?？!！。.~～\s]*$/i;
 
 const PROGRESS_QUERY_RE =
-  /(?:怎么样了|到哪一步|到哪步了|到哪了|到多少|多少了|什么进度|进度如何|进度怎样|进度到|进展如何|进展怎样|跑得怎么样|做好了吗|跑完了吗|跑完没|好了吗|还在跑吗|还在干吗|在干吗|在干什么|在做什么|正在干什么|正在做什么|在干啥|干啥呢|干嘛呢|在忙啥|忙啥呢|在等啥|在等什么|等啥|等什么|等谁|咋了|怎么了|啥情况|什么情况|怎么回事|卡在哪|卡哪了|卡住了吗|卡住没|卡死了吗|卡死没|挂了吗|出什么错|报错是什么|怎么不动|怎么不回|咋不回|为啥不回|为啥还不回|为什么不回|为什么还不回|为啥不动|为什么不动|还没好吗|还没回吗|为什么这么慢|还要多久|谁在干活|谁在跑)/;
+  /(?:怎么样了|到哪一步|到哪步了|到哪了|到多少|多少了|什么进度|进度如何|进度怎样|进度到|进展如何|进展怎样|跑得怎么样|做好了吗|跑完了吗|跑完没|好了吗|还在跑吗|还在干吗|在干吗|在干什么|在做什么|正在干什么|正在做什么|卡住了吗|挂了吗|出什么错|报错是什么|为什么这么慢|还要多久|谁在干活|谁在跑)/;
+
+/**
+ * 口语追问（「你现在在等啥」「卡在哪了」「什么情况」）：只认**整句就是这一问** ——
+ * 短句、单分句、问法落在句末。
+ *
+ * ★ 不能并进上面「出现即算」的 PROGRESS_QUERY_RE：这些词在指令里一样常见
+ *   （「别等什么老师确认了，直接按 4 人排」「不管怎么回事，先把第二部分写完」），
+ *   出现即算会把指令当成只读追问吞掉 —— 旁路只答一句，活不会照着改。
+ */
+const COLLOQUIAL_PROGRESS_TAIL_RE =
+  /(?:在等啥|在等什么|等啥|等什么|等谁|咋了|怎么了|啥情况|什么情况|怎么回事|卡在哪|卡哪了|卡住没|卡死了吗|卡死没|怎么不动|怎么不回|咋不回|为啥不回|为啥还不回|为什么不回|为什么还不回|为啥不动|为什么不动|还没好吗|还没回吗|在干啥|干啥呢|干嘛呢|在忙啥|忙啥呢)[了呢啊呀吗么嘛哈]*[?？!！。.~～\s]*$/;
 
 const STUCK_WHY_NO_MARK_RE = /(?:为什么|为啥|怎么|咋)[^。！!\n]{0,24}(?:卡|慢|等|停|不动|不回|没动静|没反应)/;
+
+/** 短句且只有一个分句：后面没再跟一句吩咐（「为什么还卡着，直接按默认值做」不算单纯追问）。 */
+const isShortSingleClause = (clean) => clean.length <= 20 && !/[，,；;：:]/.test(clean);
 
 const IMPERATIVE_MENTION_RE = /^@\S+\s+(?:把|帮我|去|改|写|跑|做|查|删)/;
 
@@ -106,7 +120,11 @@ export function classifyBusyInputSync({
 
   const hasModifyWord = MODIFY_ACTION_RE.test(clean);
   if (!hasModifyWord) {
-    if (GREETING_OR_STATUS_EXACT_RE.test(clean) || PROGRESS_QUERY_RE.test(clean)) {
+    if (
+      GREETING_OR_STATUS_EXACT_RE.test(clean) ||
+      PROGRESS_QUERY_RE.test(clean) ||
+      (isShortSingleClause(clean) && COLLOQUIAL_PROGRESS_TAIL_RE.test(clean))
+    ) {
       return {
         kind: DUPLEX_KIND.sideReply,
         decidedBy: 'rules',
@@ -196,7 +214,7 @@ export function fallbackBusyInput({ text = '', hasAttachments = false } = {}) {
     !hasAttachments &&
     !MODIFY_ACTION_RE.test(clean) &&
     (/(?:[?？]\s*|(?:吗|呢|么|啥)[。!！\s]*)$/.test(clean) ||
-      (clean.length <= 40 && STUCK_WHY_NO_MARK_RE.test(clean)))
+      (isShortSingleClause(clean) && STUCK_WHY_NO_MARK_RE.test(clean)))
   ) {
     return {
       kind: DUPLEX_KIND.sideReply,
