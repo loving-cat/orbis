@@ -30,6 +30,7 @@ import {
   BREAKER_STATE,
 } from '../circuit-breaker.js';
 import { parseMentions } from '../mentions.js';
+import { isBarePass } from '../pass-marker.js';
 import { mentionsPeerMember } from './turn-slicing.js';
 import { planItem, shouldStopRound, isUserInitiatedRound } from '../group-round.js';
 import { shouldRunLeadFollowUp } from '../group-mode.js';
@@ -160,6 +161,7 @@ async function runManagedOnce(runner, {
   const fresh = transcriptFor(roomId, botId, undefined, { store: runner.store });
   const prompt = composeGroupPrompt(room, bot, fresh, {
     isLead: botId === (dept.leadId ?? null),
+    managed: true,
     reason: kickoff ? '部门刚成立，先由你安排' : openerBotId ? openerName + ' 叫了你' : '用户发了新消息',
     members: dept.members,
     leadId: dept.leadId,
@@ -935,7 +937,7 @@ export async function executeGroupRound(
             } catch {}
           }
           const passText = (res.text ?? '').trim();
-          const isPass = res.ok && /^\[?PASS\]?$/i.test(passText);
+          const isPass = res.ok && isBarePass(passText);
           // ★ 整条回复只有一个表情 = 表态（不落废气泡、不触发下一跳 @）；改过文件 / 还要续段的不算：那条气泡是干活记录
           const solo = !isPass && res.ok && !res.silentContinue && !managedContext && !res.continuation
             && !(res.artifacts?.length) && !(Number(res.work?.files) > 0) ? parseSingleEmojiReaction(passText) : null;

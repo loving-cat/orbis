@@ -12,6 +12,7 @@ import { log, newId } from '../util.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
 import { formatReactionNote, isReactionOnlySteps } from '../reactions.js';
 import { shouldContinueAfterSlice } from '../turn-continuation.js';
+import { stripPassMarkers } from '../pass-marker.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
 import { readForModel, saveFromPath } from '../attachments.js';
@@ -1031,6 +1032,8 @@ async function runWithLease(
 
     const rawFinalText = finalText; // 兜底句之前：这一段到底有没有真实正文
     if (!finalText) finalText = '（在群里动手步数到上限，先收住）';
+    if (groupTurn) finalText = stripPassMarkers(finalText);
+    const rawVisibleText = groupTurn ? stripPassMarkers(rawFinalText) : rawFinalText;
     if (emptyRecovered) log(`[${bot.name}] 首次空回复已由兜底重试补齐（不写进正文：那句尾巴会污染后续上下文）`);
 
     // ★ 这一段是「让出待续」还是「做完了」：受管软截止后收住 = 让出；
@@ -1038,7 +1041,7 @@ async function runWithLease(
     const completedNow = reports?.appliedCompletion?.() === true;
     const sliceYield = isManaged && sliceEnding && !stepCapHit && !completedNow;
     const marked = extractContinuation(finalText);
-    const hasVisibleText = Boolean(marked.wanted ? marked.text : rawFinalText);
+    const hasVisibleText = Boolean(marked.wanted ? marked.text : rawVisibleText);
     if (marked.wanted) finalText = marked.text || '（这一段先做到这里）';
     // ★ 软截止默认续段：只有「整体完成 / 等授权 / 已交接 / 纯提问」才停，不再要求写暗号。
     const waitingDependency = Boolean(reportWaiting('waiting_dependency'));

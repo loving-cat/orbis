@@ -38,6 +38,11 @@ import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
 import { buildReactionTools } from './reaction-tool.js';
 import { collectDelegatedArtifacts, mirrorDelegatedResult } from './delegated-delivery.js';
+import {
+  validateDelegationTarget, findTargetTeamGroup, redirectToTeamGroup,
+  registerChiefGroupSummaryTarget, failChiefGroupSummaryTarget,
+  isChiefInMainDm as isChiefDM,
+} from './team-delegation-route.js';
 import { verdictForTool, commitStdin, resetStdin } from './shell-policy.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, isLeadOfRoom } from './role-tools.js';
 import { log, now, newId, isBusyError, planDispatchRetry } from './util.js';
@@ -262,50 +267,33 @@ export function buildCommonTools({
     });
   }
 
-  function validateDelegationTarget({ targetId, task }) {
-    const target = store.getBot(targetId);
-    if (!target) return { error: `找不到 bot ${targetId}` };
-    if (target.id === botId) return { error: '不能给自己发私信' };
-    // 群里给同部门同事派活必须用 @：用户要看得见谁领了什么活。
-    const here = roomId ? store.getRoom(roomId) : null;
-    if (here?.kind === 'group' && (here.botIds ?? []).includes(target.id)) {
-      return {
-        error:
-          `${target.name} 就在这个部门里：直接在群里写「@${target.name}」把活派给它，` +
-          '用户要看得见谁领了什么活。跨部门派活请找别的部门的人。',
-      };
-    }
-    if (task.length > MAX_TASK_CHARS) {
-      return {
-        error:
-          `任务描述太长（${task.length} 字，上限 ${MAX_TASK_CHARS} 字）。` +
-          '请压成一份自包含的工作说明书：做什么、要交回什么、有哪些约束。' +
-          '不要靠截断 —— 分两次派也行。',
-      };
-    }
-    const dm = store.ensureDm(target.id);
-    if (!dm) return { error: '开不了私信会话' };
-    return { target, dm };
+  const validateDelegationTargetFn = ({ targetId, task }) => validateDelegationTarget({
+    store, roomId, botId, targetId, task, maxTaskChars: MAX_TASK_CHARS,
+  });
+
+  async function tryRedirectTeamMember({ target, text }) {
+    if (typeof runner?.dispatchToGroup !== 'function') return null;
+    const teamGroup = findTargetTeamGroup({
+      store, callerRoomId: roomId, targetBotId: target?.id, isChiefInMainDm: isChiefInMainDm(),
+    });
+    if (!teamGroup) return null;
+    const routed = await redirectToTeamGroup({
+      store, runner, roomId, botId, target, teamGroup, text,
+      isChiefInMainDm: isChiefInMainDm(),
+      isSummaryTurn: runner.isSummaryTurn?.(roomId, botId) === true,
+      summaryTurnBlockMessage: SUMMARY_TURN_BLOCK_MESSAGE,
+    });
+    if (routed.error) return fail(routed.error);
+    return ok(
+      `「${target.name}」属于团队「${teamGroup.name}」，已直接发到团队群并 @${target.name} 处理（不占用成员私聊，也不阻塞你继续和用户交流）。`,
+      {
+        redirectedToGroup: true, roomId: teamGroup.id, botId: target.id,
+        messageId: routed.messageId, summaryBatchId: routed.summaryBatchId,
+      },
+    );
   }
 
-  /**
-   * 当前这次调用是不是「**主控在自己私聊里**派活」。
-   *
-   * ★ 只有这一种场景要进"统一汇总批次"：
-   *   主控私聊 = 用户与它的主对话，一轮里派给几个部门/几个人，
-   *   应该**一次性**给出汇总，而不是派一个冒一条。
-   *   用户在部门群里直接派活、或成员之间互相派活，都不进批次。
-   */
-  function isChiefInMainDm() {
-    try {
-      const chief = store.mainBot?.();
-      if (!chief || botId !== chief.id) return false;
-      const dm = store.ensureDm?.(chief.id);
-      return Boolean(dm?.id) && roomId === dm.id;
-    } catch {
-      return false;
-    }
-  }
+  const isChiefInMainDm = () => isChiefDM({ store, roomId, botId });
 
   async function executeDelegatedRun({ target, dm, task, timeoutMs, via, extraMeta = {}, mirror = true }) {
     let result = null;
@@ -321,7 +309,7 @@ export function buildCommonTools({
         botId: target.id,
         prompt: task,
         timeoutMs: timeoutMs ?? 300_000,
-        meta: { via, from: botId, attempt, ...extraMeta },
+        meta: { via, from: botId, attempt, progress: true, ...extraMeta },
       });
       if (result.ok) break;
       const plan = planDispatchRetry({
@@ -1063,9 +1051,11 @@ export function buildCommonTools({
         timeoutMs: Type.Optional(Type.Number({ description: '超时毫秒，默认 300000' })),
       }),
       execute: async (_toolCallId, params) => {
-        const checked = validateDelegationTarget({ targetId: params.botId, task: params.task });
+        const checked = validateDelegationTargetFn({ targetId: params.botId, task: params.task });
         if (checked.error) return fail(checked.error);
         const { target, dm } = checked;
+        const redirected = await tryRedirectTeamMember({ target, text: params.task });
+        if (redirected) return redirected;
 
         // ★ 主控在主控私聊里同步派单人：不直投「消息来自 XX」原文气泡。
         //   它这一轮的回复会直接整理成结论；再插一条原文就把同一件事劈成两段。
@@ -1134,9 +1124,11 @@ export function buildCommonTools({
         if (isToolBlockedInSummaryTurn('dispatch_bot', { summaryTurn: runner.isSummaryTurn?.(roomId, botId) })) {
           return fail(SUMMARY_TURN_BLOCK_MESSAGE);
         }
-        const checked = validateDelegationTarget({ targetId: params.botId, task: params.task });
+        const checked = validateDelegationTargetFn({ targetId: params.botId, task: params.task });
         if (checked.error) return fail(checked.error);
         const { target, dm } = checked;
+        const redirected = await tryRedirectTeamMember({ target, text: params.task });
+        if (redirected) return redirected;
         const dispatchId = newId('dsp_');
 
         // ★ 主控在自己私聊里异步派单人 → 和 dispatch_to_department 走**同一个批次**：
@@ -1276,6 +1268,8 @@ export function buildCommonTools({
         const text = String(params.text ?? '').trim();
         if (!text) return fail('要说点什么');
         if (text.length > 800) return fail('一句话别超过 800 字：这是对话，不是报告');
+        const redirected = await tryRedirectTeamMember({ target, text });
+        if (redirected) return redirected;
 
         // ★ 唯一硬边界：单次对话最多 10 分钟。
         //
@@ -1332,6 +1326,7 @@ export function buildCommonTools({
               from: botId,
               re: reId,
               dialog: true,
+              progress: true,
               // 对话窗口的起点。TTL 判定不看它（服务端按 id 对自行记账），
               // 但留在 meta 里方便排查「这段往来是什么时候开始的」。
               dialogStartedAt: startedAt,
@@ -2458,48 +2453,14 @@ export function buildChiefTools({
 
         // ★ 主控总汇总登记：主控在自己私聊里派活才建批次
         //   （用户在部门群直接派活不建 —— 规格 §0 硬规矩 5）。
-        let summary = null;
-        let summaryTarget = null;
-        try {
-          const chief = store.mainBot();
-          const dmId = chief ? store.ensureDm(chief.id).id : '';
-          if (chief && dmId && roomId === dmId && botId === chief.id) {
-            const turnKey = runner.currentTurnKey?.(roomId, botId) || `room:${roomId}:${groupId}`;
-            // 目标键必须**每次派发唯一**：同轮给同一个部门下两单时，用 `group:<id>` 会互相覆盖
-            const targetKey = `group:${groupId}:${newId('dsp_')}`;
-            summaryTarget = {
-              key: targetKey,
-              departmentId: groupId,
-              departmentName: room.name,
-              kind: 'group',
-              status: 'running',
-            };
-            const reg = store.ensureChiefSummaryBatch({
-              turnKey,
-              originRoomId: roomId,
-              taskTitle: task,
-              target: summaryTarget,
-            });
-            if (reg?.batch) summary = { batchId: reg.batch.id, targetKey };
-          }
-        } catch (err) {
-          log('登记主控汇总失败（不影响派活）：', err?.message || err);
-        }
+        const { summary, summaryTarget } = registerChiefGroupSummaryTarget({
+          store, runner, roomId, botId, group: room, taskTitle: task,
+          isChiefInMainDm: isChiefDM({ store, roomId, botId }),
+        });
 
         const res = await runner.dispatchToGroup({ roomId: groupId, text: task, summary });
         if (!res.ok) {
-          // 派发都失败了：账本里那条 running 目标必须立刻收掉，否则批次永远等不到它
-          if (summary?.batchId && summaryTarget) {
-            try {
-              store.noteChiefSummaryTarget(
-                summary.batchId,
-                { ...summaryTarget, status: 'failed', error: String(res.error ?? '下达失败') },
-                { mainBusy: false },
-              );
-            } catch (err) {
-              log('回收失败的汇总结算项失败：', err?.message || err);
-            }
-          }
+          failChiefGroupSummaryTarget({ store, summary, summaryTarget, error: res.error ?? '下达失败' });
           return fail(res.error ?? '下达失败');
         }
         return ok(

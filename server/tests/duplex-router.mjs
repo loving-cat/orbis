@@ -96,10 +96,24 @@ await test('Jev 达标置信度采用；低置信度/异常/超限保守落回 f
 });
 
 await test('★ 问进度就是旁路问答（即使没有问号）', () => {
-  for (const t of ['现在整体进度到多少了', '进度到多少了？', '到哪一步了']) {
+  for (const t of [
+    '现在整体进度到多少了',
+    '进度到多少了？',
+    '到哪一步了',
+    '你现在在等啥',
+    '卡在哪了',
+    '怎么不动',
+    '什么情况',
+    '为啥还不回',
+    '现在干啥呢',
+  ]) {
     const r = classifyBusyInputSync({ text: t, roomKind: 'group' });
     assert.equal(r.kind, 'side_reply', `${t} 应当是旁路问答`);
   }
+  // 口语无问号长一点的疑问词走 fallback 也能落 side_reply；继续/修改仍绝不误判为只读问答
+  assert.equal(fallbackBusyInput({ text: '你现在究竟为什么卡着' }).kind, DUPLEX_KIND.sideReply);
+  assert.equal(fallbackBusyInput({ text: '继续' }).kind, DUPLEX_KIND.amend);
+  assert.equal(fallbackBusyInput({ text: '顺便把按钮改成蓝色' }).kind, DUPLEX_KIND.amend);
 });
 
 await test('★ 新任务不当补充，加一句约束才当补充', () => {

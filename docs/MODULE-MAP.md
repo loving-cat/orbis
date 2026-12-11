@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（291 个文件）
+### 服务端 `server/src`（292 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -290,6 +290,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-worker-pool.js` | 成员分身池的纯调度逻辑：配额、并发上限、泳道键、真实执行者还原 |
 | `server/src/tasks/task-worktree-policy.js` | Worktree 隔离的纯策略：要不要开、开在哪、分支叫什么、什么时候才算「互不干扰」 |
 | `server/src/tasks/task-worktree.js` | Worktree 生命周期执行层：准备 / 合入 / 清理 / 扫尾 |
+| `server/src/team-delegation-route.js` | 团队成员派活路由与校验（从 `tools.js` 拆出：共享校验 + 主控汇总登记 + 团队群直达） |
 | `server/src/tls.js` | 自己签一张证书 —— 局域网里没有可信 CA，HTTPS 只能这么来 |
 | `server/src/tools.js` | bot 的工具集 |
 | `server/src/transcript-budget.js` | 把一段群聊记录裁到指定的**字符预算**内（纯函数，无 IO） |

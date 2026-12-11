@@ -28,6 +28,7 @@
  * 执行器看到就自动接着跑下一段（有上限）。受管任务由推进器按「让出」续跑，不需要标记。
  */
 import { ASK_FIRST_PATTERNS } from './tasks/task-autonomy.js';
+import { isBarePass } from './pass-marker.js';
 
 /** 「还没做完，下一段接着做」的标记（只在收尾通知后才认）。 */
 export const CONTINUE_MARKER = '【未完待续】';
@@ -350,6 +351,7 @@ export function shouldNudge({
   if (waiting) return no('在等合法的外部条件');
   if (askFirst) return no('用户要求先确认');
   if (handedOff) return no('本轮已把活交给同事处理', 'handed_off');
+  if (isBarePass(text) && (!managed || nudges > 0)) return no('静默 PASS，不再催促', 'pass');
   if (nudges >= Math.max(0, Number(max) || 0)) return no('催促次数已用完');
   if (nudges > 0 && !actedSinceNudge) return no('催了以后仍只回文字：它是真的需要用户');
   if (!managed && !workTurn) return no('纯聊天回合：提问原样留着');

@@ -363,6 +363,24 @@ test('收尾通知：等用户提供信息/拍板时直接停下，不许写续�
   assert.match(wrapUpPrompt({ managed: false, canContinue: false }), /你自己的话/);
 });
 
+test('★ shouldNudge：纯 [PASS] 不强催拼段（非受管一次不催，受管已催过也不再复读）', () => {
+  assert.equal(
+    shouldNudge({ text: '[PASS]', managed: false, workTurn: true }).nudge,
+    false,
+    '非受管静默 PASS 不能再被催出一段话',
+  );
+  assert.equal(
+    shouldNudge({ text: '[PASS]（无新活）', managed: true, workTurn: true, nudges: 0 }).nudge,
+    true,
+    '受管首次错用 PASS 时提醒一次报 apply_completion',
+  );
+  assert.equal(
+    shouldNudge({ text: '[PASS]', managed: true, workTurn: true, nudges: 1 }).nudge,
+    false,
+    '受管已催过一次仍回 PASS，必须停下防止同条气泡拼两遍',
+  );
+});
+
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
 }

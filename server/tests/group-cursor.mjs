@@ -27,6 +27,7 @@ const { store } = await import('../src/store.js');
 const { PiRunner } = await import('../src/pi-runner.js');
 const { transcriptFor } = await import('../src/group-prompt.js');
 const { buildCommonTools } = await import('../src/tools.js');
+const { createTaskRun } = await import('../src/tasks/task-run-factory.js');
 
 const results = [];
 async function test(name, fn) {
@@ -334,6 +335,78 @@ await test('房间没超过窗口时 droppedCount 只来自内部预算', async 
   }
   const t = transcriptFor(room.id, reader.id, 1000, { maxChars: 1000000 });
   assert.equal(t.droppedCount, 0, '小房间不该有窗口外省略，实际 ' + t.droppedCount);
+});
+
+await test('★ 受管群提示词禁用 [PASS]；mainbot 私信/问团队成员自动直发进团队群并 @ 对方', async () => {
+  const { room: team, lead, a, members } = dept('R');
+  const prompt = composeGroupPrompt(team, lead, [], { isLead: true, members, leadId: lead.id, managed: true });
+  assert.equal(/不要输出 \[PASS\]/.test(prompt), true);
+  assert.equal(/不需要你接就只输出 \[PASS\]/.test(prompt), false);
+
+  const chief = store.mainBot() ?? store.createBot({ name: 'Arilx', role: 'main', persona: '主控' });
+  const mainDm = store.ensureDm(chief.id);
+  const built = createTaskRun({
+    id: 'tr_route_active',
+    requestId: 'rq_route_active',
+    requesterId: 'local',
+    at: Date.now(),
+    origin: { roomId: mainDm.id },
+    owner: { departmentId: team.id, leadBotId: lead.id },
+    goal: { requirement: '团队长任务', scope: '', deliverables: [], verification: [{ id: 'v1', kind: 'expert', description: '确认' }] },
+    budget: { maxRuns: null },
+  });
+  assert.equal(built.ok, true, built.text ?? '');
+  await store.taskRuns.acceptRequest({
+    requesterId: 'local',
+    requestId: 'rq_route_active',
+    fingerprint: 'fp_route_active',
+    build: () => built.taskRun,
+    at: Date.now(),
+  });
+
+  const dispatches = [];
+  let dmRuns = 0;
+  let lastRunMeta = null;
+  const routeRunner = {
+    isBusy: () => false,
+    isSummaryTurn: () => false,
+    currentTurnKey: () => `msg:chief_route`,
+    dispatchToGroup: async (args) => {
+      dispatches.push(args);
+      return { ok: true, messageId: `m_grp_${dispatches.length}` };
+    },
+    runBotOnce: async (args) => {
+      dmRuns += 1;
+      lastRunMeta = args.meta;
+      return { ok: true, text: '独立助手答复', ms: 5 };
+    },
+  };
+
+  const tools = buildCommonTools({ runner: routeRunner, roomId: mainDm.id, botId: chief.id, isMain: true });
+  const msgTool = tools.find((t) => t.name === 'message_bot');
+  const dspTool = tools.find((t) => t.name === 'dispatch_bot');
+  const repTool = tools.find((t) => t.name === 'reply_bot');
+
+  const r1 = await msgTool.execute('c_msg', { botId: a.id, task: '继续核对工作册 sha256 并交回' });
+  const r2 = await dspTool.execute('c_dsp', { botId: lead.id, task: '把最终汇总发出来' });
+  const r3 = await repTool.execute('c_rep', { botId: a.id, text: '你现在卡在哪个文件？' });
+
+  assert.equal(dmRuns, 0, '团队成员绝不能再走成员私聊 runBotOnce');
+  assert.equal(dispatches.length, 3, '三次调用均应直发团队群');
+  assert.equal(dispatches[0].roomId, team.id);
+  assert.match(dispatches[0].text, new RegExp(`^@${a.name}\\s`));
+  assert.match(dispatches[1].text, new RegExp(`^@${lead.name}\\s`));
+  assert.match(dispatches[2].text, new RegExp(`^@${a.name}\\s`));
+  assert.equal(r1.details.redirectedToGroup, true);
+  assert.equal(r2.details.redirectedToGroup, true);
+  assert.equal(r3.details.redirectedToGroup, true);
+
+  // 非团队成员的跨部门私信仍走 runBotOnce，且带 meta.progress=true 不顶起成员私聊
+  const solo = store.createBot({ name: '独立跨部门专家', persona: '顾问' });
+  const rSolo = await msgTool.execute('c_solo', { botId: solo.id, task: '帮我看下独立问题，交回一句话结论' });
+  assert.notEqual(rSolo.isError, true);
+  assert.equal(dmRuns, 1);
+  assert.equal(lastRunMeta?.progress, true, '独立私信也要标 progress=true，避免在成员私聊挂红点');
 });
 
 let failed = 0;

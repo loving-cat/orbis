@@ -24,6 +24,8 @@
 
 /** 结尾的 `[PASS]` + 可选的括号说明。 */
 const TRAILING_PASS_RE = /(?:\s*[[【]\s*PASS\s*[\]】]\s*(?:[（(][^（()）]*[)）])?\s*)$/i;
+/** 开头的 `[PASS]` + 可选括号说明，后跟换行或空白与正文分隔。 */
+const LEADING_PASS_RE = /^(?:\s*[[【]\s*PASS\s*[\]】]\s*(?:[（(][^（()）]*[)）])?\s*(?:\r?\n+|\s+))/i;
 
 /** 整条消息是不是「纯 PASS」（可以有括号说明和空白）。 */
 export function isBarePass(text) {
@@ -48,4 +50,25 @@ export function stripTrailingPassMarker(text) {
   const head = clean.slice(0, match.index).trimEnd();
   // 只剥到还剩正文为止；剥完是空的说明本来就是标记，保持原样交给上层判断
   return head || clean;
+}
+
+/**
+ * 剥掉群消息开头和结尾误贴的 `[PASS]` 协议标记（纯 PASS 原样保留给上层删气泡）。
+ *
+ * @param {string} text 模型原话
+ * @returns {string}
+ */
+export function stripPassMarkers(text) {
+  const clean = String(text ?? '');
+  if (!clean.trim() || isBarePass(clean)) return clean;
+  let out = clean;
+  for (let i = 0; i < 4; i += 1) {
+    const match = out.match(LEADING_PASS_RE);
+    if (!match) break;
+    const rest = out.slice(match[0].length);
+    if (!rest.trim()) break;
+    out = rest.trimStart();
+    if (isBarePass(out)) return out;
+  }
+  return stripTrailingPassMarker(out) || clean;
 }

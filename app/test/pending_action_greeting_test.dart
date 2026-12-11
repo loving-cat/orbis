@@ -288,4 +288,79 @@ void main() {
       reason: '服务端清单里没有它 → 这张卡早就处理完了，只是历史消息还留着',
     );
   });
+
+  test('房间还在思考/流式时，普通 needs_user 不提前挂「等你回复」，等停笔再显示', () {
+    final state = AppState();
+    addTearDown(state.dispose);
+    final room = dm();
+    state.rooms = [room];
+    state.taskRuns.applyHello({
+      'taskRuns': [
+        {
+          'id': 'tr_busy_wait',
+          'roomId': room.id,
+          'rootTaskId': 'tr_busy_wait',
+          'parentTaskId': null,
+          'revision': 1,
+          'sequence': 1,
+          'storeVersion': 1,
+          'state': 'waiting_input',
+          'stateText': '等待补充',
+          'title': '说明下一步',
+          'scope': '',
+          'deliverables': <String>[],
+          'verificationCount': 0,
+          'unmet': <String>[],
+          'blockedReason': '',
+          'phase': 'needs_user',
+          'departmentId': null,
+          'leadBotId': 'b1',
+          'leadBotName': '技术分析员',
+          'updatedAt': 1000,
+        },
+      ],
+    });
+
+    state.typing[room.id] = true;
+    expect(
+      detectRoomPendingAction(state, room),
+      isNull,
+      reason: 'Bot 还在思考写回复，不能抢先把「等你回复」亮出来',
+    );
+
+    state.typing[room.id] = false;
+    final hit = detectRoomPendingAction(state, room);
+    expect(hit, isNotNull);
+    expect(hit!.kind, PendingActionKind.taskNeedsUser);
+
+    // 真实审批仍立即显示
+    state.taskRuns.applyHello({
+      'taskRuns': [
+        {
+          'id': 'tr_busy_appr',
+          'roomId': room.id,
+          'rootTaskId': 'tr_busy_appr',
+          'parentTaskId': null,
+          'revision': 1,
+          'sequence': 1,
+          'storeVersion': 1,
+          'state': 'waiting_approval',
+          'stateText': '等待批准',
+          'title': '批准删除',
+          'scope': '',
+          'deliverables': <String>[],
+          'verificationCount': 0,
+          'unmet': <String>[],
+          'blockedReason': '',
+          'phase': 'needs_user',
+          'departmentId': null,
+          'leadBotId': 'b1',
+          'leadBotName': '技术分析员',
+          'updatedAt': 2000,
+        },
+      ],
+    });
+    state.typing[room.id] = true;
+    expect(detectRoomPendingAction(state, room)?.kind, PendingActionKind.approval);
+  });
 }

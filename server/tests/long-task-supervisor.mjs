@@ -36,6 +36,7 @@ const { createTaskRun } = await import(src('tasks/task-run-factory.js'));
 const { createChildTask } = await import(src('tasks/task-subtasks.js'));
 const { createTaskSupervisor, bumpStall, workDoneBy } = await import(src('tasks/task-supervisor.js'));
 const { reduceTaskRun } = await import(src('tasks/task-reduce.js'));
+const { isNoopCompletionRepeat } = await import(src('tasks/task-next-action.js'));
 const { EVENT } = await import(src('tasks/task-contract.js'));
 const { buildLeadPrompt, buildMemberPrompt, continuationNote, AUTONOMY_RULE } = await import(src('tasks/task-prompts.js'));
 const { resolveAutonomy, detectAutonomy } = await import(src('tasks/task-autonomy.js'));
@@ -183,6 +184,46 @@ await test('workDoneBy：只认运行层事实（改了文件 / 登记了产物�
   assert.equal(workDoneBy({ artifacts: ['out/report.md'] }), true);
   assert.equal(workDoneBy({ attemptEvent: { attempt: { artifacts: ['a.csv'] } } }), true);
   assert.equal(workDoneBy({ work: { files: 0 }, artifacts: [] }), false);
+});
+
+await test('★ 空转复读（反复输出「全部完成/无新活/无改动」或 PASS 且不交卷）：2 轮即拦，不再空烧 12 段', async () => {
+  assert.equal(
+    isNoopCompletionRepeat({
+      ok: true, stop: 'returned', work: { files: 1, tools: 2 },
+      text: '全部完成，两份回执已签收（工作册 8.4.1）。无新活可派。无改动。',
+    }),
+    true,
+  );
+  assert.equal(
+    isNoopCompletionRepeat({
+      ok: true, stop: 'returned', work: { files: 1 },
+      text: '全部完成，已提交验收',
+      attemptEvent: { attempt: { phaseKind: 'apply_completion' } },
+    }),
+    false,
+    '真正报了 apply_completion 不能算空转复读',
+  );
+
+  const id = await makeTask();
+  let execs = 0;
+  const sup = makeSupervisor({
+    maxStallRounds: 2,
+    maxMilestoneRounds: 12,
+    execute: async () => {
+      execs += 1;
+      return {
+        ok: true,
+        stop: 'returned',
+        work: { files: 1, tools: 2 },
+        text: '全部完成，两份回执已签收。没有待派的活，无改动。',
+      };
+    },
+  });
+  sup.notify(id);
+  const run = await drive(sup, id, (r) => r.state === 'blocked');
+  sup.dispose();
+  assert.equal(run.state, 'blocked');
+  assert.ok(execs <= 3, `复读空转必须在 2-3 段内停下（旧版要跑 12+ 段），实际跑了 ${execs} 段`);
 });
 
 // ---------------------------------------------------------------------------

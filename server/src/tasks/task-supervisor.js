@@ -10,7 +10,7 @@
  */
 import { EVENT, STATE, STOP } from './task-contract.js';
 import { reduceTaskRun } from './task-reduce.js';
-import { NEXT, planNextAction, progressSignature } from './task-next-action.js';
+import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat } from './task-next-action.js';
 import { verifyTaskRun } from './task-verification.js';
 import { remainingRuns } from './task-budget.js';
 import { TaskRunStore } from './task-run-store.js';
@@ -1948,7 +1948,7 @@ export function createTaskSupervisor({
 
     // 这一段有没有真实干活：改了工作区文件，或者登记了产物。
     // 停滞计数据此分两档（见 bumpStall / stallVerdict）：干了活就不算「卡住」。
-    const didWork = workDoneBy(rawResult);
+    const didWork = workDoneBy(rawResult) && !isNoopCompletionRepeat(rawResult);
     await patch(taskRun.id, { nextAction: null, retryAt: null, retry: null, stall: bumpStall(after ?? taskRun, { didWork }) });
     await reconcileEarlyControls({ taskRuns, taskRunId: taskRun.id, settle, patch, notify, clock });
     await releaseDependencyFor(read(taskRun.id) ?? taskRun);

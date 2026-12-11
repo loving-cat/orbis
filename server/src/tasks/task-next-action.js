@@ -17,6 +17,7 @@
  */
 import { STATE, STOP } from './task-contract.js';
 import { ATTEMPT_STATE } from './attempt-ledger.js';
+import { isBarePass } from '../pass-marker.js';
 
 /** 下一步动作种类。 */
 export const NEXT = Object.freeze({
@@ -199,6 +200,20 @@ export function unknownAttempts(taskRun) {
 /** 这次尝试是否算「有结果」。 */
 export function attemptHasOutcome(attempt) {
   return Boolean(attempt) && attempt.stop !== STOP.skipped;
+}
+
+/**
+ * 识别受管执行里的「空转复读」（例如只输出 `[PASS]`、或反复声明无新活/无改动却既不交卷也不派人），
+ * 防止它靠重算校验/轻微改文件把 `didWork` 保持为 true 而连续复读 12 段。
+ */
+export function isNoopCompletionRepeat(rawResult) {
+  if (!rawResult || rawResult.ok !== true || rawResult.stop !== 'returned') return false;
+  if (Number(rawResult.mentionDispatch?.created ?? 0) > 0) return false;
+  if (rawResult.attemptEvent?.attempt?.phaseKind === 'apply_completion') return false;
+  const text = String(rawResult.text ?? '').trim();
+  if (!text) return false;
+  if (isBarePass(text)) return true;
+  return /(?:无待派|没有新活|无新活|没有可派|无改动|没有新改动|交付已完成|交付完成|全部已完成|全部完成)/.test(text);
 }
 
 export { STATE, STOP, ATTEMPT_STATE };

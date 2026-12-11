@@ -40,6 +40,9 @@ PendingRoomAction? detectRoomPendingAction(AppState state, Room room) {
   //   那不是它卡在等你，而是它刚坐下开口。用户还没在这个会话里说过话，
   //   就把这种未回答的 ask 计进待处理，右栏和列表会一直挂着「待回复」。
   final openingOnly = !msgs.any((m) => m.isUser);
+  final roomBusy =
+      state.typing[room.id] == true ||
+      (loaded != null && loaded.any((m) => m.isLive));
   /// 用户最后一次说话的位置 —— 在它**之前**的问句都属于过去的对话。
   final lastUserIdx = msgs.lastIndexWhere((m) => m.isUser);
 
@@ -118,6 +121,9 @@ PendingRoomAction? detectRoomPendingAction(AppState state, Room room) {
     if (task.phase == 'needs_user' ||
         task.state == 'waiting_approval' ||
         task.state == 'waiting_input') {
+      // 审批需要立刻点（工具正卡着等授权）；普通「等你回复」若房间正在流式/思考，
+      // 说明汇总或答复还没落地，等回复发出后再亮标签，避免抢跑好几分钟。
+      if (task.state != 'waiting_approval' && roomBusy) continue;
       return PendingRoomAction(
         room: room,
         kind: task.state == 'waiting_approval'
