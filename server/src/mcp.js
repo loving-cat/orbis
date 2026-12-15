@@ -1,5 +1,6 @@
 import { explicitChildEnv } from './child-env.js';
 import { probeMcpServer } from './mcp-probe.js';
+import { MCP_LIMITS } from './mcp-limits.js';
 // 凭据名表只有一张（mcp-credentials.js 里导出），别再内联抄一份 ——
 // 两份正则各改一半，就会出现「脱敏认得、校验不认得」的缝。
 import { isSecretQueryKey } from './mcp-credentials.js';
@@ -19,24 +20,7 @@ import { isSecretQueryKey } from './mcp-credentials.js';
  *   由服务端在建会话时按"这个 bot 选了哪几个"逐个注册，不碰用户的 mcp.json。
  */
 
-/** 单个服务的字段上限 */
-export const MCP_LIMITS = {
-  /** 名字：会变成工具前缀 `mcp__<name>`，所以必须是标识符 */
-  name: 40,
-  description: 200,
-  command: 400,
-  /** 命令参数最多多少个 */
-  args: 20,
-  argLength: 300,
-  /** 环境变量 / 请求头最多几项 */
-  envPairs: 30,
-  envKeyLength: 80,
-  envValueLength: 2000,
-  url: 500,
-  timeoutSeconds: 600,
-  /** 库里最多存多少个服务 */
-  total: 50,
-};
+export { MCP_LIMITS };
 
 /** 服务类型：本地子进程 / 远端 HTTP */
 export const MCP_TYPES = ['stdio', 'http'];

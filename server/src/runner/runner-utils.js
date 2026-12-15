@@ -7,7 +7,8 @@ import { bus as defaultBus } from '../bus.js';
 import { metaFor } from '../attachments.js';
 import { readContext } from '../context-budget.js';
 import { MERGE_QUIET_MS } from '../merge-messages.js';
-import { baseBotIdOfKey } from './session-lanes.js';
+import { baseBotIdOfKey } from './session-keys.js';
+export { sessionKey } from './session-keys.js';
 
 /**
  * 多久之内又来一条，算"连发"（于是开始攒）。
@@ -34,10 +35,6 @@ export const MAX_STEP_TEXT = 200;
 export const RETRY_DELAY_MS = 3000;
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-export function sessionKey(roomId, botId) {
-  return `${roomId}:${botId}`;
-}
 
 export function textOf(message) {
   const content = message?.content;

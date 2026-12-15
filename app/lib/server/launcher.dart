@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'health.dart';
+import 'health_client.dart';
 import 'locate.dart';
 import 'options.dart';
 import 'port_picker.dart';
 import 'server_log.dart';
 import 'supervisor.dart';
+
+export 'health_client.dart' show fetchHealthBody;
 
 /// 本机服务端启动编排。
 ///
@@ -618,45 +621,18 @@ Future<bool> serverAlive(
   /// 期望的数据目录（空 = 不校验；旧版服务端没有 dataDir 时按兼容通过）。
   String expectedDataDir = '',
 }) async {
-  final body = await _healthBody(baseUrl, timeout);
+  final body = await fetchHealthBody(baseUrl, timeout: timeout);
   if (body == null || !isOrbisHealthResponse(body)) return false;
   return healthMatchesDataDir(body, expectedDataDir);
 }
-
-/// 读一次 `/health` 正文（给待迁移判定用）。
-Future<String?> fetchHealthBody(
-  String baseUrl, {
-  Duration timeout = const Duration(seconds: 2),
-}) => _healthBody(baseUrl, timeout);
 
 /// 本机服务端是否开了服务器模式（本机请求也要带 token）。连不上或旧版服务端都算「不要」。
 Future<bool> localServerRequiresToken(
   String baseUrl, {
   Duration timeout = const Duration(seconds: 2),
 }) async {
-  final body = await _healthBody(baseUrl, timeout);
+  final body = await fetchHealthBody(baseUrl, timeout: timeout);
   return body != null &&
       isOrbisHealthResponse(body) &&
       healthRequiresToken(body);
-}
-
-/// 读 `/health` 正文（带大小上限和超时）；任何失败都返回 null。
-///
-/// 公开给 AppState 用：待迁移状态就在这份正文里（见 health.dart 的 MigrationStatus）。
-Future<String?> _healthBody(String baseUrl, Duration timeout) async {
-  final client = HttpClient()..connectionTimeout = timeout;
-  try {
-    final req = await client
-        .getUrl(Uri.parse('$baseUrl/health'))
-        .timeout(timeout);
-    final res = await req.close().timeout(timeout);
-    if (res.statusCode != 200 || res.contentLength > maxHealthResponseBytes) {
-      return null;
-    }
-    return await readHealthResponseBody(res).timeout(timeout);
-  } catch (_) {
-    return null;
-  } finally {
-    client.close(force: true);
-  }
 }

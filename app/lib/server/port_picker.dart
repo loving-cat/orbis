@@ -21,7 +21,7 @@ library;
 import 'dart:io';
 
 import 'health.dart';
-import 'launcher.dart';
+import 'health_client.dart';
 import 'locate.dart';
 
 /// 偏好端口之外最多再试几个。

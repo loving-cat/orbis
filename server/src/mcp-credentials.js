@@ -1,6 +1,6 @@
 /** MCP 凭据的加密、编辑合并与公共摘要；不读取文件或发起连接。 */
 import { decrypt, encrypt, isEncrypted } from './secrets.js';
-import { MCP_LIMITS } from './mcp.js';
+import { MCP_LIMITS } from './mcp-limits.js';
 import crypto from 'node:crypto';
 
 const PRIVATE_FIELDS = ['env', 'headers'];
