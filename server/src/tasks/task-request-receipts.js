@@ -13,18 +13,50 @@
  *   running   —— 理解轮进行中（并发第二个请求不得再起一轮）
  *   accepted  —— 已持久接单（带 taskRunId）
  *   answered  —— 普通回答/澄清，不进执行
- *   failed    —— 本次失败，允许用同一 requestId 重试（不新建任务）
+ *   delivered —— 群聊补充已由指定执行轮确认消费，不代表创建了新任务
+ *   failed    —— 一般请求允许重试，已绑定执行轮的补充禁止自动改投
  *
  * 重启规则：running 超过 leaseMs 且没有对应 TaskRun → 允许同一请求重试；
  * 若 TaskRunStore 按 requester+requestId 能找到任务 → 重建 accepted，绝不重跑理解。
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { writeJsonAtomic, newId } from '../util.js';
 
 /** 回执文件格式版本；未知版本不按新请求处理。 */
 export const RECEIPT_VERSION = 1;
-const STAGES = new Set(['received', 'running', 'accepted', 'answered', 'failed']);
+const STAGES = new Set(['received', 'running', 'accepted', 'answered', 'failed', 'delivered']);
+const AMEND_STAGES = new Map([
+  ['prepared', 'running'], ['sending', 'running'], ['uncertain', 'running'],
+  ['delivered', 'delivered'], ['failed', 'failed'], ['clarification', 'answered'],
+]);
+const AMEND_NEXT = new Map([
+  ['prepared', new Set(['sending', 'clarification', 'failed'])],
+  ['sending', new Set(['delivered', 'uncertain', 'failed'])],
+]);
+const nonempty = (value) => typeof value === 'string' && Boolean(value.trim());
+
+function validAmend(receipt) {
+  const a = receipt.amend;
+  if (!a || !nonempty(receipt.leaseId) || AMEND_STAGES.get(a.state) !== receipt.stage ||
+      receipt.kind !== (a.state === 'clarification' ? 'clarification' : 'amend') ||
+      !nonempty(a.roomId) || !nonempty(a.messageId) || !['steer', 'followUp'].includes(a.method)) return false;
+  if (a.state === 'prepared' && (typeof a.text !== 'string' || !Array.isArray(a.attachments) ||
+      !a.attachments.every(nonempty) || !nonempty(a.mode) ||
+      a.method !== (a.mode === 'followUp' ? 'followUp' : 'steer'))) return false;
+  if (!a.botId) return ['prepared', 'clarification', 'failed'].includes(a.state) && !a.taskRunId;
+  if (!nonempty(a.botId) || !nonempty(a.laneKey)) return false;
+  return a.taskRunId == null
+    ? nonempty(a.turnKey) && a.attemptId == null && a.revision == null
+    : nonempty(a.taskRunId) && nonempty(a.attemptId) && Number.isInteger(a.revision) && a.revision > 0;
+}
+
+// 索引只负责定位，回执才是事实。按尝试隔离，取用时无需遍历所有历史请求。
+function pendingKey(a) {
+  const identity = [a.roomId, a.botId, a.laneKey, a.taskRunId, a.revision, a.attemptId];
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
 
 /** 稳定的回执键：同一认证身份 + 同一请求 ID。 */
 export function receiptKey(requesterId, requestId) {
@@ -74,6 +106,9 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
     if (!STAGES.has(receipt.stage)) {
       return { status: 'corrupt', code: 'receipt_bad_stage', text: '回执阶段不认识' };
     }
+    if (('amend' in receipt || receipt.stage === 'delivered' || receipt.kind === 'amend') && !validAmend(receipt)) {
+      return { status: 'corrupt', code: 'receipt_bad_amend', text: '补充要求的执行目标或状态损坏' };
+    }
     // 按阶段校验必要字段：坏记录不能被当成可重新理解的空预约
     if (receipt.stage === 'accepted' && (typeof receipt.taskRunId !== 'string' || receipt.taskRunId.length === 0)) {
       return { status: 'corrupt', code: 'receipt_accepted_missing_task', text: 'accepted 回执缺少 taskRunId' };
@@ -90,7 +125,68 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
     return { status: 'ok', receipt };
   }
 
+  const pendingDir = (target) => path.join(dir, 'pending-amends', pendingKey(target));
+
+  // 单服务内从读、比对租约到写入均同步。sending 先于调用 SDK 落盘，重启不能把它当作未发送。
+  function moveAmend(scope, state, binding = null, error = null) {
+    const { requesterId, requestId, fingerprint, leaseId } = scope;
+    const current = readRaw(requesterId, requestId);
+    if (current.status !== 'ok') return { ok: false, code: 'receipt_unavailable' };
+    const base = current.receipt;
+    if (!leaseId || leaseId !== base.leaseId || base.fingerprint !== fingerprint) {
+      return { ok: false, code: 'request_conflict' };
+    }
+    if (base.stage !== 'running' || (base.amend
+      ? !AMEND_NEXT.get(base.amend.state)?.has(state) : state !== 'prepared')) {
+      return { ok: false, duplicate: true, receipt: base };
+    }
+    const amend = { ...(base.amend ?? binding), state };
+    if (state !== 'prepared') {
+      delete amend.text;
+      delete amend.attachments;
+      delete amend.mode;
+    }
+    const stage = AMEND_STAGES.get(state);
+    const receipt = { ...base, amend, stage, kind: state === 'clarification' ? 'clarification' : 'amend',
+      ...(stage === 'running' ? {} : { finishedAt: clock() }), error: error ?? null };
+    if (!validAmend(receipt) || (stage === 'failed' && !nonempty(error))) return { ok: false, code: 'invalid_amend' };
+    const key = receiptKey(requesterId, requestId);
+    const index = amend.taskRunId ? path.join(pendingDir(amend), key + '.json') : null;
+    try {
+      // 先建索引后提交，崩溃最多留下无效指针。非 prepared 的指针即使未删也不会重放。
+      if (index && state === 'prepared') writeJsonAtomic(index, { requesterId, requestId });
+      writeJsonAtomic(fileOf(key), { version: RECEIPT_VERSION, receipt });
+    } catch {
+      return { ok: false, code: 'receipt_write_failed' };
+    }
+    if (index && base.amend?.state === 'prepared') {
+      try { fs.unlinkSync(index); fs.rmdirSync(path.dirname(index)); } catch { /* 还有其他补充或已被清理 */ }
+    }
+    return { ok: true, receipt };
+  }
+
+  function pendingAmends(target) {
+    const folder = pendingDir(target);
+    let names;
+    try { names = fs.readdirSync(folder); }
+    catch (err) { if (err?.code === 'ENOENT') return []; throw new Error('无法读取待投递的补充要求'); }
+    const items = [];
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      let pointer;
+      try { pointer = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')); } catch { /* 损坏 */ }
+      if (!nonempty(pointer?.requesterId) || !nonempty(pointer?.requestId) ||
+          name !== receiptKey(pointer.requesterId, pointer.requestId) + '.json') throw new Error('补充要求索引损坏');
+      const current = readRaw(pointer.requesterId, pointer.requestId);
+      if (current.status === 'corrupt') throw new Error('补充要求回执损坏');
+      const r = current.receipt;
+      if (r?.amend?.state === 'prepared' && pendingKey(r.amend) === pendingKey(target)) items.push(r);
+    }
+    return items.sort((a, b) => a.startedAt - b.startedAt);
+  }
+
   return {
+    moveAmend, pendingAmends,
     /**
      * 读回执。
      * @returns {{status:'absent'}|{status:'ok',receipt:object}|{status:'corrupt',code:string,text:string}}
@@ -114,6 +210,7 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
         if (r.fingerprint !== fingerprint) {
           return { status: 'conflict', code: 'request_conflict', text: '同一请求 ID 的内容与已受理记录不一致' };
         }
+        if (r.amend) return { status: r.stage === 'running' ? 'inflight' : 'done', receipt: r };
         if (r.stage === 'accepted' || r.stage === 'answered') return { status: 'done', receipt: r };
         if (r.stage === 'running' || r.stage === 'received') {
           const started = Number(r.startedAt ?? r.at ?? 0);
@@ -143,12 +240,13 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
 
     /** 写终态（accepted/answered/failed）；同键不同指纹拒绝覆盖。 */
     finish({ requesterId, requestId, fingerprint, stage, taskRunId = null, kind = null, error = null }) {
-      if (!STAGES.has(stage) || stage === 'running' || stage === 'received') {
+      if (!STAGES.has(stage) || stage === 'running' || stage === 'received' || stage === 'delivered') {
         return { ok: false, code: 'bad_stage', text: '终态阶段不合法' };
       }
       const current = readRaw(requesterId, requestId);
       if (current.status === 'corrupt') return { ok: false, ...current };
       const base = current.status === 'ok' ? current.receipt : { requesterId, requestId, fingerprint, at: clock() };
+      if (base.amend) return { ok: false, code: 'amend_bound', receipt: base };
       if (base.fingerprint !== fingerprint) {
         return { ok: false, code: 'request_conflict', text: '同一请求 ID 的内容与已受理记录不一致' };
       }
@@ -168,6 +266,11 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
     recover({ requesterId, requestId, fingerprint, taskRuns }) {
       const current = readRaw(requesterId, requestId);
       if (current.status === 'corrupt') return current;
+      if (current.receipt?.amend) {
+        const r = current.receipt;
+        if (r.fingerprint !== fingerprint) return { status: 'conflict', code: 'request_conflict' };
+        return { status: r.stage === 'running' ? 'inflight' : 'done', receipt: r };
+      }
       const lookupFirst = taskRuns?.findByRequest?.(requesterId, requestId);
       if (lookupFirst?.status === 'indeterminate') {
         return { status: 'corrupt', code: 'lookup_indeterminate', text: '无法确认请求是否已受理，拒绝继续' };

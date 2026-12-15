@@ -234,6 +234,14 @@ await test('FD-0 非受管态下带 requestId 忙时 amend 不再死进 requestQ
   const ids = store.listMessages(dm.id).map((m) => m.id);
   assert.ok(ids.indexOf(workMsg.id) < ids.indexOf(res.userMessage.id), '不应调用 moveMessageAfter 乱挪旧气泡');
   assert.equal(terminals.find((t) => t.scope.requestId === 'req_amend_003')?.out?.receipt?.stage, 'answered');
+
+  const mixed = '做到哪一步了？先把现有结果发给我';
+  const next = openRequest({ receipts, requesterId: 'dev_1', requestId: 'req_amend_mixed', roomId: dm.id, text: mixed });
+  const sent = await runner.send(dm.id, mixed, { request: { scope: next.scope } });
+  assert.equal(sent.duplex, 'amend');
+  assert.equal(steered.length, 2);
+  assert.ok(steered[1].includes(mixed), '后台应完整收到进度问题和后面的要求');
+  assert.equal(terminals.find((t) => t.scope.requestId === 'req_amend_mixed')?.out?.receipt?.stage, 'answered');
 });
 
 await test('★ P0-2 情形 A：空占位被插话后要挪到 userMessage 之后（不能排在提问上面）', async () => {
@@ -683,6 +691,11 @@ await test('FD-3 群聊忙时补一句要求（amend）：只 steer 负责人，
   assert.equal(out.duplex, 'amend', '应是补充要求而不是打断重来');
   assert.equal(out.steered, 'amend');
 
+  const mixed = '到哪步了？直接按默认值继续';
+  const next = await runner.send(group.id, mixed);
+  assert.equal(next.steered, 'amend');
+  assert.equal(steered[lead.id].length, 2);
+  assert.ok(steered[lead.id][1].includes(mixed), '负责人应收到进度问题和继续执行的要求');
   assert.deepEqual(aborted, [], '任何人都不能被 abort');
   assert.match(steered[lead.id][0], /收窄到 A 股/, '负责人应收到补充要求');
   assert.equal(steered[a.id].length, 0, '在跑的成员不该被强塞（用户没 @ 他）');

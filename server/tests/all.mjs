@@ -51,6 +51,7 @@ const TESTS = [
   'credential-target-reuse',
   'task-plan-tool',
   'task-supervisor',
+  'task-next-action',
   'task-commands',
   'task-budget',
   'task-reduce',
@@ -58,6 +59,7 @@ const TESTS = [
   'task-controls',
   'task-dept-visibility',
   'task-file-claims',
+  'task-claim-admission',
   'capabilities',
   'exec-mode',
   'reclamation',
@@ -184,6 +186,8 @@ const TESTS = [
   'duplex-router',
   'live-work-snapshot',
   'full-duplex',
+  'group-amend',
+  'group-amend-routing',
   'dm-blackhole',
   'abort-and-hello-typing',
   'session-append-array',
@@ -222,6 +226,9 @@ const TESTS = [
   'task-request-gate',
   'task-verification',
   'task-run-store',
+  'task-run-query',
+  'task-scan-integrity',
+  'task-transport',
   'task-intake-e2e',
   // 长任务：分段续跑、续跑守卫、两档停滞、默认自主
   'turn-continuation',
@@ -240,6 +247,7 @@ const TESTS = [
   'long-task-dag-blackboard',
   // 独立评审 / 质检回路（2.0 集群 C2）
   'long-task-critic',
+  'task-critic-verdict',
   // 同角色临时分身 + 任务难度模型分档（2.0 集群 C3）
   'long-task-clone-tier',
   // 并发编码的 Git worktree 隔离与合入（2.0 集群 C4）

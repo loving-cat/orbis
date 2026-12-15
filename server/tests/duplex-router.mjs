@@ -136,6 +136,49 @@ await test('★ 口语追问词出现在指令里不算追问：不能被吞成�
   }
 });
 
+await test('问进度时附带指令，规则和兜底都要保留要做的事', async () => {
+  for (const text of [
+    '做到哪一步了？先把现有结果发给我',
+    '到哪步了，直接按默认值继续',
+    '把范围收窄到 A 股，进度到哪了？',
+    '现在什么进度了？只保留最近一周的记录',
+    '进度如何？帮我把草稿发出来',
+    '到哪步了？先别继续了',
+    '现在什么进度？继续',
+    '还要多久？还要加一个表',
+    '@小林 把表导出来，进度到哪了？',
+  ]) {
+    const input = { text, roomKind: text.startsWith('@') ? 'group' : 'dm' };
+    assert.equal(classifyBusyInputSync(input).kind, null, `应留给意图判定器：${text}`);
+    const result = await routeBusyInput(input, { askJev: async () => null });
+    assert.equal(result.kind, DUPLEX_KIND.amend, `判定器不可用时应补充到后台：${text}`);
+  }
+});
+
+await test('问号、句号和换行也能分隔追问与吩咐，连续的句末标点仍算一句', async () => {
+  for (const separator of ['？', '?', '。', '！', '\n', '\r\n']) {
+    const text = `为什么还卡在这${separator}用默认值往下做`;
+    assert.equal((await routeBusyInput({ text })).kind, DUPLEX_KIND.amend, JSON.stringify(text));
+  }
+  assert.equal(classifyBusyInputSync({ text: '按计划做。卡在哪了' }).kind, null);
+  assert.equal(classifyBusyInputSync({ text: '现在什么情况？！' }).kind, DUPLEX_KIND.sideReply);
+});
+
+await test('“还要多久”单独问或连着问都只查进度，其他“还要”仍可追加要求', () => {
+  for (const text of ['还要多久', '现在还要多久？', '到哪一步了，还要多久？', '现在什么情况？为什么这么慢？']) {
+    assert.equal(classifyBusyInputSync({ text }).kind, DUPLEX_KIND.sideReply, text);
+  }
+  assert.equal(classifyBusyInputSync({ text: '现在什么进度，还要一份明细可以吗？' }).kind, null);
+});
+
+await test('群里点名询问是否完成仍是进度查询，换题优先于补充要求', () => {
+  for (const text of ['@张三 做好了吗？', '@张三 做好了吗？还要多久？', '进度到哪了？把数据导出来了吗？']) {
+    assert.equal(classifyBusyInputSync({ text, roomKind: 'group' }).kind, DUPLEX_KIND.sideReply, text);
+    assert.equal(looksLikeSupplement(text), false, text);
+  }
+  assert.equal(looksLikeSupplement('到哪步了？直接按默认值继续，换个需求'), false);
+});
+
 await test('★ 新任务不当补充，加一句约束才当补充', () => {
   assert.equal(looksLikeSupplement('把范围收窄到 A 股，只看最近一个月'), true);
   assert.equal(looksLikeSupplement('第二轮需求'), false);

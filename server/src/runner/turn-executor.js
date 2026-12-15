@@ -11,7 +11,8 @@
 import { log, newId } from '../util.js';
 import { isMainChatBusy } from './chief-summary-runner.js';
 import { formatReactionNote, isReactionOnlySteps } from '../reactions.js';
-import { shouldContinueAfterSlice } from '../turn-continuation.js';
+import { confirmGroupAmends, finishGroupAmends, prepareManagedAmends } from './group-amend.js';
+import { extractContinuation, shouldContinueAfterSlice, wantsAskFirst, wrapUpPrompt } from '../turn-continuation.js';
 import { stripPassMarkers, hasPassMarker } from '../pass-marker.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
@@ -32,9 +33,6 @@ import { createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingO
 import { createReportCollector } from '../tasks/task-report.js';
 import { STOP } from '../tasks/task-contract.js';
 import { autonomyByDefault } from '../tasks/task-autonomy.js';
-import {
-  extractContinuation, wantsAskFirst, wrapUpPrompt,
-} from '../turn-continuation.js';
 import {
   STEP_CAP_GRACE, createLeadDispatchGuard, hasGroupHandOff, isBlockingAsk, managedIsAutonomous,
   mentionedPeerTargets, runContinuationGuard, scheduleDmContinuation, softDeadlineTimeout,
@@ -206,12 +204,7 @@ async function runWithLease(
 
   let entry;
   let collectedArtifacts = [];
-  /**
-   * ★ 只要带了 `workDir`（worktree），就**必须**有自己的泳道：
-   *   否则会命中 `sessions.get(roomId:botId)` 的主持久化会话 —— 成员的编码活
-   *   就跑进用户日常聊天的那条会话里，而且主会话不会被释放。
-   *   调用方只传 workDir 不传 cloneId 是合法的（防御式兜底）。
-   */
+  // worktree 独占临时泳道，避免编码任务写进主持久化会话。
   const effectiveCloneId = cloneId || (workDir ? (managed.context?.taskRunId || taskRunId) : null);
   try {
     entry = await runner.ensureSession(roomId, botId, (modelOverride || effectiveCloneId || workDir)
@@ -239,10 +232,7 @@ async function runWithLease(
     }, {});
   }
 
-  // ★ ensureSession 一返回就进统一 try/finally。
-  //   以前这里是 400 行「裸窗」：任何一步失败（比如 subscribe 抛错）都走不到 finally，
-  //   entry.busy 永远停在 true —— 这个 bot 从此再也起不来，而且日志里只有一句报错。
-  //   下面这些变量先声明在外面，好让 catch/finally 在「初始化到一半就炸」时安全判空清理。
+  // 取得会话后连初始化异常也要归还 busy 和槽位。
   let scopeKey = '';
   let managedCancelTask = null;
   let turnController = null;
@@ -354,6 +344,7 @@ async function runWithLease(
   entry.liveMsgId = botMsg.id;
   // ★ 聚合键在轮次开始时钉死，换条也不改（否则派活与封口 key 对不上，批次永远不收敛）
   entry.originTurnKey = `msg:${botMsg.id}`;
+  if (room.kind === 'group') entry.amendPhase = 'preparing';
   entry.goalText = String(prompt ?? '').slice(0, 600);
   beat();
   runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: true, lane: 'work', msgId: botMsg.id });
@@ -529,6 +520,7 @@ async function runWithLease(
         break;
       }
       case 'message_start':
+        if (event.message?.role === 'user') confirmGroupAmends(entry, event.message);
         if (event.message?.role === 'assistant') {
           // ★ 换条的最佳时机（D1）：新 turn 还没吐任何 delta，draft 里全是旧内容。
           //   在这里封口，旧的 steps 一并写进旧气泡，新气泡从空开始。
@@ -736,7 +728,11 @@ async function runWithLease(
       const promptWithSide = consumedSide.promptBlock
         ? `${consumedSide.promptBlock}\n\n${prompt}`
         : prompt;
-      const finalPrompt = withLessons(withSkills(promptWithSide));
+      const basePrompt = withLessons(withSkills(promptWithSide));
+      const finalPrompt = isManaged && room.kind === 'group'
+        ? await prepareManagedAmends(runner, scopeKey, entry, basePrompt, images) : basePrompt;
+      checkCancelled();
+      if (room.kind === 'group') entry.amendPhase = 'running';
       // 从这里开始算「等模型」：到第一个 message_update 为止（附件提取不算）
       timing.beginWait(); idle.arm();
       try {
@@ -745,7 +741,7 @@ async function runWithLease(
           : await entry.session.prompt(finalPrompt);
       } catch (err) {
         const msg = String(err?.message || err);
-        if (!/already processing/i.test(msg) || !entry.session.followUp) throw err;
+        if (finalPrompt !== basePrompt || !/already processing/i.test(msg) || !entry.session.followUp) throw err;
         log(`${bot.name} 那一轮还没完，这条改成排队投递（followUp）`);
         try {
           return images.length
@@ -804,7 +800,10 @@ async function runWithLease(
         nudge: (text) => runner.providerUpdates.withLease(() => entry.session.prompt(text), providerScope),
       });
     };
-    const runPromise = runWithGuard().finally(() => { runFinished = true; });
+    const runPromise = runWithGuard().finally(() => {
+      runFinished = true;
+      if (entry.turnController === turnController && entry.amendPhase) entry.amendPhase = 'exiting';
+    });
 
     // ★ 中止也要能强退：abort() 只是请求，底层流/工具假死时 runPromise 永不 settle，
     //   用户看到「已终止」但 entry.busy 一直挂着 —— 这个 bot 从此不再接活。
@@ -1122,6 +1121,7 @@ async function runWithLease(
   } finally {
     // 定时器回调可能还挂着：标记结束，回调里一律不再动会话（不再 steer / abort）
     runFinished = true;
+    if (entry.amendPhase) finishGroupAmends(entry, runner, scopeKey);
     abortRace?.cancel?.();
     idle?.stop?.();
     if (effectiveCloneId || modelOverride) {
@@ -1145,6 +1145,7 @@ async function runWithLease(
     // 汇总轮标记与聚合键只活在这一轮里：异常退出也不能污染下一轮
     entry.summaryTurn = false;
     entry.originTurnKey = null;
+    entry.amendPhase = null;
     // 发起轮封口：这一轮登记出来的批次必须 `dispatchOpen=false` 才能就绪。
     // 部门回得比派活快是常态，不封口就会出现"汇总里漏掉后面那个部门"。
     if (bot?.role === 'main' && !isSummaryTurn && originTurnKey) {
@@ -1220,9 +1221,5 @@ async function runWithLease(
   }
 }
 
-/**
- * 气泡收尾/换条/出口结算的具体实现抽到了 `runner/stream-bubbles.js`（给后续接线留行预算）。
- * 这里**原样 re-export**，外部 `import { settleRunningSteps } from './turn-executor.js'`
- * 等写法 100% 不变。
- */
+/** 保留气泡结算函数的既有公开入口。 */
 export { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';

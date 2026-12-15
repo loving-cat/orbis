@@ -10,7 +10,8 @@
  *     → 理解轮（宿主建立请求作用域）
  *     → finish（accepted 由接单工具写；本轮没接单则 answered；异常 failed 可重试）
  */
-import { createRequestScope, resumeAdmission, findAdmittedTask } from './task-admission.js';
+import { admissionFingerprint, createRequestScope, resumeAdmission, findAdmittedTask } from './task-admission.js';
+import { newId } from '../util.js';
 
 /**
  * @returns {{status:'new',scope:object}
@@ -87,6 +88,11 @@ export function closeRequest({ receipts, taskRuns = null, scope, error = null, v
   }
   const current = receipts.read(scope.requesterId, scope.requestId);
   if (current.status === 'corrupt') return current;
+  if (current.receipt?.amend) return { ok: true, receipt: current.receipt, scopeHandled: true };
+  if (current.status === 'ok' && current.receipt.stage === 'running' && scope.leaseId &&
+      (scope.leaseId !== current.receipt.leaseId || scope.fingerprint !== current.receipt.fingerprint)) {
+    return { ok: false, code: 'stale_lease', scopeHandled: true };
+  }
   if (current.status === 'ok' && current.receipt.stage !== 'running' && current.receipt.stage !== 'received') {
     return { ok: true, receipt: current.receipt };
   }
@@ -120,6 +126,9 @@ export function acceptedSummary(receipt) {
 }
 
 
+// 群消息 ID 在预约之后才生成，不能改变原始请求内容的指纹。
+const amendFingerprint = ({ roomId, text, attachments, mode }) => admissionFingerprint({ roomId, text, attachments, mode });
+
 /**
  * 请求生命周期：理解轮真正取得执行权时激活，该轮真正结束时收尾。
  *
@@ -127,13 +136,39 @@ export function acceptedSummary(receipt) {
  * 外层入口不得自己 begin/finally（send 返回只是受理/入队，不是理解轮结束）。
  */
 export function createRequestLifecycle({ receipts, taskRuns = null, onTerminal = null }) {
+  function publish(scope, out) {
+    if (typeof onTerminal === 'function') {
+      try { onTerminal(scope, out); } catch {}
+    }
+  }
   return {
+    // 旧客户端无 requestId，仍为本次投递建立唯一的内部回执。
+    openLocalAmend(input) {
+      return openRequest({ receipts, ...input, requesterId: 'group_local', requestId: newId('amend_') });
+    },
+    beginAmend(scope, binding) {
+      if (!scope || scope.roomId !== binding.roomId || scope.fingerprint !== amendFingerprint(binding) ||
+          binding.method !== (scope.mode === 'followUp' ? 'followUp' : 'steer')) {
+        return { ok: false, code: 'request_conflict' };
+      }
+      return receipts.moveAmend(scope, 'prepared', binding);
+    },
+    pendingAmends(target) {
+      const pending = receipts.pendingAmends(target);
+      for (const item of pending) {
+        if (item.fingerprint !== amendFingerprint(item.amend)) throw new Error('补充要求指纹不匹配');
+      }
+      return pending;
+    },
+    moveAmend(scope, state, error = null) {
+      const out = receipts.moveAmend(scope, state, null, error);
+      if (out.ok && out.receipt.stage !== 'running') publish(scope, out);
+      return out;
+    },
     close(scope, error = null, verdict = null) {
       if (!scope) return;
       const out = closeRequest({ receipts, taskRuns, scope, error: error ? String(error?.message || error) : null, verdict });
-      if (typeof onTerminal === 'function') {
-        try { onTerminal(scope, out); } catch {}
-      }
+      if (!out.scopeHandled) publish(scope, out);
       return out;
     },
   };

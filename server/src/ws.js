@@ -11,9 +11,12 @@ import { store as defaultStore } from './store.js';
 import { VERSION } from './version.js';
 import { bus as defaultBus } from './bus.js';
 import { openRequest, createRequestLifecycle, resumeAdmitted } from './coordination/task-request-gate.js';
-import { createRequestResultService, createTerminalPublisher } from './tasks/task-request-result.js';
+import {
+  createRequestResultService, createTerminalPublisher, projectRequestResult, terminalEventOf,
+} from './tasks/task-request-result.js';
 import { createRequestReceipts } from './tasks/task-request-receipts.js';
 import { projectTaskRunList } from './tasks/task-projection.js';
+import { scanMeta, taskQuery } from './tasks/task-run-query.js';
 import { attachmentDeletionRevision, withoutDeletedAttachments } from './attachments.js';
 import { serverInfo, LOCAL_DEVICE, hostAllowed, isLoopback, isLocalToken } from './http.js';
 import { log, timingSafeEqual } from './util.js';
@@ -33,9 +36,17 @@ async function startAdmittedSend({
   const room = store.getRoom(roomId);
   if (room?.kind === 'group') {
     // 普通群聊保持原行为：requestId 只做同键去重，不把群消息当首次接单
-    const opened = openRequest({ receipts: taskRequestReceipts, taskRuns: store.taskRuns,
-    requesterId: socket.device?.id ?? 'device_unknown', requestId, roomId, text, attachments, mode });
-    if (opened.status === 'done') { socket.send(JSON.stringify({ t: 'ack', clientId, requestId, duplicate: true, accepted: true })); return; }
+    const opened = openRequest({
+      receipts: taskRequestReceipts, taskRuns: store.taskRuns,
+      requesterId: socket.device?.id ?? 'device_unknown', requestId, roomId, text, attachments, mode,
+    });
+    if (opened.status === 'done') {
+      // 重连重发可能来自澄清或投递失败。只向原设备重放回执，避免 ACK 误清待办信封。
+      const result = projectRequestResult({ ...opened.scope, receipt: opened.receipt });
+      socket.send(JSON.stringify({ t: 'ack', clientId, requestId, duplicate: true, accepted: result.accepted }));
+      socket.send(JSON.stringify(terminalEventOf(opened.scope, result)));
+      return;
+    }
     if (opened.status === 'inflight') { socket.send(JSON.stringify({ t: 'queued', clientId, requestId, inProgress: true })); return; }
     if (opened.status === 'conflict' || opened.status === 'corrupt') { socket.send(JSON.stringify({ t: 'error', error: opened.text, code: opened.code, clientId, requestId })); return; }
     let failure = null;
@@ -172,56 +183,25 @@ export function attachWs(server, { runner }) {
       socket.isAlive = true;
     });
 
-    // ★ 任务快照只扫一次盘，三个字段共用这一份结果。
-    //
-    //   原来 taskRuns / taskRunMeta / recentTaskRuns 各是一个 IIFE，
-    //   每个都调一次 listAll()（全量读盘 + JSON.parse + 契约校验），
-    //   rootOf 还要逐条 read()。每次设备建立 WS 连接都要付三份成本。
-    //   重连频繁时这一下很明显，所以先算好再交给 hello 载荷。
-    const scan = store.taskRuns.listAll?.();
-    const runs = scan?.taskRuns ?? scan ?? [];
-    const byId = new Map(runs.map((r) => [r.id, r]));
-    const rootOf = (run) => {
-      const rootId = run.rootTaskId ?? run.id;
-      if (rootId === run.id) return run;
-      const hit = byId.get(rootId);
-      if (hit) return hit;
-      // 根不在扫描结果里（损坏/缺失）时回落直读，结果与原来相同
-      const loaded = store.taskRuns.read(rootId);
-      return loaded?.status === 'found' ? loaded.taskRun : null;
-    };
-    // 子任务索引：复用上面已扫过的 runs，不再额外扫盘（review 里点过这个成本）。
-    const kids = new Map();
-    for (const r of runs) {
-      const parent = r?.parentTaskId;
-      if (!parent) continue;
-      let arr = kids.get(parent);
-      if (!arr) kids.set(parent, (arr = []));
-      arr.push(r);
-    }
-    const childrenOf = (run) => (kids.get(run.id) ?? [])
-      // 与 /api/task-runs 同一套口径：只看本版本（revision）的子任务
-      .filter((r) => (r.parentRevision ?? r.revision) === run.revision);
+    // 活跃快照、最近终态、父子摘要和根预算共享一次目录核对。
+    const view = taskQuery(store.taskRuns);
+    const runs = view.taskRuns;
+    const rootOf = (run) => view.byId.get(run.rootTaskId ?? run.id) ?? null;
+    const childrenOf = (run) => view.childrenOf(run);
     const nameOf = (botId) => store.getBot?.(botId)?.name ?? '';
-    const activeCount = runs.filter(
-      (r) => r.state !== 'completed' && r.state !== 'cancelled',
-    ).length;
+    const sorted = [...runs].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const active = sorted.filter((r) => r.state !== 'completed' && r.state !== 'cancelled');
+    const recent = sorted.slice(0, 500).filter((r) => r.state === 'completed' || r.state === 'cancelled');
+    const activeLimit = 200;
+    const hasMore = active.length > activeLimit;
+    const projection = { rootOf, nameOf, childrenOf, childrenComplete: view.complete };
     const snap = {
-      // 活跃任务权威快照：断线重连靠它补齐；仍以 taskRun.* 增量更新
-      // 活跃任务权威快照（含完整性与根预算）+ 最近终态（历史入口）
-      taskRuns: projectTaskRunList(runs, {
-        includeDone: false, limit: 200, rootOf, nameOf, childrenOf,
-      }),
+      taskRuns: projectTaskRunList(active.slice(0, activeLimit), { ...projection, includeDone: false, limit: activeLimit }),
       taskRunMeta: {
-        activeCount,
-        activeComplete: activeCount <= 200,
-        activeLimit: 200,
+        ...scanMeta(view), activeCount: active.length, activeLimit, hasMore,
+        activeComplete: view.complete && !hasMore,
       },
-      recentTaskRuns: projectTaskRunList(runs, {
-        includeDone: true, limit: 500, rootOf, nameOf, childrenOf,
-      })
-        .filter((t) => t.state === 'completed' || t.state === 'cancelled')
-        .slice(0, 30),
+      recentTaskRuns: projectTaskRunList(recent.slice(0, 30), { ...projection, includeDone: true, limit: 30 }),
     };
 
     socket.send(

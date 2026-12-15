@@ -10,7 +10,8 @@ import { log } from '../util.js';
 import { shells } from '../shells.js';
 import { readForModel } from '../attachments.js';
 import { withTimeout } from '../session-refresh.js';
-import { parseMentions } from '../mentions.js';
+import { deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
+import { parseLaneKey } from './session-lanes.js';
 import { RunUsage } from '../run-stats.js';
 import { providerLeaseScope } from '../provider-updates.js';
 import { assistantFailure, formatFailureDetail, modelFailure, withModelHint } from '../model-reply.js';
@@ -19,8 +20,7 @@ import { deliverDirectInput } from '../direct-message-delivery.js';
 import { releaseEntry } from '../session-pool.js';
 import { createSessionBuilder } from '../session-factory.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
-import { looksLikeSupplement, hasVisibleBody } from '../duplex-router.js';
-import { routeBusyInput, DUPLEX_KIND } from '../duplex-router.js';
+import { classifyBusyInputSync, DUPLEX_KIND, hasVisibleBody, looksLikeSupplement, routeBusyInput } from '../duplex-router.js';
 import {
   buildLiveWorkSnapshot,
   formatLiveWorkSnapshotPrompt,
@@ -150,8 +150,7 @@ export function abortTalkInRoom(runner, roomId) {
   return any;
 }
 
-function collectLiveSnapshot(runner, roomId, botId) {
-  const entry = runner.sessions.get(sessionKey(roomId, botId));
+function collectLiveSnapshot(runner, roomId, botId, entry = runner.sessions.get(sessionKey(roomId, botId))) {
   const bot = runner.store.getBot(botId);
   const roomShells = shells.list({ roomId });
   const activeShells = roomShells
@@ -188,10 +187,10 @@ function collectLiveSnapshot(runner, roomId, botId) {
 
 function collectGroupSnapshot(runner, room) {
   const memberSnapshots = [];
-  for (const bid of room?.botIds ?? []) {
-    const entry = runner.sessions.get(sessionKey(room.id, bid));
-    if (!entry?.busy) continue;
-    memberSnapshots.push(collectLiveSnapshot(runner, room.id, bid));
+  for (const [key, entry] of runner.sessions) {
+    const { roomId, botId } = parseLaneKey(key);
+    if (roomId !== room.id || !room.botIds.includes(botId) || !entry?.busy || entry.compactingOnly) continue;
+    memberSnapshots.push(collectLiveSnapshot(runner, room.id, botId, entry));
   }
   return buildGroupWorkSnapshot({
     roomName: room?.name ?? room?.id ?? '',
@@ -199,6 +198,17 @@ function collectGroupSnapshot(runner, room) {
     memberSnapshots,
     queuedCount: runner.roundQueue.has(room?.id) ? 1 : 0,
   });
+}
+
+// 只有 fallback 的 amend 同时代表无特征的新需求。显式选择和通过置信度门槛的判定直接生效。
+// 部分「先问进度，再要求继续或追加」没有独立的补充关键词，分别核对两句，避免整轮重派。
+const CONTINUE_CLAUSE = /^(?:请|麻烦)?(?:还要(?:加|补|改|删|做|写|发)|(?:按|用).+(?:往下做|往下跑|继续))/;
+function isGroupAmend(decision, text) {
+  if (decision.kind !== DUPLEX_KIND.amend) return false;
+  if (decision.decidedBy !== 'fallback' || looksLikeSupplement(text)) return true;
+  const parts = text.split(/(?<=[？?！!。，,；;\r\n])/).map(part => part.trim()).filter(Boolean);
+  return parts.length === 2 && parts.some((part, index) => CONTINUE_CLAUSE.test(part)
+    && classifyBusyInputSync({ text: parts[1 - index], roomKind: 'group' }).kind === DUPLEX_KIND.sideReply);
 }
 
 async function routeBusyMessage(runner, {
@@ -379,18 +389,21 @@ export async function executeTalkItem(runner, item, inflight) {
       .map((m) => `${m.authorName || (m.authorType === 'user' ? '用户' : bot.name)}：${String(m.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)}`)
       .filter(Boolean);
 
+    const files = item.files ?? [];
+    const question = files.length ? (await runner.buildInput(cleanText, files, roomId)).promptText : cleanText;
+    const images = files.map(readForModel).filter(Boolean);
     const promptParts = [
       memText ? `【历史记忆摘要】\n${memText}` : '',
       recentDone.length ? `【近期对话片段】\n${recentDone.join('\n')}` : '',
       snapshotPrompt || '',
-      `用户刚问：\n${cleanText}\n\n请直接结合上面的实时工作台快照与上下文，用 1～4 句自然口吻回答用户。`,
+      `用户刚问：\n${question}\n\n请直接结合上面的实时工作台快照与上下文，用 1～4 句自然口吻回答用户。`,
     ].filter(Boolean);
     const talkPrompt = promptParts.join('\n\n');
 
     const providerScope = providerLeaseScope(talkEntry.session.model, runner.model);
     await runner.providerUpdates.withLease(
       () => withTimeout(
-        talkEntry.session.prompt(talkPrompt),
+        images.length ? talkEntry.session.prompt(talkPrompt, { images }) : talkEntry.session.prompt(talkPrompt),
         runner.config?.talkTimeoutMs ?? 60_000,
         '旁路回复超时，请稍后重试',
         { onTimeout: () => { try { talkEntry?.session?.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },
@@ -877,10 +890,15 @@ export async function sendUserMessage(
     }
   }
 
-  // ---------------------------------------------------------------- 群聊忙碌旁路问答：只唤醒负责人，不掐断在跑成员
-  if (room.kind === 'group' && runner.fullDuplexEnabled && (runner.roundLocks.has(roomId) || runner.isRoomBusy(roomId))) {
+  // 群聊补充不能因意图识别或附件读取期间换轮，落到下一位执行者或触发整轮中断。
+  const explicitAmend = duplexMode === DUPLEX_KIND.amend || (duplexMode === 'auto' && mode === 'followUp');
+  if (room.kind === 'group' && (explicitAmend || (runner.fullDuplexEnabled && hasGroupWork(runner, roomId)))) {
+    const target = groupAmendTarget(runner, room, room.leadBotId ?? bot.id, clean);
     const groupSnap = collectGroupSnapshot(runner, room);
-    const decision = await routeBusyMessage(runner, {
+    // 带附件的进度提问也只读，不能被 has_attachments 的默认 amend 当成新活打断群轮。
+    const query = files.length && clean
+      ? classifyBusyInputSync({ text: clean, explicitMode: duplexMode, mode, roomKind: 'group' }) : null;
+    const decision = query?.kind === DUPLEX_KIND.sideReply ? query : await routeBusyMessage(runner, {
       roomId,
       botId,
       text: clean,
@@ -890,26 +908,12 @@ export async function sendUserMessage(
       roomKind: 'group',
       workSnapshot: groupSnap.members[0] ?? null,
     });
-    // ★ 补一句要求时「该找谁」：@了谁就找谁，否则找负责人。
-    //
-    //   不能把用户的一句话同时强转给**所有在跑的成员**：用户问「进度到多少了」，
-    //   结果四个成员各自回一句、负责人反而没声音。这里先算出唯一目标。
-    const groupMembers = (room.botIds ?? [])
-      .map((id) => runner.store.getBot(id))
-      .filter(Boolean);
-    const mentionHit = parseMentions(clean, groupMembers, { selfId: bot.id }).found?.[0] ?? null;
-    const amendTargetId = mentionHit ?? room.leadBotId ?? bot.id;
-    const amendTargetBusy = Boolean(
-      runner.sessions.get(sessionKey(roomId, amendTargetId))?.busy,
-    );
-    const isSupplement = decision.kind === DUPLEX_KIND.amend && looksLikeSupplement(clean);
-    const wantsSideReply = decision.kind === DUPLEX_KIND.sideReply ||
-      // 补一句约束但负责人没在跑：当旁路问答处理，不去 steer 在干的成员。
-      // 新任务（「第二轮需求」这种）不走这条路 —— 仍然按插话重排处理。
-      (isSupplement && !amendTargetBusy);
-
-    if ((runner.roundLocks.has(roomId) || runner.isRoomBusy(roomId)) && wantsSideReply) {
-      runner.aborting.delete(roomId);
+    if (isGroupAmend(decision, clean)) {
+      return deliverGroupAmend(runner, {
+        room, bot, target, text: String(text ?? ''), files, mode, groupScope, decision, settleLiveAfterInsert,
+      });
+    }
+    if (decision.kind === DUPLEX_KIND.sideReply) {
       const userMessage = runner.store.appendMessage({
         roomId,
         authorType: 'user',
@@ -923,7 +927,6 @@ export async function sendUserMessage(
         },
         attachments: hydrate(files),
       });
-      runner.store.answerPendingAsk(roomId, clean);
       const duringMsgId = groupSnap.members[0]?.workMsgId ?? null;
       runner.bus.emit('event', {
         t: 'duplex.routed',
@@ -939,6 +942,7 @@ export async function sendUserMessage(
         botId,
         userMessage,
         cleanText: clean,
+        files,
         snapshotPrompt: formatGroupWorkSnapshotPrompt(groupSnap),
         duringMsgId,
         scope: groupScope ?? null,
@@ -950,88 +954,6 @@ export async function sendUserMessage(
         duplex: DUPLEX_KIND.sideReply,
         scopeHandled: Boolean(groupScope),
       };
-    }
-
-    // ---------------------------------------------------------------- 群聊忙时「补充要求」：只把话递进去，不打断在跑的成员
-    //
-    // ★ 为什么不能再落到 dispatchGroupRound：那条路发现本轮在跑就 interruptRoundForUser，
-    //   把每个成员的会话都 abort、正在写的消息标 aborted，然后按新要求重跑整轮。
-    //   用户只是补一句约束（"把范围收窄到 A 股"），却把四个成员的活全部作废 ——
-    //   这正是「说好的全双工但一插话就重来」的根因。
-    //   所以 amend 走 steer：话进到正在跑的那几个会话里，谁在跑谁收到，谁都不被打断。
-    if ((runner.roundLocks.has(roomId) || runner.isRoomBusy(roomId)) &&
-        decision.kind === DUPLEX_KIND.amend &&
-        // 只有看起来是「补一句约束」才走 steer；像「第二轮需求」这种新任务
-        // 仍然走原来的插话重排（兼容 room-lock 那套契约）。
-        looksLikeSupplement(clean)) {
-      const running = [];
-      const targetEntry = runner.sessions.get(sessionKey(roomId, amendTargetId));
-      if (targetEntry?.busy && targetEntry.session?.steer) {
-        running.push({ bid: amendTargetId, entry: targetEntry });
-      }
-      if (running.length) {
-        const { promptText } = await runner.buildInput(clean, files, roomId);
-        const models = files.map(readForModel).filter(Boolean);
-        let steered = 0;
-        for (const { bid, entry } of running) {
-          try {
-            await entry.session.steer(promptText, models);
-            if (entry.turnAmends) entry.turnAmends.push(clean.slice(0, 160));
-            steered += 1;
-            runner.bus.emit('event', {
-              t: 'steer.accepted',
-              roomId,
-              mode: 'steer',
-              text: clean,
-              botId: bid,
-            });
-          } catch (err) {
-            log(`【${room.name}】补充要求注入 ${bid} 失败：${err?.message || err}`);
-          }
-        }
-        if (steered > 0) {
-          const userMessage = runner.store.appendMessage({
-            roomId,
-            authorType: 'user',
-            authorName: '我',
-            text: clean,
-            status: 'done',
-            meta: {
-              duplex: DUPLEX_KIND.amend,
-              decidedBy: decision.decidedBy,
-              ...(groupScope ? { requestId: groupScope.requestId } : {}),
-            },
-            attachments: hydrate(files),
-          });
-          runner.store.answerPendingAsk(roomId, clean);
-          // ★ 群聊也一样：把被 steer 的那位（负责人或 @ 到的人）的在途气泡安置好。
-          //   群里其他成员的气泡不动 —— 他们没被插话，内容也不该跳位。
-          settleLiveAfterInsert(runner, {
-            roomId,
-            entry: runner.sessions.get(sessionKey(roomId, amendTargetId)),
-            userMessage,
-          });
-          runner.bus.emit('event', {
-            t: 'duplex.routed',
-            roomId,
-            messageId: userMessage.id,
-            requestId: groupScope?.requestId ?? null,
-            kind: DUPLEX_KIND.amend,
-            decidedBy: decision.decidedBy,
-            botId: amendTargetId,
-            duringMsgId: groupSnap.members[0]?.workMsgId ?? null,
-          });
-          if (groupScope) runner.requestLifecycle?.close?.(groupScope, null, 'answer');
-          return {
-            userMessage,
-            bot,
-            group: true,
-            duplex: DUPLEX_KIND.amend,
-            steered: 'amend',
-            scopeHandled: Boolean(groupScope),
-          };
-        }
-      }
     }
   }
 

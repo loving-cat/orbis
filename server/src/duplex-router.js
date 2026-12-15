@@ -30,7 +30,7 @@ const STOP_PHRASE_RE =
   /^(?:停|停下|停一下|停下来|停止|停止吧|快停|先停下|全停|全部停止|算了|算了吧|取消|全部取消|别跑了|别做了|别干了|不用做了|不用干了|重来|重写|全部重来|全停重来|停下重来|重新开始|换个方案|stop|stop all|stop now|cancel|cancel all|abort|abort all)[!！。.~～\s]*$/i;
 
 const MODIFY_ACTION_RE =
-  /(?:顺便|另外|再帮我|还要|记得|务必|改成|换成|加上|删掉|去掉|别动|不要动|别改|不要改|重写|重做|新建|修改)/;
+  /(?:顺便|另外|再帮我|还要(?!多久)|记得|务必|改成|换成|加上|删掉|去掉|别动|不要动|别改|不要改|重写|重做|新建|修改)/;
 
 const GREETING_OR_STATUS_EXACT_RE =
   /^(?:在吗|在不在|你好|嗨|hello|hi|hey|ping|status|progress)[?？!！。.~～\s]*$/i;
@@ -51,10 +51,37 @@ const COLLOQUIAL_PROGRESS_TAIL_RE =
 
 const STUCK_WHY_NO_MARK_RE = /(?:为什么|为啥|怎么|咋)[^。！!\n]{0,24}(?:卡|慢|等|停|不动|不回|没动静|没反应)/;
 
-/** 短句且只有一个分句：后面没再跟一句吩咐（「为什么还卡着，直接按默认值做」不算单纯追问）。 */
-const isShortSingleClause = (clean) => clean.length <= 20 && !/[，,；;：:]/.test(clean);
+// 连续的句末标点不另算一句。问号、句号或换行后也可能跟着要执行的要求。
+const CLAUSE_BREAK_RE = /[，,；;：:。.!！?？\r\n]+/;
+const clausesOf = (clean) => clean.split(CLAUSE_BREAK_RE).map((s) => s.trim()).filter(Boolean);
+const isShortSingleClause = (clean) => clean.length <= 20 && clausesOf(clean).length === 1;
 
 const IMPERATIVE_MENTION_RE = /^@\S+\s+(?:把|帮我|去|改|写|跑|做|查|删)/;
+const INSTRUCTION_START_RE =
+  /^(?:@\S+\s+)?(?:(?:请|麻烦)你?)?(?:帮我)?(?:(?:先|直接|继续)?把|(?:先|直接|继续)(?:按|用|写|做|跑|发)|只(?:看|算|保留|用)|先别|继续$)/;
+const COMPLETION_QUESTION_RE = /(?:了[吗么]|[了完好]没(?:有)?)$/;
+
+// 要有两个不同的分句。比如「到哪步了？直接按默认值继续」需要送到后台，
+// 「到哪步了？把数据导出来了吗？」两句都在问进度。
+function mixesProgressAndInstruction(clean) {
+  if (!CLAUSE_BREAK_RE.test(clean)) return false;
+  let progress = false;
+  let instruction = false;
+  for (const clause of clausesOf(clean)) {
+    if (PROGRESS_QUERY_RE.test(clause) || (clause.length <= 20 &&
+        (COLLOQUIAL_PROGRESS_TAIL_RE.test(clause) || STUCK_WHY_NO_MARK_RE.test(clause)))) {
+      progress = true;
+    } else if (INSTRUCTION_START_RE.test(clause) && !COMPLETION_QUESTION_RE.test(clause)) {
+      instruction = true;
+    }
+    if (progress && instruction) return true;
+  }
+  return false;
+}
+
+function hasWorkInstruction(clean) {
+  return MODIFY_ACTION_RE.test(clean) || mixesProgressAndInstruction(clean);
+}
 
 /**
  * 同步预判忙时用户意图（不 await）。
@@ -118,8 +145,7 @@ export function classifyBusyInputSync({
     };
   }
 
-  const hasModifyWord = MODIFY_ACTION_RE.test(clean);
-  if (!hasModifyWord) {
+  if (!hasWorkInstruction(clean)) {
     if (
       GREETING_OR_STATUS_EXACT_RE.test(clean) ||
       PROGRESS_QUERY_RE.test(clean) ||
@@ -205,14 +231,14 @@ export function looksLikeSupplement(text) {
   //   结果同一件事被做了两遍。300 字以内且是补充语气，就按补充处理。
   if (clean.length > 300) return false;
   if (REQUEST_RESET_RE.test(clean)) return false;
-  return SUPPLEMENT_HINT_RE.test(clean);
+  return SUPPLEMENT_HINT_RE.test(clean) || mixesProgressAndInstruction(clean);
 }
 
 export function fallbackBusyInput({ text = '', hasAttachments = false } = {}) {
   const clean = String(text ?? '').trim();
   if (
     !hasAttachments &&
-    !MODIFY_ACTION_RE.test(clean) &&
+    !hasWorkInstruction(clean) &&
     (/(?:[?？]\s*|(?:吗|呢|么|啥)[。!！\s]*)$/.test(clean) ||
       (isShortSingleClause(clean) && STUCK_WHY_NO_MARK_RE.test(clean)))
   ) {
