@@ -32,6 +32,7 @@ export const CRITIC_ERROR = Object.freeze({
   timeout: 'timeout',
   promptFailed: 'prompt_failed',
   noOutput: 'no_output',
+  parseError: 'parse_error',
 });
 
 /**
@@ -213,7 +214,6 @@ export function createCriticReviewer({
     const text = prompt ?? buildCriticPrompt({ taskRun, verification });
     const meter = new RunUsage();
     let entry = null;
-    let turnBuf = '';
     let lastAssistantText = '';
     let timedOut = false;
     let failure = null;
@@ -237,25 +237,14 @@ export function createCriticReviewer({
       if (!session) {
         return { status: 'error', code: CRITIC_ERROR.noSession, why: '评审会话没建起来' };
       }
-      // ★ 与 `turn-executor.js` 同一套读法：评审也可能先调几个只读工具再下结论
-      //   （多轮 turn）。三个必须点：
-      //     · `message_start`（assistant）→ 清空本轮 buffer，别把上一轮的思考当结论；
-      //     · `message_update` 的 text_delta 只追加，不在这里计 usage；
-      //     · `message_end`（assistant）→ 先判 SDK 静默上报的错误（429/auth/模型错），
-      //       再记文本；usage **只在这里**加一次（否则 update+end 会双计）。
+      // 只有最后一个完整的 assistant 事件能交付结论。流式草稿、工具前言以及截断回复
+      // 都不能成为验收依据。每轮用量仍在 message_end 单独结算。
       unsubscribe = session.subscribe((ev) => {
         try {
-          if (ev?.type === 'message_start' && ev.message?.role === 'assistant') {
-            turnBuf = '';
-            return;
-          }
-          if (ev?.type === 'message_update') {
-            const inner = ev.assistantMessageEvent ?? null;
-            if (inner?.type === 'text_delta') turnBuf += String(inner.delta ?? '');
-            return;
-          }
-          if (ev?.type !== 'message_end') return;
-          if (ev.message?.role !== 'assistant') return;
+          if (ev?.type === 'message_start' && ev.message?.role === 'assistant') lastAssistantText = '';
+          if (ev?.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') lastAssistantText = '';
+          if (ev?.type !== 'message_end' || ev.message?.role !== 'assistant') return;
+          lastAssistantText = '';
           meter.add(ev.message.usage);
           const bad = assistantFailure(ev.message);
           if (bad) {
@@ -266,12 +255,13 @@ export function createCriticReviewer({
               code: CRITIC_ERROR.promptFailed,
               why: '评审模型返回错误：' + String(bad.detail ?? bad.kind ?? bad.name ?? '未知错误').slice(0, 200),
             };
-            turnBuf = '';
             return;
           }
-          const finalText = replyText(ev.message) || turnBuf;
-          if (String(finalText).trim()) lastAssistantText = String(finalText).trim();
-          turnBuf = '';
+          const { content, stopReason } = ev.message;
+          if ((stopReason != null && stopReason !== 'stop') || !Array.isArray(content)) return;
+          if (content.some(part => !part || part.type === 'toolCall'
+            || (part.type === 'text' && typeof part.text !== 'string'))) return;
+          lastAssistantText = replyText(ev.message).trim();
         } catch {
           // 事件形态变了不能影响评审本身
         }
@@ -311,7 +301,7 @@ export function createCriticReviewer({
     }
     if (failure) return { ...failure, usage, reviewerModel: picked.label };
     if (sdkFailure) return { ...sdkFailure, usage, reviewerModel: picked.label };
-    const reply = String(lastAssistantText || turnBuf || '').trim();
+    const reply = lastAssistantText;
     if (!reply) {
       return {
         status: 'error',
@@ -323,6 +313,13 @@ export function createCriticReviewer({
     }
     const parsed = parseCriticVerdict(reply);
     log('独立评审', taskRun?.id, parsed.verdict, 'round', String(attemptId ?? ''), 'model', picked.label);
+    if (!parsed.ok) {
+      // 无法判定交付质量时只记评审故障和实际用量，原始回复不进入调度记录。
+      return {
+        status: 'error', code: CRITIC_ERROR.parseError, ...parsed, why: parsed.reason,
+        reviewerModel: picked.label, usage,
+      };
+    }
     return {
       status: 'reviewed',
       ...parsed,
