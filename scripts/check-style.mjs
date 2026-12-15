@@ -18,6 +18,7 @@
  *
  * 6 里那两条原本写在 DEV-RULES §2（review 时人看），现在都有脚本把关。
  *
+ *   node scripts/check-style.mjs --ratchet-base=HEAD~1  # 比较指定提交的真实行数，默认 HEAD
  *   node scripts/check-style.mjs --strict-ratchet   # 把「可移出名单」的提示升级为失败
  *   node scripts/check-style.mjs --tighten-ratchet  # 只收紧名单并写回（保持 CRLF）
  */
@@ -66,6 +67,14 @@ const PURE_MODULES = [
   'pass-marker.js',
   'task-title.js',
   'tasks/legacy-task-migration.js',
+  'tasks/task-budget.js',
+  'tasks/task-reduce.js',
+  'tasks/task-file-claims.js',
+  'tasks/task-next-action.js',
+  'tasks/task-critic-verdict.js',
+  'tasks/task-transport.js',
+  'runner/session-keys.js',
+  'mcp-limits.js',
   // SIM-Lite（2.0）：打分 / 淘汰 / 关系边都是纯函数，蒸馏输出解析同理 ——
   // 加进名单才算真的“零 IO”，否则路线图 §5.8 I1 只是口号。
   'lessons.js',
@@ -103,6 +112,7 @@ const PURE_MODULES = [
 ];
 
 const TEST_OVERRIDES = new Map([
+  ['tasks/legacy-task-migration.js', 'tasks/legacy-task-migration.mjs'],
   ['group-round.js', 'closing-turn.mjs'],
   ['brand.js', 'sdk-runtime.mjs'],
   ['chat-redact.js', 'jarvis-mode.mjs'],
@@ -123,10 +133,12 @@ const TEST_OVERRIDES = new Map([
   ['tasks/task-waterfall.js', 'long-task-waterfall-lessons.mjs'],
   // 草稿状态机与「过程念白 / 想好了再说 / 交付保留正文」的端到端在同一个回归文件
   ['runner/turn-draft.js', 'long-task-turn.mjs'],
+  ['runner/session-keys.js', 'long-task-clone-tier.mjs'],
+  ['mcp-limits.js', 'mcp.mjs'],
 ]);
 
 const FORBIDDEN_IMPORT =
-  /(?:from\s+|import\s*\(\s*|import\s+)['"](?:(?:\.\.?\/)*(?:store|config)\.js|(?:node:)?(?:fs|child_process|http|https|net))['"]/g;
+  /(?:from\s+|import\s*\(\s*|import\s+)['"](?:(?:\.\.?\/)*(?:store|config)\.js|(?:node:)?(?:fs(?:\/promises)?|child_process|https?|net))['"]/g;
 
 function stripCommentsPreserveStrings(source) {
   return source.replace(
@@ -136,6 +148,14 @@ function stripCommentsPreserveStrings(source) {
 }
 
 const problems = [];
+const testIndex = path.join(SERVER_TESTS, 'all.mjs');
+const registeredTests = new Set();
+if (fs.existsSync(testIndex)) {
+  const index = stripCommentsPreserveStrings(fs.readFileSync(testIndex, 'utf8'));
+  for (const match of index.matchAll(/^\s*['"]([\w/-]+)['"]\s*,/gm)) {
+    registeredTests.add(`${match[1]}.mjs`);
+  }
+}
 
 for (const file of PURE_MODULES) {
   const full = path.join(SERVER_SRC, file);
@@ -161,9 +181,11 @@ for (const file of PURE_MODULES) {
     }
   }
 
-  const testName = TEST_OVERRIDES.get(file) ?? file.replace(/\.js$/, '.mjs');
+  const testName = TEST_OVERRIDES.get(file) ?? `${path.basename(file, '.js')}.mjs`;
   if (!fs.existsSync(path.join(SERVER_TESTS, testName))) {
     problems.push(`纯逻辑模块 server/src/${file} 缺少对应回归测试 server/tests/${testName}`);
+  } else if (!registeredTests.has(testName)) {
+    problems.push(`纯逻辑模块 server/src/${file} 的 ${testName} 未在 server/tests/all.mjs 注册`);
   }
 }
 
@@ -322,9 +344,11 @@ if (ratchet === null) {
     ratchet = next;
   }
 
+  const baseOption = [...ARGS].find((arg) => arg.startsWith('--ratchet-base='));
   sizeCheck = checkFileSizes({
     root: ROOT,
     ratchet,
+    baseRef: baseOption?.slice('--ratchet-base='.length),
     strictRatchet: ARGS.has('--strict-ratchet'),
   });
   problems.push(...sizeCheck.problems);

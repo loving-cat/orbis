@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（292 个文件）
+### 服务端 `server/src`（298 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -113,6 +113,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-credentials.js` | MCP 凭据的加密、编辑合并与公共摘要 |
 | `server/src/mcp-hook.js` | 把用户在「设置 → MCP」里配的服务注册进 pi 会话 |
 | `server/src/mcp-library.js` | MCP 服务库的公共投影、运行配置、迁移和原子编辑 |
+| `server/src/mcp-limits.js` | MCP 服务字段上限 |
 | `server/src/mcp-preset-shapes.js` | 预设形状相关 —— **已全部停用** |
 | `server/src/mcp-presets.js` | 曾经的内置 MCP 预设 —— **已全部下线** |
 | `server/src/mcp-probe-cleanup.js` | 回收本次探测拥有的进程 |
@@ -187,6 +188,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/run-stats.js` | 运行统计：已报告用量、请求恢复次数及有界日汇总 |
 | `server/src/runner/chief-summary-runner.js` | 主控总汇总的**执行**薄层（Stage 2） |
 | `server/src/runner/duplex-lane.js` | 全双工双轨旁路与消息入口分流子模块 |
+| `server/src/runner/group-amend.js` | 群聊补充只投递给一个确定的执行轮 |
 | `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
 | `server/src/runner/group-orchestrator.js` | 群组（部门）多智能体并发轮次编排子模块 |
 | `server/src/runner/group-retry.js` | 群聊上游故障的**分钟级延时续派**（T4.1） |
@@ -197,7 +199,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/runner-utils.js` | 运行器共享常量与无状态工具函数 |
 | `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」去重表（Mac 实机 UX-2） |
 | `server/src/runner/session-injection.js` | T2.3 注入点的归一化（纯逻辑，不读盘、不建实例） |
-| `server/src/runner/session-lanes.js` | 会话「泳道」（lane）键：同一对 `(roomId, botId)` 可以有多个并行会话 |
+| `server/src/runner/session-keys.js` | 会话键的构造和解析集中在一个无状态模块，避免会话释放和运行器工具互相导入 |
+| `server/src/runner/session-lanes.js` | 会话泳道的释放和退订 |
 | `server/src/runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出的自包含部分） |
 | `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
 | `server/src/runner/task-bridge.js` | 任务上下文、请求作用域、阶段报告核验与看门狗升级桥接 |
@@ -254,10 +257,12 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-budget-coordinator.js` | 根任务额度协调（B01 / B05：执行身份与生命周期） |
 | `server/src/tasks/task-budget.js` | 根任务预算（纯逻辑：无 IO、无时钟、无随机） |
 | `server/src/tasks/task-checkpoint.js` | checkpoint 放行的落地（账本 + 唤醒），从推进器里拆出来的一层 |
+| `server/src/tasks/task-claim-admission.js` | 任务文件准入 |
 | `server/src/tasks/task-commands.js` | 任务命令服务：命令身份、持久回执、阶段恢复与副作用确认的唯一入口 |
 | `server/src/tasks/task-contract.js` | 持续任务的**契约常量与迁移表**（纯数据，无 IO、无状态） |
 | `server/src/tasks/task-controls.js` | 任务控制：审批/输入到达、取消、改版与早到事实 |
 | `server/src/tasks/task-critic-runner.js` | 独立评审（Critic）的执行器：开一个**只读、纯内存、干净上下文**的会话跑一轮评审 |
+| `server/src/tasks/task-critic-verdict.js` | 独立评审的结论校验 |
 | `server/src/tasks/task-critic.js` | 独立评审（Critic）的纯判定层：要不要审、审什么、怎么解析、怎么回灌给执行者 |
 | `server/src/tasks/task-dag.js` | 受控子任务 DAG：依赖规范化 / 环检测 / 依赖状态 / 上游上下文压缩（纯函数） |
 | `server/src/tasks/task-expert-tool.js` | 负责人专业验收判断：只有真实部门负责人在受管验收回合可记一条 |
@@ -280,6 +285,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-request-receipts.js` | 任务请求回执：首次接单前的持久去重、并发预约与崩溃恢复 |
 | `server/src/tasks/task-request-result.js` | 请求终态权威读取与发布：query、lifecycle close、publisher 共用 |
 | `server/src/tasks/task-run-factory.js` | TaskRun 的工厂与接单意图解析（纯逻辑） |
+| `server/src/tasks/task-run-query.js` | TaskRun 的同步查询索引，磁盘是事实源，内存只复用已校验的记录 |
 | `server/src/tasks/task-run-store.js` | TaskRun **独立持久存储** |
 | `server/src/tasks/task-runtime.js` | 推进器的运行器接线：把 PiRunner 的受管执行接到推进器上 |
 | `server/src/tasks/task-subtasks.js` | 子任务：负责人把工作派给成员时创建的持久 TaskRun |
@@ -308,7 +314,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（222 个文件）
+### 客户端 `app/lib`（224 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -402,6 +408,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/screens/rooms_screen.dart` | /// 宽屏分栏里当左栏用：点会话不跳页，交给 onSelect |
 | `app/lib/screens/scan_screen.dart` | 扫出来的配对信息 |
 | `app/lib/screens/settings_screen.dart` | 设置页 |
+| `app/lib/server/health_client.dart` | 启动器和端口探测共用的健康检查请求，统一超时、正文上限和连接清理 |
 | `app/lib/server/health.dart` | 健康响应正文的原始字节上限 |
 | `app/lib/server/launcher.dart` | 本机服务端启动编排 |
 | `app/lib/server/local_token.dart` | 读取服务端每次启动生成的本机 token |
@@ -414,6 +421,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/task_bot_name.dart` | 任务面板里的「这是谁」统一从这一处解析 |
 | `app/lib/task_kanban_model.dart` | 任务看板的**归类纯逻辑**（W5a） |
 | `app/lib/task_run_api.dart` | TaskRun HTTP API：只封装协议，不持状态 |
+| `app/lib/task_run_children.dart` | 子任务进度和版本向量 |
 | `app/lib/task_run_controller.dart` | TaskRun 控制器：绑定服务身份与连接代次，合并快照/增量，执行任务级命令 |
 | `app/lib/task_run_merge.dart` | TaskRun 纯合并：拒绝旧回包、检测缺口、按权威快照恢复 |
 | `app/lib/task_run_models.dart` | TaskRun 用户投影模型（独立于旧 TaskItem） |
@@ -538,16 +546,16 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 > 其中 24 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
 <!-- module-map:auto:end -->
 
-## 测试地图
-
-| 层 | 命令 |
-|---|---|
-| 服务端统一入口 | `cd server && node tests/all.mjs`（无需真实模型，具体文件以入口列表为准） |
-| 额外本机中转回归 | `cd server && node tests/relay.mjs`、`node tests/relay-limits.mjs`（随机端口与假服务端） |
-| 自建样本解析 | `cd server && node tests/extract.mjs`（不设置外部样本环境变量时只读自建样本） |
-| 客户端全量 | `cd app && flutter test` |
-| 静态检查 | `cd app && flutter analyze` |
-| macOS 打包 | `./scripts/pack-macos.sh`（完整 Xcode 原生构建；`--no-build` 复用已有 Release App） |
-| Windows 打包 | `powershell -File scripts/pack-windows.ps1`（临时目录干净构建后回填 Release；扫描本机路径与 `.pdb`；`-NoBuild` 复用、`-WithNode` 带 node.exe、`-Zip` 出压缩包） |
-| 打包脚本单测 | `node scripts/tests/all.mjs`；macOS 分支 `bash scripts/tests/pack-macos-test.sh`；Windows 分支 `powershell -File scripts/tests/pack-windows-test.ps1` |
-| `tasks/task-guardrails.js` | 长任务护栏（T6）：`classifyNonRetriableFailure()` 判定「不必再试」的失败（`decideRetry` 的 auth/quota/aborted + 模型配置缺失 + 执行器显式 `impossible`/`nonRetriable` + 审批被拒），**明确放行** 429/5xx/model-idle/空回复/context_length/普通工具错；`handBackBlockedBy()` 判断父任务是否该跳过「取消并交回负责人重排」。纯函数，接线在 `task-supervisor.js`（`stopForNonRetriable`）与 `task-controls.js` |
+## 测试地图
+
+| 层 | 命令 |
+|---|---|
+| 服务端统一入口 | `cd server && node tests/all.mjs`（无需真实模型，具体文件以入口列表为准） |
+| 额外本机中转回归 | `cd server && node tests/relay.mjs`、`node tests/relay-limits.mjs`（随机端口与假服务端） |
+| 自建样本解析 | `cd server && node tests/extract.mjs`（不设置外部样本环境变量时只读自建样本） |
+| 客户端全量 | `cd app && flutter test` |
+| 静态检查 | `cd app && flutter analyze` |
+| macOS 打包 | `./scripts/pack-macos.sh`（完整 Xcode 原生构建；`--no-build` 复用已有 Release App） |
+| Windows 打包 | `powershell -File scripts/pack-windows.ps1`（临时目录干净构建后回填 Release；扫描本机路径与 `.pdb`；`-NoBuild` 复用、`-WithNode` 带 node.exe、`-Zip` 出压缩包） |
+| 打包脚本单测 | `node scripts/tests/all.mjs`；macOS 分支 `bash scripts/tests/pack-macos-test.sh`；Windows 分支 `powershell -File scripts/tests/pack-windows-test.ps1` |
+| `tasks/task-guardrails.js` | 长任务护栏（T6）：`classifyNonRetriableFailure()` 判定「不必再试」的失败（`decideRetry` 的 auth/quota/aborted + 模型配置缺失 + 执行器显式 `impossible`/`nonRetriable` + 审批被拒），**明确放行** 429/5xx/model-idle/空回复/context_length/普通工具错；`handBackBlockedBy()` 判断父任务是否该跳过「取消并交回负责人重排」。纯函数，接线在 `task-supervisor.js`（`stopForNonRetriable`）与 `task-controls.js` |

@@ -7,7 +7,7 @@
  *
  * 四条都是"改错了不会立刻报错，只会在发版那天变成事故"的东西：
  *
- *   1. **版本号三处一致且是合法 semver**：`server/package.json`、`app/pubspec.yaml`
+ *   1. **版本号两处一致且是合法 semver**：`server/package.json`、`app/pubspec.yaml`
  *      两处的核心版本必须相同；只允许 `X.Y.Z` 与标准预发布 `X.Y.Z-alpha|beta|rc.N`，
  *      不许出现 `-win` / `-macos` / 日期后缀。
  *      踩过的坑：为了区分平台产物给版本号加后缀，结果应用内更新比较版本时永远
@@ -44,6 +44,10 @@ export const LOCKED = Object.freeze({
  */
 const SEMVER = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 
+// 取自正式标签 v2.1.3 的 app/pubspec.yaml。正式发布后同步这条基线，
+// 让浅克隆和无 Git 的打包副本也能校验，不能由待检查的 pubspec 自证。
+const PUBLISHED = Object.freeze({ core: '2.1.3', build: 36 });
+
 function readText(file) {
   try {
     return fs.readFileSync(file, 'utf8');
@@ -63,11 +67,13 @@ function exists(file) {
 
 /** 从 pubspec.yaml 取 `version:`（`2.1.3+36` 里的核心版本是 `2.1.3`）。 */
 export function parsePubspecVersion(text) {
-  const m = /^version:\s*(\S+)\s*$/m.exec(text ?? '');
+  const m = /^version:[ \t]*(\S+)[ \t]*$/m.exec(text ?? '');
   if (!m) return null;
   const raw = m[1];
-  const [core, build] = raw.split('+');
-  return { raw, core, build: build ?? null };
+  const plus = raw.indexOf('+');
+  return plus < 0
+    ? { raw, core: raw, build: null }
+    : { raw, core: raw.slice(0, plus), build: raw.slice(plus + 1) };
 }
 
 /** 从 package.json 取版本（解析失败返回 null，由调用方报红）。 */
@@ -129,8 +135,14 @@ export function checkReleaseMeta({ root = ROOT } = {}) {
   if (pubspec && !SEMVER.test(pubspec.core)) {
     problems.push(`app/pubspec.yaml 的 version "${pubspec.raw}" 核心部分不是合法 semver（${SEMVER_HINT}）`);
   }
-  if (pubspec?.build != null && !/^\d+$/.test(pubspec.build)) {
-    problems.push(`app/pubspec.yaml 的 build 号 "${pubspec.build}" 必须是纯数字（Flutter 的 +N 只认整数）`);
+  if (pubspec) {
+    const { build, core } = pubspec;
+    const number = Number(build);
+    if (!build || !/^[1-9]\d*$/.test(build) || !Number.isSafeInteger(number)) {
+      problems.push(`app/pubspec.yaml 的 build 号 "${build ?? '(缺失)'}" 必须是纯数字正整数（+N）`);
+    } else if (number < PUBLISHED.build || (core !== PUBLISHED.core && number === PUBLISHED.build)) {
+      problems.push(`app/pubspec.yaml 的 build 号 ${build} 不符合已发布基线 ${PUBLISHED.core}+${PUBLISHED.build}，同版可保持，换版必须递增`);
+    }
   }
   if (pkgVersion && pubspec && pkgVersion !== pubspec.core) {
     problems.push(`版本号不一致：server ${pkgVersion} ≠ app ${pubspec.core}（发版前必须同步）`);

@@ -90,6 +90,46 @@ test('(b) 名单内：等于上限通过，上限 + 1 判红', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('历史文件即使低于名单上限，也不能超过基准提交的实际行数', () => {
+  const root = makeRoot();
+  const file = 'server/src/legacy.js';
+  const ratchet = { entries: { [file]: 625 } };
+  const baseLines = new Map([[file, 600]]);
+  try {
+    for (const size of [599, 600, 601]) {
+      mk(root, file, size);
+      const { problems } = checkFileSizes({ root, ratchet, baseLines });
+      if (size <= 600) assert.deepEqual(problems, []);
+      else assert.match(problems.join(' '), /legacy\.js.*601 > 600/);
+    }
+    mk(root, 'server/src/runner/old.js', 910);
+    mk(root, 'server/src/runner/new.js', 501);
+    baseLines.set('server/src/runner/old.js', 900);
+    baseLines.set('server/src/runner/new.js', 0);
+    const { problems } = checkFileSizes({ root, ratchet, baseLines });
+    assert.match(problems.join(' '), /old\.js.*910 > 900/);
+    assert.match(problems.join(' '), /new\.js.*501 > 500/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CI 体积检查覆盖已提交变更，使用推送前或 PR 目标提交', () => {
+  const yaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const job = yaml.split(/\r?\n  server:\s*\r?\n/)[1]?.split(/\r?\n  [\w-]+:\s*\r?\n/)[0] ?? '';
+  assert.match(job, /RATCHET_BASE:.*github\.event\.pull_request\.base\.sha.*github\.event\.before/);
+  assert.match(job, /git fetch --no-tags --depth=1 origin "\$RATCHET_BASE"/);
+  assert.match(job, /node scripts\/check-style\.mjs --ratchet-base="\$RATCHET_BASE"/);
+});
+
+test('指定不存在的体积基准必须判红，不能静默退回有余量的名单', () => {
+  const run = spawnSync(process.execPath, [CHECK_STYLE, '--ratchet-base=missing-orbis-baseline-ref'], {
+    encoding: 'utf8', cwd: REPO_ROOT,
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stdout + run.stderr, /基准.*missing-orbis-baseline-ref/);
+});
+
 test('(c) 文案词典不参与体积检查（同一目录外的 big.dart 照样红）', () => {
   const root = makeRoot();
   mk(root, 'app/lib/l10n/strings/foo.dart', 900);
@@ -175,6 +215,50 @@ test('(f) tighten：删幽灵与小文件、只降不升、保留 _comment 与�
   assert.ok(!after.some((p) => p.includes('lower.js')), 'lower.js 收紧后已经在上限内');
   assert.ok(!after.some((p) => p.includes('huge.js')), 'huge.js 收紧后已经在上限内');
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('纯模块的 IO、时钟和未注册用例能分别判红', () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root, 'scripts'));
+    for (const name of ['check-style.mjs', 'file-size-ratchet.mjs', 'style-guards.mjs']) {
+      fs.copyFileSync(path.join(REPO_ROOT, 'scripts', name), path.join(root, 'scripts', name));
+    }
+    write(root, 'scripts/file-size-ratchet.json', '{"entries":{}}');
+    const modules = ['task-next-action', 'task-file-claims', 'task-critic-verdict', 'task-transport'];
+    for (const module of modules) {
+      write(root, `server/src/tasks/${module}.js`,
+        '/** fixture */\nimport fs from "node:fs/promises";\nexport const nowMs = Date.now();');
+      write(root, `server/tests/${module}.mjs`, `import '../src/tasks/${module}.js';`);
+    }
+    write(root, 'server/tests/all.mjs', "// 'task-next-action',\nconst TESTS = [];");
+    const run = spawnSync(process.execPath, [path.join(root, 'scripts/check-style.mjs')], {
+      cwd: root, encoding: 'utf8',
+    });
+    assert.equal(run.status, 1);
+    const diagnostics = run.stdout.split(/\r?\n/);
+    for (const module of modules) {
+      for (const reason of ['禁止引入 IO', '禁止直接调用 Date.now()', '未在 server/tests/all.mjs 注册']) {
+        assert.ok(diagnostics.some((l) => l.includes(`${module}.js`) && l.includes(reason)),
+          `${module} 没有拦下 ${reason}`);
+      }
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('会话键、MCP 限制和健康请求下沉后不能再反向导入调用方', () => {
+  const source = (file) => fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+  for (const [file, forbidden] of [
+    ['server/src/runner/session-lanes.js', './runner-utils.js'],
+    ['server/src/runner/runner-utils.js', './session-lanes.js'],
+    ['server/src/mcp-credentials.js', './mcp.js'],
+    ['app/lib/server/port_picker.dart', 'launcher.dart'],
+  ]) {
+    const dependencies = [...source(file).matchAll(/^\s*(?:import|export)\s+(?:[^;]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)];
+    assert.ok(!dependencies.some((m) => m[1] === forbidden), `${file} 反向依赖 ${forbidden}`);
+  }
 });
 
 test('(g) 真实仓库：check-style 退出码 0，strict 无问题，名单有序且收紧幂等', () => {

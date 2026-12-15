@@ -139,6 +139,18 @@ test('★ 端到端：write 后一致；加一个文件后 --check 判红', () =
   assert.equal(syncMap({ root }).status, 'consistent', '写完之后必须是一致的');
   assert.equal(syncMap({ root, write: false }).changed, false, '一致时不该再动文件');
 
+  // 旧版地图的手写区有 CRCRLF。重复回车会让 Git 把整份文件当作非文本。
+  put('docs/MODULE-MAP.md', doc.replace(/\r\n/g, '\r\r\n'));
+  assert.equal(syncMap({ root }).status, 'stale', '重复回车需要修复');
+  syncMap({ root, write: true });
+  assert.equal(fs.readFileSync(path.join(root, 'docs/MODULE-MAP.md'), 'utf8'), doc);
+  assert.equal(syncMap({ root, write: true }).changed, false);
+  // Linux 检出 LF 正常，显式生成时仍统一写成 CRLF。
+  put('docs/MODULE-MAP.md', doc.replace(/\r\n/g, '\n'));
+  assert.equal(syncMap({ root }).status, 'consistent');
+  syncMap({ root, write: true });
+  assert.equal(fs.readFileSync(path.join(root, 'docs/MODULE-MAP.md'), 'utf8'), doc);
+
   // 新增一个文件 → 地图过期
   put('server/src/b.js', '/**\n * 丙模块。\n */\n');
   assert.equal(syncMap({ root }).status, 'stale');

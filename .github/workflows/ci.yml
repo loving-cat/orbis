@@ -92,6 +92,15 @@ jobs:
           # 模块地图（docs/MODULE-MAP.md 的全量索引段）必须和源码一致：
           # 文件加了没登记、文件头改了没同步，都在这里红。修法见输出的那一行。
           node scripts/sync-module-map.mjs --check
+      # CI 检出的是提交后的文件。用事件里的基准 SHA 比较整批变更，只额外取一个快照；强推时旧 before 可能已被回收，只在非 forced 推送与 PR 上运行。
+      - name: Check file growth across the push or pull request
+        if: runner.os == 'Linux' && github.event.created != true && (github.event_name == 'pull_request' || github.event.forced != true)
+        env:
+          RATCHET_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin "$RATCHET_BASE"
+          node scripts/check-style.mjs --ratchet-base="$RATCHET_BASE"
       - name: Third-party license ledger
         # 两件事：① 不许 GPL/AGPL/未声明许可证随包分发（规格 §14.2）；
         # ② 清单必须跟机器对得上 —— 加了依赖、忘了重新生成 docs/LICENSES.md 就红。

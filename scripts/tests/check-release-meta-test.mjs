@@ -131,6 +131,30 @@ test('★ 平台后缀 / 其它非标后缀必红（不是合法 semver）', () 
   assert.ok(r.problems.some((p) => /build 号 .* 必须是纯数字/.test(p)), r.problems.join(' | '));
 });
 
+function versionPair(core, suffix) {
+  return check({
+    'server/package.json': JSON.stringify({ version: core }),
+    'app/pubspec.yaml': `version: ${core}${suffix}\r\n`,
+  }).problems;
+}
+
+test('离线副本也要求唯一的正整数构建号，不能截掉多余后缀', () => {
+  for (const suffix of ['', '+', '+0', '+-1', '+1.5', '+abc', '+36+37', '+36+', '+9007199254740992']) {
+    const problems = versionPair('2.1.3', suffix);
+    assert.ok(problems.some((p) => /build 号/.test(p)), `误放行 2.1.3${suffix}`);
+  }
+});
+
+test('以已发布的 2.1.3+36 为准，同版可保持，不能回退，换版本必须递增', () => {
+  assert.deepEqual(versionPair('2.1.3', '+36'), []);
+  assert.deepEqual(versionPair('2.1.3', '+37'), []);
+  assert.match(versionPair('2.1.3', '+35').join(' '), /build 号.*36/);
+  for (const core of ['2.1.4', '2.2.0-rc.1']) {
+    assert.match(versionPair(core, '+36').join(' '), /build 号.*36/);
+    assert.deepEqual(versionPair(core, '+37'), []);
+  }
+});
+
 test('★ Android applicationId 被改必红', () => {
   const { problems } = check({
     'app/android/app/build.gradle.kts': 'android { defaultConfig { applicationId = "com.example.orbis" } }',

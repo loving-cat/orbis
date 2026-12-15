@@ -1,5 +1,5 @@
 /**
- * 文件体积棘轮（纯逻辑：只读文件，不打印、不 exit、不写盘）。
+ * 文件体积棘轮。只读工作树与本地 Git 对象，不写盘。
  *
  *   node scripts/check-style.mjs            # 接入点在这里，本文件不单独跑
  *   node scripts/check-style.mjs --tighten-ratchet   # 只收紧名单
@@ -14,15 +14,15 @@
  *
  * 所以这里用棘轮而不是一刀切上限：
  *   · 新文件 <= 500 行 —— 不许再制造新的超大文件；
- *   · 历史大文件记在名单里，**只降不升** —— 现在的行数就是上限，动了就不能再涨；
- *   · 降到 450 行以下（移出线，不是 500）才从名单里摘掉 —— 451-500 行的文件
- *     必须留在名单里并带余量，否则修一行 bug 立刻撞上“新文件 500 行”那条。
+ *   · 历史大文件同时受名单和基准实际行数约束，不能消费历史上限里的余量；
+ *   · 名单内文件降到 450 行及以下才移出。
  *
  * ## 为什么判定逻辑单独成文件
  *
  * `check-style.mjs` 是顶层面板脚本（一 import 就执行），没法单测。
  * 这三个函数只吃入参、只吐结果，`scripts/tests/check-style-test.mjs` 直接调。
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -37,20 +37,38 @@ const SCAN_ROOTS = Object.freeze([
   ['app/lib', '.dart'],
 ]);
 
-/**
- * 排除清单。
- *
- *   · `app/lib/l10n/strings/*.dart` —— 纯文案词典，行数只反映词条多少；
- *   · `server/src/pi-runner.js` —— 已有 850 行预算，那条更严；
- *   · `server/src/runner/*.js` —— 已有 1350 行预算，同理。
- *
- * 不重叠地守同一件事，免得同一个文件因为两套口径给出两个结论。
- */
-function isExcluded(rel) {
-  if (/^app\/lib\/l10n\/strings\/[^/]+\.dart$/.test(rel)) return true;
-  if (rel === 'server/src/pi-runner.js') return true;
-  if (/^server\/src\/runner\/[^/]+\.js$/.test(rel)) return true;
-  return false;
+/** runner 另有固定预算。对比历史时也要防止旧模块反弹或新模块超过 500 行。 */
+function isRunner(rel) {
+  return rel === 'server/src/pi-runner.js' || /^server\/src\/runner\/[^/]+\.js$/.test(rel);
+}
+
+/** 一次批量读基准 blob。用字节长度切分，避免 UTF-8 注释和末行换行影响计数。 */
+function readBaseLines(root, ref, files) {
+  const git = (args, input) => execFileSync('git', args, {
+    cwd: root, input, maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+  });
+  const commit = git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).toString().trim();
+  const batch = git(['cat-file', '--batch'], files.map((rel) => `${commit}:${rel}\n`).join(''));
+  const counts = new Map();
+  let pos = 0;
+  for (const rel of files) {
+    const end = batch.indexOf(10, pos);
+    if (end === -1) throw new Error(`缺少 ${rel} 的 Git 对象`);
+    const header = batch.toString('utf8', pos, end);
+    pos = end + 1;
+    if (header.endsWith(' missing')) {
+      counts.set(rel, 0);
+      continue;
+    }
+    const match = /^[a-f0-9]+ blob (\d+)$/.exec(header);
+    if (!match) throw new Error(`无法读取 ${rel} 的基准内容`);
+    const next = pos + Number(match[1]);
+    if (batch[next] !== 10) throw new Error(`${rel} 的 Git 对象不完整`);
+    counts.set(rel, countLines(batch.toString('utf8', pos, next)));
+    pos = next + 1;
+  }
+  return counts;
 }
 
 function walk(root, rel, ext, out) {
@@ -77,7 +95,8 @@ function walk(root, rel, ext, out) {
 function scanFiles(root) {
   const files = [];
   for (const [dir, ext] of SCAN_ROOTS) walk(root, dir, ext, files);
-  return files.filter((rel) => !isExcluded(rel)).sort();
+  // 纯文案词典的行数只反映词条数量。
+  return files.filter((rel) => !/^app\/lib\/l10n\/strings\/[^/]+\.dart$/.test(rel)).sort();
 }
 
 /**
@@ -100,7 +119,7 @@ function entriesOf(ratchet) {
  * 检查：
  *
  *   规则 A：不在名单里的文件超过 `maxNewLines` → 判红（别再养成大文件）；
- *   规则 B：在名单里的文件超过名单上限 → 判红（只降不升）；
+ *   规则 B：同时检查名单上限和基准提交里的真实行数，以较小值为准。
  *   规则 C：名单里的路径不存在 → 判红（名单在撒谎）；
  *           名单里的文件已降到 `floor` 及以下 → 只提示；`strictRatchet` 时判红。
  *
@@ -113,6 +132,8 @@ export function checkFileSizes({
   maxNewLines = 500,
   floor = 450,
   strictRatchet = false,
+  baseRef = fs.existsSync(path.join(root, '.git')) ? 'HEAD' : null,
+  baseLines = null,
 } = {}) {
   const problems = [];
   const hints = [];
@@ -120,18 +141,31 @@ export function checkFileSizes({
   const entries = [];
   const seen = new Set();
 
-  for (const rel of scanFiles(root)) {
+  const files = scanFiles(root);
+  if (baseLines === null && baseRef !== null) {
+    try {
+      baseLines = readBaseLines(root, baseRef, files.filter((rel) => Object.hasOwn(limits, rel) || isRunner(rel)));
+    } catch (err) {
+      problems.push(`读取体积基准 ${baseRef} 失败，请确认本地有该提交（${err.message}）`);
+    }
+  }
+
+  for (const rel of files) {
     let lines;
     try {
       lines = countLines(fs.readFileSync(path.join(root, rel), 'utf8'));
-    } catch {
-      continue; // 读不到就当没这个文件，不在这层制造假红
+    } catch (err) {
+      problems.push(`无法统计文件行数：${rel}（${err.message}）`);
+      continue;
     }
     const limit = Object.prototype.hasOwnProperty.call(limits, rel) ? limits[rel] : null;
     seen.add(rel);
     entries.push({ path: rel, lines, limit });
 
-    if (limit === null) {
+    const previous = baseLines?.get(rel);
+    const runner = isRunner(rel);
+    const historicalRunner = runner && (previous === undefined || previous > maxNewLines);
+    if ((limit === null && !historicalRunner) || previous === 0) {
       if (lines > maxNewLines) {
         problems.push(
           `新文件超出体积上限：${rel}（${lines} > ${maxNewLines}）`
@@ -141,6 +175,10 @@ export function checkFileSizes({
       continue;
     }
 
+    if (previous !== undefined && lines > previous) {
+      problems.push(`历史大文件净增长：${rel}（${lines} > ${previous}），请将新增逻辑拆到独立模块`);
+    }
+    if (limit === null) continue;
     if (lines > limit) {
       problems.push(
         `超出体积棘轮：${rel}（${lines} > ${limit}）`

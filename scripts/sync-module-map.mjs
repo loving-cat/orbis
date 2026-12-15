@@ -23,7 +23,7 @@
  *     `。`/`；` 或 90 字；
  *   · 没有文件头的记为「(无文件头说明)」—— 这是提示，不是错误（不在这里判红，
  *     文件头要求由 check-style 对纯逻辑模块把关）；
- *   · 只改 `<!-- module-map:auto:start -->` 与 `…:end -->` 之间的内容，其余一个字不碰。
+ *   · 仅替换 `<!-- module-map:auto:start -->` 与 `…:end -->` 之间的内容，写入时统一整份文档的换行。
  *
  * ## 与 check-spec-progress 的分工
  *
@@ -145,11 +145,11 @@ export function splice(docText, section) {
   const start = docText.indexOf(START);
   const end = docText.indexOf(END);
   if (start < 0 || end < 0 || end < start) return { ok: false, text: docText };
-  // 仓库的文档一律 CRLF：生成段自己也要转，不能只把首尾拼接处写成 CRLF
-  const body = String(section).replace(/\r\n/g, '\n').split('\n').join('\r\n');
+  // 手写区的重复回车也会影响 Git 对整份文件的文本识别。保留手写内容，只统一行尾。
   const before = docText.slice(0, start + START.length);
   const after = docText.slice(end);
-  return { ok: true, text: `${before}\r\n${body}\r\n${after}` };
+  const text = `${before}\n${section}\n${after}`.replace(/\r*\n/g, '\r\n');
+  return { ok: true, text };
 }
 
 /**

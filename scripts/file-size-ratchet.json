@@ -14,7 +14,6 @@
     "app/lib/screens/scan_screen.dart": 500,
     "app/lib/screens/settings_screen.dart": 925,
     "app/lib/server/launcher.dart": 700,
-    "app/lib/task_run_models.dart": 475,
     "app/lib/theme.dart": 600,
     "app/lib/widgets/ask_card.dart": 500,
     "app/lib/widgets/attachment_view.dart": 575,

@@ -15,35 +15,31 @@
 
 ### 1.1 文件体积：新文件 <= 500 行，历史大文件只降不升
 
-- **规则**：新文件不超过 500 行。已经在名单里的历史大文件，行数只许降不许涨；
-  降到 450 行（移出线是 450，不是 500）以下才从名单移出 —— 451–500 行的文件
-  必须留着余量，否则改一行 bug 就会撞上“新文件 500 行”那条。
+- 新运行时文件不超过 500 行。历史名单中的文件同时受 `scripts/file-size-ratchet.json` 上限和
+  基准提交实际行数约束，取两者中较小的值。降到 450 行及以下才移出名单。
+  `pi-runner.js` 和 `runner` 中原先超过 500 行的模块也按实际行数防止增长。
+  纯文案词典不参与体积检查。
   当前 >= 2000 行的有 7 个，是这块的重点：
   `app/lib/screens/chat_screen.dart`、`app/lib/app_state.dart`、`server/src/store.js`、
   `server/src/tasks/task-supervisor.js`、`server/src/tools.js`、`server/src/http.js`、
   `app/lib/widgets/room_panel.dart`。
-- **检查**：`node scripts/check-style.mjs`（名单：`scripts/file-size-ratchet.json`）
-- **红了怎么办**：把新逻辑拆成独立模块再注册，别往大文件里塞。确实这次拆不开，
-  按下面的口子抬上限。
+- `node scripts/check-style.mjs` 默认将工作树与本地 `HEAD` 比较，包含已暂存的修改。
+  审查已提交的改动时用 `node scripts/check-style.mjs --ratchet-base=HEAD~1`，
+  也可指定其他基准提交。显式指定的提交必须在本地可读。无 Git 副本仅检查静态上限。
+  CI 在 Linux 上额外对比推送前的提交或 PR 目标提交，覆盖整批变更。首次创建分支没有历史基准时保留常规检查。
+- 超出基准或列表上限时，将新增逻辑拆成独立模块；调整 `scripts/file-size-ratchet.json` 不会豁免与基准提交的净增长检查。
+- 禁止为了压缩行数而删除或掏空 `★` 踩坑/不变量注释；确实需要先拆再改时，先做纯重构拆出子模块。
+- 名单上限只降不升，日常收紧与清理已达标条目（<= 450 行）用：
+  `node scripts/check-style.mjs --tighten-ratchet`（会顺带摘掉已删除和已降到移出线以下的条目）。
 
-#### 抬上限的口子（允许，但要留痕）
+### 1.2 纯逻辑模块的依赖、时钟与回归测试
 
-- 允许手工上调 `scripts/file-size-ratchet.json` 里的数字；
-- **同一笔提交的说明里必须有一行**，格式固定，review 时逐字核对：
-
-  ```
-  ratchet-raise: <路径> <旧>→<新>，原因：<为什么这次拆不开>
-  ```
-
-- 不允许为了让 CI 变绿而悄悄改 JSON。收紧用
-  `node scripts/check-style.mjs --tighten-ratchet`（只降不升，会顺带摘掉已删除
-  和已降到移出线以下的条目）。
-
-### 1.2 纯逻辑模块：不碰 IO / store / config，不偷读时钟，必须有同名回归测试
-
-- **规则**：纯逻辑模块独立成叶子文件，文件头写清“为什么这么切”；不引 store/config/IO，
-  不直接调 `Date.now()`（时钟通过参数注入）；必须有 `server/tests/` 下的同名回归测试。
-- **检查**：`node scripts/check-style.mjs`（`PURE_MODULES` 清单）
+- 纯逻辑模块在文件头说明边界，不引入 store、config 或 IO。时钟由参数传入，
+  允许使用 `now = Date.now()` 作为可注入的默认值。
+- 在 `scripts/check-style.mjs` 的 `PURE_MODULES` 登记模块，回归默认放在 `server/tests/` 下的
+  同名 `.mjs` 文件。共用一套业务夹具或保留测试子目录时，用 `TEST_OVERRIDES` 明确映射。
+  所有对应测试必须在 `server/tests/all.mjs` 注册。
+- 运行 `node scripts/check-style.mjs` 校验登记、依赖和时钟。
 - **红了怎么办**：把 IO、随机、时钟移到调用方；补一个真会失败的测试，别写空壳。
 
 ### 1.3 runner 单向依赖与行数预算
@@ -139,9 +135,12 @@
 
 ### 1.15 发版元数据锁定
 
-- **规则**：`server/package.json` 与 `app/pubspec.yaml` 版本一致且都是合法 semver
-  （允许标准预发布 `X.Y.Z-alpha|beta|rc.N`，禁 `-win` / `-macos` / 日期后缀）；
-  Android `applicationId`、macOS `PRODUCT_BUNDLE_IDENTIFIER`、Windows Inno `AppId` 三个
+- `server/package.json` 与 `app/pubspec.yaml` 的核心版本一致且都是合法 semver，
+  允许标准预发布 `X.Y.Z-alpha|beta|rc.N`，禁 `-win`、`-macos` 和日期后缀。
+  Flutter 版本必须带一个正整数构建号 `+N`。当前正式版基线为 `2.1.3+36`，
+  同版开发可保持 `+36`，更换核心版本必须递增。每次正式发布后按正式标签的
+  `app/pubspec.yaml` 同步 `scripts/check-release-meta.mjs` 中的 `PUBLISHED`，供无 Git 副本校验。
+- Android `applicationId`、macOS `PRODUCT_BUNDLE_IDENTIFIER`、Windows Inno `AppId` 三个
   身份标识不许改（后果见 `docs/RELEASE.md` §6）。
 - **检查**：`node scripts/check-release-meta.mjs`（CI 的 server job）
 - **红了怎么办**：版本号只改一处就补另一处；三个标识确实要改，先读 `docs/RELEASE.md`
