@@ -145,8 +145,11 @@ export function createTaskCommands({ store, runner, taskRuns = null, commandDir 
         if (replayed?.ok) return { status: 200, body: { ...replayed.payload, replayed: true } };
         if (cached.command.stage === 'pending' || cached.command.stage === 'failed') {
           // 可能已执行但事实没落盘：只有确认任务从未变动才允许重试
+          // 取消可在父记录已提交、某个子记录不可读时中断。只补齐同一版本、同一信封的余下子树。
+          const resumeCancel = type === 'cancel' && cached.command.stage === 'failed'
+            && cached.command.error === 'scan_incomplete' && run?.state === 'cancelled' && run.revision === expectedRevision;
           const beforeSequence = cached.command.beforeSequence;
-          if (typeof beforeSequence === 'number' && run && run.sequence !== beforeSequence) {
+          if (!resumeCancel && typeof beforeSequence === 'number' && run && run.sequence !== beforeSequence) {
             return fail(409, 'COMMAND_INDETERMINATE', '命令可能已生效但无法确认，拒绝重放');
           }
         }
@@ -264,7 +267,7 @@ export function createTaskCommands({ store, runner, taskRuns = null, commandDir 
           : type === 'resume'
             ? (after?.state !== 'paused_user' && after?.state !== 'paused_budget')
             : type === 'cancel'
-              ? after?.state === 'cancelled'
+              ? result?.ok === true && after?.state === 'cancelled'
               : type === 'input'
                 ? !(after?.openGates ?? []).some((g) => g.kind === 'input' && g.ref === String(body?.ref ?? ''))
                 : type === 'revision'
@@ -276,7 +279,7 @@ export function createTaskCommands({ store, runner, taskRuns = null, commandDir 
                       : type === 'approve_checkpoint'
                         ? result?.ok === true
                       : !(after?.openGates ?? []).some((g) => g.kind === 'approval' && g.ref === String(body?.ref ?? ''));
-        if (!(effectApplied || result?.applied === true)) {
+        if (result?.code === 'scan_incomplete' || !(effectApplied || result?.applied === true)) {
           commands.write({ ...pendingRecord, stage: 'failed', error: String(result?.code ?? 'EFFECT_NOT_APPLIED') });
           if (result && result.ok === false) {
             // 语义性拒绝（状态不允许这个控制）是 409，不是服务端故障。

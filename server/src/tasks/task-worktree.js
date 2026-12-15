@@ -35,6 +35,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { locateGit, resolveRepoLayout } from '../git-ops.js';
 import { repoTrustVerdict, insideRoot, insideRealRoot } from '../repo-trust.js';
+import { incompleteScan, taskQuery } from './task-run-query.js';
 import { acquireRepoWrite, releaseRepoWrite } from '../repo-lock.js';
 import {
   WORKTREE_DIR_NAME, worktreeBranchOf, worktreeRelPathOf,
@@ -738,7 +739,7 @@ export function createWorktreeManager({
    * ★ 只有 `status === 'active'` 才丢改动；`conflict` / `preserved_dirty_main`
    *   是「成果已验收但没合进去」，分支必须留着。
    */
-  async function cleanupWorktree({ taskRun, taskRuns = null, reason = '' } = {}) {
+  async function cleanupWorktree({ taskRun, taskRuns = null, reason = '', pruning = false } = {}) {
     const note = taskRun?.worktree ?? null;
     if (!note?.worktreePath) return { ok: true, status: 'none' };
     if (note.status !== 'active') {
@@ -748,6 +749,13 @@ export function createWorktreeManager({
     if (!inspected.ok) return { ok: false, status: note.status, code: inspected.code, text: inspected.text };
     const { layout } = inspected;
     const locked = await withLock(layout.commonDir, taskRun.id, async () => {
+      // 等待仓库锁期间，启动扫描选出的取消记录可能被替换或损坏。
+      if (pruning) {
+        const current = taskRuns?.read?.(taskRun.id)?.taskRun;
+        if (current?.state !== 'cancelled' || current.storeVersion !== taskRun.storeVersion
+          || current.worktree?.status !== 'active' || current.worktree.worktreePath !== note.worktreePath
+          || current.worktree.branch !== note.branch) return { stale: true };
+      }
       await removeWorktree(layout, note.worktreePath, { force: true });
       // 作废的未交付分支：允许 -D（它没有验收成果，留着只会越积越多）
       await git(layout.root, ['branch', '-D', note.branch]);
@@ -757,6 +765,7 @@ export function createWorktreeManager({
       const branchLeft = (await git(layout.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${note.branch}`])).ok;
       return { dirLeft, branchLeft };
     });
+    if (locked.value?.stale) return { ok: false, code: 'stale_worktree', text: '任务已变化，已保留工作区' };
     const leftovers = locked.ok
       ? [locked.value?.dirLeft ? '目录还在（可能有文件被占用）' : '', locked.value?.branchLeft ? `分支 ${note.branch} 还在` : '']
         .filter(Boolean).join('，')
@@ -788,25 +797,16 @@ export function createWorktreeManager({
   }
 
   /**
-   * 启动时扫一遍残留：任务**已取消**、worktree 却还挂着 active 的，作废清理。
-   *
-   * 残留从哪来：取消时进程正好崩了 / 当时目录被占用没删掉（`cleanupWorktree`
-   * 会把它留在 active 并记下 cleanupError，等这里再试一次）。
-   *
-   * ★ 已完成（completed）但 worktree 还是 active 的**绝不碰**：那是验收通过却没走到合入的成果
-   *   （例如中途关过 ORBIS_TASK_WORKTREE）。作废清理用的是 `branch -D`，会把成果直接删掉。
-   *   只报出来（`unmerged`），留给人处理。
-   * ★ 冲突 / 等主仓 / 合入失败这些非 active 状态的分支一律保留（同 cleanupWorktree）；
-   *   未终态任务的 worktree 是活的，更不能碰。
+   * 取消中断时可能留下 active 工作区。已完成未合入、冲突和活跃任务一律保留。
    *
    * @returns {Promise<{pruned:string[], kept:string[], unmerged:string[], errors:Array<{taskRunId:string, text:string}>}>}
    */
   async function pruneOrphanWorktrees({ taskRuns } = {}) {
     const report = { pruned: [], kept: [], unmerged: [], errors: [] };
     if (!taskRuns || !gitFile.ok) return report;
-    const scan = taskRuns.listAll?.();
-    const all = scan?.taskRuns ?? scan ?? [];
-    for (const run of all) {
+    const view = taskQuery(taskRuns);
+    if (!view.complete) return { ...report, ...incompleteScan(view) };
+    for (const run of view.taskRuns) {
       const note = run?.worktree;
       if (!note?.worktreePath || note.status !== 'active') continue;
       if (run.state === 'completed') {
@@ -818,16 +818,14 @@ export function createWorktreeManager({
         continue;
       }
       try {
-        const out = await cleanupWorktree({ taskRun: run, taskRuns, reason: '启动扫描：任务已取消' });
+        const out = await cleanupWorktree({ taskRun: run, taskRuns, reason: '启动扫描：任务已取消', pruning: true });
         if (out.ok) report.pruned.push(run.id);
         else report.errors.push({ taskRunId: run.id, text: out.text ?? '' });
       } catch (err) {
         report.errors.push({ taskRunId: run.id, text: String(err?.message ?? err) });
       }
     }
-    if (report.unmerged.length) {
-      log('这些已完成任务的 worktree 没合入主仓（已保留，不清理）：', report.unmerged.join(', '));
-    }
+    if (report.unmerged.length) log('已保留未合入主仓的已完成任务 worktree：', report.unmerged.join(', '));
     return report;
   }
 

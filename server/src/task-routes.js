@@ -6,6 +6,7 @@
  */
 import { config } from './config.js';
 import { projectTaskRun } from './tasks/task-transport.js';
+import { scanMeta, taskQuery } from './tasks/task-run-query.js';
 import { createTaskCommands } from './tasks/task-commands.js';
 import { createRequestReceipts } from './tasks/task-request-receipts.js';
 import { createRequestResultService } from './tasks/task-request-result.js';
@@ -32,52 +33,17 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
     }
     if (pathname !== '/api/task-runs' && !pathname.startsWith('/api/task-runs/')) return false;
 
-    /**
-     * 扫一次磁盘，建好按 id 和按父任务的两个索引。
-     *
-     * ★ 为什么需要：`listAll()` 会对每个文件做 readFileSync + JSON.parse +
-     *   完整契约校验。原来 `snapshotOf` 在**每条**任务上都调一次它来找子任务，
-     *   列表接口于是变成 O(N²) 次文件读 —— 500 条时实测 3 秒级，
-     *   而且全程同步阻塞事件循环，所有房间的流式输出都跟着卡住。
-     *   这里只扫一次，后续查询都是内存 Map 操作。
-     */
-    const scanIndex = () => {
-      const scan = store.taskRuns.listAll?.();
-      const runs = scan?.taskRuns ?? scan ?? [];
-      const byId = new Map();
-      /** parentTaskId -> 子任务数组，顺序与 runs 一致（等同原来 filter 的顺序） */
-      const kids = new Map();
-      for (const r of runs) {
-        byId.set(r.id, r);
-        if (r.parentTaskId) {
-          let arr = kids.get(r.parentTaskId);
-          if (!arr) kids.set(r.parentTaskId, (arr = []));
-          arr.push(r);
-        }
-      }
-      return { runs, byId, kids };
-    };
+    const scanIndex = () => taskQuery(store.taskRuns);
     const findRun = (id) => {
       const loaded = store.taskRuns.read(id);
       return loaded?.status === 'found' ? loaded.taskRun : null;
     };
-    const rootOf = (run, idx = null) => {
-      const rootId = run.rootTaskId ?? run.id;
-      if (rootId === run.id) return run;
-      // 根不在扫描结果里（损坏/缺失）时回落到直读，结果与原来相同
-      return idx?.byId.get(rootId) ?? findRun(rootId);
-    };
     const nameOf = (botId) => store.getBot?.(botId)?.name ?? '';
-    const snapshotOf = (run, idx = null, { detail = false } = {}) => {
-      let children = null;
-      try {
-        // 不传 idx 时（单条接口）仍是 1 次扫描，与原来相同
-        const i = idx ?? scanIndex();
-        children = (i.kids.get(run.id) ?? [])
-          .filter((r) => (r.parentRevision ?? r.revision) === run.revision);
-      } catch { children = null; }
+    const snapshotOf = (run, idx = scanIndex(), { detail = false } = {}) => {
+      const rootId = run.rootTaskId ?? run.id;
+      const root = rootId === run.id ? run : idx.byId.get(rootId) ?? null;
       return projectTaskRun(run, {
-        root: rootOf(run, idx), nameOf, children,
+        root, nameOf, children: idx.childrenOf(run), childrenComplete: idx.complete,
         // ★ C5：只有单条详情接口才投影 waterfall / telemetry / blackboard，
         //   列表接口保持轻量（否则每次列表都要把整棵树算一遍）。
         includeDetail: detail,
@@ -88,7 +54,7 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
     // ---- 列表：活跃/历史/全部；根预算统一由 rootOf -> projectTaskRun 解析
     if (pathname === '/api/task-runs' && req.method === 'GET') {
       const scope = url.searchParams.get('scope') ?? 'all';
-      const limit = Math.min(Number(url.searchParams.get('limit') ?? '200') || 200, 500);
+      const limit = Math.max(1, Math.min(Math.trunc(Number(url.searchParams.get('limit'))) || 200, 500));
       const encodeCursor = (item) => Buffer.from(JSON.stringify({ t: item.updatedAt ?? 0, id: item.id })).toString('base64url');
       const decodeCursor = (raw) => {
         if (!raw) return null;
@@ -99,11 +65,9 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
         return null;
       };
       const cursor = decodeCursor(url.searchParams.get('cursor'));
-      // ★ 只扫一次，整页共用。
-      //   注意不能写成 idx.runs.map(snapshotOf) —— Array.prototype.map
-      //   会把下标当第二个参数传进来，idx 就成了一个数字。
+      // 先取页再投影，避免为未返回的历史任务计算摘要。
       const idx = scanIndex();
-      const all = idx.runs.map((run) => snapshotOf(run, idx)).sort((a, b) => {
+      const all = [...idx.taskRuns].sort((a, b) => {
         const byTime = (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
         return byTime !== 0 ? byTime : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
       });
@@ -116,12 +80,12 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
             return time < cursor.t || (time === cursor.t && t.id > cursor.id);
           })
         : base;
-      const tasks = filtered.slice(0, limit);
+      const tasks = filtered.slice(0, limit).map((run) => snapshotOf(run, idx));
       const hasMore = filtered.length > tasks.length;
       const nextCursor = hasMore && tasks.length > 0 ? encodeCursor(tasks[tasks.length - 1]) : null;
       return respond(send, res, 200, {
         tasks, serverName: config.serverName, serverInstanceId: config.serverInstanceId,
-        scope, complete: !hasMore, nextCursor,
+        scope, ...scanMeta(idx), hasMore, complete: idx.complete && !hasMore, nextCursor,
         activeCount: active.length, historyCount: history.length,
       });
     }
@@ -163,7 +127,10 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
       if (!out) return fail(res, 503, 'TASK_RUNTIME_OFF', '任务运行时未启用');
       if (!out.ok) return fail(res, 400, out.code ?? 'CREATE_FAILED', out.text ?? '建任务失败');
       const created = findRun(out.taskRunId);
-      return respond(send, res, 200, { task: created ? snapshotOf(created) : null, taskRunId: out.taskRunId });
+      const idx = scanIndex();
+      return respond(send, res, 200, {
+        task: created ? snapshotOf(created, idx) : null, taskRunId: out.taskRunId, ...scanMeta(idx),
+      });
     }
 
     const match = pathname.match(/^\/api\/task-runs\/([^/]+)(\/events|\/control)?$/);
@@ -173,13 +140,15 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
 
     // ---- 权威快照 / 事件游标
     if ((suffix === '' || suffix === '/events') && req.method === 'GET') {
-      const run = findRun(taskRunId);
-      if (!run) return fail(res, 404, 'TASK_RUN_NOT_FOUND', '任务不存在');
+      const loaded = store.taskRuns.read(taskRunId);
+      if (loaded.status === 'missing') return fail(res, 404, 'TASK_RUN_NOT_FOUND', '任务不存在');
+      if (loaded.status !== 'found') return fail(res, 503, 'TASK_RUN_UNREADABLE', '任务记录无法读取');
       const since = Number(url.searchParams.get('since') ?? '0') || 0;
-      const snapshot = snapshotOf(run, null, { detail: true });
+      const idx = scanIndex();
+      const snapshot = snapshotOf(loaded.taskRun, idx, { detail: true });
       const gap = since > 0 && Number(snapshot.storeVersion) - since > 1;
       return respond(send, res, 200, {
-        taskRun: snapshot, authoritative: true,
+        taskRun: snapshot, authoritative: idx.complete, ...scanMeta(idx),
         cursor: Number(snapshot.storeVersion ?? 0), gap,
         serverName: config.serverName, serverInstanceId: config.serverInstanceId,
       });
@@ -188,11 +157,17 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
     // ---- 任务级控制：薄翻译
     if (suffix === '/control' && req.method === 'POST') {
       const body = await readBody(req);
+      // 命令可能先写入回执、再构建响应，两份投影共用副作用之后的同一视图。
+      let idx;
       const out = await commands.handle({
-        taskRunId, body, device, findRun, snapshotOf,
+        taskRunId, body, device, findRun,
+        snapshotOf: (run) => snapshotOf(run, idx ??= scanIndex()),
       });
-      if (out.status >= 400) return fail(res, out.status, out.body.code ?? 'CONTROL_REJECTED', out.body.text ?? '控制被拒绝');
-      return respond(send, res, out.status, out.body);
+      if (out.status >= 400) {
+        const status = out.body.code === 'scan_incomplete' ? 503 : out.status;
+        return fail(res, status, out.body.code ?? 'CONTROL_REJECTED', out.body.text ?? '控制被拒绝');
+      }
+      return respond(send, res, out.status, idx ? { ...out.body, ...scanMeta(idx) } : out.body);
     }
 
     return respond(send, res, 404, { error: 'not found' });

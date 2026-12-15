@@ -43,7 +43,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { writeJsonAtomic, readJson, now } from '../util.js';
+import { writeJsonAtomic, now } from '../util.js';
+import { scanTaskRuns, taskSnapshot, TaskRunQuery } from './task-run-query.js';
 import { validateTaskRun } from './task-reduce.js';
 import {
   PHASE as ATTEMPT_PHASE,
@@ -145,19 +146,17 @@ export class StaleWriteError extends Error {
  * TaskRun 存储。
  */
 export class TaskRunStore {
+  #query = new TaskRunQuery();
+
   constructor({ dir, memory = false }) {
     if (!dir) throw new Error('TaskRunStore 需要 dir');
     this.dir = dir;
-    /**
-     * 内存模式（T2.3）：记录只活在 `cache` 里，不建目录也不落盘。
-     * 磁盘模式下的 `cache` 只是“少读一次盘”的优化；内存模式下它就是**唯一事实源**。
-     */
+    // 内存模式只使用 cache。磁盘模式下所有事务仍从文件读取。
     this.memory = memory === true;
     /** 事务队列：**整个读-改-写** 排在这里，不是只排文件写 */
     this.txChain = Promise.resolve();
     this.txDepth = 0;
     this.maxTxDepth = 0;
-    /** 内存缓存：避免同一事务里重复读盘 */
     this.cache = new Map();
   }
 
@@ -471,16 +470,13 @@ export class TaskRunStore {
     const nextVersion =
       Number.isInteger(previousVersion) ? previousVersion + 1 : (taskRun.storeVersion ?? 0) + 1;
     const record = { ...taskRun, storeVersion: nextVersion };
-    if (this.memory) {
-      this.cache.set(record.id, record);
-      return { ok: true, taskRun: record };
-    }
     try {
-      writeJsonAtomic(this.#fileOf(record.id), {
+      const snapshot = taskSnapshot(record);
+      if (!this.memory) writeJsonAtomic(this.#fileOf(record.id), {
         version: TASKRUN_STORE_VERSION,
-        taskRun: record,
+        taskRun: snapshot,
       });
-      this.cache.set(record.id, record);
+      this.#query.saved(this, snapshot);
       return { ok: true, taskRun: record };
     } catch (err) {
       return { ok: false, code: 'write_failed', text: `写盘失败：${err?.message || err}` };
@@ -765,50 +761,12 @@ export class TaskRunStore {
    *   此时**不能**据此宣称「没有重复任务」—— 去重必须保守失败。
    */
   listAll() {
-    if (this.memory) {
-      return {
-        taskRuns: [...this.cache.values()].map((r) => structuredClone(r)),
-        skipped: 0,
-        problems: [],
-        complete: true,
-      };
-    }
-    let names = [];
-    let listError = null;
-    try {
-      names = fs.readdirSync(this.dir);
-    } catch (err) {
-      // 目录读不出来：不是「空」，是「不确定」
-      if (err?.code === 'ENOENT') {
-        return { taskRuns: [], skipped: 0, problems: [], complete: true };
-      }
-      listError = err?.message || String(err);
-      return {
-        taskRuns: [],
-        skipped: 0,
-        problems: [{ id: null, status: 'dir_read_failed', detail: listError }],
-        complete: false,
-      };
-    }
+    return scanTaskRuns(this);
+  }
 
-    const taskRuns = [];
-    const problems = [];
-    for (const name of names) {
-      if (!name.endsWith('.json')) continue;
-      const id = name.slice(0, -'.json'.length);
-      const result = this.read(id);
-      if (result.status === LOAD_RESULT.found) {
-        taskRuns.push(result.taskRun);
-      } else if (result.status !== LOAD_RESULT.missing) {
-        problems.push({ id, status: result.status, detail: result.detail });
-      }
-    }
-    return {
-      taskRuns,
-      skipped: problems.length,
-      problems,
-      complete: problems.length === 0,
-    };
+  /** 同步查询视图。独立操作默认核对目录与每个文件的身份和变更时间。 */
+  queryView(options) {
+    return this.#query.view(this, options);
   }
 
   /**

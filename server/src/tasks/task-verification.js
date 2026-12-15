@@ -31,6 +31,7 @@
 import { VERIFY_KIND, PHASE, isMechanical } from './task-contract.js';
 import { completionSelectionOfResult } from './attempt-ledger.js';
 import { childrenOf } from './task-subtasks.js';
+import { incompleteScan } from './task-run-query.js';
 
 const isId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
 const isPositiveInt = (v) => Number.isInteger(v) && v > 0;
@@ -189,12 +190,15 @@ export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = n
     for (const ref of record.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: taskRun.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'current' });
   }
   if (taskRuns) {
-    for (const kid of childrenOf(taskRuns, taskRun) ?? []) {
-      if (kid?.state !== 'completed' || kid.parentTaskId !== taskRun.id) continue;
-      const loaded = taskRuns.read?.(kid.id);
-      const fresh = loaded?.status === 'found' ? loaded.taskRun : kid;
+    const kids = childrenOf(taskRuns, taskRun);
+    const unavailable = () => ({ ...incompleteScan(kids), refs: new Set(), entries: [], candidatePool: [], ledger });
+    if (!kids.complete) return unavailable();
+    for (const kid of kids) {
+      if (kid.state !== 'completed') continue;
+      const fresh = taskRuns.read ? taskRuns.read(kid.id)?.taskRun : kid;
+      if (fresh?.state !== 'completed' || fresh.storeVersion !== kid.storeVersion) return unavailable();
       const record = latestSettledWithArtifacts(fresh.attempts, { taskRunId: fresh.id, revision: fresh.revision });
-      for (const ref of record?.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: fresh.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'child', parentRevision: kid.parentRevision ?? null });
+      for (const ref of record?.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: kid.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'child', parentRevision: kid.parentRevision ?? null });
     }
   }
   const priorRecords = (taskRun?.attempts ?? [])
@@ -707,11 +711,11 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
   const ledger = trusted.ledger;
   const allowedRefs = trusted.refs;
   const expertReviews = scopedExpertReviews(taskRun, { revision, attemptId });
-
-  const verdicts = [];
-  const unmet = [];
-  const needsReview = [];
-  const blocked = [];
+  const verdicts = [], unmet = [], needsReview = [], blocked = [];
+  if (trusted.code === 'scan_incomplete') {
+    return { ...incompleteScan(trusted), passed: false, verdicts, unmet, needsReview, blocked: [trusted.text],
+      ledger: { attempts: [], rejected: [] }, evidenceSources: [], scopedAttemptId: attemptId };
+  }
 
   // 显式 attempt 是总入口范围：不存在/归属或版本不符/未结算/无账本，
   // 所有条件（含 expert）都拒绝，不能只让文件条件碰巧挡住。
@@ -720,12 +724,8 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
       verdicts.push({ id: condition.id, kind: condition.kind, verdict: VERDICT.blocked, detail: '显式指定的执行 ' + attemptId + ' 不存在、不属于当前任务/版本或未结算' });
       blocked.push(condition.description + '：显式执行范围无效（' + attemptId + '）');
     }
-    return {
-      passed: false, verdicts, unmet, needsReview, blocked,
-      ledger: { attempts: [], rejected: [] },
-      evidenceSources: [], explicitAttemptInvalid: true,
-      scopedAttemptId: attemptId,
-    };
+    return { passed: false, verdicts, unmet, needsReview, blocked, ledger: { attempts: [], rejected: [] },
+      evidenceSources: [], explicitAttemptInvalid: true, scopedAttemptId: attemptId };
   }
 
   if (trusted.claimErrors?.length) {
@@ -769,11 +769,7 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
   const passed = unmet.length === 0 && needsReview.length === 0 && blocked.length === 0;
 
   return {
-    passed,
-    verdicts,
-    unmet,
-    needsReview,
-    blocked,
+    passed, verdicts, unmet, needsReview, blocked,
     // 便于排查：账本里实际认了哪些尝试、拒了哪些
     ledger: { attempts: ledger.attempts.map((a) => a.attemptId), rejected: ledger.rejected },
     evidenceSources: trusted.entries,

@@ -37,6 +37,7 @@
  * 所以不会出现「全队都在等一条没人派的活」的死等。
  */
 import { createTaskRun } from './task-run-factory.js';
+import { incompleteScan, queryList, taskQuery } from './task-run-query.js';
 import { fileClaimList } from './task-file-claims.js';
 import {
   normalizeDependsOn, detectDependencyCycle,
@@ -157,6 +158,7 @@ export async function createChildTask({
   const requestId = parentId + '_r' + parentRevision + '_c' + code;
 
   const allKids = childrenOf(taskRuns, parentTaskRun);
+  if (!allKids.complete) return incompleteScan(allKids);
   const siblings = allKids.filter((run) => run.id !== childId);
 
   // ★ 计划条目：这份活是计划里的哪一条 → 带上那一条写好的前置与把关位。
@@ -328,6 +330,7 @@ export async function applyPlanToChildren({ taskRuns, parentTaskRun, clock = () 
   const steps = Array.isArray(parent.plan?.steps) ? parent.plan.steps : [];
   if (!steps.length) return out;
   const kids = childrenOf(taskRuns, parent);
+  if (!kids.complete) return { ...out, ...incompleteScan(kids) };
   const bindings = planStepBindings(steps, kids);
   for (const [index, kid] of bindings) {
     if (isTerminal(kid.state) || kid.checkpointApprovedAt || (kid.attempts ?? []).length) continue;
@@ -372,6 +375,7 @@ export async function releasePlanHolds({ taskRuns, parentTaskRun, clock = () => 
   const steps = Array.isArray(parent.plan?.steps) ? parent.plan.steps : [];
   if (!steps.length) return out;
   const kids = childrenOf(taskRuns, parent);
+  if (!kids.complete) return { ...out, ...incompleteScan(kids) };
   const held = kids.filter((kid) => !isTerminal(kid.state) && !kid.checkpointApprovedAt
     && Array.isArray(kid.planHold?.waitSteps) && kid.planHold.waitSteps.length);
   if (!held.length) return out;
@@ -513,16 +517,11 @@ async function mergeClaims(childId, files, taskRuns, clock) {
 }
 
 /** 父任务当前那版目标下的子任务（按持久 parentRevision 判定）。 */
-export function childrenOf(taskRuns, parentTaskRun) {
-  const scan = taskRuns.listAll?.();
-  const all = scan?.taskRuns ?? scan ?? [];
-  return all.filter((run) => run.parentTaskId === parentTaskRun.id
-    && (run.parentRevision ?? run.revision) === parentTaskRun.revision);
+export function childrenOf(taskRuns, parentTaskRun, view = taskQuery(taskRuns)) {
+  return queryList(view.childrenOf(parentTaskRun), view);
 }
 
 /** 任意版本（用于取消传播/诊断）。 */
-export function allChildrenOf(taskRuns, parentTaskRun) {
-  const scan = taskRuns.listAll?.();
-  const all = scan?.taskRuns ?? scan ?? [];
-  return all.filter((run) => run.parentTaskId === parentTaskRun.id);
+export function allChildrenOf(taskRuns, parentTaskRun, view = taskQuery(taskRuns)) {
+  return queryList(view.byParent.get(parentTaskRun.id) ?? [], view);
 }

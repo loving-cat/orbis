@@ -23,6 +23,7 @@ import { planMentionDispatch, leadConfirmVerification } from './task-mentions.js
 import { createManagedBridges } from './task-bridge.js';
 import { bus } from '../bus.js';
 import { projectTaskRun } from './task-transport.js';
+import { incompleteScan, scanMeta, taskQuery } from './task-run-query.js';
 import { normalizeDecision } from './task-controls.js';
 import { createTaskRun } from './task-run-factory.js';
 import { resolveAutonomy } from './task-autonomy.js';
@@ -261,7 +262,9 @@ export function createTaskRuntime({
    * 不回报的话他只看到「受阻」红字，不知道后续到底有没有做完。
    * 只在状态真的变化后发一次，按 taskRunId + state + revision 去重。
    */
-  const terminalReported = new Set();
+  const terminalReported = new Map();
+  const terminalStates = new Set(['completed', 'blocked', 'paused_budget', 'cancelled']);
+  let reportsSinceSweep = 0;
 
   /**
    * 任务到达终态时回收它占着的桌面租约（规格 §6.3）。
@@ -283,8 +286,8 @@ export function createTaskRuntime({
     } catch { /* 收租约失败不该影响回报 */ }
   };
 
-  const reportTerminal = (run) => {
-    if (!run) return;
+  const reportTerminal = (run, view) => {
+    if (!terminalStates.has(run.state)) return;
     // 取消也在这一层收一次：onCancel 里先收过了，这里是对"别的路径落到
     // cancelled"（比如父任务级联取消）的兜底，幂等。
     releaseDesktopLease(run.id, `任务到达终态：${run.state}`);
@@ -325,13 +328,20 @@ export function createTaskRuntime({
     //   completed（结果要交付）、blocked（卡住了要处理）、
     //   paused_budget（额度用尽，要用户决定）。
     if (run.state === 'cancelled') return;
-    const terminalStates = new Set(['completed', 'blocked', 'paused_budget']);
-    if (!terminalStates.has(run.state)) return;
     // 验收通过后还要走一次交付：等 delivery 落盘再报，否则用户收到的是没有结论的那条。
     if (run.state === 'completed' && !run.delivery) return;
-    const key = [run.id, run.state, run.revision].join('|');
-    if (terminalReported.has(key)) return;
-    terminalReported.add(key);
+    const previous = terminalReported.get(run.id);
+    if (previous?.revision === run.revision && previous.states.has(run.state)) return;
+    // 只记当前目标版本。存储清理的任务在完整扫描后回收，不能把损坏当删除。
+    if (view.complete && ++reportsSinceSweep >= 128) {
+      reportsSinceSweep = 0;
+      for (const id of terminalReported.keys()) if (!view.byId.has(id)) terminalReported.delete(id);
+    }
+    const markReported = () => {
+      const states = previous?.revision === run.revision ? previous.states : new Set();
+      states.add(run.state);
+      terminalReported.set(run.id, { revision: run.revision, states });
+    };
     const roomId = run.origin?.roomId ?? run.owner?.departmentId ?? null;
     if (!roomId) return;
     try {
@@ -373,19 +383,12 @@ export function createTaskRuntime({
             error: String(run.flags?.blockedReason ?? (run.state === 'paused_budget' ? '额度用尽' : '')),
           },
         });
-        // 同一根任务还有在跑的**兄弟部门子任务**就先不封口 —— 否则先完成的那个会把批次催熟。
-        //
-        // 三处细节（都是实机踩过的）：
-        //   ① 已上报终态的 `blocked` / `paused_budget` 不算"还在跑"，
-        //      留在集合里会让批次永远封不了口（永久死锁）；
-        //   ② 只数**带 departmentId 的兄弟子任务**：根任务 R 自己也在 listAll 里，
-        //      把它算进来就等于"永远还有一个在跑"；
-        //   ③ 失败/受阻的这次本身就该立即封口（C1 快速失败），不用等别人。
-        const scan = typeof store.taskRuns?.listAll === 'function' ? store.taskRuns.listAll() : null;
-        const allRuns = Array.isArray(scan) ? scan : (scan?.taskRuns ?? []);
-        if (shouldSealTaskRunBatch({ run, allRuns, rootId })) {
+        // 只根据完整的同根集合封口。缺失记录可能是仍在执行的兄弟任务。
+        const allRuns = view.byRoot.get(rootId) ?? [];
+        if (view.complete && shouldSealTaskRunBatch({ run, allRuns, rootId })) {
           store.sealChiefSummariesForTurn(turnKey, { mainBusy });
         }
+        if (view.complete) markReported();
         void runner.drainChiefSummaries?.().catch?.(() => {});
         return; // 已进汇总账本 → 抑制重复的 system 卡
       }
@@ -405,38 +408,32 @@ export function createTaskRuntime({
         status: 'done',
         meta: { via: 'task_terminal', taskRunId: run.id, state: run.state, revision: run.revision },
       });
+      markReported();
     } catch (err) {
       log('任务终态回报失败：', err?.message || err);
     }
   };
 
-  const notifyTaskChanged = (taskRunId) => {
+  const notifyTaskChanged = (taskRunId, view = taskQuery(taskRuns, { reuse: true })) => {
     try {
-      const loaded = taskRuns.read(taskRunId);
-      const run = loaded?.status === 'found' ? loaded.taskRun : null;
+      const get = (id) => view.byId.get(id) ?? taskRuns.read(id)?.taskRun ?? null;
+      const run = get(taskRunId);
       if (!run) return;
-      reportTerminal(run);
-      const rootId = run.rootTaskId ?? run.id;
-      const rootLoaded = rootId === run.id ? loaded : taskRuns.read(rootId);
-      const root = rootLoaded?.status === 'found' ? rootLoaded.taskRun : null;
-      // ★ 只扫一次，两个 kidsOf 查询共用。
-      //
-      //   原来 kidsOf(run) 和 kidsOf(root) 各调一次 listAll()，
-      //   每次都是全量 readFileSync + JSON.parse + 契约校验。
-      //   而每次 settle 成功都会触发这个通知，所以是热路径。
-      let scanned = null;
-      try {
-        const scan = taskRuns.listAll?.();
-        scanned = scan?.taskRuns ?? scan ?? [];
-      } catch { scanned = null; }
-      const kidsOf = (target) => (scanned
-        ? scanned.filter((r) => r.parentTaskId === target.id
-            && (r.parentRevision ?? r.revision) === target.revision)
-        : null);
+      reportTerminal(run, view);
+      const root = get(run.rootTaskId ?? run.id);
       const nameOf = (botId) => runner.store?.getBot?.(botId)?.name ?? '';
-      emit({ t: 'taskRun.updated', taskRun: projectTaskRun(run, { root, children: kidsOf(run), nameOf }) });
-      if (root && root.id !== run.id) emit({ t: 'taskRun.updated', taskRun: projectTaskRun(root, { root, children: kidsOf(root), nameOf }) });
-    } catch {}
+      const meta = scanMeta(view);
+      // 孙任务改变的是直接父级摘要，也可能改变根预算。父级就是根时只发一次。
+      for (const id of new Set([run.id, run.parentTaskId, root?.id])) {
+        if (!id) continue;
+        const target = get(id);
+        if (!target) continue;
+        const taskRun = projectTaskRun(target, {
+          root, nameOf, children: view.childrenOf(target), childrenComplete: view.complete,
+        });
+        emit({ t: 'taskRun.updated', taskRun, ...meta });
+      }
+    } catch (err) { log('任务投影更新失败', taskRunId, err?.code ?? 'projection_failed'); }
   };
 
   /**
@@ -469,15 +466,10 @@ export function createTaskRuntime({
       .map((b) => ({ id: b.id, name: b.name }));
 
     // 本版本已有子任务（含终态）—— 未终态的会被 plan 跳过
-    let existing = [];
-    try {
-      const scan = taskRuns.listAll?.();
-      const all = scan?.taskRuns ?? scan ?? [];
-      existing = all
-        .filter((r) => r.parentTaskId === taskRun.id
-          && (r.parentRevision ?? r.revision) === taskRun.revision)
-        .map((r) => ({ botId: r.owner?.leadBotId ?? null, state: r.state }));
-    } catch {}
+    const view = taskQuery(taskRuns);
+    if (!view.complete) return { ...incompleteScan(view), created: 0, failures: [{ code: 'scan_incomplete' }] };
+    const existing = view.childrenOf(taskRun)
+      .map((r) => ({ botId: r.owner?.leadBotId ?? null, state: r.state }));
 
     const plan = planMentionDispatch({ text, members, leadBotId, existingChildren: existing });
     if (!plan.targets.length && !plan.skipped.length) return null;
@@ -597,11 +589,10 @@ export function createTaskRuntime({
 
   const concurrencyOf = () => {
     try {
-      const runs = taskRuns.listAll?.();
-      const all = runs?.taskRuns ?? runs ?? [];
-      const rooms = new Set(all.map((r) => r.owner?.departmentId).filter(Boolean));
+      const view = taskQuery(taskRuns, { reuse: true });
+      if (!view.complete) return 1;
       let best = 1;
-      for (const roomId of rooms) {
+      for (const roomId of view.activeDepartments.keys()) {
         const room = runner.store?.getRoom?.(roomId);
         best = Math.max(best, (room?.botIds ?? []).length);
       }
@@ -638,6 +629,7 @@ export function createTaskRuntime({
 
   const supervisor = createTaskSupervisor({
     taskRuns,
+    workspace: runner.config?.workspace ?? runner.store?.config?.workspace,
     onChanged: notifyTaskChanged,
     execute: (ctx) => runOne({ ...ctx, phase: 'lead' }),
     executeMember: (ctx) => runOne({ ...ctx, phase: 'member' }),
@@ -791,28 +783,28 @@ export function createTaskRuntime({
      * 不动状态、门槛、预算：打开自主不会替用户解除阻塞，关掉也不会打断在跑的执行。
      */
     async onSetAutonomy({ taskRunId, autonomous }) {
-      const loaded = taskRuns.read(taskRunId);
-      const run = loaded?.status === 'found' ? loaded.taskRun : null;
+      const view = taskQuery(taskRuns);
+      if (!view.complete) return incompleteScan(view);
+      const run = view.byId.get(taskRunId);
       if (!run) return { ok: false, code: 'not_found', text: '任务不存在' };
-      const rootId = run.rootTaskId ?? run.id;
-      const rootLoaded = rootId === run.id ? loaded : taskRuns.read(rootId);
-      const root = rootLoaded?.status === 'found' ? rootLoaded.taskRun : run;
+      const root = view.byId.get(run.rootTaskId ?? run.id);
+      if (!root) return { ok: false, code: 'not_found', text: '根任务不存在' };
       if (root.state === 'completed' || root.state === 'cancelled') {
         return { ok: false, code: 'terminal', text: '任务已结束，不需要再切换推进方式' };
       }
       const want = autonomous === true;
       const reason = want ? '用户在任务卡上打开了自主推进' : '用户在任务卡上关掉了自主推进（每到关口先问）';
-      const ids = [root.id, ...supervisor.descendants(root.id)];
-      for (const id of ids) {
-        const out = await taskRuns.mutate(id, {
-          mutate: (cur) => (cur
-            ? { ...cur, flags: { ...(cur.flags ?? {}), autonomous: want, autonomyReason: reason }, updatedAt: clock() }
-            : null),
+      for (const target of [root, ...view.descendantsOf(root.id)]) {
+        const out = await taskRuns.mutate(target.id, {
+          mutate: (cur) => {
+            if (!cur || cur.revision !== target.revision || cur.rootTaskId !== target.rootTaskId) {
+              return { __reject: { ok: false, code: 'stale_revision', text: '任务已变化，请刷新后重试' } };
+            }
+            return { ...cur, flags: { ...cur.flags, autonomous: want, autonomyReason: reason }, updatedAt: clock() };
+          },
         });
-        if (id === root.id && !out?.ok) {
-          return { ok: false, code: out?.code ?? 'persist_failed', text: out?.text ?? '推进方式没能保存' };
-        }
-        notifyTaskChanged(id);
+        if (!out?.ok) return { ok: false, code: out?.code ?? 'persist_failed', text: '推进方式没能保存，请刷新后重试' };
+        notifyTaskChanged(target.id, view);
       }
       log(`任务 ${root.id} 推进方式：${want ? '自主' : '逐步确认'}`);
       return { ok: true, applied: true, autonomous: want };
@@ -905,6 +897,8 @@ export function createTaskRuntime({
      * 桌面已经被占住整整一个 TTL（默认 60 秒）。
      */
     async onCancel({ taskRunId, reason }) {
+      const view = taskQuery(taskRuns);
+      if (!view.complete) return incompleteScan(view);
       // 先撤租约再落取消状态：反过来的话，取消成功、撤租约失败，
       // 就留下一条"任务已取消但还占着桌面"的记录，而且没人会再去收。
       // 撤租约本身失败不影响取消（它可能本来就没租约），只记一行。
@@ -926,9 +920,9 @@ export function createTaskRuntime({
     },
     /** 找回房间里的受管任务（升级桥用）。 */
     findManagedTask({ roomId, botId = null }) {
-      const scan = taskRuns.listAll?.();
-      const all = scan?.taskRuns ?? scan ?? [];
-      const live = all.filter((run) => run.state !== 'completed'
+      const view = taskQuery(taskRuns);
+      if (!view.complete) return null;
+      const live = view.taskRuns.filter((run) => run.state !== 'completed'
         && run.state !== 'cancelled'
         && (run.owner?.departmentId === roomId || run.origin?.roomId === roomId)
         && (!botId || run.owner?.leadBotId === botId));

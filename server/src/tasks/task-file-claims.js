@@ -3,9 +3,8 @@
  *
  * ## 为什么需要
  *
- * 同一波派出去的成员是**并行**跑的：调度器只按执行者去重（同一个 Bot 同时只跑一个），
- * 不看文件。两个人各自改同一个文件时，读-改-写之间没有任何锁，
- * 后写的会静默覆盖先写的；bash 工具更不经过任何队列。
+ * 同一波成员可以并行执行。不同成员可能同时读改写同一个文件，后写的会覆盖先写的。
+ * 调度器在执行前用这里的路径和祖先关系判定互斥，任务进入执行后仍由账本记录占用。
  *
  * ## 判定规则
  *
@@ -222,65 +221,37 @@ export function filesInText(text) {
  * @param {{id:string, files?:string[]}} p.self 当前任务
  * @param {Array<{id:string, parentTaskId?:string|null, state?:string, files?:string[], botName?:string}>} p.runs 其它任务（含自己的祖先/子孙）
  * @param {Set<string>|string[]} p.holdingStates 哪些状态算"持有占用"
+ * @param {Map<string,object>} [p.byId] 完整任务索引，可包含未声明文件的中间节点
  * @returns {{taskRunId:string, who:string, path:string, other:string, why:string}|null}
  */
-export function pickBlockingClaim({ self, runs = [], holdingStates = [] } = {}) {
+export function pickBlockingClaim({ self, runs = [], holdingStates = [], byId } = {}) {
   if (!self?.id) return null;
   const mine = Array.isArray(self.files) ? self.files : [];
   if (!mine.length) return null;
   const holding = holdingStates instanceof Set ? holdingStates : new Set(holdingStates ?? []);
-  const related = relatedIds(self.id, runs);
-  const claimed = [];
+  const index = byId ?? new Map(runs.filter((run) => run?.id).map((run) => [run.id, run]));
   for (const run of runs) {
-    if (!run || !run.id || run.id === self.id) continue;
-    if (related.has(run.id)) continue;
-    if (!holding.has(String(run.state ?? ''))) continue;
-    const files = Array.isArray(run.files) ? run.files : [];
-    if (!files.length) continue;
-    claimed.push({ id: run.id, files, botName: run.botName ?? '' });
+    if (!run?.id || run.id === self.id || !holding.has(run.state)) continue;
+    const hit = claimsOverlap(mine, run.files);
+    if (!hit) continue;
+    if (isAncestor(self.id, run.id, index) || isAncestor(run.id, self.id, index)) continue;
+    const who = run.botName ?? '';
+    return {
+      taskRunId: run.id, who, ...hit,
+      why: `等的文件被别人占着：${describeConflict(hit)}` + (who ? `（${who} 正在改）` : ''),
+    };
   }
-  const hits = findClaimConflicts({ candidate: { id: self.id, files: mine }, claimed });
-  if (!hits.length) return null;
-  const first = hits[0];
-  const who = claimed.find((c) => c.id === first.id)?.botName ?? '';
-  return {
-    taskRunId: first.id,
-    who,
-    path: first.path,
-    other: first.other,
-    why: `等的文件被别人占着：${describeConflict(first)}` + (who ? `（${who} 正在改）` : ''),
-  };
+  return null;
 }
 
-/**
- * 自己的祖先 + 子孙（不含自己）。
- *
- * 祖先：顺着 parentTaskId 往上走；子孙：谁的父亲在自己这批里。
- */
-function relatedIds(selfId, runs) {
-  const byId = new Map();
-  for (const run of runs) if (run?.id) byId.set(run.id, run);
-  const out = new Set();
-  // 祖先
-  let cursor = byId.get(selfId)?.parentTaskId ?? null;
-  const guard = new Set([selfId]);
-  while (cursor && !guard.has(cursor)) {
-    out.add(cursor);
-    guard.add(cursor);
-    cursor = byId.get(cursor)?.parentTaskId ?? null;
+// 只沿真正冲突的两条父链查找。不能过滤掉没有声明的中间节点，也不能豁免同根兄弟。
+function isAncestor(ancestor, id, byId) {
+  const seen = new Set();
+  let cursor = byId.get(id)?.parentTaskId;
+  while (cursor && !seen.has(cursor)) {
+    if (cursor === ancestor) return true;
+    seen.add(cursor);
+    cursor = byId.get(cursor)?.parentTaskId;
   }
-  // 子孙（连带多层）
-  const stack = [selfId];
-  const seen = new Set([selfId]);
-  while (stack.length) {
-    const parent = stack.pop();
-    for (const run of runs) {
-      if (!run?.id || seen.has(run.id)) continue;
-      if (run.parentTaskId !== parent) continue;
-      seen.add(run.id);
-      out.add(run.id);
-      stack.push(run.id);
-    }
-  }
-  return out;
+  return false;
 }

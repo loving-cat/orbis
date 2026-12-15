@@ -18,6 +18,7 @@
  *   · 改版升版本、旧待派作废、成果保留待重验。
  */
 import { EVENT, STATE } from './task-contract.js';
+import { incompleteScan, queryList, taskQuery } from './task-run-query.js';
 
 /** 控制类型。 */
 export const CONTROL = Object.freeze({
@@ -164,39 +165,18 @@ export function isBlockedNow(run) {
  * 先按 parentTaskId 递归（新数据），再用 rootTaskId 兜底（老数据可能只有
  * parentTaskId）：父任务自己被判 blocked 时，真正要救的是这些子任务。
  */
-export function blockedDescendantsOf(taskRuns, taskRun) {
-  const scan = taskRuns.listAll?.();
-  const all = scan?.taskRuns ?? scan ?? [];
+export function blockedDescendantsOf(taskRuns, taskRun, view = taskQuery(taskRuns)) {
   const rootId = taskRun.rootTaskId ?? taskRun.id;
-  const byParent = new Map();
-  for (const run of all) {
-    const pid = run.parentTaskId;
-    if (!pid) continue;
-    const list = byParent.get(pid);
-    if (list) list.push(run); else byParent.set(pid, [run]);
-  }
-  const seen = new Set([taskRun.id]);
-  const out = [];
-  const walk = (id) => {
-    for (const kid of byParent.get(id) ?? []) {
-      if (seen.has(kid.id)) continue;
-      seen.add(kid.id);
-      out.push(kid);
-      walk(kid.id);
-    }
-  };
-  walk(taskRun.id);
+  const out = view.descendantsOf(taskRun.id);
   // ★ 只有**根任务**才能按 rootTaskId 收整棵树。对非根子任务这么收，会把
   //   父任务和兄弟任务一起捞进来 —— 对 childA 解除阻塞却顺手放行了 childB。
   if (!taskRun.parentTaskId && taskRun.id === rootId) {
-    for (const run of all) {
-      if (seen.has(run.id) || run.id === taskRun.id) continue;
-      if ((run.rootTaskId ?? run.id) !== rootId) continue;
-      seen.add(run.id);
-      out.push(run);
+    const seen = new Set(out.map((run) => run.id));
+    for (const run of view.byRoot.get(rootId) ?? []) {
+      if (!seen.has(run.id) && run.id !== taskRun.id) out.push(run);
     }
   }
-  return out.filter(isBlockedNow);
+  return queryList(out.filter(isBlockedNow), view);
 }
 
 /**
@@ -204,9 +184,9 @@ export function blockedDescendantsOf(taskRuns, taskRun) {
  * 最后把父任务的 childHandBacks / stall 清零（否则 2ms 后推进器会再打回 blocked）。
  */
 async function releaseBlockedTree({
-  taskRuns, taskRun, control, settle, patch, notify, clock, reason,
+  taskRuns, taskRun, blocked, control, settle, patch, notify, clock, reason,
 }) {
-  const targets = [taskRun, ...blockedDescendantsOf(taskRuns, taskRun)];
+  const targets = [taskRun, ...blocked];
   const releasedIds = [];
   for (const target of targets) {
     const fresh = taskRuns.read(target.id);
@@ -258,7 +238,9 @@ export async function applyControl({
     return { ok: false, code: 'unknown_control_type', text: '控制类型不合法，已拒绝（不会默认放行）' };
   }
 
-  if (control.type === CONTROL.cancel) return cancelTask({ taskRuns, taskRunId, control, settle, patch, clock });
+  // 外部控制可能紧跟在同一轮 HTTP/WS 查询之后。先核对一次磁盘，后续子树与通知共用。
+  const view = taskQuery(taskRuns);
+  if (control.type === CONTROL.cancel) return cancelTask({ taskRuns, taskRunId, control, settle, patch, clock, view });
   if (control.type === CONTROL.pause) {
     if (taskRun.state === STATE.cancelled || taskRun.state === STATE.completed) {
       return { ok: false, code: 'terminal', text: '任务已结束，不能暂停' };
@@ -273,6 +255,8 @@ export async function applyControl({
     if (taskRun.state === STATE.paused_budget) {
       return { ok: false, code: 'budget_paused', text: '预算用尽需先追加额度，不能用继续绕过' };
     }
+    const blocked = blockedDescendantsOf(taskRuns, taskRun, view);
+    if (!blocked.complete) return incompleteScan(blocked);
     const resumed = await settle(taskRunId, { type: EVENT.resumed, revision: taskRun.revision, at: clock() });
     if (!resumed.ok) return resumed;
     // ★ 暂停之前就已经受阻的，继续时要一起把阻塞解除。
@@ -283,11 +267,10 @@ export async function applyControl({
     const afterPause = resumed.taskRun ?? taskRun;
     // ★ 暂停前就受阻的（含子任务受阻）→ 复用级联解除：只解父任务会被
     //   子任务的 blocked 事实立刻打回，用户点了「继续」却还在原地。
-    const stillBlocked = isBlockedNow(afterPause)
-      || blockedDescendantsOf(taskRuns, afterPause).length > 0;
+    const stillBlocked = isBlockedNow(afterPause) || blocked.length > 0;
     if (stillBlocked) {
       await releaseBlockedTree({
-        taskRuns, taskRun: afterPause, control, settle, patch, notify, clock,
+        taskRuns, taskRun: afterPause, blocked, control, settle, patch, notify, clock,
         reason: '用户继续任务，同时解除原有阻塞',
       });
     } else {
@@ -303,11 +286,13 @@ export async function applyControl({
     }
     // ★ 父任务自己没 blocked、但子任务困住了同样要允许解除：
     //   用户在任务面板点「解除阻塞」时，看到的往往就是「等在子任务上」。
-    if (!isBlockedNow(taskRun) && !blockedDescendantsOf(taskRuns, taskRun).length) {
+    const blocked = blockedDescendantsOf(taskRuns, taskRun, view);
+    if (!blocked.complete) return incompleteScan(blocked);
+    if (!isBlockedNow(taskRun) && !blocked.length) {
       return { ok: false, code: 'not_blocked', text: '任务当前没有受阻' };
     }
     const releasedIds = await releaseBlockedTree({
-      taskRuns, taskRun, control, settle, patch, notify, clock,
+      taskRuns, taskRun, blocked, control, settle, patch, notify, clock,
     });
     return { ok: true, applied: true, released: true, releasedTaskIds: releasedIds };
   }
@@ -439,41 +424,45 @@ export async function reconcileEarlyControls({
 }
 
 /** 取消：本任务 + 子任务；已完成成果保留。 */
-export async function cancelTask({ taskRuns, taskRunId, control, settle, patch, clock }) {
+export async function cancelTask({ taskRuns, taskRunId, control, settle, patch, clock, view }) {
   const loaded = taskRuns.read(taskRunId);
   const taskRun = loaded?.status === 'found' ? loaded.taskRun : null;
   if (!taskRun) return { ok: false, code: 'not_found' };
-  if (taskRun.state === STATE.cancelled || taskRun.state === STATE.completed) {
+  if (taskRun.state === STATE.completed) return { ok: true, already: true };
+  // 上次可能只提交了父记录。重试必须补齐仍活跃的后代，但不能重复写父取消事件。
+  const already = taskRun.state === STATE.cancelled;
+  const source = view ?? taskQuery(taskRuns);
+  if (!source.complete) return incompleteScan(source);
+  const children = source.descendantsOf(taskRunId);
+  if (!already) {
+    const cancelled = await settle(taskRunId, {
+      type: EVENT.cancelled, revision: taskRun.revision, at: clock(), reason: String(control.reason ?? '用户取消'),
+    });
+    if (!cancelled.ok) return cancelled;
+  }
+  for (const target of children) {
+    const child = taskRuns.read(target.id);
+    if (child?.status !== 'found') return incompleteScan({ skipped: 1 });
+    const run = child.taskRun;
+    if (run.state === STATE.completed || run.state === STATE.cancelled) continue;
+    if (run.parentTaskId !== target.parentTaskId || run.revision !== target.revision) {
+      return { ok: false, code: 'stale_revision', text: '子任务已变化，请刷新后重试' };
+    }
+    const result = await settle(run.id, {
+      type: EVENT.cancelled, revision: run.revision, at: clock(), reason: '父任务已取消',
+    });
+    if (!result.ok) return result;
+  }
+  if (already && !taskRun.nextAction && !(taskRun.pendingDispatch ?? []).some((d) => d.status === 'pending')) {
     return { ok: true, already: true };
   }
-
-  const cancelled = await settle(taskRunId, {
-    type: EVENT.cancelled,
-    revision: taskRun.revision,
-    at: clock(),
-    reason: String(control.reason ?? '用户取消'),
-  });
-  if (!cancelled.ok) return cancelled;
-
-  for (const childId of descendants(taskRuns, taskRunId)) {
-    const child = taskRuns.read(childId);
-    const run = child?.status === 'found' ? child.taskRun : null;
-    if (!run || run.state === STATE.completed || run.state === STATE.cancelled) continue;
-    await settle(childId, {
-      type: EVENT.cancelled,
-      revision: run.revision,
-      at: clock(),
-      reason: '父任务已取消',
-    });
-  }
-
-  await patch(taskRunId, {
+  const patched = await patch(taskRunId, {
     nextAction: null,
     pendingDispatch: (taskRun.pendingDispatch ?? []).map((d) => (
       d.status === 'pending' ? { ...d, status: 'cancelled', cancelledAt: clock() } : d
     )),
   });
-  return { ok: true, cancelled: true };
+  return patched?.ok === false ? patched : { ok: true, cancelled: true };
 }
 
 /** 改目标：升版本，旧待派作废，成果保留待重验。 */
@@ -510,19 +499,6 @@ export async function bumpRevision({
 }
 
 /** 直接子任务与更深层（按 parentTaskId）。 */
-export function descendants(taskRuns, rootId) {
-  const scan = taskRuns.listAll?.();
-  const all = scan?.taskRuns ?? scan ?? [];
-  const out = [];
-  const stack = [rootId];
-  while (stack.length) {
-    const parent = stack.pop();
-    for (const run of all) {
-      if (run.parentTaskId === parent && !out.includes(run.id)) {
-        out.push(run.id);
-        stack.push(run.id);
-      }
-    }
-  }
-  return out;
+export function descendants(taskRuns, rootId, view = taskQuery(taskRuns)) {
+  return queryList(view.descendantsOf(rootId).map((run) => run.id), view);
 }

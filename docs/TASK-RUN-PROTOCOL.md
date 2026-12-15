@@ -172,7 +172,7 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 ## 生产启动与受控启用（批次 07）
 
 - 真实入口 `src/index.js → server-main.js` 在 PiRunner 初始化后装配唯一 `TaskRuntime`（bootstrap/task-host.js），默认机械验收 access 只按附件 id 读写真实产物；HTTP/WS 就绪后执行一次 `recover()`；SIGINT/SIGTERM 时 dispose 任务调度并保存 store。测试不再在外部手装 runtime 或手动 notify。
-- 开关 `ORBIS_TASK_INTAKE` 默认关闭。关闭态：新 App 携带合法 requestId 的私聊/群聊按普通聊天处理，不要求 accept_task、不建 TaskRun，本轮结束记 answered 并发布终态确认；无 requestId 旧协议保持；显式非法 requestId 明确 400/error，不静默回落 legacy。
+- `ORBIS_TASK_INTAKE` 默认开启。未设置或留空沿用默认值，显式设为 `0`、`false` 或 `off` 时关闭（忽略大小写和首尾空白）。关闭后，新 App 携带合法 requestId 的私聊/群聊按普通聊天处理，不要求 accept_task、不建 TaskRun，本轮结束记 answered 并发布终态确认。无 requestId 的旧协议保持原行为，显式非法 requestId 返回 400/error。
 - 开启态：自然消息→主控既有理解轮→真实 accept_task→组织/直派→负责人/成员→默认验收→completed；createOnly/direct/discussion 沿用 04/06 语义。
 - 任务咨询/修订工具 `task_status` / `task_revise` 只在受控启用时注册给主控；查询只读，修订以“认证来源+requestId”派生稳定命令身份，冻结原 taskRunId、expectedRevision 与完整修改方案，重放先查原命令应用事实；不覆盖 TaskRun.request 原接单身份，不按最新 updatedAt 猜目标，同一次修改重试不重复升版。
 - 改版事件在归约当前记录上核对 expectedRevision，入口与执行之间被并发改版时拒绝旧提交。
@@ -316,15 +316,14 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 
 ## 启用边界
 
-ORBIS_TASK_INTAKE 默认关闭；批次 07 已在真实 server-main 装配一个 TaskRuntime 并执行 recover；关闭态按下方“生产启动与受控启用”处理。
+当前版本的 `ORBIS_TASK_INTAKE` 默认开启，只有 `0`、`false`、`off` 显式关闭。生产启动时 `server-main` 装配一个 `TaskRuntime` 并执行 `recover()`。开关判定见 `server/src/coordination/intake-tool.js` 的 `intakeEnabled`，回归见 `server/tests/task-intake-e2e.mjs`。
 
-## 当前状态（v1.4.1）
+## 历史状态（仅适用于 v1.4.1）
 
-- 引擎代码在位（约 2900 行，其中 `task-supervisor` 1564 行），**默认关闭**（`ORBIS_TASK_INTAKE`）。
-- 关闭的原因不是功能不能用，而是**开启前的三道门还没过**：
+- v1.4.1 的引擎已在位，接单开关当时默认关闭。
+- 该版本启用前还需完成三项验证
   1. 核心路径测试（命令重放幂等 / 预算耗尽 / 撤销不丢 / 终态必达）；
   2. 端到端（用户加任务 → 真派出去执行，`task-intake-e2e.mjs` 用假模型替身）；
   3. 任务看板能显示活数据（否则四列全空，用户会以为坏了）。
-- 缺口清单见 `docs/taskrun-gaps.md`；跟踪项在 GitHub Issue「TaskRun 引擎：开启前的三条门」。
-- 关闭态下用户看到的是：任务板能增删改，但"引擎执行"那一层不产出活数据 ——
-  这是**如实的状态**，不是"已完成但没数据"。
+- 当时的缺口见 `docs/taskrun-gaps.md` 和 GitHub Issue「TaskRun 引擎：开启前的三条门」。
+- v1.4.1 关闭接单时，任务板能增删改，执行层还没有实时数据。

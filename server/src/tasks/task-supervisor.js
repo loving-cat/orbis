@@ -12,8 +12,10 @@ import { EVENT, STATE, STOP } from './task-contract.js';
 import { reduceTaskRun } from './task-reduce.js';
 import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat, segmentTextKey } from './task-next-action.js';
 import { verifyTaskRun } from './task-verification.js';
-import { remainingRuns } from './task-budget.js';
+import { remainingRuns, tokenCountOf } from './task-budget.js';
 import { TaskRunStore } from './task-run-store.js';
+import { incompleteScan, taskQuery } from './task-run-query.js';
+import { validateCriticVerdict } from './task-critic-verdict.js';
 import { runManagedAttempt } from './run-managed-attempt.js';
 import { decideRetry, isUpstreamTransient } from '../retry-policy.js';
 import {
@@ -29,18 +31,16 @@ import { approveCheckpoint as approveCheckpointIn, approveCheckpointsOf as appro
 import {
   NON_RETRIABLE, classifyNonRetriableFailure, nonRetriableOf, handBackBlockedBy,
 } from './task-guardrails.js';
-import { fileClaimList, pickBlockingClaim, claimsOverlap } from './task-file-claims.js';
+import { createClaimAdmission } from './task-claim-admission.js';
 import { decideRecovery, RECOVERY_STAGE } from './task-recovery.js';
 import { LEAD_PHASE, buildLeadPrompt, buildMemberPrompt, buildDeliverySummary, continuationNote } from './task-prompts.js';
 import {
   CRITIC_MODE, MAX_CRITIC_REWORKS, buildCriticPrompt, criticTargetKeyOf, latestSettledAttempt,
   pendingExpertConditions, resolveCriticMode, shouldRunCritic,
 } from './task-critic.js';
-import { tokenCountOf } from './task-budget.js';
+import { readBrandEnv } from '../brand.js';
 import { effectivePerBotLimit, planWorkerSlot } from './task-worker-pool.js';
-import {
-  DEFAULT_WORKTREE_MODE, resolveWorktreeMode, shouldUseWorktree,
-} from './task-worktree-policy.js';
+import { DEFAULT_WORKTREE_MODE, resolveWorktreeMode } from './task-worktree-policy.js';
 import { reserveRootBudget, refundRootBudget, settleRootBudget, extendRootBudget } from './task-budget-coordinator.js';
 
 const PAUSED = new Set([STATE.paused_user, STATE.paused_budget]);
@@ -101,28 +101,6 @@ const BUSY_RETRY_MS = 15_000;
  * 等 15 秒会让排队显得像卡住，而 5 秒只是多几次无副作用的到点唤醒。
  */
 const CLAIM_RETRY_MS = 5_000;
-
-/**
- * 哪些状态算「持有文件占用」。
- *
- * 只算**真在写**的和即将接着写的：排队（queued）不算 ——
- * 两个排队任务互相看到对方的占用就会互相等死，而它们都还没动过文件。
- * 受阻/暂停也不算：它们停在半路，此刻不会写，先让别的活过去；
- * 重新推进时会重新拿到占用。
- */
-const CLAIM_HOLDING_STATES = new Set([
-  STATE.running,
-  STATE.verifying,
-  STATE.waiting_approval,
-  STATE.waiting_input,
-  STATE.waiting_dependency,
-]);
-
-/** 任务声明的文件占用（旧记录可能是未规范化的写法，读时再洗一遍）。 */
-function claimFilesOf(run) {
-  if (!Array.isArray(run?.fileClaims) || !run.fileClaims.length) return [];
-  return fileClaimList(run.fileClaims).files;
-}
 
 /** 永久受阻：不会自己再动的那种（可恢复阻塞 / 排队中都不算）。 */
 function permanentlyBlocked(run) {
@@ -204,6 +182,7 @@ function needsParentAttention(run) {
  * @param {string} [p.criticMode] off | auto | all（不传按 ORBIS_CRITIC_REVIEW）
  * @param {number} [p.maxCriticReworks] 同一目标版本内允许的评审轮数上限
  * @param {object} [p.access]
+ * @param {string} [p.workspace] 运行器实际执行目录，同一目录可由多个任务账本共用
  * @param {Function} [p.abortInflight] 取消本任务在途执行（必须按任务/版本定位）
  * @param {()=>number} [p.clock]
  * @param {Function} [p.log]
@@ -213,6 +192,7 @@ function needsParentAttention(run) {
  */
 export function createTaskSupervisor({
   taskRuns,
+  workspace = null,
   execute,
   executeMember = null,
   /** 只读探测：目标执行者当前是否还在跑（宿主注入）。 */
@@ -306,6 +286,11 @@ export function createTaskSupervisor({
   /** Worktree 档位：只有注入了管理器且模式不是 off 才可能开树。 */
   const worktreeSetting = resolveWorktreeMode(process.env) ?? DEFAULT_WORKTREE_MODE;
   const worktreeActive = Boolean(worktreeManager?.prepareWorktree) && worktreeSetting !== 'off';
+  const admission = createClaimAdmission({
+    scope: workspace ?? taskRuns.workspace ?? readBrandEnv(process.env, 'WORKSPACE')
+      ?? (taskRuns.memory ? taskRuns : taskRuns.dir ?? taskRuns),
+    worktreeActive, worktreeSetting, nameOfBot, read,
+  });
 
   /** 执行者名字（拿不到就退回一个中性的称呼）。 */
   function nameOfBot(botId) {
@@ -363,8 +348,6 @@ export function createTaskSupervisor({
   }
 
   const queue = new Set();
-  /** 上一轮因前置条件（残留尝试/同 Bot 占用）被挡下的任务，供诊断。 */
-  const blockedByPrecondition = [];
   let draining = null;
   const running = new Set();
   const inflight = new Map(); // taskRunId → 本次进程内正在执行的标识
@@ -454,6 +437,14 @@ export function createTaskSupervisor({
     schedule();
   }
 
+  // 旧版本或等待记录还没退出时，立即 notify 会被同任务合流吞掉。
+  function notifyAfterAdvance(id) {
+    const pending = advanceLocks.get(id);
+    const wake = () => notify(id);
+    if (pending) pending.then(wake, wake);
+    else wake();
+  }
+
   /**
    * 调度循环：**按 Bot 负载均衡地并行**。
    *
@@ -532,16 +523,7 @@ export function createTaskSupervisor({
     return Math.max(1, rootCap === null ? budget : Math.min(budget, rootCap));
   }
 
-  /**
-   * 这一批还能不能再放进这个子任务。
-   *
-   * 两条硬不变量：
-   *   · **同 Bot 互斥**：一个成员只有一个会话，同时派两份会撞
-   *     「Agent is already processing」；
-   *   · **同 tick 文件互斥**：两个子任务在同一 tick 都还没进 `running` 时，
-   *     `fileClaimBlocker` 看不见对方（它只算「正在持有」的），于是两份活会同时
-   *     读写同一个文件 —— 这里在选批时就按声明路径错开，重登的留到下一波。
-   */
+  /** 批次内预筛成员槽位和文件声明，避免把同一路径的分工放进同一批。 */
   function canBatchKid(kid, claimedFiles, picked = null, perBotCap = null) {
     const botId = kid.owner?.leadBotId ?? null;
     // ★ 成员槽位：主槽 + 分身槽按 `effectivePerBotLimit` 放行；
@@ -550,18 +532,7 @@ export function createTaskSupervisor({
       const already = picked?.get(botId) ?? 0;
       if (botSlotsUsed(botId) + already >= (perBotCap ?? limitForTask(kid))) return false;
     }
-    // ★ 文件互斥是硬不变量，开了分身也不放松：两个分身撞同一个文件照样排队。
-    //   C4 唯一的例外是**双方都隔离在各自 worktree**：磁盘真的分开了，
-    //   这时候还排队等于白等（冲突留到合并阶段处理）。
-    const files = claimFilesOf(kid);
-    if (files.length) {
-      for (const entry of claimedFiles) {
-        if (!claimsOverlap(files, entry.files)) continue;
-        if (canBypassClaimsForWorktree(kid, entry.kid)) continue;
-        return false;
-      }
-    }
-    return true;
+    return admission.addToBatch(kid, claimedFiles);
   }
 
   /**
@@ -592,8 +563,7 @@ export function createTaskSupervisor({
    * 调度器入口用它再挡一次：队列里可能还留着依赖就位之前的事件，
    * 而 `runTask(kid)` 不经过父任务的选批判定。
    *
-   * ★ 这里按 id 直读依赖，不做全表扫：调度器的每个 tick 都会调它，
-   *   `childrenOf()` 是一次 listAll 全扫，乘上队列长度会把热路径拖慢。
+   * 按 id 直读依赖，避免为队列里的每项重复枚举任务目录。
    */
   function depsNotReady(kid) {
     if (!kid?.parentTaskId) return false;
@@ -620,9 +590,7 @@ export function createTaskSupervisor({
     //   同一份活会被派给同一个 Bot 两次（同一个会话只有一个，第二个必然撞）。
     /** 本批已排的「任务 + 它声明的文件」：用于按 path 做互斥（worktree 双方可放宽）。 */
     const claimedFiles = [];
-    // 每次选批只算一次上限：`perBotLimit()` 会走 concurrencyBudget()（全表扫），
-    // 放进每 kid 的分支里就会把这条热路径拖回原来的样子。
-    // 同一父任务下的槽位上限一致：按父任务缓存一次（`childBatchCap` 要读根记录）
+    // 同父任务的槽位上限一致，只算一次，避免逐项读取根预算。
     const capCache = new Map();
     const capOfKid = (kid) => {
       const cacheKey = kid?.parentTaskId ?? '';
@@ -642,8 +610,6 @@ export function createTaskSupervisor({
       batch.push(kid);
       const botId = kid.owner?.leadBotId ?? null;
       if (botId) picked.set(botId, (picked.get(botId) ?? 0) + 1);
-      const files = claimFilesOf(kid);
-      if (files.length) claimedFiles.push({ kid, files });
     }
     return batch;
   }
@@ -713,8 +679,6 @@ export function createTaskSupervisor({
          *   同一路被算两次 → 实际上限从 2 掉到 1、从 3 掉到 1.5（取整即 1）。
          */
         const limitCache = new Map();
-        // 被前置条件挡住、本轮起不来的任务（不留在队列里，避免活锁）
-        const deferred = [];
 
         /** 这个任务的槽位上限（按任务缓存，避免每个排队项都算一次预算）。 */
         const capOf = (id, taskRun) => {
@@ -783,7 +747,7 @@ export function createTaskSupervisor({
               //   这里把它落到明确的阻塞状态并写明原因，用户能看见、能处理。
               try {
                 const now = read(id);
-                if (now && !['blocked', 'completed', 'cancelled'].includes(now.state)) {
+                if (now?.revision === taskRun.revision && !terminal(now) && !PAUSED.has(now.state) && now.state !== STATE.blocked) {
                   await block(id, '推进过程出错：' + String(err?.message ?? err).slice(0, 120));
                 }
               } catch {}
@@ -808,13 +772,7 @@ export function createTaskSupervisor({
 
         while (queue.size) {
           let launched = false;
-          deferred.length = 0;
-          // ★ 每轮只算一次并发预算。
-          //
-          //   concurrencyBudget() 会读 maxConcurrency()，而它是
-          //   task-runtime 的 concurrencyOf —— 每次全量扫一遍 taskruns
-          //   只为数「部门里有几个人」。原来每个排队项都要扫两次。
-          //   计算语义（含 degradeFactor）完全不变，只是采样频率降低。
+          // 每轮按当前部门人数和上游健康度取一次预算。
           const budget = concurrencyBudget();
           // 换 tick 就把上限缓存清掉：预算/健康度/根预算都可能在上一波里变了
           limitCache.clear();
@@ -826,20 +784,19 @@ export function createTaskSupervisor({
           // ★ 按负责人安排的优先级取下一批：数字小的先跑。
           //   负责人用 assign_member_task / @ 派活时的先后就是优先级 ——
           //   他说「先交首批，别等全量」，这个顺序必须真的影响调度。
-          const ordered = [...queue]
-            .map((id) => ({ id, taskRun: read(id) }))
-            .filter((it) => it.taskRun)
-            .sort((a, b) => priorityOf(a.taskRun) - priorityOf(b.taskRun));
-          for (const { id } of ordered) {
-            if (slots <= 0) break;
+          const ordered = [];
+          for (const id of queue) {
             const taskRun = read(id);
-            if (!taskRun) { queue.delete(id); continue; }
-            if (!canRun(id, taskRun)) { deferred.push(id); continue; }
+            if (taskRun) ordered.push({ id, taskRun });
+            else queue.delete(id);
+          }
+          ordered.sort((a, b) => priorityOf(a.taskRun) - priorityOf(b.taskRun));
+          for (const { id, taskRun } of ordered) {
+            if (slots <= 0) break;
+            if (!canRun(id, taskRun)) continue;
             // 放行一个就占一个名额
             if (launch(id, taskRun)) { launched = true; slots -= 1; }
           }
-          // 读不到的（已被删/损坏）清出队列，别卡住循环
-          for (const id of [...queue]) if (!read(id)) queue.delete(id);
           if (!launched) {
             // 剩下的都被「同 Bot 在跑」或并发上限挡住：等有执行结束再说。
             if (!active.size) {
@@ -856,15 +813,14 @@ export function createTaskSupervisor({
               //   没人读的数组等于把它们静死：队列空了、没定时器、没人再叫。
               //   给每个都排一次 BUSY_RETRY_MS 后的重试，保证一定会被叫醒。
               const dropped = [...queue];
-              for (const keep of [...queue]) queue.delete(keep);
-              for (const id of new Set([...deferred, ...dropped])) {
+              queue.clear();
+              for (const id of dropped) {
                 // 真正在飞的不用排：它自己的收口会重排。
                 if (running.has(id)) continue;
                 const dueAt = clock() + BUSY_RETRY_MS;
                 await patch(id, { nextAction: null, retryAt: dueAt }).catch(() => {});
                 setTimer(dueAt, id);
               }
-              blockedByPrecondition.push(...deferred);
               break;
             }
             await Promise.race([...active.values()]);
@@ -889,9 +845,19 @@ export function createTaskSupervisor({
     return loaded?.status === 'found' ? loaded.taskRun : null;
   }
 
-  function allRuns() {
-    const scan = taskRuns.listAll?.();
-    return scan?.taskRuns ?? scan ?? [];
+  // 读不全时不能按「没有子任务/没有持有者」放行。独立定时器不覆盖模型的退避时间。
+  function deferScan(id = null) {
+    const key = 'scan:' + (id ?? '*');
+    if (!timers.has(key)) {
+      const timer = setTimeout(() => {
+        timers.delete(key);
+        if (id) notify(id);
+        else recover().catch((err) => log('任务恢复重试失败', err?.message));
+      }, CLAIM_RETRY_MS);
+      timers.set(key, timer);
+      timer.unref?.();
+    }
+    return { status: 'retry_scheduled', code: 'scan_incomplete', why: '部分任务记录不可读，稍后重试' };
   }
 
   /** 事务内归约。旧版本结果按它自己的版本归档，不改新目标。 */
@@ -905,13 +871,18 @@ export function createTaskSupervisor({
       },
     });
     if (out.ok && typeof onChanged === 'function') onChanged(taskRunId);
+    if (out.ok) await admission.wakeWaiters(taskRunId);
     return out.ok ? { ok: true, taskRun: out.taskRun } : { ok: false, code: out.code, text: out.text };
   }
 
-  async function patch(taskRunId, fields) {
+  async function patch(taskRunId, fields, expected = null) {
     const out = await taskRuns.mutate(taskRunId, {
-      mutate: (current) => (current ? { ...current, ...fields, updatedAt: clock() } : null),
+      mutate: (current) => {
+        if (!current || (expected && (current.revision !== expected.revision || current.state !== expected.state))) return null;
+        return { ...current, ...fields, updatedAt: clock() };
+      },
     });
+    if (expected && out.changed === false) return { ok: false, stale: true };
     if (out.ok && typeof onChanged === 'function') onChanged(taskRunId);
     return out.ok ? { ok: true } : { ok: false, text: out.text ?? out.code };
   }
@@ -1084,7 +1055,7 @@ export function createTaskSupervisor({
     while (cur?.parentTaskId && !seen.has(cur.parentTaskId)) {
       seen.add(cur.parentTaskId);
       const parent = read(cur.parentTaskId);
-      if (!parent) break;
+      if (!parent) return { blocked: true, missing: true, why: '祖先任务暂不可读' };
       if (parent.state === STATE.cancelled) return { blocked: true, paused: false, why: '祖先任务已取消' };
       if (PAUSED.has(parent.state)) return { blocked: true, paused: true, why: '祖先任务已暂停' };
       if ((cur.parentRevision ?? parent.revision) !== parent.revision) {
@@ -1152,6 +1123,10 @@ export function createTaskSupervisor({
 
       // 本人暂停：直接等待，不遍历/推进任何子任务
       if (PAUSED.has(taskRun.state)) return { status: 'wait', why: '任务暂停' };
+      if (admission.isActive(taskRunId)) return { status: 'wait', why: '已有执行在途' };
+      const view = taskQuery(taskRuns);
+      if (!view.complete) return deferScan(taskRunId);
+      clearTimer('scan:' + taskRunId);
 
       // ★ 依赖入口守卫：任何直接 `runTask(kid.id)` 的路径都不能绕过选批判定。
       //
@@ -1163,6 +1138,7 @@ export function createTaskSupervisor({
       }
 
       const ancestor = ancestorBlocked(taskRun);
+      if (ancestor.missing) return deferScan(taskRunId);
       if (ancestor.blocked) {
         await patch(taskRunId, { nextAction: null });
         return ancestor.paused
@@ -1189,7 +1165,7 @@ export function createTaskSupervisor({
       }
 
       // 子任务
-      const kids = childrenOf(taskRuns, taskRun);
+      const kids = view.childrenOf(taskRun);
       const liveKids = kids.filter((k) => !terminal(k));
       // ★ 全部未终态子任务都在等负责人放行 checkpoint → 这一轮交给负责人把关。
       //
@@ -1262,7 +1238,9 @@ export function createTaskSupervisor({
           //   并发度可能小于待办数（根预算紧 / 上游降级 / 两个子任务抢同一个 Bot）。
           //   这时干等着没有任何意义：能跑的先跑，跑不上的等事件。
           const parentNow = read(taskRunId) ?? taskRun;
-          const allKidsNow = childrenOf(taskRuns, parentNow);
+          // 没有派发时本轮尚未让出执行权，复用刚取得的完整子任务集合。
+          const allKidsNow = batch.length ? childrenOf(taskRuns, parentNow) : kids;
+          if (allKidsNow.complete === false) return deferScan(taskRunId);
           const pending = allKidsNow.filter((k) => !terminal(k) && !triedKids.has(k.id));
           if (pickKidBatch(pending, cap, allKidsNow).length) continue;
           // ★ 子任务全部停住时，父任务不能无限「等」。
@@ -1380,6 +1358,7 @@ export function createTaskSupervisor({
       }
       if (action.kind === NEXT.verify) {
         const out = await doVerify(taskRun);
+        if (out === 'scan_incomplete') return deferScan(taskRunId);
         if (out === 'rejected') {
           // 归约拒绝：不循环硬撞，按未验收继续推进
           await recordStall(taskRun);
@@ -1421,7 +1400,7 @@ export function createTaskSupervisor({
 
       const beforeRun = read(taskRunId) ?? taskRun;
       const beforeProgress = progressSignature(beforeRun);
-      const out = await doLeadStep(taskRun, action);
+      const out = await doLeadStep(taskRun, action, view);
       if (out.status === 'retry_scheduled' || out.status === 'paused_budget') return out;
       // 这一段真的跑通了 → 上游退避的累计清零（下次抽风重新从第一档排起）
       if (out.status === 'ok' && read(taskRun.id)?.[UPSTREAM_STATE_KEY]) {
@@ -1482,7 +1461,9 @@ export function createTaskSupervisor({
       // 那种情况下必须继续走验收/等待分支，不能停在这里。
       const stateChanged = afterRun.state !== taskRun.state;
       if (afterProgress === beforeProgress && !stateChanged) {
-        const hasKids = childrenOf(taskRuns, afterRun).some((k) => !terminal(k));
+        const afterKids = childrenOf(taskRuns, afterRun);
+        if (afterKids.complete === false) return deferScan(taskRunId);
+        const hasKids = afterKids.some((k) => !terminal(k));
         // 有在途子任务：等它们交付，这不算停滞。
         if (hasKids) return { status: 'wait', why: '等待子任务交付' };
         // ★ 这一段真的干了活（改了文件 / 出了产物），只是还没到「可验收」：
@@ -1641,8 +1622,40 @@ export function createTaskSupervisor({
     }
   }
 
-  /** 执行一步：先持久（失败即止）→ 预算 → 执行 → 结算。 */
-  async function doLeadStep(initialTaskRun, action) {
+  /** 所有执行入口先同步取得占用，直到执行器退出，控制命令也不能代为释放。 */
+  async function doLeadStep(taskRun, action, view) {
+    const decision = admission.tryAcquire(taskRun, view);
+    if (!decision.ok) return waitForClaim(taskRun, decision);
+    try {
+      return await runAdmittedStep(taskRun, action, decision.token);
+    } finally {
+      await admission.release(decision.token);
+    }
+  }
+
+  async function waitForClaim(run, { code, blocker }) {
+    if (code === 'scan_incomplete') return deferScan(run.id);
+    if (!blocker && code !== 'worktree_changed') return { status: 'wait', why: code };
+    const dueAt = clock() + CLAIM_RETRY_MS;
+    const saved = await patch(run.id, { nextAction: null, retryAt: dueAt }, run);
+    if (!saved.ok) return { status: 'wait', why: saved.text ?? '文件等待状态已变化' };
+    setTimer(dueAt, run.id);
+    if (!blocker) return { status: 'retry_scheduled', dueAt, why: '工作目录已变化，稍后重新准备' };
+    await admission.onRelease(blocker.taskRunId, run.id, async () => {
+      const cleared = await taskRuns.mutate(run.id, {
+        mutate: (cur) => cur?.revision === run.revision && cur.state === run.state && cur.retryAt === dueAt
+          ? { ...cur, retryAt: null, updatedAt: clock() } : null,
+      });
+      if (!cleared.ok || cleared.changed === false) return;
+      clearTimer('retry:' + run.id);
+      notifyAfterAdvance(run.id);
+    });
+    log('文件占用排到后面：' + run.id + ' → ' + blocker.why);
+    return { status: 'retry_scheduled', dueAt, why: blocker.why, blockedByFile: blocker };
+  }
+
+  /** 已取得占用，依次准备工作目录、持久化意图、申请预算、执行和结算。 */
+  async function runAdmittedStep(initialTaskRun, action, token) {
     let taskRun = initialTaskRun;
     const attemptId = nextAttemptId(taskRun);
     const botId = taskRun.owner?.leadBotId ?? null;
@@ -1662,21 +1675,28 @@ export function createTaskSupervisor({
      * 失败就**不开工**（fail-closed）—— 在主工作区里改只会污染主仓，
      * 比"这次没做成"糟得多。
      */
-    if (wantsWorktree(taskRun)) {
+    if (admission.wantsWorktree(taskRun)) {
       const prepared = await worktreeManager.prepareWorktree({
         taskRun: read(taskRun.id) ?? taskRun,
         taskRuns,
         worktreeRepo: taskRun.worktreeRepo ?? taskRun.flags?.worktreeRepo ?? null,
       });
-      if (!prepared.ok) {
-        await block(taskRun.id, 'Worktree 准备失败：' + String(prepared.text ?? prepared.code ?? '未知原因').slice(0, 200));
+      const current = read(taskRun.id);
+      if (current?.revision !== taskRun.revision || current.state !== taskRun.state
+        || current.owner?.leadBotId !== botId || ancestorBlocked(current).blocked || depsNotReady(current)) {
+        return { status: 'wait', why: '准备期间任务已变化' };
+      }
+      if (!prepared?.ok || current.worktree?.status !== 'active' || !current.worktree.worktreePath) {
+        await block(taskRun.id, 'Worktree 准备失败：' + String(prepared?.text ?? prepared?.code ?? '目录未就绪').slice(0, 200));
         return { status: 'blocked', why: 'worktree_prepare_failed' };
       }
       // ★ 必须换成**落盘后**的最新快照：`prepareWorktree` 把 worktree 写进了账本，
       //   手里这份旧快照还没有它 —— 不刷新的话，成员第 1 轮拿到的提示词里
       //   就不会有 `worktreePromptNote`（"你正在独立 worktree 里开发"），
       //   而 `workDir` 也会是 null（在主仓里改，直接污染主工作区）。
-      taskRun = read(taskRun.id) ?? taskRun;
+      taskRun = current;
+      const checked = admission.tryAcquire(taskRun, taskQuery(taskRuns), token);
+      if (!checked.ok) return waitForClaim(taskRun, checked);
     }
 
     /**
@@ -1716,28 +1736,14 @@ export function createTaskSupervisor({
       return { status: 'retry_scheduled', dueAt, why: '执行者还在忙，稍后重派' };
     }
 
-    // ★ 声明的文件被别人占着：同样让出一轮，不登记尝试、不扣额度。
-    //
-    //   两个人并行改同一个文件时，读-改-写之间没有任何锁：
-    //   后写的静默覆盖先写的，而且双方都以为自己成功了。
-    //   与其让它们撞完再靠人工发现，不如让后一份等一会儿 ——
-    //   等的时间不计入失败次数，也不花额度。
-    const claimBlock = fileClaimBlocker(taskRun);
-    if (claimBlock) {
-      const dueAt = clock() + CLAIM_RETRY_MS;
-      await patch(taskRun.id, { nextAction: null, retryAt: dueAt });
-      setTimer(dueAt, taskRun.id);
-      log('文件占用排到后面：' + taskRun.id + ' → ' + claimBlock.why);
-      return { status: 'retry_scheduled', dueAt, why: claimBlock.why, blockedByFile: claimBlock };
-    }
-
     // 先持久下一步；写不进去就不许产生副作用
     const persisted = await patch(taskRun.id, {
       nextAction: {
         kind: action.kind, botId, attemptId, revision: taskRun.revision,
         phase: isChild ? 'member' : LEAD_PHASE.plan, status: 'running', at: clock(),
       },
-    });
+    }, taskRun);
+    if (persisted.stale) return { status: 'wait', why: '派发记录已过期' };
     if (!persisted.ok) {
       await block(taskRun.id, `下一步未能持久：${persisted.text}`);
       return { status: 'blocked', why: 'next_persist_failed' };
@@ -1748,7 +1754,9 @@ export function createTaskSupervisor({
     // ★ DAG + 共享黑板的注入：成员要看到前置交付与全组约束，
     //   负责人要看到黑板与待放行的 checkpoint（否则它们成了隐形状态）。
     const rootRun = rootRunOf(taskRun);
-    const allKids = isChild ? (parentTask ? childrenOf(taskRuns, parentTask) : []) : childrenOf(taskRuns, taskRun);
+    const context = taskQuery(taskRuns, { reuse: true });
+    if (!context.complete) return deferScan(taskRun.id);
+    const allKids = isChild ? (parentTask ? context.childrenOf(parentTask) : []) : context.childrenOf(taskRun);
     const nameOf = (id) => nameOfBot(id);
     const basePrompt = isChild
       ? buildMemberPrompt({
@@ -1776,8 +1784,22 @@ export function createTaskSupervisor({
         at: clock(), phase: isChild ? 'member' : 'lead',
         cloned: Boolean(cloneId), cloneId: cloneId ?? null, slotWhy: slot.why,
       },
-    });
+    }, taskRun);
 
+    // 派发意图和元数据写入期间，控制命令或重复派工可能改变目标、声明或隔离目录。
+    const latest = read(taskRun.id);
+    if (latest?.revision !== taskRun.revision || latest.state !== taskRun.state || latest.owner?.leadBotId !== botId
+      || ancestorBlocked(latest).blocked || depsNotReady(latest)) {
+      return { status: 'wait', why: '派发前任务已变化' };
+    }
+    if (latest.worktree?.worktreePath !== taskRun.worktree?.worktreePath
+      || latest.worktree?.status !== taskRun.worktree?.status
+      || (admission.wantsWorktree(latest) && latest.worktree?.status !== 'active')) {
+      return waitForClaim(latest, { code: 'worktree_changed' });
+    }
+    const checked = admission.tryAcquire(latest, taskQuery(taskRuns), token);
+    if (!checked.ok) return waitForClaim(latest, checked);
+    taskRun = latest;
     inflight.set(taskRun.id, { attemptId, revision: taskRun.revision });
     let out;
     let rawResult = null;
@@ -1793,7 +1815,7 @@ export function createTaskSupervisor({
             // ★ 分身槽位传给执行层：它决定用哪条会话泳道（不影响业务身份）
             cloneId,
             // ★ C4：worktree 子任务的执行必须在它自己那棵树里跑
-            workDir: read(taskRun.id)?.worktree?.worktreePath ?? null,
+            workDir: taskRun.worktree?.worktreePath ?? null,
           });
           return rawResult;
         },
@@ -1802,9 +1824,12 @@ export function createTaskSupervisor({
       inflight.delete(taskRun.id);
     }
 
-    // ★ 执行层回填真实生效的档位/模型（分档在 runtime 里算，这里只记事实）。
+    // 旧尝试只能结算自己的账本，不得给改版后的目标写入重试、停滞或派发信息。
+    const settledRun = read(taskRun.id);
+    if (settledRun?.revision !== taskRun.revision) return { status: 'wait', why: '执行期间目标已改版' };
+    // 执行层回填真实生效的档位和模型。
     if (rawResult?.dispatch) {
-      const prev = read(taskRun.id)?.lastDispatchMeta ?? {};
+      const prev = settledRun.lastDispatchMeta ?? {};
       await patch(taskRun.id, {
         lastDispatchMeta: {
           ...prev,
@@ -1966,6 +1991,7 @@ export function createTaskSupervisor({
     //   一轮推进结束后是否还要继续，由真实事件（子任务交付、用户指令、
     //   到期重试）驱动，而不是自己叫自己。
     const kidsNow = childrenOf(taskRuns, read(taskRun.id) ?? taskRun);
+    if (kidsNow.complete === false) return deferScan(taskRun.id);
     for (const kid of kidsNow) {
       // ★ 只唤醒“现在真能跑”的：依赖未就位 / 等 checkpoint / 上游已死的
       //   唤了也白唤，而调度器收到唤醒后并不会重新算依赖 ——
@@ -1973,80 +1999,6 @@ export function createTaskSupervisor({
       if (!terminal(kid) && kidRunnableNow(kid, kidsNow)) notify(kid.id);
     }
     return { status: 'ok', didWork };
-  }
-
-  /**
-   * 这个任务现在被谁的文件占用拦住（返回冲突说明，没有则 null）。
-   *
-   * ## 为什么排除自己的任务树
-   *
-   * 一棵树内的先后由负责人安排（父任务常年停在「等待子任务」），
-   * 把祖先算成占用会让子任务永远排不到 —— 那是个自锁，不是互斥。
-   *
-   * ## 为什么只算「正在持有」的状态
-   *
-   * 排队中的任务还没动过文件；两个排队的互相看见对方的占用就会互相等死。
-   * 受阻/暂停同理：它们停在半路，此刻不会写，先让别的活过去（
-   * 重新推进时会重新拿到占用）。
-   *
-   * ## 为什么要扫全场
-   *
-   * 撞车的两个活往往分属不同任务树（用户提了两件事，各派一个人），
-   * 只看同树等于没拦。
-   */
-  function fileClaimBlocker(taskRun) {
-    const mine = claimFilesOf(taskRun);
-    if (!mine.length) return null;
-    const runs = [];
-    for (const run of allRuns()) {
-      if (!run || !run.id) continue;
-      const files = claimFilesOf(run);
-      if (!files.length) continue;
-      runs.push({
-        id: run.id,
-        parentTaskId: run.parentTaskId ?? null,
-        state: run.state,
-        files,
-        botName: nameOfBot(run.owner?.leadBotId),
-      });
-    }
-    const blocking = pickBlockingClaim({
-      self: { id: taskRun.id, files: mine },
-      runs,
-      holdingStates: CLAIM_HOLDING_STATES,
-    });
-    if (!blocking) return null;
-    // ★ C4：双方都在各自独立的 worktree 里时，磁盘是真分开的 ——
-    //   同文件不再互相阻塞，冲突留到合并阶段由仓库锁 + git 确定性处理。
-    const other = read(blocking.taskRunId ?? blocking.holderId ?? blocking.id ?? '') ?? null;
-    if (other && canBypassClaimsForWorktree(taskRun, other)) return null;
-    return blocking;
-  }
-
-  /**
-   * 这两个子任务之间的文件互斥能不能放宽。
-   *
-   * ★ 必须先受 `worktreeActive` 守卫：`ORBIS_TASK_WORKTREE=off` 或宿主没注入
-   *   `worktreeManager` 时，`useWorktree` 只是一个标记 —— 两边其实都在主工作区里
-   *   改同一批文件，放宽就是"两个人同时写同一个文件"。
-   * 另外双方都要么已经有活跃的 worktree（`status === 'active'`），要么这一次
-   * 确实会开（`wantsWorktree`）—— 后者让 `auto` 模式在首轮（prepare 之前）也能并发。
-   */
-  function canBypassClaimsForWorktree(kidA, kidB) {
-    if (!worktreeActive) return false;
-    const isolated = (kid) => kid?.worktree?.status === 'active' || wantsWorktree(kid);
-    return isolated(kidA) && isolated(kidB);
-  }
-
-  /**
-   * 这个子任务这一次要不要开 worktree。
-   *
-   * 只有「注入了管理器 + 档位允许 + 任务声明/模式命中」才开；
-   * 根任务永远不开（它要在主工作区协调）。
-   */
-  function wantsWorktree(taskRun) {
-    if (!worktreeActive) return false;
-    return shouldUseWorktree({ taskRun, mode: worktreeSetting });
   }
 
   /** 把一次执行失败接到既有状态机：预算暂停 / 有界重试 / 结果未知 / 阻塞。 */
@@ -2130,6 +2082,10 @@ export function createTaskSupervisor({
 
   /** 到期重试的唤醒（事件驱动）；由运行时按最早到期时间调度。 */
   const timers = new Map();
+  function clearTimer(key) {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+  }
   /**
    * 安排一次到期唤醒。
    *
@@ -2142,6 +2098,7 @@ export function createTaskSupervisor({
   function setTimer(dueAt, taskRunId = null) {
     const delay = Math.max(0, dueAt - clock());
     const key = taskRunId ? 'retry:' + taskRunId : 'retry:*';
+    if (taskRunId) admission.unsubscribe(taskRunId);
     clearTimeout(timers.get(key));
     timers.set(key, setTimeout(async () => {
       timers.delete(key);
@@ -2158,6 +2115,7 @@ export function createTaskSupervisor({
       //   墙钟只用来落库给界面看。收回要**落完盘再唤醒**—— 先 notify 的话
       //   新一轮读到的还是那个「未来」的 retryAt，又会被判成没到期。
       if (taskRunId) {
+        admission.unsubscribe(taskRunId);
         const own = read(taskRunId);
         // retryAt 已被清掉（到点前又被别的路径唤醒过）就不必再叫一次。
         if (own?.retryAt) {
@@ -2168,7 +2126,7 @@ export function createTaskSupervisor({
         }
       }
       // 到点后统一扫一遍所有到期任务（不用关心是谁的定时器）
-      for (const run of allRuns()) {
+      for (const run of taskQuery(taskRuns).taskRuns) {
         if (run.retryAt && run.retryAt <= clock()) notify(run.id);
       }
     }, Math.min(delay, 2_147_483_647)));
@@ -2179,6 +2137,7 @@ export function createTaskSupervisor({
   async function doVerify(taskRun) {
     const checker = verify ?? defaultVerify;
     const verification = await checker(taskRun, { access, attemptId: null });
+    if (verification?.code === 'scan_incomplete') return 'scan_incomplete';
 
     // ★ 独立评审（Critic）闸门。顺序不能反：
     //   机械验收没过时 `shouldRunCritic` 恒为 false —— 先让执行者修确定性错误，
@@ -2221,6 +2180,7 @@ export function createTaskSupervisor({
      * `completed`，之后再 `block()` 会被状态机拒绝（completed 不接受 blocked），
      * 于是"合入冲突"会被静默吞掉，任务显示成功但代码没进主仓。
      */
+    if (finalVerdict?.code === 'scan_incomplete' || !taskQuery(taskRuns).complete) return 'scan_incomplete';
     if (finalVerdict?.passed === true) {
       const merged = await mergeWorktreeBeforePass(taskRun);
       if (merged?.ok === false) {
@@ -2297,6 +2257,12 @@ export function createTaskSupervisor({
       return { kind: 'stale', why: current.state };
     }
 
+    // 注入的 reviewer 也可能绕开解析器。只将二次校验过的业务字段交给写入路径。
+    if (result?.status === 'reviewed' && result.ok === true) {
+      const verdict = validateCriticVerdict(result);
+      result = verdict.ok ? { ...result, ...verdict }
+        : { ...verdict, status: 'error', code: 'parse_error', why: verdict.reason };
+    }
     if (result?.status !== 'reviewed' || result.ok !== true) {
       // 基础设施故障 / 解析失败：都不算业务缺陷，也不扣返工额度。
       const exhausted = await noteCriticError(current, result);
@@ -2592,7 +2558,11 @@ export function createTaskSupervisor({
    */
   async function releaseDependencyFor(parentTaskRun, childId = null) {
     const parent = parentTaskRun ? read(parentTaskRun.id) ?? parentTaskRun : null;
-    if (!parent) return false;
+    if (!parent?.openGates?.some((gate) => gate.kind === 'dependency')) return false;
+    if (!taskQuery(taskRuns).complete) {
+      deferScan(parent.id);
+      return false;
+    }
     let released = false;
     for (const gate of [...(parent.openGates ?? [])]) {
       if (gate.kind !== 'dependency') continue;
@@ -2772,6 +2742,7 @@ export function createTaskSupervisor({
     const parent = read(parentId);
     if (!parent) return;
     const siblings = childrenOf(taskRuns, parent);
+    if (siblings.complete === false) return deferScan(parent.id);
     for (const kid of readyDownstreamOf(child.id, siblings)) {
       log('下游依赖已满足，自动接力', kid.id);
       notify(kid.id);
@@ -2803,7 +2774,8 @@ export function createTaskSupervisor({
   async function handBackBlockedChildren({ parentNow, stuck, allKidsNow }) {
     // ★ 2ms 回弹护栏：本轮手里的 stuck 可能是用户点「解除阻塞」之前的快照。
     //   落盘前再看一眼当前子任务；已经全部恢复就不再把它打回 blocked。
-    const freshKids = childrenOf(taskRuns, read(parentNow.id) ?? parentNow);
+    const freshKids = childrenOf(taskRuns, read(parentNow.id) ?? parentNow, taskQuery(taskRuns, { reuse: true }));
+    if (freshKids.complete === false) return deferScan(parentNow.id);
     if (!freshKids.some((kid) => !terminal(kid) && isStuckLike(kid, freshKids))) {
       return { action: 'continue' };
     }
@@ -2931,10 +2903,17 @@ export function createTaskSupervisor({
 
   /** 控制入口：类型封闭、决定归一化、到达/早到/重放同一规则。 */
   async function onControl(taskRunId, control = {}) {
-    return applyControl({ taskRuns, taskRunId, control, settle, patch, notify, block, clock });
+    if (control.type === CONTROL.revision) {
+      const view = taskQuery(taskRuns);
+      if (!view.complete) return incompleteScan(view);
+    }
+    const wake = control.type === CONTROL.revision ? notifyAfterAdvance : notify;
+    return applyControl({ taskRuns, taskRunId, control, settle, patch, notify: wake, block, clock });
   }
 
   async function cancelTask(taskRunId, control = {}) {
+    const view = taskQuery(taskRuns);
+    if (!view.complete) return incompleteScan(view);
     // 在途取消：先终止本任务真实执行，再落取消状态（不用整房间 abort）
     if (typeof abortInflight === 'function') {
       await abortInflight({ taskRunId, revision: read(taskRunId)?.revision ?? null }).catch(() => {});
@@ -2971,8 +2950,9 @@ export function createTaskSupervisor({
     try {
       const parent = read(taskRunId);
       if (parent) {
-        const all = taskRuns.listAll?.();
-        const list = all?.taskRuns ?? all ?? [];
+        const all = taskQuery(taskRuns);
+        if (!all.complete) return incompleteScan(all);
+        const list = all.byParent.get(parent.id) ?? [];
         const stale = list.filter((run) => run.parentTaskId === parent.id
           && (run.parentRevision ?? run.revision) !== parent.revision
           && run.state !== STATE.completed && run.state !== STATE.cancelled);
@@ -2990,14 +2970,6 @@ export function createTaskSupervisor({
     return result;
   }
 
-  /** 扩额恢复：沿用既有扩展协议，唤醒等待中的任务。 */
-  /**
-   * 扩额恢复：额度只在根上加一次（预算协调器是唯一写入源）。
-   *
-   *   · 根自身预算暂停 → 用既有 resumed 协议解除；
-   *   · 共享子任务不拥有独立额度，按根已追加的事实恢复；
-   *   · 只解除预算暂停，不覆盖用户暂停/其他门槛。
-   */
   /**
    * 扩额恢复（root 与 child 入口共用同一协议）：
    *
@@ -3011,6 +2983,9 @@ export function createTaskSupervisor({
     if (!run) return { ok: false, code: 'not_found' };
     const rootId = run.rootTaskId ?? run.id;
 
+    // 追加额度有副作用，必须先确认能枚举所有等待者，避免失败重试重复加钱。
+    const view = taskQuery(taskRuns);
+    if (!view.complete) return incompleteScan(view);
     const extended = await extendRootBudget({
       store: taskRuns, rootTaskId: rootId, extraRuns, extraTokens, at: clock(),
     });
@@ -3049,8 +3024,7 @@ export function createTaskSupervisor({
       return resumed;
     };
 
-    // 共享这个根的所有任务（含根本身）
-    const candidates = allRuns().filter((item) => (item.rootTaskId ?? item.id) === rootId);
+    const candidates = view.byRoot.get(rootId) ?? [];
     for (const candidate of candidates) await resumeBudgetPaused(candidate);
     // 本次目标若不在候选里（例如自身就是 root 但尚未建立 rootTaskId），兜底一次
     if (!candidates.some((c) => c.id === taskRunId)) await resumeBudgetPaused(run);
@@ -3093,11 +3067,18 @@ export function createTaskSupervisor({
    */
   async function recover() {
     const report = { released: [], unknown: [], resumed: [], settleFilled: [], blocked: [], deferred: [] };
-    const all = allRuns();
+    const view = taskQuery(taskRuns);
+    if (!view.complete) {
+      deferScan();
+      return { ...report, ...incompleteScan(view) };
+    }
+    clearTimer('scan:*');
+    const all = view.taskRuns;
     const MAX_TRIES = 3;
 
     for (const snapshot of all) {
-      if (terminal(snapshot)) continue;
+      // 恢复与调度可以交错，活跃令牌对应的尝试仍由原执行器结算。
+      if (terminal(snapshot) || advanceLocks.has(snapshot.id) || admission.isActive(snapshot.id)) continue;
       let failed = null;
       for (let i = 0; i < 8; i += 1) {
         const run = read(snapshot.id);
@@ -3251,7 +3232,7 @@ export function createTaskSupervisor({
     notify, idle, runTask, onControl, cancelTask, bumpRevision, onBudgetExtended, recover, read,
     approveCheckpoint, approveCheckpointsOf,
     descendants: (id) => descendantsOf(taskRuns, id),
-    dispose() { for (const t of timers.values()) clearTimeout(t); timers.clear(); },
+    dispose() { admission.dispose(); for (const t of timers.values()) clearTimeout(t); timers.clear(); },
   };
 }
 

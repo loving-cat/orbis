@@ -16,6 +16,7 @@
  * 调度器却不知道"的隐形任务。
  */
 import { pendingCheckpointKids } from './task-dag.js';
+import { incompleteScan, taskQuery } from './task-run-query.js';
 
 /** 这份子任务还需要放行吗（设了 checkpoint 且还没点头）。 */
 export function needsApprove(kid) {
@@ -86,15 +87,14 @@ export async function approveCheckpointsOf({
   const loaded = parentTaskRunId ? taskRuns.read(parentTaskRunId) : null;
   const parent = loaded?.status === 'found' ? loaded.taskRun : null;
   if (!parent) return { ok: false, approved: [], code: 'not_found', text: '找不到这个任务。' };
-  const all = taskRuns.listAll?.();
-  const list = all?.taskRuns ?? all ?? [];
-  const siblings = list.filter((run) => run.parentTaskId === parent.id
-    && (run.parentRevision ?? run.revision) === parent.revision);
-  const targets = pendingCheckpointKids(siblings);
+  const view = taskQuery(taskRuns);
+  if (!view.complete) return { ...incompleteScan(view), approved: [] };
+  const targets = pendingCheckpointKids(view.childrenOf(parent));
   const approved = [];
   for (const kid of targets) {
     const one = await approveCheckpoint({ taskRuns, childTaskRunId: kid.id, botId, reason, notify, clock });
-    if (one.ok) approved.push(...one.approved);
+    if (!one.ok) return { ...one, approved };
+    approved.push(...one.approved);
   }
   if (!approved.length) {
     return { ok: false, approved: [], code: 'no_pending', text: '没有等把关的分工。' };
