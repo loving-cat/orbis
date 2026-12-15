@@ -194,7 +194,8 @@ class TaskRunCard extends StatelessWidget {
   static String _childName(TaskRunChild p, String Function(String id) nameOf) {
     if (p.botId.isNotEmpty) {
       final real = nameOf(p.botId).trim();
-      if (real.isNotEmpty) return real;
+      // 本地花名册未同步时，解析器会回退到 ID，优先保留服务端提供的姓名。
+      if (real.isNotEmpty && (real != p.botId || p.name.trim().isEmpty)) return real;
     }
     return p.name.trim();
   }
@@ -220,7 +221,7 @@ class TaskRunCard extends StatelessWidget {
       // ★ 名字可能只在 id 上（服务端没解析到，或老数据把 id 存进了名字列），
       //   所以先解析再判空 —— 不能因为 `p.name` 为空就把这个人从「谁在跟」里删掉。
       final following = children.participants
-          .where((p) => !p.done)
+          .where((p) => p.following)
           .map((p) => _childName(p, nameOf))
           .where((name) => name.isNotEmpty)
           .take(3)

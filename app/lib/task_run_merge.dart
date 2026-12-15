@@ -16,7 +16,7 @@ class TaskRunMergeResult {
   final bool gap;
 }
 
-/// 每任务按 storeVersion 合并；快照为权威。
+/// 父记录按 storeVersion 排序，子任务摘要按同一目标版本内的分量排序。
 class TaskRunMerge {
   final Map<String, TaskRun> _byId = <String, TaskRun>{};
   int _cursor = 0;
@@ -28,48 +28,56 @@ class TaskRunMerge {
 
   TaskRun? byId(String id) => _byId[id];
 
-  /// 写回一份**详情**快照（含瀑布流/遥测/黑板）。
-  ///
-  /// 三种情形必须分开处理，混在一起会出两类真事故：
-  ///   · 详情请求比列表推送**慢**：回来的 storeVersion 更旧，此时拿它整个覆盖
-  ///     会把用户刚看到的状态回退（例如已完成的又变回执行中）；
-  ///   · 同一份数据重复拉取：同版本要收（否则点开详情永远刷不出瀑布流）；
-  ///   · 任务改版（revision 变了）：旧版本的 waterfall/telemetry/黑板说的
-  ///     是另一件事，绝不能挂到新版本上。
-  void applyDetail(TaskRun detail) {
-    if (detail.id.isEmpty) return;
-    final current = _byId[detail.id];
+  void applyDetail(TaskRun detail) => _apply(detail);
 
-    // 1) 老快照：只在"当前还没有明细 + 同版本"时补挂明细，其余一律不动
-    if (current != null && detail.storeVersion < current.storeVersion) {
-      if (!current.hasDetail && detail.revision == current.revision) {
-        _byId[detail.id] = current.withDetail(
-          waterfall: detail.waterfall,
-          telemetry: detail.telemetry,
-          blackboard: detail.blackboard,
-        );
-      }
-      return;
+  // 子任务不一定触发父记录写入。所有入口只允许完整、可比较的子集合推进，
+  // 不让旧详情或未扫描的子集合借父版本更新冲掉已知分工。
+  TaskRunMergeResult _apply(TaskRun next) {
+    if (next.id.isEmpty) return const TaskRunMergeResult();
+    final current = _byId[next.id];
+    if (current != null &&
+        (next.storeVersion < current.storeVersion || next.revision < current.revision ||
+            (next.storeVersion == current.storeVersion && next.revision != current.revision))) {
+      return const TaskRunMergeResult(stale: true);
     }
-
-    // 2) 新快照：直接信任它带来的明细（它是最全的那一份）
-    _byId[detail.id] = detail;
-    if (detail.storeVersion > _cursor) _cursor = detail.storeVersion;
+    final gap = current != null && next.storeVersion > current.storeVersion + 1;
+    var merged = next;
+    if (current != null && next.revision == current.revision) {
+      final order = _progressOrder(next, current);
+      final sameParent = next.storeVersion == current.storeVersion;
+      final advance = order == TaskRunChildrenOrder.newer;
+      final trustworthy = order != TaskRunChildrenOrder.unverified;
+      final hasDetail = trustworthy && next.hasDetail;
+      if (sameParent && !advance && !hasDetail) return TaskRunMergeResult(stale: !trustworthy);
+      // 同版只能替换派生字段。详情受同一版本规则约束，轻量推送保留已有明细。
+      final body = sameParent ? current : next;
+      final progress = advance || (!sameParent && trustworthy) ? next : current;
+      final detail = hasDetail ? next : current;
+      if (sameParent || !trustworthy || (!hasDetail && current.hasDetail)) {
+        merged = body.withProjection(progress: progress, detail: detail);
+      }
+    }
+    _byId[next.id] = merged;
+    if (next.storeVersion > _cursor) _cursor = next.storeVersion;
+    return TaskRunMergeResult(changed: true, gap: gap);
   }
 
-  /// 轻量快照（列表/WS）合并时**保留已有明细**。
-  ///
-  /// ★ 不这么做的话，用户正看着瀑布流时来一条 WS 增量，
-  ///   `waterfall` 就变成 null，面板当场空白。
-  TaskRun _keepDetail(TaskRun next, TaskRun? current) {
-    if (current == null || next.hasDetail || !current.hasDetail) return next;
-    // ★ 改版之后不能沿用旧版本的明细：那份 waterfall/黑板说的是另一版目标
-    if (current.revision != next.revision) return next;
-    return next.withDetail(
-      waterfall: current.waterfall,
-      telemetry: current.telemetry,
-      blackboard: current.blackboard,
-    );
+  TaskRunChildrenOrder _progressOrder(TaskRun next, TaskRun current) {
+    if (next.childrenComplete == false) return TaskRunChildrenOrder.unverified;
+    final previous = current.childrenVersion;
+    final incoming = next.childrenVersion;
+    if (previous != null) {
+      return incoming?.compareToPrevious(previous) ?? TaskRunChildrenOrder.unverified;
+    }
+    // 旧服务的同版回包只可补明细。首次拿到可靠的分量时建立基准。
+    return incoming == null ? TaskRunChildrenOrder.same : TaskRunChildrenOrder.newer;
+  }
+
+  TaskRun _decode(Map raw, Map<String, dynamic> envelope) {
+    final json = raw.cast<String, dynamic>();
+    return TaskRun.fromJson(envelope['sourceComplete'] == false
+        ? {...json, 'childrenComplete': false}
+        : json);
   }
 
   void clear() {
@@ -82,13 +90,7 @@ class TaskRunMerge {
     final list = (json['tasks'] as List?) ?? const [];
     var changed = false;
     for (final raw in list.whereType<Map>()) {
-      final next = TaskRun.fromJson(raw.cast<String, dynamic>());
-      if (next.id.isEmpty) continue;
-      final current = _byId[next.id];
-      if (current != null && next.storeVersion <= current.storeVersion) continue;
-      _byId[next.id] = _keepDetail(next, current);
-      if (next.storeVersion > _cursor) _cursor = next.storeVersion;
-      changed = true;
+      if (_apply(_decode(raw, json)).changed) changed = true;
     }
     final cursor = json['cursor'];
     if (cursor is num && cursor.toInt() > _cursor) _cursor = cursor.toInt();
@@ -99,25 +101,7 @@ class TaskRunMerge {
   TaskRunMergeResult applyEvent(Map<String, dynamic> json) {
     final raw = json['taskRun'];
     if (raw is! Map) return const TaskRunMergeResult();
-    final next = TaskRun.fromJson(raw.cast<String, dynamic>());
-    if (next.id.isEmpty) return const TaskRunMergeResult();
-    final current = _byId[next.id];
-    if (current != null) {
-      if (next.storeVersion < current.storeVersion) {
-        return const TaskRunMergeResult(stale: true);
-      }
-      if (next.storeVersion == current.storeVersion) {
-        // 同版本：仅允许同内容幂等，拒绝倒退
-        if (next.revision < current.revision) {
-          return const TaskRunMergeResult(stale: true);
-        }
-        return const TaskRunMergeResult();
-      }
-    }
-    final gap = current != null && next.storeVersion > current.storeVersion + 1;
-    _byId[next.id] = _keepDetail(next, current);
-    if (next.storeVersion > _cursor) _cursor = next.storeVersion;
-    return TaskRunMergeResult(changed: true, gap: gap);
+    return _apply(_decode(raw, json));
   }
 
   /// 某房间活跃任务（子任务默认折叠在根任务上）。

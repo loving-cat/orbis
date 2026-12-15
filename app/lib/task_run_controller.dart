@@ -28,6 +28,8 @@ class TaskRunController extends ChangeNotifier {
   String? _identity;
   int _epoch = 0;
   bool _loading = false;
+  int _refreshId = 0;
+  int _incompleteEvents = 0;
   String? _error;
   int _commandSeq = 0;
   bool _lastReplay = false;
@@ -59,6 +61,8 @@ class TaskRunController extends ChangeNotifier {
 
   void resetForServer(String? identity) {
     _epoch += 1;
+    _refreshId += 1;
+    _loading = false;
     _identity = identity;
     _merge.clear();
     _error = null;
@@ -75,22 +79,26 @@ class TaskRunController extends ChangeNotifier {
         (event['serverInstanceId'] as String?) ??
         (event['serverName'] as String?) ??
         (event['version'] as String?);
-    if (identity != _identity) resetForServer(identity);
+    if (identity != null && identity != _identity) resetForServer(identity);
+    // 上一连接仍在路上的分页不能覆盖本次 hello 的完整性。
+    _refreshId += 1;
+    _loading = false;
+    final meta = event['taskRunMeta'];
     final active = (event['taskRuns'] as List?) ?? const [];
     final recent = (event['recentTaskRuns'] as List?) ?? const [];
     _merge.applySnapshot(<String, dynamic>{
       'tasks': [...active, ...recent],
       'cursor': event['cursor'] ?? _merge.cursor,
+      if (meta is Map) 'sourceComplete': meta['sourceComplete'],
     });
-    final meta = event['taskRunMeta'];
     if (meta is Map) {
       _activeCount = meta['activeCount'] is num ? (meta['activeCount'] as num).toInt() : _activeCount;
-      _activeComplete = meta['activeComplete'] == true;
+      _activeComplete = meta['sourceComplete'] != false && meta['hasMore'] != true && meta['activeComplete'] == true;
     }
     _error = null;
     notifyListeners();
     if (!_activeComplete) {
-      unawaited(refresh());
+      if (meta is! Map || meta['hasMore'] != false) unawaited(refresh());
     } else {
       final incoming = active.whereType<Map>().map((m) => m['id']).whereType<String>().toSet();
       for (final cached in _merge.all.where((t) => t.isActive)) {
@@ -102,8 +110,14 @@ class TaskRunController extends ChangeNotifier {
   void applyEvent(Map<String, dynamic> event, {int? epoch}) {
     if (epoch != null && epoch != _epoch) return;
     final result = _merge.applyEvent(event);
+    final incomplete = event['sourceComplete'] == false;
+    final lostCompleteness = incomplete && _activeComplete;
+    if (incomplete) {
+      _incompleteEvents += 1;
+      _activeComplete = false;
+    }
     if (result.gap) unawaited(refresh());
-    if (result.changed) notifyListeners();
+    if (result.changed || lostCompleteness) notifyListeners();
   }
 
   Future<void> _refreshOne(String id) async {
@@ -113,53 +127,46 @@ class TaskRunController extends ChangeNotifier {
     try {
       final body = await client.snapshot(id);
       if (epoch != _epoch) return;
-      final run = body['taskRun'];
-      if (run is Map) {
-        _merge.applyEvent({'taskRun': Map<String, dynamic>.from(run)});
-        notifyListeners();
-      }
+      if (_merge.applyEvent(body).changed) notifyListeners();
     } catch (_) {}
   }
 
-  /// 活跃任务：按 before 游标翻页直到服务端给出 complete，不把截断列表当完整事实。
+  /// 扫描完整性与翻页独立。旧服务只有 complete 与 nextCursor，保留原分页协议。
   Future<void> refresh() async {
     final client = _client;
     if (client == null) return;
-    final epoch = _epoch;
+    final request = ++_refreshId;
+    final incompleteAtStart = _incompleteEvents;
     _loading = true;
     notifyListeners();
     try {
       String? cursor;
+      final cursors = <String>{};
+      var sourceComplete = true;
       var complete = false;
       var count = 0;
       final fetched = <String>{};
-      for (var page = 0; page < 10 && !complete; page += 1) {
+      for (var page = 0; page < 10; page += 1) {
         final body = await client.page(scope: 'active', limit: 200, cursor: cursor);
-        if (epoch != _epoch) return;
-        // ★ 直接把服务端原始 Map 交给 applySnapshot，不要经 TaskRun 重建。
-        //
-        //   原来先 fromJson 成 TaskRun、再用 _toJson 转回去 —— 而 _toJson
-        //   只写了部分字段，phase / blockedReason / leadBotId / childrenSummary
-        //   等六个字段在这一次往返里被静默丢掉。
-        //
-        //   后果不是"显示不全"而是"操作死结"：
-        //   paused_budget 的任务被刷成 phase=active 后，
-        //   「继续」按钮只认 paused_user、「追加额度」按钮只认 needs_user，
-        //   两个都不出现 —— 任务既跑不动也关不掉。
-        final raws = ((body['tasks'] as List?) ?? const []).whereType<Map>().toList();
+        if (request != _refreshId) return;
+        // 原始 Map 直接进入合并器，手工重建会丢掉阶段、阻塞原因和子任务版本等字段。
+        final raws = ((body['tasks'] as List?) ?? const []).whereType<Map>();
         for (final raw in raws) {
           final id = raw['id'];
           if (id is String && id.isNotEmpty) fetched.add(id);
         }
-        _merge.applySnapshot({
-          'tasks': raws.map((m) => m.cast<String, dynamic>()).toList(),
-          'cursor': _merge.cursor,
-        });
+        _merge.applySnapshot(body);
         count = body['activeCount'] is num ? (body['activeCount'] as num).toInt() : count;
-        complete = body['complete'] == true;
+        sourceComplete = sourceComplete && body['sourceComplete'] != false;
+        final hasMore = body['hasMore'] ?? (body['complete'] != true);
+        if (hasMore != true) {
+          // 仍合并可验证的任务，但分页期间若有扫描失败事件，旧请求无法证明已恢复。
+          complete = sourceComplete && body['complete'] == true && incompleteAtStart == _incompleteEvents;
+          break;
+        }
         final next = body['nextCursor'];
-        cursor = next is String ? next : null;
-        if (!complete && cursor == null) break;
+        if (next is! String || next.trim().isEmpty || !cursors.add(next)) break;
+        cursor = next;
       }
       _activeCount = count;
       _activeComplete = complete;
@@ -170,10 +177,14 @@ class TaskRunController extends ChangeNotifier {
       }
       _error = null;
     } catch (err) {
+      if (request != _refreshId) return;
+      _activeComplete = false;
       _error = '$err';
     } finally {
-      _loading = false;
-      notifyListeners();
+      if (request == _refreshId) {
+        _loading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -184,7 +195,7 @@ class TaskRunController extends ChangeNotifier {
     try {
       final body = await client.page(scope: 'history', limit: 100);
       if (epoch != _epoch) return;
-      _merge.applySnapshot({'tasks': (body['tasks'] as List?) ?? const [], 'cursor': _merge.cursor});
+      _merge.applySnapshot(body);
       notifyListeners();
     } catch (_) {}
   }
@@ -243,7 +254,7 @@ class TaskRunController extends ChangeNotifier {
       // 「放行」后瀑布流上的按钮与数字还是旧的（他会以为没生效）。
       final hadDetail = _merge.byId(task.id)?.hasDetail == true;
       if (updated is Map) {
-        _merge.applyEvent({'taskRun': Map<String, dynamic>.from(updated)});
+        _merge.applyEvent(body);
         notifyListeners();
       }
       if (hadDetail) {
@@ -260,7 +271,7 @@ class TaskRunController extends ChangeNotifier {
   /// 拉一次完整详情（含瀑布流 / 遥测 / 黑板）。
   ///
   /// ★ 为什么要单独一个入口：列表与 WS 增量都不带明细，只有单条详情接口带。
-  ///   写回时走和的合并规则（`applyDetail`），轻量推送不会把明细冲成 null。
+  ///   写回使用共用合并规则，轻量推送不会把明细冲成 null。
   Future<TaskRun?> fetchDetail(String taskRunId) async {
     final client = _client;
     if (client == null) return _merge.byId(taskRunId);
@@ -313,9 +324,6 @@ class TaskRunController extends ChangeNotifier {
     return 'cmd_${type}_${task.id}_${_commandSeq}_${DateTime.now().microsecondsSinceEpoch}'
         .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
   }
-
-  // 注：_toJson 已删除。快照往返必须用服务端原始 Map ——
-  // 手工重建对象会静默丢字段（见 refresh() 里的说明）。
 
   void clearError() {
     _error = null;

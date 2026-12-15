@@ -149,7 +149,7 @@ void main() {
       expect(t.childrenSummary, isNotNull);
       expect(t.childrenSummary!.total, 4);
       expect(t.childrenSummary!.done, 2);
-      expect(t.childrenSummary!.progressText, '2/4 成员已交');
+      expect(t.childrenSummary!.progressText, '子任务已结束 2/4');
       expect(t.childrenSummary!.participants.length, 2);
       expect(t.childrenSummary!.participants.first.name, '竞品研究员');
     });

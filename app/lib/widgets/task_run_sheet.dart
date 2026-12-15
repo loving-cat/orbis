@@ -190,7 +190,7 @@ class _TaskRunSheetBodyState extends State<_TaskRunSheetBody> {
     //
     //   服务端 `nameOf` 查不到那只 bot（改名/已删/跨机器）时名字就是空的，
     //   而之前这里直接 `if (leadBotName.isNotEmpty)` —— 负责人凭空消失，
-    //   用户只看到「成员 0/3 已交」。解析器会退回到 id，至少能对上是谁。
+    //   解析器会退回到 id，至少能对上是谁。
     final leadName = resolveTaskBotName(state, botId: task.leadBotId, name: task.leadBotName);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -212,16 +212,17 @@ class _TaskRunSheetBodyState extends State<_TaskRunSheetBody> {
           Text(
             [
               if (leadName.isNotEmpty) '负责人：$leadName',
-              if (task.childrenSummary != null)
-                '成员 ${task.childrenSummary!.done}/${task.childrenSummary!.total} 已交',
+              if (task.childrenSummary case final summary?) ...[
+                if (summary.participantTotal > 0) '${summary.participantTotal} 人参与',
+                summary.progressText,
+              ],
             ].join(' · '),
             style: TextStyle(fontSize: 12, color: PB.textSecondary),
           ),
           if (task.childrenSummary != null)
             for (final p in task.childrenSummary!.participants)
               Text(
-                '· ${resolveTaskBotName(state, botId: p.botId, name: p.name)}　'
-                '${p.done ? '已交' : _childStateText(p.state)}',
+                '· ${resolveTaskBotName(state, botId: p.botId, name: p.name)}　${p.progressText}',
                 style: TextStyle(
                   fontSize: 12,
                   color: p.done ? PB.success : PB.textTertiary,
@@ -427,23 +428,6 @@ class _TaskRunSheetBodyState extends State<_TaskRunSheetBody> {
       ),
       task,
     );
-  }
-
-  static String _childStateText(String state) {
-    switch (state) {
-      case 'running':
-        return '在做';
-      case 'queued':
-        return '排队';
-      case 'verifying':
-        return '验收中';
-      case 'blocked':
-        return '受阻';
-      case 'paused_budget':
-        return '额度用尽';
-      default:
-        return state;
-    }
   }
 
   Future<void> _openInput(BuildContext context, TaskRun task) async {

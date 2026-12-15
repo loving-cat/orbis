@@ -1,0 +1,43 @@
+{
+  "parent": {"id":"root","revision":1,"sequence":7,"storeVersion":2,"state":"running","departmentId":"dept","title":"报告"},
+  "owners": {"a":"bot1","b":"bot1","c":"bot2"},
+  "frames": {
+    "empty": {"childrenComplete":true,"childrenVersion":[],"childrenSummary":null},
+    "partial": {"childrenComplete":false,"childrenVersion":null,"childrenSummary":null},
+    "running": {
+      "childrenComplete":true,"childrenVersion":[["a",1,"running"]],
+      "childrenSummary":{"total":1,"done":0,"cancelled":0,"running":1,"waiting":0,"participantTotal":1,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"running","done":false,"following":true,"total":1,"completed":0,"cancelled":0}]}
+    },
+    "paused": {
+      "childrenComplete":true,"childrenVersion":[["a",2,"paused_user"]],
+      "childrenSummary":{"total":1,"done":0,"cancelled":0,"running":0,"waiting":1,"participantTotal":1,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"paused_user","done":false,"following":true,"total":1,"completed":0,"cancelled":0}]}
+    },
+    "resumed": {
+      "childrenComplete":true,"childrenVersion":[["a",3,"running"]],
+      "childrenSummary":{"total":1,"done":0,"cancelled":0,"running":1,"waiting":0,"participantTotal":1,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"running","done":false,"following":true,"total":1,"completed":0,"cancelled":0}]}
+    },
+    "finished": {
+      "childrenComplete":true,"childrenVersion":[["a",3,"completed"]],
+      "childrenSummary":{"total":1,"done":1,"cancelled":0,"running":0,"waiting":0,"participantTotal":1,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"completed","done":true,"following":false,"total":1,"completed":1,"cancelled":0}]}
+    },
+    "cancelled": {
+      "childrenComplete":true,"childrenVersion":[["a",4,"cancelled"]],
+      "childrenSummary":{"total":1,"done":0,"cancelled":1,"running":0,"waiting":0,"participantTotal":1,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"cancelled","done":false,"following":false,"total":1,"completed":0,"cancelled":1}]}
+    },
+    "mixed": {
+      "childrenComplete":true,"childrenVersion":[["a",3,"completed"],["b",1,"running"],["c",2,"cancelled"]],
+      "childrenSummary":{"total":3,"done":1,"cancelled":1,"running":1,"waiting":0,"participantTotal":2,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"running","done":false,"following":true,"total":2,"completed":1,"cancelled":0},
+                        {"botId":"bot2","name":"乙","state":"cancelled","done":false,"following":false,"total":1,"completed":0,"cancelled":1}]}
+    },
+    "legacy": {
+      "childrenSummary":{"total":1,"done":0,"running":1,"waiting":0,"participantTotal":1,"participantsTruncated":0,
+        "participants":[{"botId":"bot1","name":"甲","state":"running","done":false}]}
+    }
+  }
+}

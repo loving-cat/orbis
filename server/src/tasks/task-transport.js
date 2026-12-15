@@ -21,67 +21,41 @@ export function userStateOf(taskRun) {
   return taskRun.state ?? 'unknown';
 }
 
-/**
- * 投影成客户端形状。
- *
- * @param {object} taskRun
- * @param {object} [p]
- * @param {object} [p.root] 根任务（预算展示）
- * @param {number} [p.commandVersion] 当前命令回执版本（可选）
- */
-/**
- * 对外只暴露四类阶段：用户不需要理解 11 个内部状态。
- *
- *   active     进行中（排队/执行/验收/等子任务）
- *   needs_user 需要用户处理（等批准/等输入/受阻/预算用尽）
- *   paused     用户主动暂停
- *   done       已结束（完成或取消）
- *
- * 内部状态机不动，这里只做投影折叠。
- */
-/**
- * 子任务进度摘要：用户关心「几份交了、几份还在跑」，不关心内部状态名。
- *
- * @param {Array<object>|null} children 本版本的子任务列表
- */
+// 一个成员可以同时负责多项。代表状态优先显示还在做的分工，避免依赖磁盘枚举顺序。
+const MEMBER_STATES = [
+  'running', 'verifying', 'queued', 'waiting_dependency', 'waiting_approval', 'waiting_input',
+  'blocked', 'paused_budget', 'paused_user', 'cancelled', 'completed',
+];
+const compareId = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+
+/** 按任务统计完成量，按 Bot 汇总名单，名单截断不能影响任何统计。 */
 export function summarizeChildren(children, { nameOf = null, limit = 8 } = {}) {
   if (!Array.isArray(children) || !children.length) return null;
-  const total = children.length;
-  let done = 0, running = 0, waiting = 0;
-  // 参与者名单：用户要能看出「这份活是谁在跟」。
-  // nameOf 由调用方注入（纯函数里不碰 store）。
-  const participants = [];
-  // 被名单长度挡掉的参与者数量。
-  //
-  // ★ 原来静默截断：部门超过 limit 人时，详情页的名单就是缺人的，
-  //   用户以为只有这几个人在跟 —— 而实际有一整个部门在跑。
-  const seenBots = new Set();
-  let truncated = 0;
+  let done = 0, cancelled = 0, running = 0, waiting = 0;
+  const byBot = new Map();
   for (const child of children) {
     const state = String(child?.state ?? '');
-    if (state === 'completed') done += 1;
-    else if (state === 'cancelled') done += 1;
-    else if (['waiting_approval', 'waiting_input', 'blocked', 'paused_budget', 'paused_user'].includes(state)) waiting += 1;
-    else running += 1;
-    const botId = child?.owner?.leadBotId ?? null;
-    if (!botId || seenBots.has(botId)) continue;
-    seenBots.add(botId);
-    if (participants.length < limit) {
-      participants.push({
-        botId,
-        name: typeof nameOf === 'function' ? (nameOf(botId) ?? '') : '',
-        state,
-        done: state === 'completed' || state === 'cancelled',
-      });
-    } else {
-      truncated += 1;
-    }
+    if (state === 'completed') done++;
+    else if (state === 'cancelled') cancelled++;
+    else if (userPhaseOf(state) === USER_PHASE.active) running++;
+    else waiting++;
+    const botId = child?.owner?.leadBotId;
+    if (!botId) continue;
+    const member = byBot.get(botId) ?? { botId, state, total: 0, completed: 0, cancelled: 0 };
+    member.total++;
+    if (state === 'completed') member.completed++;
+    if (state === 'cancelled') member.cancelled++;
+    if (MEMBER_STATES.indexOf(state) < MEMBER_STATES.indexOf(member.state)) member.state = state;
+    byBot.set(botId, member);
   }
+  const participants = [...byBot.values()]
+    .map((m) => ({ ...m, done: m.completed === m.total, following: m.completed + m.cancelled < m.total }))
+    .sort((a, b) => Number(b.following) - Number(a.following) || compareId(a.botId, b.botId))
+    .slice(0, Math.max(0, limit))
+    .map((m) => ({ ...m, name: typeof nameOf === 'function' ? (nameOf(m.botId) ?? '') : '' }));
   return {
-    total, done, running, waiting, participants,
-    // 名单之外还有人（前端必须显示「还有 N 人」而不是假装只有这几个）
-    participantsTruncated: truncated,
-    participantTotal: seenBots.size,
+    total: children.length, done, cancelled, running, waiting, participants,
+    participantsTruncated: byBot.size - participants.length, participantTotal: byBot.size,
   };
 }
 
@@ -111,7 +85,7 @@ export function userPhaseOf(state) {
 }
 
 export function projectTaskRun(taskRun, {
-  root = null, children = null, nameOf = null,
+  root = null, children = null, childrenComplete = true, nameOf = null,
   /** 详情接口传 true：额外投影 waterfall / telemetry / blackboard（列表接口不要带）。 */
   includeDetail = false,
   /** 估算费用（可选）：`({model,botId,inputTokens,outputTokens}) => number|null` */
@@ -119,6 +93,16 @@ export function projectTaskRun(taskRun, {
   now = Date.now(),
 } = {}) {
   if (!taskRun) return null;
+  // 未查询、读坏文件和权威空集必须可区分。旧记录未写 parentRevision 时沿用查询层的回退。
+  const complete = childrenComplete === true && Array.isArray(children) && children.complete !== false;
+  children = complete ? children.filter((child) => {
+    const revision = child.parentRevision ?? child.revision;
+    return (!child.parentTaskId || child.parentTaskId === taskRun.id)
+      && (revision == null || revision === taskRun.revision);
+  }) : null;
+  // 父记录未改写时，子项仍会各自推进。传所有分量，不能取最大值或只传名单内的任务。
+  const childrenVersion = children?.map((child) => [child.id, child.storeVersion ?? 0, child.state])
+    .sort(([a], [b]) => compareId(a, b)) ?? null;
   const childrenSummary = summarizeChildren(children, { nameOf });
   const leadBotId = taskRun.owner?.leadBotId ?? null;
   const leadBotName = leadBotId && typeof nameOf === 'function' ? (nameOf(leadBotId) ?? '') : '';
@@ -182,7 +166,8 @@ export function projectTaskRun(taskRun, {
     // 历史对话片段标记（W5c）：服务端打过就直接告诉客户端，
     //   前端不再只靠猜标题。
     legacyNote: taskRun.flags?.legacyNote === true,
-    // 子任务进度（谁在做什么）：由调用方传入本版本子任务，缺省为空。
+    childrenComplete: complete,
+    childrenVersion,
     childrenSummary,
     // ★ 负责人列的分工计划。
     //
@@ -259,13 +244,13 @@ export function projectTaskRun(taskRun, {
 /** 列表投影：默认只列未终态 + 最近完成的（避免旧清单淹没）。 */
 export function projectTaskRunList(
   taskRuns,
-  { includeDone = true, limit = 50, rootOf = null, childrenOf = null, nameOf = null } = {},
+  { includeDone = true, limit = 50, rootOf = null, childrenOf = null, childrenComplete = true, nameOf = null } = {},
 ) {
   const list = taskRuns
     .map((run) => projectTaskRun(run, {
       root: typeof rootOf === 'function' ? rootOf(run) : null,
       children: typeof childrenOf === 'function' ? childrenOf(run) : null,
-      nameOf,
+      childrenComplete, nameOf,
     }))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   const visible = includeDone ? list : list.filter((t) => t.state !== 'completed' && t.state !== 'cancelled');

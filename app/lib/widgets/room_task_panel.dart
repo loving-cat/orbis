@@ -133,7 +133,7 @@ class _TaskRow extends StatelessWidget {
       subtitle.add(children.progressText);
       // 同 TaskRunCard：先按 id 解析成真名，再判空 —— 不能因为 name 为空就把人抹掉。
       final following = children.participants
-          .where((p) => !p.done)
+          .where((p) => p.following)
           .map((p) => resolveTaskBotName(state, botId: p.botId, name: p.name))
           .where((name) => name.isNotEmpty)
           .take(2)

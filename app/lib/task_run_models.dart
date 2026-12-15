@@ -10,6 +10,8 @@ import 'task_run_waterfall_models.dart';
 
 export 'task_run_waterfall_models.dart';
 
+part 'task_run_children.dart';
+
 int _asInt(Object? v, [int fallback = 0]) {
   if (v is int) return v;
   if (v is num) return v.toInt();
@@ -20,78 +22,6 @@ int _asInt(Object? v, [int fallback = 0]) {
 String _asString(Object? v, [String fallback = '']) =>
     v is String ? v : (v == null ? fallback : '$v');
 
-/// 子任务参与者：谁在跟这份活、做到哪了。
-class TaskRunChild {
-  const TaskRunChild({
-    required this.botId,
-    required this.name,
-    required this.state,
-    required this.done,
-  });
-
-  final String botId;
-  final String name;
-  final String state;
-  final bool done;
-
-  factory TaskRunChild.fromJson(Map<String, dynamic> json) => TaskRunChild(
-    botId: _asString(json['botId']),
-    name: _asString(json['name']),
-    state: _asString(json['state']),
-    done: json['done'] == true,
-  );
-}
-/// 子任务进度摘要：几份交了、几份还在跑。
-class TaskRunChildren {
-  const TaskRunChildren({
-    required this.total,
-    required this.done,
-    required this.running,
-    required this.waiting,
-    this.participants = const [],
-    this.participantsTruncated = 0,
-    this.participantTotal = 0,
-  });
-
-  final int total;
-  final int done;
-  final int running;
-  final int waiting;
-
-  /// 参与者（谁在跟进这份任务）。
-  final List<TaskRunChild> participants;
-
-  /// 名单之外还有多少人。
-  ///
-  /// 部门人数超过名单上限时，界面必须说出来 —— 否则用户以为只有这几个人在跟，
-  /// 实际有一整个部门在跑。
-  final int participantsTruncated;
-
-  /// 实际参与人数（含名单外的）。
-  final int participantTotal;
-
-  /// 名单之外还有人的提示文案（没有则为空串）。
-  String get truncatedHint =>
-      participantsTruncated > 0 ? '另有 $participantsTruncated 人参与' : '';
-
-  factory TaskRunChildren.fromJson(Map<String, dynamic> json) => TaskRunChildren(
-    total: _asInt(json['total']),
-    done: _asInt(json['done']),
-    running: _asInt(json['running']),
-    waiting: _asInt(json['waiting']),
-    participants: ((json['participants'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => TaskRunChild.fromJson(e.cast<String, dynamic>()))
-        .toList(growable: false),
-    participantsTruncated: _asInt(json['participantsTruncated']),
-    participantTotal: _asInt(json['participantTotal']),
-  );
-
-  bool get isEmpty => total == 0;
-
-  /// 给人看的一句话：`3/4 成员已交`。
-  String get progressText => '$done/$total 成员已交';
-}
 class TaskRunBudget {
   const TaskRunBudget({
     this.maxRuns,
@@ -195,6 +125,8 @@ class TaskRun {
     required this.blockedReason,
     required this.phase,
     this.childrenSummary,
+    this.childrenComplete,
+    this.childrenVersion,
     this.plan,
     this.leadBotId = '',
     this.leadBotName = '',
@@ -238,6 +170,10 @@ class TaskRun {
   /// 子任务进度（没有子任务时为 null）。
   final TaskRunChildren? childrenSummary;
 
+  /// null 表示旧协议，false 表示来源不全或无法验证。
+  final bool? childrenComplete;
+  final TaskRunChildrenVersion? childrenVersion;
+
   /// 分工计划（负责人列的步骤）。没列计划时为 null。
   final TaskRunPlan? plan;
 
@@ -273,15 +209,23 @@ class TaskRun {
   /// 这份快照带完整明细吗（列表/WS 推送不带）。
   bool get hasDetail => waterfall != null || telemetry != null;
 
-  /// 把已有明细挂到一份**轻量**快照上（合并时用）。
+  /// 只补明细的既有调用保留未传入的字段。
   TaskRun withDetail({
     TaskRunWaterfall? waterfall,
     TaskRunTelemetry? telemetry,
     List<TaskRunBlackboardEntry>? blackboard,
-  }) =>
+  }) => _copy(this, waterfall ?? this.waterfall, telemetry ?? this.telemetry, blackboard ?? this.blackboard);
+
+  /// 各部分独立选取可信来源，包括明确保留空明细，避免引入过期或扫描不全的瀑布流。
+  TaskRun withProjection({required TaskRun progress, required TaskRun detail}) =>
+      _copy(progress, detail.waterfall, detail.telemetry, detail.blackboard);
+
+  TaskRun _copy(TaskRun progress, TaskRunWaterfall? waterfall, TaskRunTelemetry? telemetry,
+          List<TaskRunBlackboardEntry> blackboard) =>
       TaskRun(
         id: id,
         roomId: roomId,
+        departmentId: departmentId,
         rootTaskId: rootTaskId,
         parentTaskId: parentTaskId,
         revision: revision,
@@ -297,8 +241,10 @@ class TaskRun {
         waiting: waiting,
         blockedReason: blockedReason,
         phase: phase,
-        childrenSummary: childrenSummary,
-        plan: plan,
+        childrenSummary: progress.childrenSummary,
+        childrenComplete: progress.childrenComplete,
+        childrenVersion: progress.childrenVersion,
+        plan: identical(this, progress) ? plan : plan?.withStatuses(progress.plan),
         leadBotId: leadBotId,
         leadBotName: leadBotName,
         autonomous: autonomous,
@@ -308,13 +254,21 @@ class TaskRun {
         result: result,
         admissionStatus: admissionStatus,
         updatedAt: updatedAt,
-        waterfall: waterfall ?? this.waterfall,
-        telemetry: telemetry ?? this.telemetry,
-        blackboard: blackboard ?? this.blackboard,
+        waterfall: waterfall,
+        telemetry: telemetry,
+        blackboard: blackboard,
       );
 
   factory TaskRun.fromJson(Map<String, dynamic> json) {
     final waiting = json['waiting'];
+    final summary = json['childrenSummary'] is Map
+        ? TaskRunChildren.fromJson((json['childrenSummary'] as Map).cast<String, dynamic>())
+        : null;
+    final version = json['childrenComplete'] == true
+        ? TaskRunChildrenVersion.parse(json['childrenVersion'], summary)
+        : null;
+    final legacy = !json.containsKey('childrenComplete') && !json.containsKey('childrenVersion');
+    final usable = legacy || version != null;
     return TaskRun(
       id: _asString(json['id']),
       roomId: json['roomId'] == null ? null : _asString(json['roomId']),
@@ -346,9 +300,9 @@ class TaskRun {
       autonomous: json['autonomous'] == true,
       autonomyReason: _asString(json['autonomyReason']),
       legacyNote: json['legacyNote'] == true,
-      childrenSummary: json['childrenSummary'] is Map
-          ? TaskRunChildren.fromJson((json['childrenSummary'] as Map).cast<String, dynamic>())
-          : null,
+      childrenSummary: usable ? summary : null,
+      childrenComplete: legacy ? null : version != null,
+      childrenVersion: version,
       plan: json['plan'] is Map
           ? TaskRunPlan.fromJson((json['plan'] as Map).cast<String, dynamic>())
           : null,
@@ -362,10 +316,10 @@ class TaskRun {
           ? _asString((json['admission'] as Map)['status'])
           : null,
       updatedAt: _asInt(json['updatedAt']),
-      waterfall: json['waterfall'] is Map
+      waterfall: usable && json['waterfall'] is Map
           ? TaskRunWaterfall.fromJson((json['waterfall'] as Map).cast<String, dynamic>())
           : null,
-      telemetry: json['telemetry'] is Map
+      telemetry: usable && json['telemetry'] is Map
           ? TaskRunTelemetry.fromJson((json['telemetry'] as Map).cast<String, dynamic>())
           : null,
       blackboard: ((json['blackboard'] as List?) ?? const [])
@@ -417,6 +371,13 @@ class TaskRunPlan {
 
   bool get isEmpty => steps.isEmpty;
   int get count => steps.length;
+
+  TaskRunPlan withStatuses(TaskRunPlan? source) {
+    if (source == null || source.at != at || source.revision != revision || source.count != count) return this;
+    return TaskRunPlan(at: at, revision: revision, steps: [
+      for (var i = 0; i < count; i++) steps[i].withStatus(source.steps[i]),
+    ]);
+  }
 }
 
 /// 计划里的一步。
@@ -439,6 +400,11 @@ class TaskRunPlanStep {
   /// bot（已删/换机器）时 `owner` 会退回原名，而这里能兜住「名字是 id」的老数据。
   final String ownerBotId;
   final String status;
+
+  TaskRunPlanStep withStatus(TaskRunPlanStep other) {
+    if (other.index != index || other.title != title || other.ownerBotId != ownerBotId) return this;
+    return TaskRunPlanStep(index: index, title: title, owner: owner, ownerBotId: ownerBotId, status: other.status);
+  }
 
   factory TaskRunPlanStep.fromJson(Map<String, dynamic> json) => TaskRunPlanStep(
     index: _asInt(json['index']),
