@@ -506,6 +506,80 @@ void main() {
       state.handleFrameForTest({'t': 'msg.deleted', 'roomId': 'dm_worker', 'msgId': 'm_temp'});
       expect(dm.lastMessage, isNull);
     });
+
+    test('taskRun.updated / applyHello / resetForServer 实时联动任务栏角标', () {
+      final calls = <(int, bool)>[];
+      TaskbarBadge.debugHandler = (count, urgent) async {
+        calls.add((count, urgent));
+      };
+      final state = _BadgeState()..rooms = [_room()];
+      addTearDown(state.dispose);
+
+      // 场景 A：taskRun.updated 进入 needs_you → 立即亮红 1；取消后立即清零
+      state.handleFrameForTest({
+        't': 'taskRun.updated',
+        'taskRun': {
+          'id': 'tr_1',
+          'rootTaskId': 'tr_1',
+          'roomId': _roomId,
+          'state': 'waiting_input',
+          'phase': 'needs_user',
+          'revision': 1,
+          'storeVersion': 1,
+          'sequence': 1,
+          'title': '等你确认',
+          'updatedAt': 100,
+        },
+      });
+      expect(state.badgeSummary.pendingAttentionTasks, 1);
+      expect(state.badgeSummary.hasUrgent, isTrue);
+      expect(calls, [(1, true)], reason: '任务进入 needs_you 时应立即下发 (1, true)');
+
+      calls.clear();
+      state.handleFrameForTest({
+        't': 'taskRun.updated',
+        'taskRun': {
+          'id': 'tr_1',
+          'rootTaskId': 'tr_1',
+          'roomId': _roomId,
+          'state': 'cancelled',
+          'phase': 'done',
+          'revision': 1,
+          'storeVersion': 2,
+          'sequence': 2,
+          'title': '等你确认',
+          'updatedAt': 200,
+        },
+      });
+      expect(state.badgeSummary.total, 0);
+      expect(state.badgeSummary.hasUrgent, isFalse);
+      expect(calls, [(0, false)], reason: '任务取消后必须立即把任务栏角标清到 0');
+
+      // 场景 B：applyHello 快照写入与切服重置（resetForServer）同样即时同步
+      calls.clear();
+      state.taskRuns.applyHello({
+        'serverInstanceId': 's1',
+        'taskRuns': [
+          {
+            'id': 'tr_2',
+            'rootTaskId': 'tr_2',
+            'roomId': _roomId,
+            'state': 'waiting_approval',
+            'phase': 'needs_user',
+            'revision': 1,
+            'storeVersion': 1,
+            'sequence': 1,
+            'title': '等你审批',
+            'updatedAt': 300,
+          },
+        ],
+      });
+      expect(calls, [(1, true)], reason: 'hello 快照带 needs_you 时应立即下发 (1, true)');
+
+      calls.clear();
+      state.taskRuns.resetForServer('s2');
+      expect(calls, [(0, false)], reason: '切服清空 taskRuns 后应立即清零角标');
+    });
   });
 
   group('RoomsScreen 数字胶囊', () {

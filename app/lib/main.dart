@@ -224,6 +224,7 @@ class _OrbisAppState extends State<OrbisApp>
     if (DesktopWindowFrame.isSupported) {
       windowManager.addListener(this);
       _state.addListener(_syncTrayLabels);
+      _state.taskRuns.addListener(_syncTrayLabels);
       _locale.addListener(_syncTrayLabels);
       unawaited(_initTray());
     }
@@ -265,9 +266,6 @@ class _OrbisAppState extends State<OrbisApp>
 
   /// 退出流程幂等锁（托盘退出 + 逃生口 + 系统关机可能同时进来）。
   bool _quitting = false;
-
-  /// 上一次下发的托盘文案签名（去重，避免每次 notify 都过通道）。
-  String? _trayLabels;
 
   /// 「已提示过藏到托盘」——只提一次，之后用户已经知道了。
   bool _trayHintShown = false;
@@ -313,9 +311,6 @@ class _OrbisAppState extends State<OrbisApp>
       urgent: badge.hasUrgent,
       isZh: isZh,
     );
-    final signature = '$tooltip|${s.t('tray.open')}|${s.t('tray.quit')}';
-    if (signature == _trayLabels) return;
-    _trayLabels = signature;
     unawaited(DesktopTray.updateLabels(
       tooltip: tooltip,
       openLabel: s.t('tray.open'),
@@ -572,6 +567,7 @@ class _OrbisAppState extends State<OrbisApp>
     if (DesktopWindowFrame.isSupported) {
       windowManager.removeListener(this);
       _state.removeListener(_syncTrayLabels);
+      _state.taskRuns.removeListener(_syncTrayLabels);
       _locale.removeListener(_syncTrayLabels);
       DesktopTray.onShowRequested = null;
       DesktopTray.onQuitRequested = null;

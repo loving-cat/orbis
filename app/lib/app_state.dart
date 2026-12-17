@@ -83,6 +83,13 @@ bool isGoneError(String message) {
 }
 
 class AppState extends ChangeNotifier {
+  AppState() {
+    // TaskRun 是独立 ChangeNotifier（不触发整树 AppState 重建），
+    // 但任务栏角标依赖 taskRuns.tasks 里的 needs_you 数量：不订阅就会在
+    // 取消/完成任务后一直卡在旧角标，直到别的操作碰巧触发 _notify()。
+    taskRuns.addListener(_onTaskRunsChanged);
+  }
+
   static const _kUrl = 'server_url';
   static const _kToken = 'server_token';
   static const _kLocalToken = 'local_server_token';
@@ -297,19 +304,7 @@ class AppState extends ChangeNotifier {
       final json = await client.get('/api/confirmations');
       final list = (json['confirmations'] as List?) ?? const [];
       final now = DateTime.now().millisecondsSinceEpoch;
-      _pendingConfirmationIds = list
-          .whereType<Map>()
-          .where((c) {
-            final decision = c['decision'];
-            if (decision != null) return false;
-            if (c['expired'] == true) return false;
-            final expiresAt = c['expiresAt'];
-            if (expiresAt is num && now >= expiresAt.toInt()) return false;
-            return true;
-          })
-          .map((c) => '${c['id'] ?? ''}')
-          .where((id) => id.isNotEmpty)
-          .toSet();
+      _pendingConfirmationIds = collectPendingConfirmationIds(list, now);
       _syncBadge();
       _notify();
     } catch (err) {
@@ -319,18 +314,13 @@ class AppState extends ChangeNotifier {
   }
 
   /// 还没点的审批卡：有权威清单就用它，否则回退到本地消息扫描。
-  int _pendingApprovalCount() {
-    final authoritative = _pendingApprovalIds;
-    if (authoritative != null) return authoritative.length;
-    var count = 0;
-    for (final list in messages.values) {
-      for (final msg in list) {
-        if (!msg.isApproval) continue;
-        final decision = msg.meta?['decision'];
-        if (decision == null || decision == 'pending') count += 1;
-      }
-    }
-    return count;
+  int _pendingApprovalCount() =>
+      _pendingApprovalIds?.length ??
+      countPendingApprovalsFromMessages(messages.values);
+
+  void _onTaskRunsChanged() {
+    if (_disposed) return;
+    _syncBadge();
   }
 
   /// 同步桌面角标（只在 total/urgent 变化时真正下发）。
@@ -4257,6 +4247,7 @@ class AppState extends ChangeNotifier {
     _serverWatch?.cancel();
     _serverWatch = null;
     disconnect();
+    taskRuns.removeListener(_onTaskRunsChanged);
     taskRuns.dispose();
     browser.dispose();
     streamTick.dispose();

@@ -70,3 +70,30 @@ BadgeSummary computeBadgeSummary({
         : pendingAttentionTasks,
   );
 }
+
+/// 本地兜底：从已加载消息里数还没结论的审批卡（连老服务端、缺权威清单时用）。
+int countPendingApprovalsFromMessages(Iterable<Iterable<Msg>> messageLists) {
+  var count = 0;
+  for (final list in messageLists) {
+    for (final msg in list) {
+      if (!msg.isApproval) continue;
+      final decision = msg.meta?['decision'];
+      if (decision == null || decision == 'pending') count += 1;
+    }
+  }
+  return count;
+}
+
+/// 从 `/api/confirmations` 原始列表里筛出「未结论且未过期」的确认 id。
+Set<String> collectPendingConfirmationIds(List<dynamic> rawList, int nowMs) {
+  return rawList
+      .whereType<Map>()
+      .where((c) {
+        if (c['decision'] != null || c['expired'] == true) return false;
+        final expiresAt = c['expiresAt'];
+        return expiresAt is! num || nowMs < expiresAt.toInt();
+      })
+      .map((c) => '${c['id'] ?? ''}')
+      .where((id) => id.isNotEmpty)
+      .toSet();
+}
