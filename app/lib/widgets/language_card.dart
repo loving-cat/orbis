@@ -19,41 +19,32 @@ class LanguageCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = L10n.controllerOf(context);
     final strings = controller.strings;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-      decoration: BoxDecoration(
-        color: PB.bgBubble,
-        borderRadius: BorderRadius.circular(PB.rLg),
-        border: Border.all(color: PB.borderSecondary),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            strings.t('settings.languageSubtitle'),
-            style: TextStyle(
-              fontSize: PB.fsXxs,
-              color: PB.textQuaternary,
-              height: 1.5,
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          strings.t('settings.languageSubtitle'),
+          style: TextStyle(
+            fontSize: PB.fsSm,
+            color: PB.textQuaternary,
+            height: 1.5,
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final language in AppLanguage.values)
-                _LanguagePill(
-                  language: language,
-                  label: language.labelIn(controller.language),
-                  selected: controller.language == language,
-                  onTap: () => controller.setLanguage(language),
-                ),
-            ],
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final language in AppLanguage.values)
+              _LanguagePill(
+                language: language,
+                label: language.labelIn(controller.language),
+                selected: controller.language == language,
+                onTap: () => controller.setLanguage(language),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

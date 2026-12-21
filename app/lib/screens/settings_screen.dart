@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import '../widgets/settings_pairing_panel.dart';
-import '../widgets/settings_panel.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../platform.dart';
 import '../native.dart';
@@ -9,7 +8,9 @@ import '../scope.dart';
 import '../theme.dart';
 import '../l10n/l10n.dart';
 import '../widgets/language_card.dart';
-import '../window_chrome.dart';
+import '../widgets/settings_layout.dart';
+import '../widgets/settings_pairing_panel.dart';
+import '../widgets/settings_panel.dart';
 import '../widgets/toast.dart';
 import '../widgets/decision_section.dart';
 import '../widgets/group_limits_section.dart';
@@ -23,19 +24,13 @@ import '../widgets/desktop_approval_section.dart';
 import '../widgets/grants_section.dart';
 import '../widgets/skills_library.dart';
 import '../widgets/sites_section.dart';
-import '../motion.dart';
-
-import 'package:lucide_icons_flutter/lucide_icons.dart';
-
 import '../app_state.dart';
 import '../widgets/mobile_connect_section.dart';
 import '../widgets/update_prompt.dart';
 
-
 /// 设置页。
 ///
 /// 宿主端提供手机配对码，手机端管理当前连接。
-/// 手机端在这里能看到自己连的是哪台机器，也能断开重配。
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -44,96 +39,65 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  int _tab = 0;
+
+  /// 标签图标与文案 key，顺序与 _SettingsScreenState._tab 一致。
+  static const _items = <SettingsDestination>[
+    (icon: LucideIcons.smartphone, labelKey: 'settings.tab.connect'),
+    (icon: LucideIcons.server, labelKey: 'settings.tab.server'),
+    (icon: LucideIcons.sparkles, labelKey: 'settings.tab.skills'),
+    (icon: LucideIcons.plug, labelKey: 'settings.tab.sites'),
+    (icon: LucideIcons.shieldCheck, labelKey: 'settings.tab.system'),
+    (icon: LucideIcons.slidersHorizontal, labelKey: 'settings.tab.advanced'),
+  ];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.read(context).loadPairingInfo();
+      if (mounted) AppScope.read(context).loadPairingInfo();
     });
   }
-
-  /// 当前选中的标签页
-  int _tab = 0;
-
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-
-    return Scaffold(
-      backgroundColor: PB.bgApp,
-      appBar: chromeAppBar(
-        context,
-        AppBar(
-          flexibleSpace: const WindowDragArea(),
-          toolbarHeight: 58,
-          title: Text(L10n.s(context).t('settings.title')),
-          actions: [
-            IconButton(
-              tooltip: L10n.s(context).t('common.refresh'),
-              onPressed: () {
-                state.loadPairingInfo();
-                state.refresh();
-              },
-              icon: const Icon(LucideIcons.refreshCw, size: 20),
-            ),
-            const SizedBox(width: 8),
-          ],
-        ),
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: _tab == 3 ? 980 : 680),
-          child: Column(
-            children: [
-              _SettingsTabs(
-                index: _tab,
-                onChanged: (i) => setState(() => _tab = i),
-              ),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: Motion.base,
-                  switchInCurve: Motion.inC,
-                  switchOutCurve: Curves.easeIn,
-                  // 轻微横向推入：让翻页有方向感，而不是原地淡入淡出
-                  transitionBuilder: (child, anim) {
-                    final slide = Tween<Offset>(
-                      begin: const Offset(0.035, 0),
-                      end: Offset.zero,
-                    ).animate(anim);
-                    return FadeTransition(
-                      opacity: anim,
-                      child: SlideTransition(position: slide, child: child),
-                    );
-                  },
-                  child: ListView(
-                    key: ValueKey<int>(_tab),
-                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 40),
-                    children: switch (_tab) {
-                      0 => _connectTab,
-                      1 => _serverTab,
-                      2 => const [SkillsLibrarySection(), LessonsSection()],
-                      // 应用连接 = 跟外部系统对接：MCP 服务 + 网站/团队。
-                      // 这两块原来被拆在"应用连接"和"系统"两个 tab 里，
-                      // 于是"系统"页打开的是应用连接的内容 —— 标签和内容对不上。
-                      3 => const [McpSection(), SitesSection()],
-                      // 系统页：谁能动什么。规格 §11「用户始终可以接管、取消、收回授权」——
-                      // 看不到有哪些授权，就等于收不回。
-                      4 => const [
-                        DesktopApprovalSection(),
-                        GrantsSection(),
-                        GrantAuditSection(),
-                      ],
-                      _ => _advancedTab,
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    final s = L10n.s(context);
+    return SettingsLayout(
+      items: _items,
+      index: _tab,
+      onChanged: (i) => setState(() => _tab = i),
+      refresh: () {
+        state.loadPairingInfo();
+        state.refresh();
+      },
+      summary: s.t(switch (_tab) {
+        0 =>
+          isHostPlatform
+              ? 'settings.connect.subtitleHost'
+              : 'settings.connect.subtitleRemote',
+        1 => 'settings.server.summary',
+        2 => 'settings.skills.summary',
+        3 => 'settings.sites.summary',
+        4 => 'settings.system.summary',
+        _ =>
+          isMobilePlatform
+              ? 'settings.advanced.mobileSummary'
+              : 'settings.advanced.summary',
+      }),
+      sections: switch (_tab) {
+        0 => _connectTab,
+        1 => _serverTab,
+        2 => const [SkillsLibrarySection(), LessonsSection()],
+        // 网站集成和 MCP 同属应用连接。系统只展示权限和审计。
+        3 => const [McpSection(), SitesSection()],
+        4 => const [
+          DesktopApprovalSection(),
+          GrantsSection(),
+          GrantAuditSection(),
+        ],
+        _ => _advancedTab,
+      },
     );
   }
 
@@ -158,108 +122,87 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 
-  /// 标签页二：服务端与运行参数
   List<Widget> get _serverTab {
     final s = L10n.s(context);
     final state = AppScope.read(context);
     final info = state.serverInfo;
     return [
-      const SizedBox(height: 22),
-      // 本机服务端：默认全自动，环境不同的人可以自己指路径/数据目录
-      const ServerConfigSection(),
-
-      const SizedBox(height: 22),
-      const LogSection(),
-
-      const SizedBox(height: 22),
-      // 我是谁（bot 会用它称呼你）
-      const UserNameSection(),
-
-      const SizedBox(height: 22),
-      // 用户自己配的模型组（baseUrl + key + 一组模型名）
+      if (isHostPlatform) const ServerConfigSection(),
+      const _ServerTools(),
       const ModelGroupsSection(),
-
-      const SizedBox(height: 22),
-      // 群聊轮次：防 bot 解不了就互相聊个没完
       const GroupLimitsSection(),
-
-      const SizedBox(height: 22),
-      // 快速决策：把一批小判断交给专用决策模型（默认关闭）
       const DecisionSection(),
-
-      const SizedBox(height: 22),
-      _SectionTitle(
-        icon: LucideIcons.monitorSmartphone,
-        title: s.t('settings.server.devices'),
-      ),
-      _Card(
-        child: state.devices.isEmpty
-            ? _Hint(s.t('settings.server.noDevices'))
-            : Column(
-                children: [
-                  for (final d in state.devices)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
+      SettingsPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SettingsHeading(
+              icon: LucideIcons.monitorSmartphone,
+              title: s.t('settings.server.devices'),
+            ),
+            const SizedBox(height: 14),
+            if (state.devices.isEmpty) _Hint(s.t('settings.server.noDevices')),
+            for (final d in state.devices)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      LucideIcons.smartphone,
+                      size: 16,
+                      color: PB.textTertiary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
-                            LucideIcons.smartphone,
-                            size: 16,
-                            color: PB.textTertiary,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${d['name']}',
-                                  style: TextStyle(
-                                    fontSize: PB.fsSm,
-                                    color: PB.textPrimary,
-                                  ),
-                                ),
-                                Text(
-                                  s.tf('settings.server.lastSeen', {
-                                    'time': formatTime(
-                                      (d['lastSeenAt'] as num?)?.toInt() ?? 0,
-                                    ),
-                                  }),
-                                  style: TextStyle(
-                                    fontSize: PB.fsXxs,
-                                    color: PB.textQuaternary,
-                                  ),
-                                ),
-                              ],
+                          Text(
+                            '${d['name']}',
+                            style: TextStyle(
+                              fontSize: PB.fsSm,
+                              color: PB.textPrimary,
                             ),
                           ),
-                          TextButton(
-                            // 撤销走设备 id：接口不下发 token（那是设备的凭证）
-                            onPressed: () => state.revokeDevice('${d['id']}'),
-                            child: Text(
-                              s.t('common.remove'),
-                              style: TextStyle(
-                                color: PB.danger,
-                                fontSize: PB.fsXs,
-                              ),
+                          Text(
+                            s.tf('settings.server.lastSeen', {
+                              'time': formatTime(switch (d['lastSeenAt']) {
+                                num time when time.isFinite => time.toInt(),
+                                _ => 0,
+                              }),
+                            }),
+                            style: TextStyle(
+                              fontSize: PB.fsSm,
+                              color: PB.textQuaternary,
                             ),
                           ),
                         ],
                       ),
                     ),
-                ],
+                    TextButton(
+                      // 撤销走设备 id：接口不下发 token（那是设备的凭证）
+                      onPressed: () => state.revokeDevice('${d['id']}'),
+                      child: Text(
+                        s.t('common.remove'),
+                        style: TextStyle(color: PB.danger, fontSize: PB.fsXs),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+          ],
+        ),
       ),
-
-      const SizedBox(height: 22),
-      _SectionTitle(
-        icon: LucideIcons.server,
-        title: s.t('settings.server.title'),
-      ),
-      _Card(
+      SettingsPanel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            SettingsHeading(
+              icon: LucideIcons.server,
+              title: s.t('settings.server.info'),
+              actions: [_UpdateRow(state: state)],
+            ),
+            const SizedBox(height: 14),
             _InfoRow(
               s.t('settings.server.mode'),
               state.localMode
@@ -279,31 +222,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _InfoRow(s.t('settings.server.dataDir'), info?.dataDir ?? '-'),
             _InfoRow(s.t('settings.server.version'), info?.version ?? '-'),
             _InfoRow(s.t('settings.server.deviceName'), state.deviceName),
-            const SizedBox(height: 6),
-            _UpdateRow(state: state),
           ],
         ),
       ),
     ];
   }
 
-  /// 标签页四：高级（通知与操作）
   List<Widget> get _advancedTab {
     final s = L10n.s(context);
     final state = AppScope.read(context);
     return [
       // 「后台通知」是手机专属（前台服务 + 电池白名单），桌面端不显示
-      if (isMobilePlatform) ...[
-        const SizedBox(height: 22),
-        _SectionTitle(
-          icon: LucideIcons.bellRing,
-          title: s.t('settings.notify.title'),
-          subtitle: s.t('settings.notify.subtitle'),
-        ),
-        _Card(
+      if (isMobilePlatform)
+        SettingsPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              SettingsHeading(
+                icon: LucideIcons.bellRing,
+                title: s.t('settings.notify.title'),
+                subtitle: s.t('settings.notify.subtitle'),
+              ),
+              const SizedBox(height: 14),
               _Hint(s.t('settings.notify.hint')),
               const SizedBox(height: 14),
               SizedBox(
@@ -342,37 +282,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
         ),
-      ],
-
-      const SizedBox(height: 22),
-      _SectionTitle(
-        icon: LucideIcons.languages,
-        title: s.t('settings.language'),
-      ),
-      const LanguageCard(),
-
-      const SizedBox(height: 22),
-      _SectionTitle(
-        icon: LucideIcons.slidersHorizontal,
-        title: s.t('settings.actions.title'),
-      ),
-      _Card(
+      SettingsPanel(
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            SettingsHeading(
+              icon: LucideIcons.languages,
+              title: s.t('settings.language'),
+            ),
+            const SizedBox(height: 12),
+            const LanguageCard(),
+          ],
+        ),
+      ),
+      SettingsPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SettingsHeading(
+              icon: LucideIcons.slidersHorizontal,
+              title: s.t('settings.actions.title'),
+            ),
+            const SizedBox(height: 12),
             if (isHostPlatform)
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(LucideIcons.house, size: 20),
                 title: Text(
                   s.t('settings.actions.reconnectLocal'),
-                  style: const TextStyle(fontSize: PB.fsSm),
+                  style: const TextStyle(fontSize: PB.fsBase),
                 ),
                 subtitle: Text(
-                  s.t('settings.actions.reconnectLocalSubtitle'),
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: PB.textQuaternary,
-                  ),
+                  s.tf('settings.actions.reconnectLocalSubtitle', {
+                    'port': state.effectivePort,
+                  }),
+                  style: TextStyle(fontSize: PB.fsSm, color: PB.textQuaternary),
                 ),
                 onTap: () => state.connectLocal(),
               ),
@@ -389,7 +333,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 isHostPlatform
                     ? s.t('settings.actions.switchServer')
                     : s.t('settings.actions.repair'),
-                style: TextStyle(fontSize: PB.fsSm, color: PB.danger),
+                style: TextStyle(fontSize: PB.fsBase, color: PB.danger),
               ),
               onTap: () async {
                 await state.signOut();
@@ -403,182 +347,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
-/// 设置页顶部标签条。
-///
-/// 设置页拆成标签页，每页只放同一类东西；切换用带方向感的推入动画，
-/// 而不是原地淡入淡出 —— 让"翻页"这件事有空间感。
-///
-/// 标签数量会随功能增长（连接 / 服务端 / 技能 / 系统 / 高级），
-/// 所以整条做成可横向滚动，窄窗口下不会溢出。
-class _SettingsTabs extends StatelessWidget {
-  const _SettingsTabs({required this.index, required this.onChanged});
+/// 桌面按面板实际高度对齐，手机让两个面板各自排版。
+class _ServerTools extends StatefulWidget {
+  const _ServerTools();
 
-  final int index;
-  final ValueChanged<int> onChanged;
+  @override
+  State<_ServerTools> createState() => _ServerToolsState();
+}
 
-  /// 标签图标与文案 key，顺序与 _SettingsScreenState._tab 一致。
-  static const _items = <({IconData icon, String labelKey})>[
-    (icon: LucideIcons.smartphone, labelKey: 'settings.tab.connect'),
-    (icon: LucideIcons.server, labelKey: 'settings.tab.server'),
-    (icon: LucideIcons.sparkles, labelKey: 'settings.tab.skills'),
-    (icon: LucideIcons.plug, labelKey: 'settings.tab.sites'),
-    (icon: LucideIcons.network, labelKey: 'settings.tab.system'),
-    (icon: LucideIcons.slidersHorizontal, labelKey: 'settings.tab.advanced'),
-  ];
+class _ServerToolsState extends State<_ServerTools> {
+  // 将称呼输入框从表格移入单列时，连同焦点和编辑选区一起保留。
+  final _name = GlobalKey();
+
   @override
   Widget build(BuildContext context) {
-    final s = L10n.s(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-      // 可横向滚动：手机或窄窗口下五个标签排不下时不会溢出（Row 会报 RenderFlex overflow）
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final name = UserNameSection(key: _name);
+        if (constraints.maxWidth < 720 ||
+            MediaQuery.textScalerOf(context).scale(13) >= 16) {
+          return Column(spacing: 16, children: [const LogSection(), name]);
+        }
+        return Table(
+          defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
+          columnWidths: const {
+            0: FlexColumnWidth(54),
+            1: FixedColumnWidth(16),
+            2: FlexColumnWidth(46),
+          },
           children: [
-            for (var i = 0; i < _items.length; i++) ...[
-              if (i > 0) const SizedBox(width: 6),
-              _TabPill(
-                icon: _items[i].icon,
-                label: s.t(_items[i].labelKey),
-                selected: i == index,
-                onTap: () => onChanged(i),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _TabPill extends StatefulWidget {
-  const _TabPill({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  State<_TabPill> createState() => _TabPillState();
-}
-
-class _TabPillState extends State<_TabPill> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final bg = widget.selected
-        ? PB.colors(context).accent.withValues(alpha: 0.16)
-        : (_hover ? PB.bgHover : Colors.transparent);
-    final fg = widget.selected
-        ? PB.colors(context).accent
-        : (_hover ? PB.textSecondary : PB.textTertiary);
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: Motion.fast,
-          curve: Motion.hover,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: widget.selected
-                  ? PB.colors(context).accent.withValues(alpha: 0.35)
-                  : PB.borderSecondary,
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(widget.icon, size: 14, color: fg),
-              const SizedBox(width: 6),
-              Text(
-                widget.label,
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  color: fg,
-                  fontWeight: widget.selected
-                      ? FontWeight.w600
-                      : FontWeight.w400,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle({required this.icon, required this.title, this.subtitle});
-
-  final IconData icon;
-  final String title;
-  final String? subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 14, 4, 10),
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: PB.textTertiary),
-          const SizedBox(width: 8),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: PB.fsSm,
-              fontWeight: FontWeight.w600,
-              color: PB.textSecondary,
-            ),
-          ),
-          if (subtitle != null) ...[
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                subtitle!,
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
+            TableRow(
+              children: [const LogSection(), const SizedBox.shrink(), name],
             ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-class _Card extends StatelessWidget {
-  const _Card({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      decoration: BoxDecoration(
-        color: PB.bgBubble,
-        borderRadius: BorderRadius.circular(PB.r2xl),
-        border: Border.all(color: PB.borderTertiary),
-      ),
-      child: child,
+        );
+      },
     );
   }
 }
@@ -592,9 +395,9 @@ class _Hint extends StatelessWidget {
   Widget build(BuildContext context) {
     return Text(
       text,
-      textAlign: TextAlign.center,
+      textAlign: TextAlign.start,
       style: TextStyle(
-        fontSize: PB.fsXs,
+        fontSize: PB.fsSm,
         color: PB.textQuaternary,
         height: 1.7,
       ),
@@ -657,31 +460,27 @@ class _UpdateRowState extends State<_UpdateRow> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    return Row(
-      children: [
-        TextButton.icon(
-          onPressed: _checking ? null : _check,
-          icon: _checking
-              ? const SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 1.6),
-                )
-              : const Icon(Icons.refresh, size: 15),
-          label: Text(
-            _checking
-                ? s.t('settings.update.checking')
-                : s.t('settings.update.check'),
-          ),
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            foregroundColor: PB.colors(context).accent,
-            textStyle: const TextStyle(fontSize: PB.fsXs),
-          ),
-        ),
-      ],
+    return TextButton.icon(
+      onPressed: _checking ? null : _check,
+      icon: _checking
+          ? const SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(strokeWidth: 1.6),
+            )
+          : const Icon(LucideIcons.refreshCw, size: 15),
+      label: Text(
+        _checking
+            ? s.t('settings.update.checking')
+            : s.t('settings.update.check'),
+      ),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        foregroundColor: PB.colors(context).accentBright,
+        textStyle: const TextStyle(fontSize: PB.fsXs),
+      ),
     );
   }
 }
@@ -700,20 +499,17 @@ class _InfoRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 72,
+            width: 96,
             child: Text(
               label,
-              style: TextStyle(
-                fontSize: PB.fsXs,
-                color: PB.textQuaternary,
-              ),
+              style: TextStyle(fontSize: PB.fsSm, color: PB.textQuaternary),
             ),
           ),
           Expanded(
             child: SelectableText(
               value,
               style: TextStyle(
-                fontSize: PB.fsXs,
+                fontSize: PB.fsSm,
                 color: PB.textSecondary,
                 fontFamily: PB.monoFamily,
                 fontFamilyFallback: PB.monoFallback,

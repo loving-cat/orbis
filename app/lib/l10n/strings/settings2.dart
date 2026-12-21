@@ -58,7 +58,7 @@ const areaSettings2 = StringArea(
     'settings.notify.romHint': '国产 ROM 不加白名单的话，常驻服务也会被系统清掉，通知就收不到了。',
     'settings.actions.title': '操作',
     'settings.actions.reconnectLocal': '回到本机直连',
-    'settings.actions.reconnectLocalSubtitle': '重新连 127.0.0.1:8787（桌面端就是宿主）',
+    'settings.actions.reconnectLocalSubtitle': '重新连 127.0.0.1:{port}（桌面端就是宿主）',
     'settings.actions.switchServer': '切到别的服务端',
     'settings.actions.repair': '断开重新配对',
     'settings.update.failed': '检查更新失败（连不上本机服务，先看服务有没有在跑）',
@@ -124,7 +124,7 @@ const areaSettings2 = StringArea(
     'settings.actions.title': 'Actions',
     'settings.actions.reconnectLocal': 'Back to the local server',
     'settings.actions.reconnectLocalSubtitle':
-        'Reconnect to 127.0.0.1:8787 (this desktop is the host)',
+        'Reconnect to 127.0.0.1:{port} (this desktop is the host)',
     'settings.actions.switchServer': 'Switch server',
     'settings.actions.repair': 'Disconnect and pair again',
     'settings.update.failed':
