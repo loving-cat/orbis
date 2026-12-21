@@ -73,6 +73,11 @@ enum SettingsPage {
     '授权 收回 权限 grants permission',
   ),
   audit(SettingsGroup.system, 'settings.audit', '审计 放行 拒绝 audit denied'),
+  privacy(
+    SettingsGroup.system,
+    'privacy.title',
+    '隐私 脱敏 隐藏 邮箱 密码 手机号 令牌 masking redact personal privacy email',
+  ),
   advanced(
     SettingsGroup.advanced,
     'settings.languages',
@@ -114,6 +119,7 @@ extension SettingsLink on SettingsPage {
     SettingsPage.approvals => LucideIcons.shieldCheck,
     SettingsPage.grants => LucideIcons.keyRound,
     SettingsPage.audit => LucideIcons.scrollText,
+    SettingsPage.privacy => LucideIcons.eyeOff,
   };
 
   String get menu => switch (this) {

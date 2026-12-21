@@ -206,7 +206,27 @@ void main() {
     expect(find.byType(DecisionSection), findsOneWidget);
   });
 
-  testWidgets('系统只含批准、授权和审计，网站与 MCP 在应用连接', (tester) async {
+  testWidgets('搜索脱敏可直达隐私保护，桌面和窄屏均可进入', (tester) async {
+    await render(tester);
+    expect(find.byKey(const ValueKey('settings.page.privacy')), findsOneWidget);
+    await select(tester, 'settings.search.open');
+    await tester.enterText(
+      find.byKey(const ValueKey('settings.search.input')),
+      '脱敏',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('privacy.masking')), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('settings.page.privacy')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('privacy.personal')), findsOneWidget);
+  });
+
+  testWidgets('系统包含本机权限、隐私保护、授权和审计，网站与 MCP 在应用连接', (tester) async {
     await render(tester);
     await select(tester, 'settings.page.approvals');
     expect(find.byType(DesktopApprovalSection), findsOneWidget);

@@ -23,6 +23,7 @@ import '../widgets/decision_section.dart';
 import '../widgets/group_limits_section.dart';
 import '../widgets/user_name_section.dart';
 import '../widgets/model_group_editor.dart';
+import '../widgets/privacy_section.dart';
 import '../widgets/server_config_section.dart';
 import '../widgets/log_section.dart';
 import '../widgets/mcp_section.dart';
@@ -113,7 +114,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SettingsPage.lessons => app.loadLessons(),
         SettingsPage.mcp => _connections.load(),
         SettingsPage.sites => app.loadSites(),
-        SettingsPage.approvals => app.loadDesktopSettings(),
+        SettingsPage.approvals ||
+        SettingsPage.privacy => app.loadDesktopSettings(),
         SettingsPage.grants => app.loadGrants(),
         SettingsPage.audit => app.loadGrantAudit(),
         _ => app.refresh(),
@@ -192,6 +194,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SettingsPage.mcp => [McpSection(controller: _connections)],
               SettingsPage.sites => const [SitesSection()],
               SettingsPage.approvals => const [DesktopApprovalSection()],
+              SettingsPage.privacy => const [PrivacySection()],
               SettingsPage.grants => const [GrantsSection()],
               SettingsPage.audit => const [GrantAuditSection()],
               SettingsPage.advanced => _advancedTab,

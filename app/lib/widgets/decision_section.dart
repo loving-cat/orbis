@@ -48,6 +48,14 @@ class _DecisionSectionState extends State<DecisionSection> {
   String? _keyTarget;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AppScope.read(context).loadDesktopSettings();
+    });
+  }
+
+  @override
   void dispose() {
     _url.dispose();
     _model.dispose();
@@ -256,7 +264,8 @@ class _DecisionSectionState extends State<DecisionSection> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    AppScope.of(context);
+    final masking =
+        AppScope.of(context).desktopSettings['privacyMasking'] == true;
     _fill();
     final issue = _issue;
     return SettingsFormPanel(
@@ -275,10 +284,14 @@ class _DecisionSectionState extends State<DecisionSection> {
           SettingsToggleRow(
             title: s.t('decision.enable'),
             subtitle: s.t(
-              _enabled ? 'decision.enabledHint' : 'decision.disabledHint',
+              masking
+                  ? 'privacy.decisionPaused'
+                  : _enabled
+                  ? 'decision.enabledHint'
+                  : 'decision.disabledHint',
             ),
-            value: _enabled,
-            onChanged: _busy || issue == 'settings.decisionChanged'
+            value: _enabled && !masking,
+            onChanged: masking || _busy || issue == 'settings.decisionChanged'
                 ? null
                 : (v) => _patch({'enabled': v}),
           ),

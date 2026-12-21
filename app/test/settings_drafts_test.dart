@@ -237,6 +237,30 @@ void main() {
     }
   });
 
+  testWidgets('脱敏时提示远程决策暂停，关闭后仍使用原配置', (tester) async {
+    state.decision = {'enabled': true};
+    state.desktopSettings = {'privacyMasking': true};
+    await show(tester, const DecisionSection());
+    final notice = find.textContaining('已暂停远程快速决策');
+    expect(notice, findsOneWidget);
+    expect(
+      tester
+          .widget<SettingsToggleRow>(find.byType(SettingsToggleRow))
+          .onChanged,
+      isNull,
+    );
+    state.desktopSettings = {'privacyMasking': false};
+    state.externalUpdate();
+    await tester.pump();
+    expect(notice, findsNothing);
+    final toggle = tester.widget<SettingsToggleRow>(
+      find.byType(SettingsToggleRow),
+    );
+    expect(toggle.value, isTrue);
+    expect(toggle.onChanged, isNotNull);
+    expect(state.decisions, isEmpty);
+  });
+
   testWidgets('启停不提交密钥，切换接入方式需确认，写入失败后草稿仍在', (tester) async {
     final events = <bool>[];
     await show(tester, DecisionSection(onDirty: events.add));

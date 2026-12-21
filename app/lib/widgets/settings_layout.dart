@@ -165,6 +165,7 @@ const _groups = <String, List<SettingsPage>>{
   ],
   'settings.nav.access': [
     SettingsPage.approvals,
+    SettingsPage.privacy,
     SettingsPage.grants,
     SettingsPage.audit,
   ],
@@ -257,7 +258,7 @@ class _Navigation extends StatelessWidget {
                   children: [
                     for (final group in _groups.entries) ...[
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(11, 16, 0, 5),
+                        padding: const EdgeInsets.fromLTRB(11, 13, 0, 5),
                         child: Text(
                           s.t(group.key),
                           style: SettingsStyle.text(
@@ -387,7 +388,7 @@ class _EntryState extends State<_Entry> {
             child: Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: 11,
-                vertical: widget.wide ? 6.5 : 9,
+                vertical: widget.wide ? 6 : 9,
               ),
               child: Row(
                 mainAxisSize: widget.wide ? MainAxisSize.max : MainAxisSize.min,
