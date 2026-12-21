@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../l10n/l10n.dart';
-import '../motion.dart';
 import '../theme.dart';
 
 /// 粒子物理参数（确定性种子，避免每帧随机分配）。
@@ -83,6 +83,10 @@ int thinkingActiveParticleCount(double t) {
   return count;
 }
 
+// ★ 点击、文字和绘制统一内缩 15px（滑块半径 9 + 余量 6）。
+const _tickInset = 15.0;
+double _trackSpan(double width) => math.max(1.0, width - 2 * _tickInset);
+
 /// 思考等级滑条：从关到 max 一档一档拖过去。
 ///
 /// 为什么不用一排 ChoiceChip：
@@ -100,6 +104,7 @@ class ThinkingSlider extends StatefulWidget {
     required this.levels,
     required this.value,
     required this.onChanged,
+    this.onPreview,
     this.enabled = true,
   });
 
@@ -111,6 +116,7 @@ class ThinkingSlider extends StatefulWidget {
 
   /// 用户停到某一档（松手后调用一次；拖动过程中不回调，避免频繁写库）
   final ValueChanged<String> onChanged;
+  final ValueChanged<String?>? onPreview;
 
   final bool enabled;
 
@@ -127,8 +133,7 @@ class ThinkingSlider extends StatefulWidget {
 
 class _ThinkingSliderState extends State<ThinkingSlider>
     with SingleTickerProviderStateMixin {
-  /// 拖动中的临时值（0..1），松手后归空、交给 value 决定
-  double? _dragT;
+  int? _preview;
   List<String>? _gestureLevels;
   String? _gestureValue;
   bool _dragging = false;
@@ -182,7 +187,7 @@ class _ThinkingSliderState extends State<ThinkingSlider>
       !_reduceMotion &&
       widget.enabled &&
       widget.levels.length >= 2 &&
-      (_isEffectiveMax || ((_dragT != null || _hovered) && _t > 0));
+      (_isEffectiveMax || ((_preview != null || _hovered) && _t > 0));
 
   void _syncTicker() {
     final atMax = _isEffectiveMax;
@@ -223,26 +228,11 @@ class _ThinkingSliderState extends State<ThinkingSlider>
     _syncTicker();
   }
 
-  int get _index {
-    if (widget.levels.isEmpty) return -1;
-    final i = widget.levels.indexOf(widget.value ?? '');
-    return i;
-  }
+  int get _index => _preview ?? widget.levels.indexOf(widget.value ?? '');
 
-  /// 当前归一化位置（0..1）
-  double get _t {
-    if (_dragT != null) return _dragT!;
-    if (widget.levels.length <= 1) return 0;
-    final i = _index;
-    if (i < 0) return 0;
-    return i / (widget.levels.length - 1);
-  }
-
-  int _indexForT(double t) {
-    final n = widget.levels.length;
-    if (n <= 1) return 0;
-    return (t * (n - 1)).round().clamp(0, n - 1);
-  }
+  double get _t => widget.levels.length < 2
+      ? 0
+      : math.max(0, _index) / (widget.levels.length - 1);
 
   bool get _gestureValid =>
       widget.enabled &&
@@ -251,7 +241,7 @@ class _ThinkingSliderState extends State<ThinkingSlider>
       _gestureValue == widget.value;
 
   void _resetGesture() {
-    _dragT = null;
+    _preview = null;
     _gestureLevels = null;
     _gestureValue = null;
     _dragging = false;
@@ -259,8 +249,9 @@ class _ThinkingSliderState extends State<ThinkingSlider>
 
   void _cancel({bool tapOnly = false}) {
     if (tapOnly && _dragging) return;
-    if (_dragT == null && _gestureLevels == null) return;
+    if (_preview == null && _gestureLevels == null) return;
     setState(_resetGesture);
+    widget.onPreview?.call(null);
     _syncTicker();
   }
 
@@ -268,9 +259,11 @@ class _ThinkingSliderState extends State<ThinkingSlider>
     if (!widget.enabled || widget.levels.length < 2) return;
     // 拖拽/点按已经接管：刚才排的取消作废（见 _tapCancelPending）
     _tapCancelPending = false;
-    _gestureLevels = List.of(widget.levels);
-    _gestureValue = widget.value;
-    _dragging = dragging;
+    if (_gestureLevels == null) {
+      _gestureLevels = List.of(widget.levels);
+      _gestureValue = widget.value;
+    }
+    if (_dragging != dragging) setState(() => _dragging = dragging);
     _updateFromDx(dx, width);
   }
 
@@ -279,17 +272,20 @@ class _ThinkingSliderState extends State<ThinkingSlider>
       _cancel();
       return;
     }
-    // ★ 和 _TrackPainter 的几何对齐：轨道左右各内缩 15px（knob 9 + 6 余量）。
-    //   用 dx / width 归一化会让最左/最右差半档，点刻度时停错档位。
-    const pad = 15.0;
-    final span = math.max(1.0, width - pad * 2);
-    final t = ((dx - pad) / span).clamp(0.0, 1.0);
-    final idx = _indexForT(t);
-    final snapped = widget.levels.length <= 1
-        ? 0.0
-        : idx / (widget.levels.length - 1);
-    setState(() => _dragT = snapped);
-    _syncTicker();
+    final last = widget.levels.length - 1;
+    final step = _trackSpan(width) / last;
+    final position = ((dx - _tickInset) / step).clamp(0.0, last.toDouble());
+    final previous = _preview;
+    // 轻点直接取最近刻度；仅在这次拖动内越过分界缓冲才换档。
+    final margin = math.min(4.0, step * .14);
+    final hold = previous != null &&
+        (position - previous).abs() * step <= step / 2 + margin;
+    final next = hold ? previous : position.round();
+    if (next != _preview) {
+      setState(() => _preview = next);
+      widget.onPreview?.call(widget.levels[next]);
+      _syncTicker();
+    }
   }
 
   /// 点按被取消：推迟一个微任务再看要不要回弹（见 [_tapCancelPending]）。
@@ -302,22 +298,22 @@ class _ThinkingSliderState extends State<ThinkingSlider>
     });
   }
 
-  /// 拖拽被取消（不是被别的识别器接管）：立刻回弹，同时丢掉挂起的点按取消。
   void _onDragCancel() {
-    _tapCancelPending = false;
-    _cancel();
+    // 停按后抬手，拖动识别器先认输，紧接着才到 tapUp。不能清掉点按预览。
+    if (_dragging) _cancel();
   }
 
   void _commit() {
     _tapCancelPending = false;
-    final t = _dragT;
-    if (t == null) return;
+    final index = _preview;
+    if (index == null) return;
     if (!_gestureValid || widget.levels.length < 2) {
       _cancel();
       return;
     }
-    final level = widget.levels[_indexForT(t)];
+    final level = widget.levels[index];
     setState(_resetGesture);
+    widget.onPreview?.call(null);
     _syncTicker();
     if (level != widget.value) widget.onChanged(level);
   }
@@ -328,7 +324,7 @@ class _ThinkingSliderState extends State<ThinkingSlider>
     if (widget.levels.length == 1) {
       return Text(
         L10n.s(context).tf('think.levelWith', {
-          'level': _label(L10n.s(context), widget.levels.first),
+          'level': ThinkingLevelField.labelOf(L10n.s(context), widget.levels.first),
         }),
         style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
       );
@@ -354,6 +350,7 @@ class _ThinkingSliderState extends State<ThinkingSlider>
               onTapDown: (d) => _begin(d.localPosition.dx, width),
               onTapUp: (_) => _commit(),
               onTapCancel: _onTapCancel,
+              dragStartBehavior: DragStartBehavior.down,
               onHorizontalDragStart: (d) =>
                   _begin(d.localPosition.dx, width, dragging: true),
               onHorizontalDragUpdate: (d) =>
@@ -362,7 +359,7 @@ class _ThinkingSliderState extends State<ThinkingSlider>
               onHorizontalDragCancel: _onDragCancel,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [_track(), const SizedBox(height: 6), _labels()],
+                children: [_track(), const SizedBox(height: 6), _labels(width)],
               ),
             ),
           ),
@@ -371,23 +368,11 @@ class _ThinkingSliderState extends State<ThinkingSlider>
     );
   }
 
-  /// 档位标签；未知档位原样返回（服务端可能下发新档位）。
-  String _label(AppStrings strings, String level) => switch (level) {
-    'off' => strings.t('think.off'),
-    'minimal' => strings.t('think.minimal'),
-    'low' => strings.t('think.low'),
-    'medium' => strings.t('think.medium'),
-    'high' => strings.t('think.high'),
-    'xhigh' => strings.t('think.xhigh'),
-    'max' => strings.t('think.max'),
-    _ => level,
-  };
-
   Widget _track() {
     final t = _t;
     final enabled = widget.enabled;
     final isMax = _isEffectiveMax;
-    final dragging = _dragT != null && _dragging;
+    final dragging = _preview != null && _dragging;
     return SizedBox(
       height: 34,
       child: AnimatedBuilder(
@@ -412,34 +397,33 @@ class _ThinkingSliderState extends State<ThinkingSlider>
     );
   }
 
-  Widget _labels() {
+  Widget _labels(double width) {
     final strings = L10n.s(context);
-    final n = widget.levels.length;
-    final activeIdx = _dragT != null ? _indexForT(_t) : _index;
-    return Stack(
-      children: [
-        Row(
-          children: [
-            for (var i = 0; i < n; i++)
-              Expanded(
-                child: Text(
-                  _label(strings, widget.levels[i]),
-                  textAlign: i == 0
-                      ? TextAlign.left
-                      : (i == n - 1 ? TextAlign.right : TextAlign.center),
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: i == activeIdx
-                        ? PB.colors(context).accentBright
-                        : PB.textQuaternary,
-                    fontWeight:
-                        i == activeIdx ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-              ),
-          ],
+    final step = _trackSpan(width) / (widget.levels.length - 1);
+    final active = _index;
+    Widget label(int index) {
+      final x = (_tickInset + step * index).clamp(0.0, width);
+      final half = math.min(step / 2, math.min(x, width - x));
+      return Padding(
+        padding: EdgeInsets.only(left: x - half),
+        child: SizedBox(
+          width: half * 2,
+          child: Text(
+            ThinkingLevelField.labelOf(strings, widget.levels[index]),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: PB.fsXxs,
+              color: index == active ? PB.colors(context).accentBright : PB.textQuaternary,
+              fontWeight: index == active ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
         ),
-      ],
+      );
+    }
+
+    return Stack(
+      alignment: Alignment.topLeft,
+      children: [for (var i = 0; i < widget.levels.length; i++) label(i)],
     );
   }
 }
@@ -473,9 +457,9 @@ class _TrackPainter extends CustomPainter {
     const knob = 9.0;
     final cy = size.height / 2;
     // 左右各留 6px：滑块半径 9、冲击环最大 16.5，贴边时会被容器裁掉
-    final left = knob + 6;
-    final right = size.width - knob - 6;
-    final usable = math.max(1.0, right - left);
+    const left = _tickInset;
+    final right = size.width - _tickInset;
+    final usable = _trackSpan(size.width);
     final x = left + usable * t;
 
     // 1. 轨道底槽
@@ -700,7 +684,7 @@ class _TrackPainter extends CustomPainter {
 }
 
 /// 带"已选档位"文案的整块控件（面板里直接用这个）
-class ThinkingLevelField extends StatelessWidget {
+class ThinkingLevelField extends StatefulWidget {
   const ThinkingLevelField({
     super.key,
     required this.levels,
@@ -727,11 +711,27 @@ class ThinkingLevelField extends StatelessWidget {
   };
 
   @override
+  State<ThinkingLevelField> createState() => _ThinkingLevelFieldState();
+}
+
+class _ThinkingLevelFieldState extends State<ThinkingLevelField> {
+  String? _preview;
+
+  @override
+  void didUpdateWidget(ThinkingLevelField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled || oldWidget.value != widget.value ||
+        !listEquals(oldWidget.levels, widget.levels)) _preview = null;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final levels = widget.levels;
     if (levels.isEmpty) return const SizedBox.shrink();
     final strings = L10n.s(context);
-    final current = labelOf(strings, value ?? levels.first);
-    final isMax = value != null && levels.isNotEmpty && value == levels.last;
+    final level = _preview ?? widget.value ?? levels.first;
+    final current = ThinkingLevelField.labelOf(strings, level);
+    final isMax = level == levels.last && levels.length > 1;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -742,20 +742,13 @@ class ThinkingLevelField extends StatelessWidget {
               style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
             ),
             const Spacer(),
-            AnimatedSwitcher(
-              duration: Motion.fast,
-              child: Text(
-                isMax
-                    ? strings.tf('think.capped', {'level': current})
-                    : current,
-                key: ValueKey(current),
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  fontWeight: FontWeight.w600,
-                  color: isMax
-                      ? PB.colors(context).accentBright
-                      : PB.textSecondary,
-                ),
+            // 快速往返时直接同步当前档位，避免离场的旧值和新值叠在一起。
+            Text(
+              isMax ? strings.tf('think.capped', {'level': current}) : current,
+              style: TextStyle(
+                fontSize: PB.fsXs,
+                fontWeight: FontWeight.w600,
+                color: isMax ? PB.colors(context).accentBright : PB.textSecondary,
               ),
             ),
           ],
@@ -763,9 +756,10 @@ class ThinkingLevelField extends StatelessWidget {
         const SizedBox(height: 8),
         ThinkingSlider(
           levels: levels,
-          value: value,
-          onChanged: onChanged,
-          enabled: enabled,
+          value: widget.value,
+          onChanged: widget.onChanged,
+          onPreview: (level) => setState(() => _preview = level),
+          enabled: widget.enabled,
         ),
       ],
     );
