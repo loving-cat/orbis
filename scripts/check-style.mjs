@@ -62,6 +62,7 @@ const PURE_MODULES = [
   'model-thinking.js',
   'brand.js',
   'chat-redact.js',
+  'privacy-text.js',
   'update-check.js',
   'opening-reply.js',
   'pass-marker.js',

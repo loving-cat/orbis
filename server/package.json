@@ -61,6 +61,7 @@
     "@earendil-works/pi-telemetry": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "cheerio": "^1.2.0",
+    "libphonenumber-js": "1.13.19",
     "mammoth": "^1.13.0",
     "pdf-parse": "^2.4.5",
     "qrcode": "^1.5.4",

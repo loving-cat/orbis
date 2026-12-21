@@ -4,7 +4,7 @@
 > 来源是"真的装在机器上的东西"（`server/node_modules`、`app/.dart_tool`、`native/*/Cargo.lock`），
 > 不是手写的依赖列表 —— 规格 §14.2 要求核对的是锁文件与打包清单，不是记忆。
 
-生成时间：2026-12-21　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
+生成时间：2026-12-21　｜　共 362 个组件：✅ 宽松 361　⚠️ 需复核 1
 
 ## 判定规则
 
@@ -214,6 +214,7 @@
 | leak_tracker | 11.0.2 | MIT | ✅ 宽松 | pubspec |
 | leak_tracker_flutter_testing | 3.0.10 | MIT | ✅ 宽松 | pubspec |
 | leak_tracker_testing | 3.0.2 | MIT | ✅ 宽松 | pubspec |
+| libphonenumber-js | 1.13.19 | MIT | ✅ 宽松 | node_modules |
 | lie | 3.3.0 | MIT | ✅ 宽松 | node_modules |
 | lints | 5.1.1 | MIT | ✅ 宽松 | pubspec |
 | locate-path | 5.0.0 | MIT | ✅ 宽松 | node_modules |

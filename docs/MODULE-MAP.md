@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（308 个文件）
+### 服务端 `server/src`（309 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -165,6 +165,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/policy-hook.js` | 命令策略的执行点：拦截 shell 类工具调用，命中规则就阻止执行 |
 | `server/src/policy-version.js` | 部门规矩的**版本标识**与变更影响判定（纯函数） |
 | `server/src/preferences.js` | 用户习惯（preferences）—— 规格 `docs/spec-intent-and-habits-v1.md` §3 |
+| `server/src/privacy-text.js` | 模型请求中的文本脱敏 |
 | `server/src/progress-migration.js` | (无文件头说明) |
 | `server/src/progress-senders.js` | 根据明确的消息或调度关联规划回执来源补全 |
 | `server/src/prompt-input.js` | 把「用户这句话 + 他发的附件」拼成喂给模型的一段输入 |
