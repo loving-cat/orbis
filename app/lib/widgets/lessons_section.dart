@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../models.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'lesson_actions_dialog.dart';
 import 'toast.dart';
 
 /// 经验库面板（设置在「技能」标签页里，技能库下面）。
@@ -119,6 +120,8 @@ class _LessonsSectionState extends State<LessonsSection> {
                   final err = await state.setLessonStatus(lesson.id, status);
                   if (err != null && context.mounted) _showError(err);
                 },
+                onEdit: () => showLessonEditDialog(context, state, lesson, adoptOnSave: !lesson.isActive),
+                onPromote: () => showPromoteLessonToSkillDialog(context, state, lesson),
                 onVeto: () async {
                   final err = await state.rejectLesson(lesson.id);
                   if (err != null && context.mounted) _showError(err);
@@ -204,14 +207,7 @@ class _LessonsSectionState extends State<LessonsSection> {
         borderRadius: BorderRadius.circular(PB.rXl),
         border: Border.all(color: PB.borderTertiary),
       ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: PB.fsXs,
-          color: PB.textQuaternary,
-          height: 1.6,
-        ),
-      ),
+      child: Text(text, style: TextStyle(fontSize: PB.fsXs, color: PB.textQuaternary, height: 1.6)),
     );
   }
 
@@ -221,23 +217,13 @@ class _LessonsSectionState extends State<LessonsSection> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: PB.bgElevated,
-        title: Text(
-          strings.t('lesson.deleteTitle'),
-          style: const TextStyle(fontSize: PB.fsLg),
-        ),
+        title: Text(strings.t('lesson.deleteTitle'), style: const TextStyle(fontSize: PB.fsLg)),
         content: Text(
           strings.tf('lesson.deleteBody', {'cue': lesson.cue}),
-          style: TextStyle(
-            fontSize: PB.fsSm,
-            color: PB.textSecondary,
-            height: 1.6,
-          ),
+          style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary, height: 1.6),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(strings.t('common.cancel')),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(strings.t('common.cancel'))),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(backgroundColor: PB.danger),
@@ -288,6 +274,8 @@ class _LessonCard extends StatelessWidget {
     required this.decayed,
     required this.pendingNotes,
     required this.onToggle,
+    required this.onEdit,
+    required this.onPromote,
     required this.onVeto,
     required this.onUnveto,
     required this.onUndecay,
@@ -305,6 +293,8 @@ class _LessonCard extends StatelessWidget {
   /// 蒸馏器建议的边（启用后会取代 / 标记冲突，还没生效）
   final List<String> pendingNotes;
   final ValueChanged<String> onToggle;
+  final VoidCallback onEdit;
+  final VoidCallback onPromote;
   final VoidCallback onVeto;
   final VoidCallback onUnveto;
   final VoidCallback onUndecay;
@@ -445,138 +435,80 @@ class _LessonCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 6),
-          Row(
-            children: [
-              if (vetoed)
-                Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: PB.warn.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(PB.rFull),
-                  ),
-                  child: Text(
-                    L10n.s(context).t('lesson.rejected'),
-                    style: TextStyle(fontSize: 9, color: PB.warn),
-                  ),
-                )
-              else if (decayed)
-                Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: PB.warn.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(PB.rFull),
-                  ),
-                  child: Tooltip(
-                    message: L10n.s(context).t('lesson.decayedHint'),
-                    child: Text(
-                      L10n.s(context).t('lesson.decayed'),
-                      style: TextStyle(fontSize: 9, color: PB.warn),
-                    ),
-                  ),
-                )
-              else if (lesson.isStable)
-                Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: PB.success.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(PB.rFull),
-                  ),
-                  child: Text(
-                    L10n.s(context).t('lesson.stable'),
-                    style: TextStyle(fontSize: 9, color: PB.success),
-                  ),
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 2,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (vetoed)
+                      _badge(L10n.s(context).t('lesson.rejected'), PB.warn)
+                    else if (decayed)
+                      Tooltip(
+                        message: L10n.s(context).t('lesson.decayedHint'),
+                        child: _badge(L10n.s(context).t('lesson.decayed'), PB.warn),
+                      )
+                    else if (lesson.isStable)
+                      _badge(L10n.s(context).t('lesson.stable'), PB.success),
+                    if (lesson.hasFamily)
+                      Tooltip(
+                        message: lesson.validatedFamilies == 0 ? L10n.s(context).t('lesson.familyUnverified') : lesson.familyBreakdown,
+                        child: Text(lesson.familyLabel, style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary)),
+                      ),
+                    if (lesson.dept.isNotEmpty)
+                      Text(lesson.dept, style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary)),
+                    if (lesson.hits > 0)
+                      Text(L10n.s(context).tf('lesson.hits', {'n': lesson.hits}), style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary)),
+                  ],
                 ),
-              if (lesson.hasFamily)
-                Tooltip(
-                  message: lesson.validatedFamilies == 0
-                      ? L10n.s(context).t('lesson.familyUnverified')
-                      : lesson.familyBreakdown,
-                  child: Text(
-                    lesson.familyLabel,
-                    style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
-                  ),
-                ),
-              if (lesson.dept.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: Text(
-                    lesson.dept,
-                    style: TextStyle(
-                      fontSize: PB.fsXxs,
+                Wrap(
+                  spacing: 0,
+                  runSpacing: 0,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (vetoed)
+                      // 被否决过就只能先解除否决：那条 user 边还在的话，直接切回 active 永远注入不进去。
+                      TextButton(onPressed: onUnveto, child: Text(L10n.s(context).t('lesson.unveto'), style: const TextStyle(fontSize: PB.fsXs)))
+                    else if (decayed)
+                      // 被自动降级同理：`system` 边不清掉就不能启用，解除时服务端会把连败计数清零。
+                      TextButton(onPressed: onUndecay, child: Text(L10n.s(context).t('lesson.undecay'), style: const TextStyle(fontSize: PB.fsXs)))
+                    else ...[
+                      TextButton(onPressed: onEdit, child: Text(L10n.s(context).t('lesson.edit'), style: const TextStyle(fontSize: PB.fsXs))),
+                      if (active)
+                        TextButton(onPressed: onPromote, child: Text(L10n.s(context).t('lesson.promoteSkill'), style: const TextStyle(fontSize: PB.fsXs))),
+                      TextButton(
+                        onPressed: () => onToggle(active ? 'candidate' : 'active'),
+                        child: Text(L10n.s(context).t(active ? 'misc.disable' : 'misc.enable'), style: const TextStyle(fontSize: PB.fsXs)),
+                      ),
+                      TextButton(onPressed: onVeto, child: Text(L10n.s(context).t('lesson.veto'), style: const TextStyle(fontSize: PB.fsXs))),
+                    ],
+                    IconButton(
+                      onPressed: onDelete,
+                      icon: const Icon(LucideIcons.trash2, size: 14),
                       color: PB.textQuaternary,
+                      tooltip: L10n.s(context).t('lesson.delete'),
+                      visualDensity: VisualDensity.compact,
                     ),
-                  ),
-                ),
-              if (lesson.hits > 0) ...[
-                const SizedBox(width: 8),
-                Text(
-                  L10n.s(context).tf('lesson.hits', {'n': lesson.hits}),
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: PB.textQuaternary,
-                  ),
+                  ],
                 ),
               ],
-              const Spacer(),
-              if (vetoed)
-                // 被否决过就只能先解除否决：那条 user 边还在的话，
-                // 直接切回 active 会变成「看起来启用了、其实永远注入不进去」。
-                TextButton(
-                  onPressed: onUnveto,
-                  child: Text(
-                    L10n.s(context).t('lesson.unveto'),
-                    style: const TextStyle(fontSize: PB.fsXs),
-                  ),
-                )
-              else if (decayed)
-                // 被自动降级同理：`system` 边不清掉就不能启用，
-                // 解除时服务端会把连败计数一并清零（别让用户点了启用又被打回去）。
-                TextButton(
-                  onPressed: onUndecay,
-                  child: Text(
-                    L10n.s(context).t('lesson.undecay'),
-                    style: const TextStyle(fontSize: PB.fsXs),
-                  ),
-                )
-              else ...[
-                if (!active)
-                  TextButton(
-                    onPressed: () => onToggle('active'),
-                    child: Text(
-                      L10n.s(context).t('misc.enable'),
-                      style: const TextStyle(fontSize: PB.fsXs),
-                    ),
-                  )
-                else
-                  TextButton(
-                    onPressed: () => onToggle('candidate'),
-                    child: Text(
-                      L10n.s(context).t('misc.disable'),
-                      style: const TextStyle(fontSize: PB.fsXs),
-                    ),
-                  ),
-                TextButton(
-                  onPressed: onVeto,
-                  child: Text(
-                    L10n.s(context).t('lesson.veto'),
-                    style: const TextStyle(fontSize: PB.fsXs),
-                  ),
-                ),
-              ],
-              IconButton(
-                onPressed: onDelete,
-                icon: const Icon(LucideIcons.trash2, size: 14),
-                color: PB.textQuaternary,
-                tooltip: L10n.s(context).t('lesson.delete'),
-                visualDensity: VisualDensity.compact,
-              ),
-            ],
+            ),
           ),
         ],
       ),
     );
   }
+
+  Widget _badge(String label, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(PB.rFull)),
+    child: Text(label, style: TextStyle(fontSize: 9, color: color)),
+  );
 }

@@ -82,6 +82,8 @@ void main() {
     expect(find.text('候选的这条'), findsOneWidget);
     expect(find.text('已启用的这条'), findsNothing);
     expect(find.text('启用'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
+    expect(find.text('转为技能'), findsNothing);
     // 证据要能看到，否则用户没法判断
     expect(find.textContaining('每个功能模块都有专人负责'), findsOneWidget);
   });
@@ -103,6 +105,8 @@ void main() {
     expect(find.text('候选的这条'), findsNothing);
     expect(find.text('停用'), findsOneWidget);
     expect(find.text('已启用'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
+    expect(find.text('转为技能'), findsOneWidget);
   });
 
   testWidgets('空库：给出会复盘出候选的说明，不显示空白卡片', (tester) async {
@@ -229,6 +233,8 @@ void main() {
     expect(find.text('已否决'), findsOneWidget);
     expect(find.text('解除否决'), findsOneWidget);
     expect(find.text('启用'), findsNothing, reason: '裸切启用会变成"看似启用实则永不注入"');
+    expect(find.text('编辑'), findsNothing);
+    expect(find.text('转为技能'), findsNothing);
   });
 
   testWidgets('已降级：显示「已降级」并只给「解除降级」（同样不给裸切启用）', (tester) async {
@@ -250,6 +256,8 @@ void main() {
     expect(find.text('解除降级'), findsOneWidget);
     expect(find.text('已否决'), findsNothing, reason: '降级是 system 边，不是用户否决');
     expect(find.text('启用'), findsNothing, reason: 'system 边在的话裸切启用永远注入不进去');
+    expect(find.text('编辑'), findsNothing);
+    expect(find.text('转为技能'), findsNothing);
   });
 
   test('applyLessonEdges：system 降级边也能识别（和 user 否决分开）', () {
@@ -308,6 +316,48 @@ void main() {
 
     await tester.pumpWidget(host(state));
     await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('窄屏 360 宽：含稳定/族/部门/命中的已启用卡片自动换行不溢出', (tester) async {
+    final state = AppState()
+      ..lessons = [
+        LibraryLesson(
+          id: 'narrow1',
+          cue: '给覆盖多模块的部门配班子',
+          lesson: '按功能模块拆 owner 并明确汇报人',
+          status: 'active',
+          verdict: 'helped',
+          dept: '内容运营二组',
+          hits: 12,
+          modelFamily: 'glm',
+          byFamily: const {
+            'glm': LessonFamilyStats(win: 3, fail: 0),
+            'deepseek': LessonFamilyStats(win: 2, fail: 0),
+          },
+          evidence: [LessonEvidence(msgId: 'm1', quote: '每个模块都有专人负责')],
+        ),
+      ]
+      ..lessonsLoaded = true;
+
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: PB.theme(),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(width: 360, child: LessonsSection()),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('已启用 1'));
+    await tester.pump();
+    expect(find.text('稳定'), findsOneWidget);
+    expect(find.text('转为技能'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
