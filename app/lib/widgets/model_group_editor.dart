@@ -7,6 +7,7 @@ import '../model_group_capacity.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'model_capacity_fields.dart';
+import 'model_preset_strip.dart';
 
 /// 设置里的「模型组」区块。
 ///
@@ -256,6 +257,8 @@ class _EditorState extends State<_Editor> {
   int _nextRowId = 0;
   int? _focusedRowId;
   String _api = 'openai-completions';
+  String? _presetId;
+  String? _variantId;
   String? _error;
   bool _saving = false;
 
@@ -462,27 +465,39 @@ class _EditorState extends State<_Editor> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // 服务端信息（一组）
+                    if (isNew) ...[
+                      ModelPresetStrip(
+                        selectedPresetId: _presetId,
+                        selectedVariantId: _variantId,
+                        onSelectPreset: (p) => setState(() {
+                          final v = p.defaultVariant;
+                          _presetId = p.id;
+                          _variantId = v?.id;
+                          _name.text = p.name;
+                          _baseUrl.text = v?.baseUrl ?? p.baseUrl;
+                          _api = v?.api ?? p.api;
+                          _test = null;
+                        }),
+                        onSelectVariant: (p, v) => setState(() {
+                          _presetId = p.id;
+                          _variantId = v.id;
+                          _baseUrl.text = v.baseUrl;
+                          _api = v.api;
+                          _test = null;
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     _GroupCard(
                       icon: LucideIcons.link,
                       title: '服务端',
                       children: [
-                        _field(
-                          strings.t('model.fieldName'),
-                          _name,
-                          strings.t('model.fieldNameHint'),
-                        ),
+                        _field(strings.t('model.fieldName'), _name, strings.t('model.fieldNameHint')),
                         _field('baseUrl', _baseUrl, 'https://api.example.com/v1'),
                         _field(
-                          isNew
-                              ? strings.t('model.apiKey')
-                              : strings.t('model.apiKeyUnchanged'),
+                          isNew ? strings.t('model.apiKey') : strings.t('model.apiKeyUnchanged'),
                           _key,
-                          isNew
-                              ? 'sk-…'
-                              : (widget.group!.hasKey
-                                    ? widget.group!.keyMasked
-                                    : 'sk-…'),
+                          isNew ? 'sk-…' : (widget.group!.hasKey ? widget.group!.keyMasked : 'sk-…'),
                           obscure: true,
                         ),
                         Padding(
@@ -490,51 +505,21 @@ class _EditorState extends State<_Editor> {
                           child: DropdownButtonFormField<String>(
                             initialValue: _api,
                             dropdownColor: PB.bgElevated,
-                            style: TextStyle(
-                              fontSize: PB.fsSm,
-                              color: PB.textPrimary,
-                            ),
+                            style: TextStyle(fontSize: PB.fsSm, color: PB.textPrimary),
                             decoration: InputDecoration(
                               labelText: strings.t('model.apiType'),
-                              labelStyle: TextStyle(
-                                fontSize: PB.fsXs,
-                                color: PB.textTertiary,
-                              ),
+                              labelStyle: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
                               isDense: true,
                               filled: true,
                               fillColor: PB.bgInput,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 12,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(PB.rLg),
-                                borderSide: BorderSide(
-                                  color: PB.borderTertiary,
-                                ),
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(PB.rLg),
-                                borderSide: BorderSide(
-                                  color: PB.borderTertiary,
-                                ),
-                              ),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(PB.rLg), borderSide: BorderSide(color: PB.borderTertiary)),
+                              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(PB.rLg), borderSide: BorderSide(color: PB.borderTertiary)),
                             ),
                             items: [
-                              DropdownMenuItem(
-                                value: 'openai-completions',
-                                child: Text(
-                                  strings.t('model.openaiCompatible'),
-                                ),
-                              ),
-                              const DropdownMenuItem(
-                                value: 'openai-responses',
-                                child: Text('OpenAI Responses'),
-                              ),
-                              const DropdownMenuItem(
-                                value: 'anthropic-messages',
-                                child: Text('Anthropic Messages'),
-                              ),
+                              DropdownMenuItem(value: 'openai-completions', child: Text(strings.t('model.openaiCompatible'))),
+                              const DropdownMenuItem(value: 'openai-responses', child: Text('OpenAI Responses')),
+                              const DropdownMenuItem(value: 'anthropic-messages', child: Text('Anthropic Messages')),
                             ],
                             onChanged: (v) => setState(() => _api = v ?? _api),
                           ),

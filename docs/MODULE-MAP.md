@@ -322,7 +322,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（227 个文件）
+### 客户端 `app/lib`（229 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -388,6 +388,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/mobile_alert.dart` | /// 审批 / 需要用户拍板 → true（更醒目的视觉 + 更长的自动收起时间） |
 | `app/lib/model_display.dart` | 精简且可区分模型组的模型展示信息 |
 | `app/lib/model_group_capacity.dart` | 模型容量输入 |
+| `app/lib/model_presets.dart` | 常见模型服务商预设与发现模型排序逻辑（纯逻辑，无 Flutter 依赖） |
 | `app/lib/model_selection_save.dart` | 同一服务连接与 Bot 共用写入队列 |
 | `app/lib/models.dart` | 协议数据模型：与 server/src/*.js 一一对应 |
 | `app/lib/motion.dart` | 全局动效 token |
@@ -510,7 +511,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/model_capacity_fields.dart` | 模型卡片只展示和回传输入 |
 | `app/lib/widgets/model_group_editor.dart` | 设置里的「模型组」区块 |
 | `app/lib/widgets/model_picker_field.dart` | 给 bot 选模型 —— 精简分组辨识展示卡片 + 可展开原始编辑与列表挑选 |
-| `app/lib/widgets/model_setup_gate.dart` | 没有任何模型组时的强制引导 |
+| `app/lib/widgets/model_preset_strip.dart` | 可复用的服务商预设选择条（首次引导与设置页新增模型组共用） |
+| `app/lib/widgets/model_setup_gate.dart` | 没有任何模型组时的一站式首次配 Key 引导页 |
 | `app/lib/widgets/msg_quote_strip.dart` | 气泡上方的引用条：这条消息在回应谁、回应的是哪句话 |
 | `app/lib/widgets/msg_ref_chip.dart` | 展示私信接收方与往来数量，点击打开只读会话查看器 |
 | `app/lib/widgets/no_scrollbar.dart` | 不画滚动条（滚动本身照常可用） |
