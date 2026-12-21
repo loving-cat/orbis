@@ -480,6 +480,9 @@ export function createGrantGate({
     check: checkAndCatchUp,
     // 预检不消费权限、不补登，也不把尚未执行的动作写成“已放行”。
     permits: args => check(args, () => null).ok,
+    noteHostAllowance: (subject, roomId, action) => audit({
+      grantId: 'jarvis-host', subject, roomId, action, result: true, risk: riskOf(action),
+    }),
     consume, add, revoke, list, recentAudit, actionForTool, targetsForTool, lookup,
     currentGeneration: currentGenerationId,
     ensureForBots, start, stop, setSyncGrants,

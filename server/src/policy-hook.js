@@ -353,15 +353,13 @@ export function createPolicyExtension({
             }
             if (!verdict.ok) {
               if (!login && isJarvisHost && mapped.action !== ACTION.gitDestructive && verdict.code !== 'revoked') {
-                noteGrant({
-                  botId: subject.botId,
-                  grantId: 'jarvis-host',
-                  action: mapped.action,
-                });
+                // 网关记录的拒绝不能代表宿主最终决议，重启核验必须看得见这次放行。
+                grantGate.noteHostAllowance?.(subject, roomId, mapped.action);
+                noteGrant({ botId: subject.botId, grantId: 'jarvis-host', action: mapped.action });
                 try {
                   store.addAdminAction({
                     action: mapped.action,
-                    level: 'defense',
+                    level: 'defense', roomId,
                     label: `主控宿主执行：${tool}`,
                     method: 'TOOL',
                     path: String(tool ?? ''),

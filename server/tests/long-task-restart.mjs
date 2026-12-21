@@ -160,6 +160,28 @@ await test('① b 不可逆动作被**拒**了 → 照样自动续跑', async ()
   assert.equal((found.attemptEvent.attempt ?? found.attemptEvent).stop, 'yielded');
 });
 
+await test('主控宿主豁免后，旧版仅有 adminAudit 放行也不能自动重放', async () => {
+  const startedAt = Date.now() - 1000;
+  const {id, attemptId} = await makeRestartScene({startedAt});
+  const inspect = () => inspectOf()({taskRun:{id},attemptId});
+  const bypass = {at:startedAt+100,method:'TOOL',deviceId:chief.id,action:'desktop.input',
+    path:'desktop_input',label:'主控宿主执行：desktop_input'};
+  store.state.grantAudit = [{at:bypass.at,botId:chief.id,roomId:room.id,action:bypass.action,result:'deny'}];
+  const original = store.state.adminAudit;
+  try {
+    for(const patch of [{deviceId:'other'}, {at:startedAt-1}, {action:'file.read'}, {method:'PATCH'}]){
+      store.state.adminAudit = [{...bypass,...patch}];
+      assert.equal((await inspect()).resolved,true);
+    }
+    store.state.adminAudit = [bypass];
+    assert.equal((await inspect()).resolved,false);
+    store.state.adminAudit = Array.from({length:300},(_,i)=>({at:startedAt+200+i,method:'PATCH'}));
+    assert.equal((await inspect()).resolved,false,'旧版宿主豁免可能已被裁掉');
+    store.state.grantAudit[0].roomId = 'another';
+    assert.equal((await inspect()).resolved,true,'另一个房间的拒绝不影响本轮');
+  } finally {store.state.adminAudit=original;}
+});
+
 await test('② 放行过不可逆动作 → 保持 unresolved，等人工确认', async () => {
   const { id, attemptId } = await makeRestartScene();
   store.state.grantAudit = [

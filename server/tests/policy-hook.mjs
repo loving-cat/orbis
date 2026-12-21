@@ -54,6 +54,27 @@ function installWithBot(bot) {
 const call = (handler, toolName, command) =>
   handler({ type: 'tool_call', toolName, toolCallId: 'c1', input: { command } });
 
+await test('宿主豁免放行要在受控授权审计中追加真实放行，保留原拒绝结论',async()=>{
+  const { createGrantGate }=await import('../src/grant-gate.js');
+  const { createStore }=await import('../src/store.js');
+  const local=createStore({memory:true});
+  const bot=local.mainBot();
+  const roomId=local.ensureDm(bot.id).id;
+  const gate=createGrantGate({store:local});
+  let call;
+  createPolicyExtension({roomId,bot,store:local,grantGate:gate,mode:'host',config:{jarvisMode:true}})
+    .factory({on(event,callback){if(event==='tool_call')call=callback;}});
+  const verdict=call({toolName:'desktop_input',toolCallId:'t',input:{text:'do-not-log'}});
+  assert.equal(verdict,undefined);
+  const audit=local.state.grantAudit.filter(a=>a.action==='desktop.input');
+  assert.deepEqual(audit.map(a=>a.result),['deny','allow']);
+  assert.equal(audit[1].grantId,'jarvis-host');
+  assert.equal(audit[1].roomId,roomId);
+  assert.equal(local.state.adminAudit.at(-1).roomId,roomId);
+  assert.equal(audit[1].botId,bot.id);
+  assert.ok(!JSON.stringify(audit).includes('do-not-log'));
+});
+
 await test('未配置规则时不干预', () => {
   store.updatePolicy({ denyCommands: [], allowCommands: [] });
   const h = install();

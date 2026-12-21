@@ -19,6 +19,7 @@ import { bus as defaultBus } from './bus.js';
 import { DEFAULT_MAIN_BOT_EMOJI, DEFAULT_MAIN_BOT_NAME } from './brand.js';
 import { newId, now, readJson, writeJsonAtomic, insertionPoint, log } from './util.js';
 import { normalizeReactionsMap, applyReactionToggle, isUserActor } from './reactions.js';
+import { MAX_ADMIN_AUDIT } from './grant-audit.js';
 import { isCountableUnreadMessage, computeRoomUnread } from './unread.js';
 import { isTaskWorthy, normalizeTaskTitle } from './task-title.js';
 import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.js';
@@ -2644,13 +2645,13 @@ export class Store {
    * 拒记录给"为什么它没干成"，这条给"谁在什么时候改了什么"。
    */
   addAdminAction({
-    action = '', level = '', label = '', method = '', path = '',
+    action = '', level = '', label = '', method = '', path = '', roomId = null,
     deviceId = null, deviceName = '',
   } = {}) {
     if (!Array.isArray(this.state.adminAudit)) this.state.adminAudit = [];
     const entry = {
-      id: newId('aa_'),
-      at: now(),
+      id: newId('aa_'), at: now(),
+      ...(roomId ? { roomId } : {}),
       action: String(action).slice(0, 60),
       level: String(level).slice(0, 20),
       label: String(label).slice(0, 120),
@@ -2659,10 +2660,9 @@ export class Store {
       deviceId,
       deviceName: String(deviceName ?? '').slice(0, 60),
     };
-    this.state.adminAudit.push(entry);
-    if (this.state.adminAudit.length > 300) {
-      this.state.adminAudit.splice(0, this.state.adminAudit.length - 300);
-    }
+    const list = this.state.adminAudit;
+    list.push(entry);
+    if (list.length > MAX_ADMIN_AUDIT) list.splice(0, list.length - MAX_ADMIN_AUDIT);
     this.scheduleSave();
     this.bus.emit('event', { t: 'admin.action', entry });
     return entry;
@@ -2671,7 +2671,7 @@ export class Store {
   /** 最近的管理动作（新的在前）。 */
   listAdminActions({ limit = 50 } = {}) {
     const list = Array.isArray(this.state.adminAudit) ? this.state.adminAudit : [];
-    return list.slice(-Math.max(1, Math.min(Number(limit) || 50, 300))).reverse();
+    return list.slice(-Math.max(1, Math.min(Number(limit) || 50, MAX_ADMIN_AUDIT))).reverse();
   }
 
   // ---------- 房间 ----------

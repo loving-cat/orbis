@@ -12,6 +12,7 @@
 import { createTaskSupervisor } from './task-supervisor.js';
 import { buildAttemptEvent } from './run-managed-attempt.js';
 import { isIrreversible } from '../capabilities.js';
+import { MAX_ADMIN_AUDIT } from '../grant-audit.js';
 import { desktopInputSession } from '../desktop-input-session.js';
 import { shouldSealTaskRunBatch } from '../chief-summary.js';
 import { isMainChatBusy } from '../runner/chief-summary-runner.js';
@@ -27,9 +28,8 @@ import { incompleteScan, scanMeta, taskQuery } from './task-run-query.js';
 import { normalizeDecision } from './task-controls.js';
 import { createTaskRun } from './task-run-factory.js';
 import { resolveAutonomy } from './task-autonomy.js';
-import { admissionBudget } from '../coordination/task-admission.js';
+import { admissionBudget, resumeAdmission } from '../coordination/task-admission.js';
 import { newId } from '../util.js';
-import { resumeAdmission } from '../coordination/task-admission.js';
 import { createCriticReviewer, criticCandidatesOf, executorModelOf } from './task-critic-runner.js';
 import {
   MODEL_TIER, TIER_MODE, resolveTierMode, resolveTaskTier, selectTierModel, tierModelOverrides,
@@ -146,17 +146,15 @@ export function createOutcomeInspector({ taskRuns, runner, routeOf = null, clock
         return { resolved: false, reason: '执行期间的授权审计可能不完整，需人工确认' };
       }
       const roomId = routeOf?.(current)?.roomId ?? current.origin?.roomId ?? null;
-      const risky = audit.find((entry) => {
-        if (!entry || entry.result !== 'allow') return false;
-        if (!(Number(entry.at) >= startedAt)) return false;
-        if (entry.botId && rec.botId && entry.botId !== rec.botId) return false;
-        // 老记录没有 roomId：分不清是哪个房间，按「可能命中」算
-        if (roomId && entry.roomId && entry.roomId !== roomId) return false;
-        return isIrreversible(entry.action);
-      });
-      if (risky) return {
-        resolved: false, reason: `执行期间触发过不可逆操作（${String(risky.action ?? '未知动作')}），需人工确认`,
-      };
+      // 宿主豁免的旧版管理审计没有 roomId；满表且匹配的主控拒绝早于留存边界也需人工核查。
+      const admin = runner?.store?.state?.adminAudit ?? [];
+      const risk = (a, id) => a && Number(a.at) >= startedAt && (!id || !rec.botId || id === rec.botId) &&
+        (!roomId || !a.roomId || a.roomId === roomId) && isIrreversible(a.action);
+      const lost = admin.length >= MAX_ADMIN_AUDIT && runner.store.mainBot?.()?.id === rec.botId;
+      const risky = audit.find(a => risk(a, a?.botId) && (a.result === 'allow' ||
+        (lost && a.result === 'deny' && Number(a.at) <= Number(admin[0]?.at)))) ??
+        admin.find(a => a?.method === 'TOOL' && a.label?.startsWith('主控宿主执行：') && risk(a, a.deviceId));
+      if (risky) return { resolved: false, reason: `执行期间可能放行过不可逆操作（${String(risky.action ?? '未知动作')}），需人工确认` };
 
       // 没做过不可逆的事：结算成「让出」，让推进器按续段接着做。
       // ★ 必须用 buildAttemptEvent 造事件，不手拼字段 —— 归约会校验这些字段。

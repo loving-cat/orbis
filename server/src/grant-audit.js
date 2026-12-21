@@ -4,6 +4,8 @@
  */
 import { auditWindow, AUDIT_RETENTION_MS, MAX_AUDIT, toMillis } from './audit-query.js';
 
+export const MAX_ADMIN_AUDIT = 300;
+
 export function createGrantAuditHistory(store) {
   let timer = null;
   let nextExpiry = 0;
