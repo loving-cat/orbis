@@ -6,11 +6,13 @@ import '../l10n/l10n.dart';
 import '../models.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_list_toolbar.dart';
+import 'settings_style.dart';
 import 'lesson_actions_dialog.dart';
 import 'settings_panel.dart';
 import 'toast.dart';
 
-/// 经验库面板（设置在「技能」标签页里，技能库下面）。
+/// 经验中心的筛选、查阅和采纳操作。
 ///
 /// 经验是**从实际执行里长出来的**：群聊收尾后自动复盘，产出候选；
 /// 用户点「启用」之后才会进主控的提示词。
@@ -32,12 +34,21 @@ enum _Filter { candidate, active, all }
 
 class _LessonsSectionState extends State<LessonsSection> {
   _Filter _filter = _Filter.candidate;
+  final _search = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.of(context).loadLessons();
+      if (mounted) AppScope.read(context).loadLessons();
     });
   }
 
@@ -50,13 +61,23 @@ class _LessonsSectionState extends State<LessonsSection> {
     final active = all.where((l) => l.isActive).length;
     // 「稳定」徽章只挂在 active 上，所以这里不排序：候选列表的先后顺序保持服务端原序
     // （曾经按「推荐启用」排序，但那个条件对候选永远是 false —— 见 models.dart 的注释）。
-    final list = <LibraryLesson>[
-      ...switch (_filter) {
-        _Filter.candidate => all.where((l) => l.isCandidate),
-        _Filter.active => all.where((l) => l.isActive),
-        _Filter.all => all,
-      },
-    ];
+    final query = _search.text.trim().toLowerCase();
+    final filtered = switch (_filter) {
+      _Filter.candidate => all.where((l) => l.isCandidate),
+      _Filter.active => all.where((l) => l.isActive),
+      _Filter.all => all,
+    };
+    bool matches(String text) => text.toLowerCase().contains(query);
+    final list = filtered
+        .where(
+          (l) =>
+              query.isEmpty ||
+              matches(l.cue) ||
+              matches(l.lesson) ||
+              matches(l.dept) ||
+              l.evidence.any((e) => matches(e.quote)),
+        )
+        .toList();
 
     return SettingsPanel(
       child: Column(
@@ -64,7 +85,7 @@ class _LessonsSectionState extends State<LessonsSection> {
         children: [
           SettingsHeading(
             icon: LucideIcons.lightbulb,
-            title: strings.t('lesson.title'),
+            title: strings.t('settings.nav.lessons'),
             subtitle: strings.t('lesson.intro'),
           ),
           const SizedBox(height: 16),
@@ -82,36 +103,15 @@ class _LessonsSectionState extends State<LessonsSection> {
               ),
             )
           else if (list.isEmpty)
-            _emptyHint(candidates, active)
+            if (query.isNotEmpty)
+              Text(
+                strings.t('lesson.noMatch'),
+                style: Theme.of(context).textTheme.bodySmall,
+              )
+            else
+              _emptyHint(candidates, active)
           else
-            ...list.map(
-              (lesson) => _LessonCard(
-                key: ValueKey(lesson.id),
-                lesson: lesson,
-                vetoed: state.isLessonVetoed(lesson.id),
-                decayed: state.isLessonDecayed(lesson.id),
-                pendingNotes: pendingEdgeNotes(state, lesson),
-                onToggle: (status) async {
-                  final err = await state.setLessonStatus(lesson.id, status);
-                  if (err != null && context.mounted) _showError(err);
-                },
-                onEdit: () => showLessonEditDialog(context, state, lesson, adoptOnSave: !lesson.isActive),
-                onPromote: () => showPromoteLessonToSkillDialog(context, state, lesson),
-                onVeto: () async {
-                  final err = await state.rejectLesson(lesson.id);
-                  if (err != null && context.mounted) _showError(err);
-                },
-                onUnveto: () async {
-                  final err = await state.unrejectLesson(lesson.id);
-                  if (err != null && context.mounted) _showError(err);
-                },
-                onUndecay: () async {
-                  final err = await state.undecayLesson(lesson.id);
-                  if (err != null && context.mounted) _showError(err);
-                },
-                onDelete: () => _confirmDelete(state, lesson),
-              ),
-            ),
+            for (final lesson in list) _lessonRow(context, state, lesson),
         ],
       ),
     );
@@ -125,7 +125,7 @@ class _LessonsSectionState extends State<LessonsSection> {
     );
 
     final strings = L10n.s(context);
-    return Wrap(
+    final filters = Wrap(
       runSpacing: 8,
       spacing: 8,
       children: [
@@ -136,6 +136,13 @@ class _LessonsSectionState extends State<LessonsSection> {
         chip(_Filter.active, strings.tf('lesson.activeCount', {'n': active})),
         chip(_Filter.all, strings.t('lesson.all')),
       ],
+    );
+    return SettingsListToolbar(
+      controller: _search,
+      focus: _focus,
+      hint: strings.t('lesson.search'),
+      onChanged: (_) => setState(() {}),
+      trailing: filters,
     );
   }
 
@@ -152,28 +159,33 @@ class _LessonsSectionState extends State<LessonsSection> {
             : strings.t('lesson.noActive'),
       _Filter.all => strings.t('lesson.emptyAll'),
     };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Text(
-        text,
-        style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary, height: 1.6),
-      ),
-    );
+    return Text(text, style: Theme.of(context).textTheme.bodySmall);
   }
 
   Future<void> _confirmDelete(AppState state, LibraryLesson lesson) async {
     final strings = L10n.s(context);
+    final server = state.api;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: PB.bgElevated,
-        title: Text(strings.t('lesson.deleteTitle'), style: const TextStyle(fontSize: PB.fsLg)),
+        title: Text(
+          strings.t('lesson.deleteTitle'),
+          style: const TextStyle(fontSize: PB.fsLg),
+        ),
         content: Text(
           strings.tf('lesson.deleteBody', {'cue': lesson.cue}),
-          style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary, height: 1.6),
+          style: TextStyle(
+            fontSize: PB.fsSm,
+            color: PB.textSecondary,
+            height: 1.6,
+          ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(strings.t('common.cancel'))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(strings.t('common.cancel')),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(backgroundColor: PB.danger),
@@ -182,7 +194,9 @@ class _LessonsSectionState extends State<LessonsSection> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    if (!identical(server, state.api))
+      return _showError(strings.t('conn.serverSwitched'));
     final err = await state.removeLesson(lesson.id);
     if (err != null && mounted) _showError(err);
   }
@@ -209,49 +223,28 @@ class _LessonsSectionState extends State<LessonsSection> {
         return strings.t('lesson.pendingGone');
       }
       return strings.tf(
-        edge.isSupersedes ? 'lesson.pendingSupersedes' : 'lesson.pendingContradicts',
+        edge.isSupersedes
+            ? 'lesson.pendingSupersedes'
+            : 'lesson.pendingContradicts',
         {'cue': target.cue},
       );
     }).toList();
   }
-}
 
-class _LessonCard extends StatelessWidget {
-  const _LessonCard({
-    super.key,
-    required this.lesson,
-    required this.vetoed,
-    required this.decayed,
-    required this.pendingNotes,
-    required this.onToggle,
-    required this.onEdit,
-    required this.onPromote,
-    required this.onVeto,
-    required this.onUnveto,
-    required this.onUndecay,
-    required this.onDelete,
-  });
+  Widget _lessonRow(
+    BuildContext context,
+    AppState state,
+    LibraryLesson lesson,
+  ) {
+    final id = lesson.id;
+    final vetoed = state.isLessonVetoed(id);
+    final decayed = state.isLessonDecayed(id);
+    final pendingNotes = pendingEdgeNotes(state, lesson);
+    Future<void> run(Future<String?> result) async {
+      final error = await result;
+      if (error != null && mounted) _showError(error);
+    }
 
-  final LibraryLesson lesson;
-
-  /// 被用户否决过（`user` 哨兵的 contradicts 边还在）
-  final bool vetoed;
-
-  /// 被系统自动降级过（`system` 哨兵的 contradicts 边：同模型族连续失败达阈值）
-  final bool decayed;
-
-  /// 蒸馏器建议的边（启用后会取代 / 标记冲突，还没生效）
-  final List<String> pendingNotes;
-  final ValueChanged<String> onToggle;
-  final VoidCallback onEdit;
-  final VoidCallback onPromote;
-  final VoidCallback onVeto;
-  final VoidCallback onUnveto;
-  final VoidCallback onUndecay;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
     final active = lesson.isActive;
     final accent = switch (lesson.verdict) {
       'hurt' => PB.warn,
@@ -259,206 +252,178 @@ class _LessonCard extends StatelessWidget {
       _ => PB.textTertiary,
     };
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
-      decoration: BoxDecoration(
-        color: PB.bgBubble,
-        borderRadius: BorderRadius.circular(PB.rXl),
-        border: Border.all(
-          color: active
-              ? PB.colors(context).accent.withValues(alpha: 0.45)
-              : PB.borderTertiary,
+    final s = L10n.s(context);
+    final secondary = SettingsStyle.text(
+      PB.fsSm,
+      color: SettingsStyle.secondary,
+    );
+    final verdict = LibraryLesson.verdictLabels.containsKey(lesson.verdict)
+        ? lesson.verdict
+        : 'confounded';
+    final info = Wrap(
+      spacing: 12,
+      runSpacing: 3,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          s.t('lesson.verdict.$verdict'),
+          style: secondary.copyWith(color: accent),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+        if (active)
+          Text(
+            s.t('lesson.enabled'),
+            style: secondary.copyWith(color: PB.success),
+          ),
+        if (vetoed)
+          Text(
+            s.t('lesson.rejected'),
+            style: secondary.copyWith(color: PB.warn),
+          )
+        else if (decayed)
+          Tooltip(
+            message: s.t('lesson.decayedHint'),
+            child: Text(
+              s.t('lesson.decayed'),
+              style: secondary.copyWith(color: PB.warn),
+            ),
+          )
+        else if (lesson.isStable)
+          Text(
+            s.t('lesson.stable'),
+            style: secondary.copyWith(color: PB.success),
+          ),
+        if (lesson.hasFamily)
+          Tooltip(
+            message: lesson.validatedFamilies == 0
+                ? s.t('lesson.familyUnverified')
+                : lesson.familyBreakdown,
+            child: Text(lesson.familyLabel, style: secondary),
+          ),
+        if (lesson.dept.isNotEmpty) Text(lesson.dept, style: secondary),
+        if (lesson.hits > 0)
+          Text(s.tf('lesson.hits', {'n': lesson.hits}), style: secondary),
+      ],
+    );
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Wrap(
+          spacing: 16,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              lesson.cue,
+              style: SettingsStyle.text(PB.fsLg, weight: FontWeight.w600),
+            ),
+            info,
+          ],
+        ),
+        Text(
+          lesson.lesson,
+          style: SettingsStyle.text(PB.fsBase, color: PB.textSecondary),
+        ),
+        for (final note in pendingNotes)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 6,
             children: [
-              Container(
-                margin: const EdgeInsets.only(top: 3, right: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(PB.rFull),
-                ),
-                child: Text(
-                  lesson.verdictLabel,
-                  style: TextStyle(fontSize: 9, color: accent),
-                ),
+              Icon(
+                LucideIcons.arrowLeftRight,
+                size: 14,
+                color: SettingsStyle.secondary,
               ),
-              Expanded(
-                child: Text(
-                  lesson.cue,
-                  style: TextStyle(
-                    fontSize: PB.fsBase,
-                    fontWeight: FontWeight.w600,
-                    color: PB.textPrimary,
-                    height: 1.5,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (active)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    L10n.s(context).t('lesson.enabled'),
-                    style: TextStyle(
-                      fontSize: PB.fsXxs,
-                      color: PB.success,
-                    ),
-                  ),
-                ),
+              Expanded(child: Text(note, style: secondary)),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            lesson.lesson,
-            style: TextStyle(
-              fontSize: PB.fsSm,
-              color: PB.textSecondary,
-              height: 1.6,
+        for (final quote in lesson.evidence)
+          if (quote.quote.isNotEmpty)
+            Text(
+              '${s.t('lesson.evidence')}  ·  ${quote.quote}',
+              style: secondary,
+            ),
+      ],
+    );
+    Widget action(String key, VoidCallback callback) => TextButton(
+      onPressed: callback,
+      child: Text(
+        s.t(key),
+        style: const TextStyle(
+          fontSize: PB.fsSm,
+          fontFamilyFallback: PB.fontFallback,
+        ),
+      ),
+    );
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (vetoed)
+          // 用户否决仍在时，裸切回启用也不会被引用。
+          action('lesson.unveto', () => run(state.unrejectLesson(id)))
+        else if (decayed)
+          // 先解除降级，服务端会同步清掉连续失败计数。
+          action('lesson.undecay', () => run(state.undecayLesson(id)))
+        else ...[
+          action(
+            'lesson.edit',
+            () => showLessonEditDialog(
+              context,
+              state,
+              lesson,
+              adoptOnSave: !active,
             ),
           ),
-          if (pendingNotes.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            ...pendingNotes.map(
-              (note) => Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, right: 4),
-                      child: Icon(LucideIcons.arrowLeftRight, size: 11, color: PB.textQuaternary),
-                    ),
-                    Expanded(
-                      child: Text(
-                        note,
-                        style: TextStyle(
-                          fontSize: PB.fsXxs,
-                          color: PB.textQuaternary,
-                          height: 1.5,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+          if (active)
+            action(
+              'lesson.promoteSkill',
+              () => showPromoteLessonToSkillDialog(context, state, lesson),
             ),
-          ],
-          if (lesson.evidence.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: PB.bgElevated.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(PB.rSm),
-              ),
-              child: Row(
-                children: [
-                  Text(
-                    L10n.s(context).t('lesson.evidence'),
-                    style: TextStyle(
-                      fontSize: 9,
-                      color: PB.textQuaternary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      lesson.evidence.first.quote,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: PB.fsXxs,
-                        color: PB.textTertiary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 6),
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              runSpacing: 2,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 2,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (vetoed)
-                      _badge(L10n.s(context).t('lesson.rejected'), PB.warn)
-                    else if (decayed)
-                      Tooltip(
-                        message: L10n.s(context).t('lesson.decayedHint'),
-                        child: _badge(L10n.s(context).t('lesson.decayed'), PB.warn),
-                      )
-                    else if (lesson.isStable)
-                      _badge(L10n.s(context).t('lesson.stable'), PB.success),
-                    if (lesson.hasFamily)
-                      Tooltip(
-                        message: lesson.validatedFamilies == 0 ? L10n.s(context).t('lesson.familyUnverified') : lesson.familyBreakdown,
-                        child: Text(lesson.familyLabel, style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary)),
-                      ),
-                    if (lesson.dept.isNotEmpty)
-                      Text(lesson.dept, style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary)),
-                    if (lesson.hits > 0)
-                      Text(L10n.s(context).tf('lesson.hits', {'n': lesson.hits}), style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary)),
-                  ],
-                ),
-                Wrap(
-                  spacing: 0,
-                  runSpacing: 0,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (vetoed)
-                      // 被否决过就只能先解除否决：那条 user 边还在的话，直接切回 active 永远注入不进去。
-                      TextButton(onPressed: onUnveto, child: Text(L10n.s(context).t('lesson.unveto'), style: const TextStyle(fontSize: PB.fsXs)))
-                    else if (decayed)
-                      // 被自动降级同理：`system` 边不清掉就不能启用，解除时服务端会把连败计数清零。
-                      TextButton(onPressed: onUndecay, child: Text(L10n.s(context).t('lesson.undecay'), style: const TextStyle(fontSize: PB.fsXs)))
-                    else ...[
-                      TextButton(onPressed: onEdit, child: Text(L10n.s(context).t('lesson.edit'), style: const TextStyle(fontSize: PB.fsXs))),
-                      if (active)
-                        TextButton(onPressed: onPromote, child: Text(L10n.s(context).t('lesson.promoteSkill'), style: const TextStyle(fontSize: PB.fsXs))),
-                      TextButton(
-                        onPressed: () => onToggle(active ? 'candidate' : 'active'),
-                        child: Text(L10n.s(context).t(active ? 'misc.disable' : 'misc.enable'), style: const TextStyle(fontSize: PB.fsXs)),
-                      ),
-                      TextButton(onPressed: onVeto, child: Text(L10n.s(context).t('lesson.veto'), style: const TextStyle(fontSize: PB.fsXs))),
-                    ],
-                    IconButton(
-                      onPressed: onDelete,
-                      icon: const Icon(LucideIcons.trash2, size: 14),
-                      color: PB.textQuaternary,
-                      tooltip: L10n.s(context).t('lesson.delete'),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ],
-                ),
-              ],
-            ),
+          action(
+            active ? 'misc.disable' : 'misc.enable',
+            () =>
+                run(state.setLessonStatus(id, active ? 'candidate' : 'active')),
           ),
+          action('lesson.veto', () => run(state.rejectLesson(id))),
         ],
+        IconButton(
+          icon: const Icon(LucideIcons.trash2, size: 16),
+          tooltip: s.t('lesson.delete'),
+          onPressed: () => _confirmDelete(state, lesson),
+        ),
+      ],
+    );
+    return Container(
+      key: ValueKey(id),
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: PB.borderTertiary)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final scale =
+              MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+          if (box.maxWidth < (active ? 580 : 460) * scale) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 4,
+              children: [body, actions],
+            );
+          }
+          return Row(
+            spacing: 16,
+            children: [
+              Expanded(child: body),
+              SizedBox(
+                width:
+                    (active ? 330 : (box.maxWidth < 620 ? 208 : 245)) * scale,
+                child: actions,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
-
-  Widget _badge(String label, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(PB.rFull)),
-    child: Text(label, style: TextStyle(fontSize: 9, color: color)),
-  );
 }

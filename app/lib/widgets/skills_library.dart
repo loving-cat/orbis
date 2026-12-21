@@ -9,6 +9,8 @@ import '../l10n/l10n.dart';
 import '../models.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_list_toolbar.dart';
+import 'settings_style.dart';
 import 'local_capabilities_section.dart';
 import 'settings_panel.dart';
 import 'skill_inspector.dart';
@@ -169,43 +171,12 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
           ),
       ],
     );
-    return LayoutBuilder(
-      builder: (context, box) {
-        final wide =
-            box.maxWidth >=
-            620 * MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
-        final field = TextField(
-          controller: _search,
-          focusNode: _searchFocus,
-          style: const TextStyle(fontSize: PB.fsBase),
-          onChanged: (v) => setState(() => _query = v),
-          decoration: InputDecoration(
-            isDense: true,
-            prefixIcon: const Icon(LucideIcons.search, size: 17),
-            hintText: s.tf('skills.searchHint', {'n': total}),
-            suffixIcon: _query.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: s.t('conn.clearSearch'),
-                    onPressed: _clearSearch,
-                    icon: const Icon(LucideIcons.x, size: 17),
-                  ),
-          ),
-        );
-        if (wide)
-          return Row(
-            spacing: 14,
-            children: [
-              Expanded(child: field),
-              filters,
-            ],
-          );
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 12,
-          children: [field, filters],
-        );
-      },
+    return SettingsListToolbar(
+      controller: _search,
+      focus: _searchFocus,
+      hint: s.tf('skills.searchHint', {'n': total}),
+      onChanged: (value) => setState(() => _query = value),
+      trailing: filters,
     );
   }
 
@@ -432,11 +403,12 @@ class _SkillRow extends StatelessWidget {
     final s = L10n.s(context);
     final title = Text(
       skill.title,
-      maxLines: 2,
+      maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        fontSize: PB.fsLg,
-        fontWeight: FontWeight.w600,
+      style: SettingsStyle.text(
+        PB.fsLg,
+        weight: FontWeight.w600,
+        height: 1.4,
         color: skill.enabled ? PB.textPrimary : PB.textTertiary,
       ),
     );
@@ -444,7 +416,10 @@ class _SkillRow extends StatelessWidget {
       message: s.tf(skill.enabled ? 'skills.disable' : 'skills.enable', {
         'title': skill.title,
       }),
-      child: Switch(value: skill.enabled, onChanged: busy ? null : onToggle),
+      child: SettingsToggle(
+        value: skill.enabled,
+        onChanged: busy ? null : onToggle,
+      ),
     );
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
@@ -474,12 +449,12 @@ class _SkillRow extends StatelessWidget {
           const SizedBox(height: 3),
           Text(
             skill.summary,
-            maxLines: 2,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: PB.fsSm,
-              color: PB.textTertiary,
-              height: 1.6,
+            style: SettingsStyle.text(
+              PB.fsSm,
+              color: SettingsStyle.secondary,
+              height: 1.4,
             ),
           ),
         ],
@@ -489,8 +464,8 @@ class _SkillRow extends StatelessWidget {
       spacing: 5,
       runSpacing: 5,
       children: [
-        for (final tag in skill.tags.take(3)) _Tag(text: tag),
-        if (skill.tags.length > 3) _Tag(text: '+${skill.tags.length - 3}'),
+        for (final tag in skill.tags.take(3)) _tag(tag),
+        if (skill.tags.length > 3) _tag('+${skill.tags.length - 3}'),
       ],
     );
     return DecoratedBox(
@@ -501,21 +476,24 @@ class _SkillRow extends StatelessWidget {
         onTap: busy ? null : onView,
         borderRadius: BorderRadius.circular(PB.rLg),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+          padding: const EdgeInsets.symmetric(vertical: 10),
           child: LayoutBuilder(
             builder: (context, box) {
-              if (box.maxWidth < 440) {
+              final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+              if (box.maxWidth < 460 * scale) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 6,
+                  spacing: 4,
                   children: [
                     Row(
+                      spacing: 8,
                       children: [
                         Expanded(child: description),
                         toggle,
                       ],
                     ),
                     Row(
+                      spacing: 8,
                       children: [
                         Expanded(child: tags),
                         actions,
@@ -525,26 +503,17 @@ class _SkillRow extends StatelessWidget {
                 );
               }
               return Row(
-                spacing: 14,
+                spacing: 12,
                 children: [
                   Icon(
                     LucideIcons.bookOpen,
-                    size: 19,
-                    color: skill.enabled
-                        ? PB.colors(context).accentBright
-                        : PB.textQuaternary,
+                    size: 17,
+                    color: SettingsStyle.secondary,
                   ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        description,
-                        if (skill.tags.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          tags,
-                        ],
-                      ],
-                    ),
+                  Expanded(child: description),
+                  SizedBox(
+                    width: (box.maxWidth * .24).clamp(96, 240),
+                    child: tags,
                   ),
                   toggle,
                   actions,
@@ -558,25 +527,19 @@ class _SkillRow extends StatelessWidget {
   }
 }
 
-class _Tag extends StatelessWidget {
-  const _Tag({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(
-        color: PB.bgActive,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-      ),
-    );
-  }
-}
+Widget _tag(String text) => Tooltip(
+  message: text,
+  child: Container(
+    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    decoration: BoxDecoration(
+      color: SettingsStyle.selected,
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: SettingsStyle.text(PB.fsSm, color: PB.textSecondary),
+    ),
+  ),
+);

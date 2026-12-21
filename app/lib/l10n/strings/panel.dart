@@ -4,6 +4,14 @@ import 'area.dart';
 
 const areaPanel = StringArea(
   zh: {
+    'conn.oneAssigned': '1 个 Bot',
+    'conn.assignedCount': '{n} 个 Bot',
+    'lesson.search': '搜索情境、做法或证据',
+    'lesson.noMatch': '没有符合条件的经验',
+    'lesson.verdict.helped': '有效',
+    'lesson.verdict.hurt': '不佳',
+    'lesson.verdict.no_effect': '无变化',
+    'lesson.verdict.confounded': '未确定',
     // ---- 系统接入（sites_section） ----
     'sites.hint': '把你在用的 Web 系统接进来，bot 就能直接查它的数据',
     'sites.connectedCount': '已接入 {n} 个系统',
@@ -225,6 +233,14 @@ const areaPanel = StringArea(
     'servercfg.saveRestart': '保存并重启',
   },
   en: {
+    'conn.oneAssigned': '1 bot',
+    'conn.assignedCount': '{n} bots',
+    'lesson.search': 'Search situations, approaches or evidence',
+    'lesson.noMatch': 'No matching lessons',
+    'lesson.verdict.helped': 'Helpful',
+    'lesson.verdict.hurt': 'Unhelpful',
+    'lesson.verdict.no_effect': 'No change',
+    'lesson.verdict.confounded': 'Inconclusive',
     // ---- Apps (sites_section) ----
     'sites.hint':
         'Connect the web apps you use, and bots can query their data directly',

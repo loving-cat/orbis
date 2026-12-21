@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../models.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_style.dart';
 import 'settings_panel.dart';
 import 'site_setup.dart';
 import 'toast.dart';
@@ -314,134 +315,145 @@ class _SiteCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
-    final s = site;
-    final details = Column(
+    final detail = SettingsStyle.text(PB.fsSm, color: SettingsStyle.secondary);
+    final subtitle = [
+      site.baseUrl,
+      if (site.account.isNotEmpty) site.account,
+    ].join('  ·  ');
+    final identity = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              s.name,
-              style: TextStyle(
-                fontSize: PB.fsBase,
-                fontWeight: FontWeight.w500,
-                color: PB.textPrimary,
-              ),
-            ),
-            if (s.teamRoomId.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                decoration: BoxDecoration(
-                  color: PB.bgActive,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  strings.t('sites.teamBadge'),
-                  style: TextStyle(fontSize: 10, color: PB.textTertiary),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        Text(
-          '${s.baseUrl}  ·  ${s.account}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-        ),
-        if (s.lastError.isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            strings.t('sites.probeFailed'),
+        Tooltip(
+          message: site.name,
+          child: Text(
+            site.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: PB.fsXs, color: PB.danger),
+            style: SettingsStyle.text(
+              PB.fsLg,
+              weight: FontWeight.w600,
+              height: 1.4,
+            ),
           ),
-        ],
+        ),
+        const SizedBox(height: 3),
+        Tooltip(
+          message: subtitle,
+          child: Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: detail,
+          ),
+        ),
       ],
     );
-    // 桌面直接显示操作名，窄屏使用带提示的图标；两端都不依赖悬停。
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: PB.bgBubble,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(PB.rXl),
-          side: BorderSide(color: PB.borderTertiary),
+    final (label, tint) = site.lastError.isNotEmpty
+        ? ('sites.probeFailed', PB.danger)
+        : site.connected
+        ? ('settings.online', PB.success)
+        : ('settings.offline', SettingsStyle.secondary);
+    final status = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: tint),
         ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final scale =
-                  MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
-              final labelled = constraints.maxWidth >= 620 * scale;
-              final compact = constraints.maxWidth < 450 * scale;
-              final checkIcon = onTest == null
-                  ? const SizedBox.square(
-                      dimension: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(LucideIcons.plugZap, size: 16);
-              const teamIcon = Icon(LucideIcons.users, size: 16);
-              Widget action(Widget icon, String key, VoidCallback? onPressed) =>
-                  labelled
-                  ? TextButton.icon(
-                      icon: icon,
-                      label: Text(strings.t(key)),
-                      onPressed: onPressed,
-                    )
-                  : IconButton(
-                      icon: icon,
-                      tooltip: strings.t(key),
-                      onPressed: onPressed,
-                    );
-              final actions = Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  action(checkIcon, 'sites.test', onTest),
-                  action(teamIcon, 'sites.createTeam', onTeam),
-                  IconButton(
-                    icon: const Icon(LucideIcons.trash2, size: 16),
-                    tooltip: strings.t('common.remove'),
-                    onPressed: onDelete,
-                    color: PB.danger,
-                  ),
-                ],
-              );
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6, right: 10),
-                    child: Icon(
-                      LucideIcons.circle,
-                      size: 8,
-                      color: s.connected ? PB.success : PB.textQuaternary,
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        details,
-                        if (compact)
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: actions,
-                          ),
-                      ],
-                    ),
-                  ),
-                  if (!compact) actions,
-                ],
-              );
-            },
-          ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(strings.t(label), style: detail.copyWith(color: tint)),
         ),
+      ],
+    );
+    final team = site.teamRoomId.isNotEmpty
+        ? Text(
+            strings.t('sites.teamBadge'),
+            style: detail.copyWith(color: PB.textSecondary),
+          )
+        : const SizedBox.shrink();
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: PB.borderTertiary)),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      constraints: const BoxConstraints(minHeight: 62),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final scale =
+              MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+          final wide = box.maxWidth >= 620 * scale;
+          Widget action(Widget icon, String key, VoidCallback? call) => wide
+              ? TextButton.icon(
+                  onPressed: call,
+                  icon: icon,
+                  label: Text(strings.t(key)),
+                )
+              : IconButton(
+                  onPressed: call,
+                  tooltip: strings.t(key),
+                  icon: icon,
+                );
+          final actions = Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              action(
+                onTest == null
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(LucideIcons.plugZap, size: 15),
+                'sites.test',
+                onTest,
+              ),
+              action(
+                const Icon(LucideIcons.users, size: 16),
+                'sites.createTeam',
+                onTeam,
+              ),
+              IconButton(
+                icon: const Icon(LucideIcons.trash2, size: 16),
+                tooltip: strings.t('common.remove'),
+                onPressed: onDelete,
+              ),
+            ],
+          );
+          if (box.maxWidth < 460 * scale) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6,
+              children: [
+                identity,
+                Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 3,
+                        children: [status, team],
+                      ),
+                    ),
+                    actions,
+                  ],
+                ),
+              ],
+            );
+          }
+          return Row(
+            spacing: wide ? 12 : 8,
+            children: [
+              Icon(LucideIcons.globe, size: 17, color: SettingsStyle.secondary),
+              Expanded(child: identity),
+              SizedBox(width: (wide ? 113 : 81) * scale, child: status),
+              SizedBox(width: (wide ? 95 : 62) * scale, child: team),
+              actions,
+            ],
+          );
+        },
       ),
     );
   }

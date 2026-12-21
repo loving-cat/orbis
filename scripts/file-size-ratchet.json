@@ -21,7 +21,6 @@
     "app/lib/widgets/browser_pane.dart": 1200,
     "app/lib/widgets/create_group_dialog.dart": 625,
     "app/lib/widgets/grants_section.dart": 650,
-    "app/lib/widgets/lessons_section.dart": 625,
     "app/lib/widgets/md_text.dart": 1350,
     "app/lib/widgets/model_capacity_fields.dart": 700,
     "app/lib/widgets/model_group_editor.dart": 950,

@@ -324,7 +324,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（247 个文件）
+### 客户端 `app/lib`（248 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -505,7 +505,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/language_card.dart` | 设置页的语言切换：点一下立即生效并落盘 |
 | `app/lib/widgets/lesson_actions_dialog.dart` | 经验编辑与「转为技能」共用对话框（看板折叠条与设置页经验中心复用） |
 | `app/lib/widgets/lesson_adoption_banner.dart` | 候选经验「一键采纳」卡（C5） |
-| `app/lib/widgets/lessons_section.dart` | 经验库面板（设置在「技能」标签页里，技能库下面） |
+| `app/lib/widgets/lessons_section.dart` | 经验中心的筛选、查阅和采纳操作 |
 | `app/lib/widgets/local_capabilities_section.dart` | 「本机已装」区块：把用户在终端 pi 里已经装好的东西一键导进来 |
 | `app/lib/widgets/log_section.dart` | 设置里的「日志」：告诉用户日志在哪、一键打开目录 |
 | `app/lib/widgets/mcp_section.dart` | 兼容已有 MCP 面板入口，统一展示应用连接中心 |
@@ -539,6 +539,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/settings_devices.dart` | 退出连接、移除设备、丢弃草稿都需要明确选择，返回或点遮罩保留现状 |
 | `app/lib/widgets/settings_form_actions.dart` | 表单和快捷键共用相同的保存入口 |
 | `app/lib/widgets/settings_layout.dart` | 分区和页签固定在滚动内容之外，调整窗口时保留同一棵表单 |
+| `app/lib/widgets/settings_list_toolbar.dart` | 设置列表的搜索与筛选栏 |
 | `app/lib/widgets/settings_navigation.dart` | 一处声明分区与可直接访问的页面，侧栏、子导航和搜索使用同一份入口 |
 | `app/lib/widgets/settings_pairing_panel.dart` | 设置连接页的宿主配对面板，展示局域网地址和有效期内的六位码 |
 | `app/lib/widgets/settings_panel.dart` | 设置区块的公共表面 |

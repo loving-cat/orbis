@@ -10,6 +10,8 @@ import '../connections_models.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_list_toolbar.dart';
+import 'settings_style.dart';
 import 'connections_cards.dart';
 import 'connections_detail.dart';
 import 'connections_editor.dart';
@@ -27,6 +29,7 @@ class ConnectionsSection extends StatefulWidget {
 
 class _ConnectionsSectionState extends State<ConnectionsSection> {
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   // 筛选栏已去掉（见 build 里的说明）：只剩「全部」这一种状态。
   // 保留这个字段是为了复用 connectionMatches / catalogMatches 的过滤逻辑，
   // 它们的 filter 参数还能表达"已配置"等语义，将来若要恢复筛选不必重写。
@@ -88,6 +91,7 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
     _controller?.removeListener(_onConnections);
     if (widget.controller == null) _controller?.dispose();
     _search.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -201,11 +205,12 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
                 title: strings.t('settings.mcp'),
                 subtitle: strings.t('conn.subtitle'),
                 actions: [
-                  IconButton(
-                    tooltip: strings.t('conn.refresh'),
-                    onPressed: controller.loading ? null : controller.load,
-                    icon: const Icon(LucideIcons.refreshCw, size: 17),
-                  ),
+                  if (!SettingsStyle.inWorkspace(context))
+                    IconButton(
+                      tooltip: strings.t('conn.refresh'),
+                      onPressed: controller.loading ? null : controller.load,
+                      icon: const Icon(LucideIcons.refreshCw, size: 17),
+                    ),
                   if (canImport)
                     SettingsAction(
                       icon: LucideIcons.download,
@@ -230,23 +235,23 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
                 ],
               ),
               const SizedBox(height: 16),
-              TextField(
-                key: const ValueKey('connections-search'),
+              SettingsListToolbar(
+                fieldKey: const ValueKey('connections-search'),
                 controller: _search,
-                style: const TextStyle(fontSize: PB.fsBase),
+                focus: _searchFocus,
+                hint: strings.t('conn.searchHint'),
                 onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  hintText: strings.t('conn.searchHint'),
-                  prefixIcon: const Icon(LucideIcons.search, size: 17),
-                  suffixIcon: _search.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: strings.t('conn.clearSearch'),
-                          onPressed: () => setState(_search.clear),
-                          icon: const Icon(LucideIcons.x, size: 17),
+                trailing: connections.isEmpty
+                    ? null
+                    : Text(
+                        strings.tf('conn.configuredCount', {
+                          'n': connections.length,
+                        }),
+                        style: SettingsStyle.text(
+                          PB.fsSm,
+                          color: SettingsStyle.secondary,
                         ),
-                  isDense: true,
-                ),
+                      ),
               ),
               // ★ 筛选栏去掉了。
               //
@@ -280,14 +285,8 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
                   ),
                 ),
               if (connections.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text(
-                  strings.tf('conn.configuredCount', {'n': connections.length}),
-                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
-                ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 14),
                 Column(
-                  spacing: 10,
                   children: [
                     for (final item in connections)
                       ConnectionsCard(

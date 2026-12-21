@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../connections_models.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
+import 'settings_style.dart';
 
 /// 验证状态的文案 key；未知状态按「尚未验证」处理。
 String _statusKey(String state) => switch (state) {
@@ -52,27 +53,39 @@ class ConnectionsCard extends StatelessWidget {
     final status = state == 'ready' && item.verification.toolCount == 0
         ? strings.t('conn.status.readyNoTools')
         : strings.t(_statusKey(state));
-    final detail = TextStyle(fontSize: PB.fsSm, color: PB.textTertiary);
-    final name = Row(
+    final detail = SettingsStyle.text(PB.fsSm, color: SettingsStyle.secondary);
+    final description = server.description.isNotEmpty
+        ? server.description
+        : strings.t(server.isHttp ? 'conn.remoteService' : 'conn.localService');
+    final identity = Row(
       children: [
-        _ServiceIcon(remote: server.isHttp),
+        Icon(
+          server.isHttp ? LucideIcons.globe : LucideIcons.terminal,
+          size: 17,
+          color: PB.textTertiary,
+        ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Wrap(
-                spacing: 6,
-                runSpacing: 4,
+                spacing: 8,
+                runSpacing: 3,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    server.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: PB.fsLg,
+                  Tooltip(
+                    message: server.name,
+                    child: Text(
+                      server.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: PB.fsLg,
+                        height: 1.4,
+                        fontWeight: FontWeight.w600,
+                        color: PB.textPrimary,
+                      ),
                     ),
                   ),
                   // 「已下线的预设」保留用户原有的配置和凭据，不再背书。
@@ -80,76 +93,81 @@ class ConnectionsCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 3),
-              Text(
-                server.description.isEmpty
-                    ? strings.t(
-                        server.isHttp
-                            ? 'conn.remoteService'
-                            : 'conn.localService',
-                      )
-                    : server.description,
-                style: detail,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              Tooltip(
+                message: description,
+                child: Text(
+                  description,
+                  style: detail.copyWith(height: 1.4),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),
         ),
-        const SizedBox(width: 8),
-        Semantics(
-          label: strings.t('conn.allowBots'),
-          child: Tooltip(
-            message: strings.t('conn.allowBots'),
-            child: Switch(
-              value: server.enabled,
-              onChanged: busy ? null : onEnabled,
-            ),
-          ),
-        ),
       ],
     );
-    final metadata = Wrap(
-      spacing: 14,
-      runSpacing: 5,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Tooltip(
-          message: _checkedAtLabel(strings, item.verification.checkedAt),
-          child: Text(
-            busy ? strings.t('conn.processing') : status,
-            style: detail.copyWith(
-              color: busy
-                  ? PB.textTertiary
-                  : switch (state) {
-                      'ready' => PB.success,
-                      'error' || 'auth_required' => PB.danger,
-                      'stale' => PB.warn,
-                      _ => PB.textTertiary,
-                    },
+    final toggle = Semantics(
+      label: strings.t('conn.allowBots'),
+      child: Tooltip(
+        message: strings.t('conn.allowBots'),
+        excludeFromSemantics: true,
+        child: SettingsToggle(
+          value: server.enabled,
+          onChanged: busy ? null : onEnabled,
+        ),
+      ),
+    );
+    final tint = busy
+        ? PB.textTertiary
+        : switch (state) {
+            'ready' => PB.success,
+            'error' || 'auth_required' => PB.danger,
+            'stale' => PB.warn,
+            _ => PB.textTertiary,
+          };
+    final verification = Tooltip(
+      message: _checkedAtLabel(strings, item.verification.checkedAt),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: tint),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              busy ? strings.t('conn.processing') : status,
+              style: detail.copyWith(color: tint, height: 1.4),
             ),
           ),
-        ),
-        Text(
-          strings.tf('conn.botCount', {
-            'state': strings.t(
-              server.enabled ? 'conn.enabled' : 'conn.disabled',
-            ),
-            'n': item.assignedBotIds.length,
-          }),
-          style: detail,
-        ),
-      ],
+        ],
+      ),
     );
-    final actions = Wrap(
-      spacing: 4,
-      runSpacing: 4,
+    final assignments = Text(
+      item.assignedBotIds.length == 1
+          ? strings.t('conn.oneAssigned')
+          : strings.tf('conn.assignedCount', {'n': item.assignedBotIds.length}),
+      style: detail.copyWith(color: PB.textSecondary),
+    );
+    Widget actions({bool compact = false}) => Wrap(
+      alignment: WrapAlignment.end,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        TextButton.icon(
-          icon: const Icon(LucideIcons.plugZap, size: 15),
-          onPressed: busy ? null : onVerify,
-          label: Text(strings.t('conn.verify')),
-        ),
+        if (compact)
+          IconButton(
+            tooltip: strings.t('conn.verify'),
+            icon: const Icon(LucideIcons.plugZap, size: 16),
+            onPressed: busy ? null : onVerify,
+          )
+        else
+          TextButton.icon(
+            icon: const Icon(LucideIcons.plugZap, size: 15),
+            onPressed: busy ? null : onVerify,
+            label: Text(strings.t('conn.verify')),
+          ),
         IconButton(
           tooltip: strings.t('conn.editConfig'),
           icon: const Icon(LucideIcons.pencil, size: 16),
@@ -162,66 +180,77 @@ class ConnectionsCard extends StatelessWidget {
         ),
       ],
     );
-    return _CardFrame(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          name,
-          const SizedBox(height: 6),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 6,
-            children: [metadata, actions],
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 62),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: PB.borderTertiary)),
           ),
-        ],
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final scale =
+                  MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+              if (box.maxWidth >= 460 * scale) {
+                final compact = box.maxWidth < 680 * scale;
+                return Row(
+                  spacing: compact ? 8 : 12,
+                  children: [
+                    Expanded(child: identity),
+                    SizedBox(
+                      width: (compact ? 108 : 140) * scale,
+                      child: verification,
+                    ),
+                    SizedBox(
+                      width: (compact ? 58 : 80) * scale,
+                      child: assignments,
+                    ),
+                    toggle,
+                    if (compact)
+                      actions(compact: true)
+                    else
+                      SizedBox(width: 176 * scale, child: actions()),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    spacing: 8,
+                    children: [
+                      Expanded(child: identity),
+                      toggle,
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      Wrap(
+                        spacing: 14,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [verification, assignments],
+                      ),
+                      actions(),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
       ),
     );
   }
-}
-
-class _CardFrame extends StatelessWidget {
-  const _CardFrame({required this.child, required this.onTap});
-  final Widget child;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: PB.bgBubble,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(PB.rXl),
-      side: BorderSide(color: PB.borderTertiary),
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: InkWell(
-      onTap: onTap,
-      child: Padding(padding: const EdgeInsets.all(16), child: child),
-    ),
-  );
-}
-
-class _ServiceIcon extends StatelessWidget {
-  const _ServiceIcon({required this.remote});
-  final bool remote;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 38,
-    height: 38,
-    decoration: BoxDecoration(
-      color: (remote ? PB.colors(context).accent : PB.palette[5]).withValues(
-        alpha: .14,
-      ),
-      borderRadius: BorderRadius.circular(11),
-    ),
-    child: Icon(
-      remote ? LucideIcons.globe : LucideIcons.terminal,
-      size: 19,
-      color: remote ? PB.colors(context).accentBright : PB.palette[5],
-    ),
-  );
 }
 
 /// 「已下线的预设」小标记。
@@ -235,13 +264,13 @@ class _RetiredPresetBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: PB.textTertiary.withValues(alpha: 0.14),
+        color: PB.textTertiary.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(
         L10n.s(context).t('conn.presetRetired'),
         style: TextStyle(
-          fontSize: PB.fsXxs,
+          fontSize: PB.fsSm,
           color: PB.textTertiary,
           fontWeight: FontWeight.w600,
         ),
