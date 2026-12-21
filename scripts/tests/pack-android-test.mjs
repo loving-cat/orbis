@@ -4,6 +4,7 @@ import {
   APP_ID,
   apkFileName,
   assertSigner,
+  verifyScannerSeeds,
   commandLine,
   assertVersionsAgree,
   checkJdk,
@@ -111,6 +112,21 @@ test('元数据是旧版本、构建号不对、包名不对，三种都要红',
     () => verifyMetadata({ ...base, applicationId: 'com.example.other' }, { version: '1.4.1', build: 19 }),
     /applicationId/,
   );
+});
+
+test('扫码组件必须保留反射使用的无参构造器，仅有类名或带参构造器不算', () => {
+  const names = [
+    'com.google.mlkit.common.internal.CommonComponentRegistrar',
+    'com.google.mlkit.vision.barcode.internal.BarcodeRegistrar',
+    'com.google.mlkit.vision.common.internal.VisionCommonRegistrar',
+  ];
+  const lines = names.map(name => name + ': ' + name.split('.').pop() + '()');
+  assert.equal(verifyScannerSeeds(lines.join('\r\n')), true);
+  for (const line of lines) {
+    const report = [...names, ...lines.filter(s => s !== line), line.replace('()', '(int)')];
+    assert.throws(() => verifyScannerSeeds(report.join('\n')), /ML Kit/);
+  }
+  assert.throws(() => verifyScannerSeeds(''), /ML Kit/);
 });
 
 test('签名证书指纹能从 apksigner 输出里读出来', () => {

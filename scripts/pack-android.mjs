@@ -172,6 +172,23 @@ function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+// ML Kit 从 Manifest 发现组件，再反射调用无参构造函数。只保留类名仍会在启动扫码时失败。
+// 用 Release 的 R8 保留清单核对三个实际入口，避免只验证签名和版本就交付不可用的包。
+export function verifyScannerSeeds(report) {
+  const kept = new Set(report.split(/\r?\n/).map(line => line.trim()));
+  for (const name of [
+    'com.google.mlkit.common.internal.CommonComponentRegistrar',
+    'com.google.mlkit.vision.barcode.internal.BarcodeRegistrar',
+    'com.google.mlkit.vision.common.internal.VisionCommonRegistrar',
+  ]) {
+    const constructor = name.slice(name.lastIndexOf('.') + 1);
+    if (!kept.has(name + ': ' + constructor + '()')) {
+      throw new Error(`ML Kit 扫码组件未保留 ${constructor}()，请检查 R8 规则并重新构建`);
+    }
+  }
+  return true;
+}
+
 /** 从 `apksigner verify --print-certs` 的输出里取签名证书指纹。 */
 export function parseSignerDigest(output) {
   const match = /certificate SHA-256 digest:\s*([0-9a-f]{64})/i.exec(String(output ?? ''));
@@ -322,6 +339,9 @@ export function main(argv = process.argv.slice(2)) {
     throw new Error(`找不到 ${APK_RELATIVE}，构建没成功或没跑（去掉 --no-build 试试）`);
   }
   verifyMetadata(readJson(path.join(appDir, METADATA_RELATIVE)), { version, build: pubspec.build });
+  const seeds = path.join(appDir, 'build', 'app', 'outputs', 'mapping', 'release', 'seeds.txt');
+  if (!fs.existsSync(seeds)) throw new Error('缺少 Release 的 R8 保留清单，请重新构建 APK');
+  verifyScannerSeeds(fs.readFileSync(seeds, 'utf8'));
   const signer = assertSigner(apkPath, { apksignerPath: findApksigner(appDir) });
 
   // 构建过程中版本被改了：包已经出来，但名字按新版本叫 —— 这种包不能发。
