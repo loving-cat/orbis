@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（311 个文件）
+### 服务端 `server/src`（312 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -112,6 +112,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/local-capabilities.js` | 扫描本机 pi 已装好的技能与 MCP，让用户能一键导入而不是重新手打 |
 | `server/src/local-nonce.js` | 一次性 nonce：改安全配置的接口除了 token 还要带它 |
 | `server/src/local-token.js` | 本机 token：每次启动随机生成，写进只有当前用户可读的 0600 文件 |
+| `server/src/login-ego.js` | 在 ego lite 的单独标签页提交一次标准登录表单 |
 | `server/src/mcp-access.js` | 外部工具分类与会话授权快照 |
 | `server/src/mcp-approval-summary.js` | 审批卡上的 MCP 参数摘要 —— 能看到"它要干什么"，但看不到凭据 |
 | `server/src/mcp-capability.js` | MCP 能力画像：把「这个服务能干什么」变成可判定的标签 |
