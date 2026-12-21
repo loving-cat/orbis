@@ -12,6 +12,7 @@ import '../window_chrome.dart';
 import 'toast.dart';
 import 'attachment_view.dart';
 import 'blob_avatar.dart';
+import 'main_bot_mark.dart';
 import 'chat_mode_switch.dart';
 import 'bot_run_section.dart';
 import 'md_text.dart';
@@ -698,8 +699,7 @@ class _RoomPanelState extends State<RoomPanel> {
         backgroundColor: PB.bgElevated,
         title: Text(
           s.tf('room.removeTitle', {
-            'name': '${bot.emoji ?? ''}${bot.name}',
-            'room': room.name,
+            'name': '${botSymbolText(bot)}${bot.name}', 'room': room.name,
           }),
           style: const TextStyle(fontSize: PB.fsLg),
         ),

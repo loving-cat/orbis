@@ -1645,7 +1645,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 ),
                                 emoji: lead?.emoji,
                                 size: 22,
-                                animate: true,
+                                ring: lead?.isMain ?? false,
                                 mood: moodForTyping(typing),
                                 activityListenable: state.roomActivityTickFor(
                                   room.id,

@@ -10,6 +10,7 @@ import '../widgets/bot_delete_confirm.dart';
 import '../widgets/model_picker_field.dart';
 import '../widgets/thinking_slider.dart';
 import '../widgets/blob_avatar.dart';
+import '../widgets/main_bot_mark.dart';
 import '../widgets/bot_appearance_section.dart';
 import 'chat_screen.dart';
 
@@ -208,13 +209,7 @@ class _BotRow extends StatelessWidget {
                     emoji: bot.emoji,
                     size: 44,
                     animate: false,
-                    badge: bot.isMain
-                        ? Icon(
-                            LucideIcons.shieldCheck,
-                            size: 12,
-                            color: colors.accentBright,
-                          )
-                        : null,
+                    ring: bot.isMain,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -324,7 +319,8 @@ class _BotRow extends StatelessWidget {
     final state = AppScope.read(context);
     final nameController = TextEditingController(text: bot.name);
     final personaController = TextEditingController(text: bot.persona);
-    final emojiController = TextEditingController(text: bot.emoji ?? '');
+    final originalSymbol = botSymbolText(bot);
+    final emojiController = TextEditingController(text: originalSymbol);
     final modelController = TextEditingController(text: bot.model ?? '');
     var thinking = bot.thinking ?? 'medium';
     var saving = false;
@@ -356,6 +352,7 @@ class _BotRow extends StatelessWidget {
                           seed: bot.id,
                           color: PB.colorFor(bot.id),
                           emoji: emojiController.text,
+                          ring: bot.isMain,
                           size: 46,
                           animate: true,
                         ),
@@ -400,6 +397,7 @@ class _BotRow extends StatelessWidget {
                       controller: emojiController,
                       decoration: InputDecoration(
                         labelText: L10n.s(ctx).t('bots.emojiLabel'),
+                        hintText: bot.isMain ? 'Orbis' : null,
                       ),
                       onChanged: (_) => setLocal(() {}),
                     ),
@@ -609,7 +607,8 @@ class _BotRow extends StatelessWidget {
                                         bot.id,
                                         {
                                           'name': nameController.text.trim(),
-                                          'emoji': emojiController.text.trim(),
+                                          if (emojiController.text.trim() != originalSymbol)
+                                            'emoji': emojiController.text.trim(),
                                           'persona': personaController.text,
                                           'model': modelController.text.trim(),
                                           'thinking': thinking,

@@ -324,7 +324,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（249 个文件）
+### 客户端 `app/lib`（250 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -508,6 +508,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/lessons_section.dart` | 经验中心的筛选、查阅和采纳操作 |
 | `app/lib/widgets/local_capabilities_section.dart` | 「本机已装」区块：把用户在终端 pi 里已经装好的东西一键导进来 |
 | `app/lib/widgets/log_section.dart` | 设置里的「日志」：告诉用户日志在哪、一键打开目录 |
+| `app/lib/widgets/main_bot_mark.dart` | 主助手的 Orbis 星环 |
 | `app/lib/widgets/mcp_section.dart` | 兼容已有 MCP 面板入口，统一展示应用连接中心 |
 | `app/lib/widgets/md_quote.dart` | 带独立复制入口的引用正文 |
 | `app/lib/widgets/md_text.dart` | Markdown 渲染（面向 agent 输出，流式友好） |
