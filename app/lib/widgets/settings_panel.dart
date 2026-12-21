@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../theme.dart';
+import 'settings_style.dart';
 
 /// 设置区块的公共表面。让 ListTile 和 InkWell 直接画在面板上。
 class SettingsPanel extends StatelessWidget {
@@ -15,16 +16,14 @@ class SettingsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final flat = SettingsStyle.inWorkspace(context);
     return Material(
-      color: surface,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(PB.r3xl),
-        side: BorderSide(color: PB.borderTertiary),
-      ),
+      type: flat ? MaterialType.transparency : MaterialType.canvas,
+      color: flat ? null : surface,
+      borderRadius: flat ? null : BorderRadius.circular(10),
       child: Container(
         width: double.infinity,
-        padding: padding ?? const EdgeInsets.all(18),
+        padding: padding ?? (flat ? EdgeInsets.zero : const EdgeInsets.all(18)),
         child: child,
       ),
     );
@@ -40,6 +39,7 @@ class SettingsHeading extends StatelessWidget {
     this.subtitle,
     this.actions = const [],
     this.color,
+    this.secondary = false,
   });
 
   final IconData icon;
@@ -47,69 +47,68 @@ class SettingsHeading extends StatelessWidget {
   final String? subtitle;
   final List<Widget> actions;
   final Color? color;
+  final bool secondary;
 
   @override
   Widget build(BuildContext context) {
-    final tint =
-        color ??
-        (isLightMode ? const Color(0xFF5745B9) : const Color(0xFFAE9BFF));
-    final heading = Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: tint.withValues(alpha: .12),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(icon, size: 17, color: tint),
-        ),
-        const SizedBox(width: 11),
-        Flexible(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Semantics(
-                header: true,
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              if (subtitle != null) ...[
-                const SizedBox(height: 3),
-                Text(
-                  subtitle!,
-                  style: TextStyle(
-                    fontSize: PB.fsSm,
-                    color: PB.textTertiary,
-                    height: 1.5,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-    if (actions.isEmpty) return heading;
-    return SizedBox(
-      width: double.infinity,
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 12,
+    final primary = SettingsStyle.pageTitle(context) && !secondary;
+    final standalone = !SettingsStyle.inWorkspace(context);
+    final large = MediaQuery.sizeOf(context).width >= kTwoPaneMinWidth;
+    final style = SettingsStyle.text(
+      primary ? (large ? 24 : 20) : 16,
+      weight: FontWeight.w600,
+      height: 1.3,
+    ).copyWith(letterSpacing: primary ? -.4 : 0);
+    final name = Semantics(
+      header: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          heading,
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            runSpacing: 8,
-            spacing: 8,
-            children: actions,
-          ),
+          if (standalone) ...[
+            Icon(icon, size: 17, color: color ?? PB.textSecondary),
+            const SizedBox(width: 9),
+          ],
+          Flexible(child: Text(title, style: style)),
+        ],
+      ),
+    );
+    return Padding(
+      padding: EdgeInsets.only(bottom: primary ? 8 : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (actions.isEmpty)
+            name
+          else
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 14,
+                runSpacing: 10,
+                children: [
+                  name,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: actions,
+                  ),
+                ],
+              ),
+            ),
+          if (subtitle != null && subtitle!.trim().isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Text(
+              subtitle!,
+              style: SettingsStyle.text(
+                13,
+                color: SettingsStyle.secondary,
+                height: 1.55,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -136,16 +135,19 @@ class SettingsAction extends StatelessWidget {
     final colors = PB.colors(context);
     return FilledButton(
       style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        minimumSize: const Size(36, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        minimumSize: Size(
+          34,
+          MediaQuery.sizeOf(context).width < kTwoPaneMinWidth ? 40 : 33,
+        ),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         visualDensity: VisualDensity.standard,
-        foregroundColor: primary ? colors.onAccent : PB.textPrimary,
-        backgroundColor: primary ? colors.accent : PB.bgInput,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        foregroundColor: primary ? colors.onAccent : PB.textSecondary,
+        backgroundColor: primary ? colors.accent : SettingsStyle.field,
+        shape: const RoundedRectangleBorder(borderRadius: SettingsStyle.radius),
         side: primary ? null : BorderSide(color: PB.borderSecondary),
         textStyle: const TextStyle(
-          fontSize: PB.fsSm,
+          fontSize: PB.fsBase,
           fontFamily: PB.fontFamily,
           fontFamilyFallback: PB.fontFallback,
           fontWeight: FontWeight.w500,
@@ -185,17 +187,14 @@ class SettingsFilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = PB.colors(context);
-    final foreground = selected ? colors.accentBright : PB.textSecondary;
-    final radius = BorderRadius.circular(PB.rLg);
+    final foreground = selected ? PB.textPrimary : PB.textTertiary;
+    const radius = SettingsStyle.radius;
     final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: selected ? colors.accentSoft : Colors.transparent,
+        color: selected ? SettingsStyle.selected : Colors.transparent,
         border: Border.all(
-          color: selected
-              ? colors.accentBright.withValues(alpha: 0.35)
-              : PB.borderSecondary,
+          color: onTap == null ? PB.borderSecondary : Colors.transparent,
         ),
         borderRadius: radius,
       ),
@@ -207,7 +206,11 @@ class SettingsFilterChip extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: PB.fsSm, color: foreground),
+              style: SettingsStyle.text(
+                PB.fsSm,
+                weight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: foreground,
+              ),
             ),
           ),
           if (onTap == null) ...[

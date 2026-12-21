@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/api.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/l10n/l10n.dart';
+import 'package:pi_bot/widgets/settings_style.dart';
 import 'package:pi_bot/theme.dart';
 import 'package:pi_bot/widgets/decision_section.dart';
 import 'package:pi_bot/widgets/group_limits_section.dart';
@@ -183,7 +185,7 @@ void main() {
     await show(tester, const GroupLimitsSection());
     await tester.enterText(fields.first, '29');
     await tester.pump();
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.byType(SettingsToggleRow));
     await tester.pumpAndSettle();
     expect(state.policyPatch, {'requireProof': true});
     expect(value(tester, 0), '29');
@@ -240,7 +242,7 @@ void main() {
     await show(tester, DecisionSection(onDirty: events.add));
     await tester.enterText(fields, 'draft');
     await tester.pump();
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.byType(SettingsToggleRow));
     await tester.pumpAndSettle();
     expect(state.decisions.single, {'enabled': true});
     expect(find.text('保存'), findsOneWidget);
@@ -323,7 +325,7 @@ void main() {
       'models': {'model': 1},
     };
     await show(tester, const DecisionSection());
-    await tap(tester, '测一下');
+    await tap(tester, L10n.ofLanguage(AppLanguage.zh).t('decision.probe'));
     expect(tester.takeException(), isNull);
     expect(find.text('连不上'), findsOneWidget);
     expect(find.byType(AlertDialog), findsNothing);

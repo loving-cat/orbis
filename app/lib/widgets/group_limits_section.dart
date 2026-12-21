@@ -6,6 +6,7 @@ import '../scope.dart';
 import '../theme.dart';
 import '../ime_guard.dart';
 import 'settings_form_actions.dart';
+import 'settings_style.dart';
 
 /// 设置里的「群聊轮次」区块。
 ///
@@ -30,8 +31,6 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
 
   /// 单轮最长几分钟（存的是毫秒，界面给人看分钟）
   final _turnMin = TextEditingController();
-  // 字段在宽屏的 Row 与窄屏的 Column 之间移动时保留输入焦点和选区。
-  final _inputKeys = <TextEditingController, GlobalKey>{};
   bool _dirty = false;
   bool _saving = false;
   bool _policySaving = false;
@@ -126,12 +125,6 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
     _fill(state.groupLimits);
     final policy = state.policy;
 
-    final hintStyle = TextStyle(
-      fontSize: PB.fsSm,
-      color: PB.textTertiary,
-      height: 1.5,
-    );
-
     return SettingsFormPanel(
       title: strings.t('limits.title'),
       icon: LucideIcons.usersRound,
@@ -141,184 +134,115 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
       onReset: () => _setDirty(false),
       onSave: _valid ? _save : null,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 20),
           _groupTitle(strings.t('limits.groupPerBot')),
-          const SizedBox(height: 10),
-          _numbers([
-            ('limits.turnMinutes', _turnMin),
-            ('limits.leadTurns', _lead),
-            ('limits.memberTurns', _member),
-          ]),
-          const SizedBox(height: 18),
+          _number(strings, 'limits.turnMinutes', _turnMin, 'limits.minutes'),
+          _divider,
+          _number(strings, 'limits.leadTurns', _lead, 'limits.steps'),
+          _divider,
+          _number(strings, 'limits.memberTurns', _member, 'limits.steps'),
           _groupTitle(strings.t('limits.groupPerTask')),
-          const SizedBox(height: 10),
-          _numbers([
-            ('limits.runsPerMessage', _runs),
-            ('limits.stepsPerRun', _steps),
-          ]),
-          const SizedBox(height: 8),
-          Text(strings.t('limits.turnHint'), style: hintStyle),
-          Divider(height: 32, color: PB.borderTertiary),
+          _number(strings, 'limits.runsPerMessage', _runs, 'limits.runs'),
+          _divider,
+          _number(strings, 'limits.stepsPerRun', _steps, 'limits.turns'),
           _groupTitle(strings.t('limits.rulesTitle')),
-          const SizedBox(height: 4),
-          Text(strings.t('limits.rulesHint'), style: hintStyle),
-          const SizedBox(height: 14),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final scale =
-                  MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
-              final selector = SegmentedButton<String>(
-                direction: constraints.maxWidth < 280 * scale
-                    ? Axis.vertical
-                    : Axis.horizontal,
-                selectedIcon: const Icon(LucideIcons.check, size: 14),
-                segments: [
-                  for (final action in const ['allow', 'ask', 'deny'])
-                    ButtonSegment(
-                      value: action,
-                      label: Text(
-                        strings.t('limits.$action'),
-                        style: const TextStyle(
-                          fontFamilyFallback: PB.fontFallback,
-                        ),
-                      ),
-                    ),
-                ],
-                selected: {
-                  policy['dangerous'] == 'deny'
-                      ? 'deny'
-                      : policy['dangerous'] == 'ask'
-                      ? 'ask'
-                      : 'allow',
-                },
-                onSelectionChanged: _policySaving
-                    ? null
-                    : (v) => _savePolicy({'dangerous': v.first}),
-              );
-              final label = Text(
-                strings.t('limits.fileAndCommand'),
-                style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
-              );
-              if (constraints.maxWidth >= 550 * scale) {
-                return Row(
-                  children: [
-                    Expanded(child: label),
-                    selector,
-                  ],
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [label, const SizedBox(height: 8), selector],
-              );
+          SettingsChoiceRow(
+            title: strings.t('limits.fileAndCommand'),
+            subtitle: strings.t('limits.policyHint'),
+            options: {
+              for (final action in const ['allow', 'ask', 'deny'])
+                action: strings.t('limits.$action'),
             },
+            selected: policy['dangerous'] == 'deny'
+                ? 'deny'
+                : policy['dangerous'] == 'ask'
+                ? 'ask'
+                : 'allow',
+            onChanged: _policySaving
+                ? null
+                : (v) => _savePolicy({'dangerous': v.first}),
           ),
-          const SizedBox(height: 8),
-          Text(strings.t('limits.policyHint'), style: hintStyle),
-          const SizedBox(height: 6),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          _divider,
+          SettingsToggleRow(
+            title: strings.t('limits.requireProof'),
+            subtitle: strings.t('limits.requireProofHint'),
             value: policy['requireProof'] == true,
             onChanged: _policySaving
                 ? null
                 : (v) => _savePolicy({'requireProof': v}),
-            title: Text(
-              strings.t('limits.requireProof'),
-              style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
-            ),
-            subtitle: Text(
-              strings.t('limits.requireProofHint'),
-              style: hintStyle,
-            ),
           ),
         ],
       ),
     );
   }
 
-  /// 分组标题：把"单个 bot 能跑多久"和"整个任务的兜底上限"分开。
-  Widget _groupTitle(String text) => Text(
-    text,
-    style: TextStyle(
-      fontSize: PB.fsBase,
-      fontWeight: FontWeight.w600,
-      color: PB.textPrimary,
+  Widget get _divider => Divider(height: 1, color: PB.borderTertiary);
+
+  Widget _groupTitle(String text) => Padding(
+    padding: const EdgeInsets.only(top: 20, bottom: 2),
+    child: Semantics(
+      header: true,
+      child: Text(text, style: SettingsStyle.text(15, weight: FontWeight.w600)),
     ),
   );
 
-  /// 宽屏分别对齐各列的标签、输入框和说明。窄屏按参数依次排，保留控制器。
-  Widget _numbers(List<(String, TextEditingController)> fields) {
-    final strings = L10n.s(context);
-    final scale = MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
-    final tiles = [
-      for (final (key, controller) in fields)
-        (
-          label: Text(
-            strings.t(key),
-            style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
-          ),
-          input: _num(controller),
-          desc: Text(
-            strings.t('${key}Desc'),
-            style: TextStyle(
-              fontSize: PB.fsXs,
-              color: PB.textTertiary,
-              height: 1.5,
+  Widget _number(
+    AppStrings s,
+    String key,
+    TextEditingController c,
+    String unit,
+  ) {
+    final label = s.t(key);
+    final suffix = s.t(unit);
+    return SettingsFormRow(
+      title: label,
+      subtitle: s.t('${key}Desc'),
+      controlWidth: 113,
+      compactControl: true,
+      control: Semantics(
+        label: '$label · $suffix',
+        child: TextField(
+          key: ObjectKey(c),
+          controller: c,
+          keyboardType: TextInputType.number,
+          readOnly: _saving,
+          onChanged: _changed,
+          textAlign: TextAlign.center,
+          style: SettingsStyle.text(
+            13.5,
+            height: 1.35,
+          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+          decoration: InputDecoration(
+            hintText: '${_limits[c]!.initial}',
+            errorText: _value(c) == null
+                ? s.tf('settings.numberRange', {
+                    'min': 1,
+                    'max': _limits[c]!.max,
+                  })
+                : null,
+            errorMaxLines: 4,
+            isDense: true,
+            visualDensity: VisualDensity.standard,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 9,
+            ),
+            suffixIconConstraints: BoxConstraints(
+              minWidth: MediaQuery.textScalerOf(context).scale(43),
+              minHeight: 0,
+            ),
+            suffixIcon: Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Text(
+                suffix,
+                textAlign: TextAlign.end,
+                style: SettingsStyle.text(12, color: SettingsStyle.secondary),
+              ),
             ),
           ),
         ),
-    ];
-    Widget line(List<Widget> children) => Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 14,
-      children: [for (final child in children) Expanded(child: child)],
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= 190 * fields.length * scale) {
-          return Column(
-            spacing: 5,
-            children: [
-              line([for (final tile in tiles) tile.label]),
-              line([for (final tile in tiles) tile.input]),
-              line([for (final tile in tiles) tile.desc]),
-            ],
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 14,
-          children: [
-            for (final tile in tiles)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 5,
-                children: [tile.label, tile.input, tile.desc],
-              ),
-          ],
-        );
-      },
+      ),
     );
   }
-
-  Widget _num(TextEditingController c) => TextField(
-    key: _inputKeys.putIfAbsent(c, GlobalKey.new),
-    controller: c,
-    keyboardType: TextInputType.number,
-    readOnly: _saving,
-    onChanged: _changed,
-    style: const TextStyle(fontSize: PB.fsBase),
-    decoration: InputDecoration(
-      hintText: '${_limits[c]!.initial}',
-      errorText: _value(c) == null
-          ? L10n.s(context)
-                .tf('settings.numberRange', {'min': 1, 'max': _limits[c]!.max})
-          : null,
-      errorMaxLines: 3,
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-    ),
-  );
 }
