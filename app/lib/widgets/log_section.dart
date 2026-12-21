@@ -5,6 +5,7 @@ import '../app_log.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import 'diagnostics_sheet.dart';
+import 'settings_panel.dart';
 
 /// 设置里的「日志」：告诉用户日志在哪、一键打开目录。
 ///
@@ -16,68 +17,54 @@ class LogSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(LucideIcons.fileText, size: 15, color: PB.textTertiary),
-            const SizedBox(width: 8),
-            Text(
-              strings.t('log.title'),
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                fontWeight: FontWeight.w600,
-                color: PB.textSecondary,
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.fileText,
+            title: strings.t('log.title'),
+            color: PB.link,
+            actions: [
+              SettingsAction(
+                onPressed: () => showDiagnosticsSheet(context),
+                icon: LucideIcons.scrollText,
+                label: strings.t('diag.open'),
               ),
-            ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: () => showDiagnosticsSheet(context),
-              icon: const Icon(LucideIcons.scrollText, size: 15),
-              label: Text(strings.t('diag.open')),
-            ),
-            TextButton.icon(
-              onPressed: openLogFolder,
-              icon: const Icon(LucideIcons.folderOpen, size: 15),
-              label: Text(strings.t('log.openFolder')),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            border: Border.all(color: PB.borderTertiary),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                strings.t('log.note'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 8),
-              SelectableText(
-                appLogDir,
-                style: TextStyle(
-                  fontFamily: PB.monoFamily,
-                  fontFamilyFallback: PB.monoFallback,
-                  fontSize: PB.fsXs,
-                  color: PB.textSecondary,
-                ),
+              SettingsAction(
+                onPressed: openLogFolder,
+                icon: LucideIcons.folderOpen,
+                label: strings.t('log.openFolder'),
               ),
             ],
           ),
-        ),
-      ],
+          const SizedBox(height: 14),
+          Container(
+            constraints: const BoxConstraints(minHeight: 40),
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: PB.bgInput,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: SelectableText(
+              appLogDir,
+              style: PB.mono(
+                TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            strings.t('settings.server.logHint'),
+            style: TextStyle(
+              fontSize: PB.fsSm,
+              color: PB.textTertiary,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

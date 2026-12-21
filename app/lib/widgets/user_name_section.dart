@@ -5,6 +5,7 @@ import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../ime_guard.dart';
 import '../theme.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 设置里的「我是谁」。
@@ -43,73 +44,61 @@ class _UserNameSectionState extends State<UserNameSection> {
     final state = AppScope.of(context);
     if (!_dirty && _c.text != state.userName) _c.text = state.userName;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(LucideIcons.userRound, size: 15, color: PB.textTertiary),
-            const SizedBox(width: 8),
-            Text(
-              strings.t('user.title'),
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                fontWeight: FontWeight.w600,
-                color: PB.textSecondary,
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 34),
+            child: SettingsHeading(
+              icon: LucideIcons.userRound,
+              color: PB.colors(context).accentBright,
+              title: strings.t('settings.server.user'),
+              actions: [
+                if (_dirty)
+                  SettingsAction(
+                    onPressed: _save,
+                    primary: true,
+                    icon: LucideIcons.check,
+                    label: strings.t('common.save'),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _c,
+            onChanged: (_) {
+              if (!_dirty) setState(() => _dirty = true);
+            },
+            onSubmitted: submitUnlessComposing(_c, _save),
+            style: const TextStyle(fontSize: PB.fsBase, height: 1.4),
+            decoration: InputDecoration(
+              hintText: strings.t('user.hint'),
+              constraints: const BoxConstraints(minHeight: 40),
+              visualDensity: VisualDensity.standard,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(9),
+                borderSide: BorderSide(color: PB.borderSecondary),
               ),
             ),
-            const Spacer(),
-            if (_dirty)
-              FilledButton(
-                onPressed: _save,
-                child: Text(strings.t('common.save')),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Container(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            border: Border.all(color: PB.borderTertiary),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                strings.t('user.explain'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _c,
-                onChanged: (_) {
-                  if (!_dirty) setState(() => _dirty = true);
-                },
-                onSubmitted: submitUnlessComposing(_c, _save),
-                style: const TextStyle(fontSize: PB.fsSm),
-                decoration: InputDecoration(
-                  hintText: strings.t('user.hint'),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 10,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(PB.rLg),
-                    borderSide: BorderSide(color: PB.borderSecondary),
-                  ),
-                ),
-              ),
-            ],
+          const SizedBox(height: 10),
+          Text(
+            strings.t('settings.server.userHint'),
+            style: TextStyle(
+              fontSize: PB.fsSm,
+              color: PB.textTertiary,
+              height: 1.5,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
