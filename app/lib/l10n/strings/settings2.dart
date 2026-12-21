@@ -7,12 +7,12 @@ import 'area.dart';
 const areaSettings2 = StringArea(
   zh: {
     'settings.connect.title': '手机连接',
-    'settings.connect.subtitleHost': '在手机上填下面的地址和配对码即可连接',
+    'settings.connect.subtitleHost': '在同一 Wi-Fi 下，打开手机上的 Orbis，输入地址和配对码',
     'settings.connect.subtitleRemote': '这台设备是通过配对连上服务端的',
     'settings.connect.copyUrl': '复制地址',
     'settings.connect.urlCopied': '地址已复制',
     'settings.connect.codeCopied': '配对码已复制',
-    'settings.connect.codeRefreshIn': '{n} 秒后换新码',
+    'settings.connect.codeRefreshIn': '{n} 秒后过期',
     'settings.connect.codeRefreshing': '正在换码…',
     'pairRequest.title': '一台手机想连接',
     'pairRequest.body': '{device} 想连到这台电脑上的 Orbis。是你在连吗？',
@@ -72,13 +72,13 @@ const areaSettings2 = StringArea(
   en: {
     'settings.connect.title': 'Phone connection',
     'settings.connect.subtitleHost':
-        'Enter the address and code below on your phone to connect',
+        'On the same Wi-Fi network, enter the address and code in Orbis on your phone.',
     'settings.connect.subtitleRemote':
         'This device reached the server through pairing',
     'settings.connect.copyUrl': 'Copy address',
     'settings.connect.urlCopied': 'Address copied',
     'settings.connect.codeCopied': 'Pairing code copied',
-    'settings.connect.codeRefreshIn': 'New code in {n}s',
+    'settings.connect.codeRefreshIn': 'Expires in {n}s',
     'settings.connect.codeRefreshing': 'Rotating code…',
     'pairRequest.title': 'A phone wants to connect',
     'pairRequest.body': '{device} wants to connect to Orbis on this computer. Is that you?',
@@ -88,14 +88,14 @@ const areaSettings2 = StringArea(
     'pairRequest.countdown': 'Expires in {n}s',
     'settings.connect.connectedServer': 'Connected server',
     'settings.connect.unknownServer': '(unknown)',
-    'settings.connect.remoteHint': 'This phone still holds this computer\'s code. To switch computers, scan the new one\'s code or enter its address manually.',
+    'settings.connect.remoteHint': 'Choose another computer from nearby devices to switch.',
     'settings.connect.tlsOn': 'Encrypted (https + pinned certificate)',
     'settings.connect.tlsOff': 'Not encrypted (plain http - readable on the same Wi-Fi)',
     'settings.connect.tlsCode': 'Code {code}: compare it with the one shown on the computer',
     'settings.connect.rescan': 'Switch computer',
     'settings.connect.rescanSubtitle':
         'Use this after switching computers or when the code expires',
-    'settings.connect.wifiHint': 'Phone and computer must be on the same WiFi.\nInstall the Orbis app on your phone → tap "Scan to pair" → scan the code above.',
+    'settings.connect.wifiHint': 'Phone and computer must be on the same WiFi.\nOpen Orbis on your phone and enter the address and pairing code.',
     'settings.connect.manualAddress': 'Enter address manually',
     'settings.connect.fixedTokenHint': 'This server uses a fixed token (ORBIS_TOKEN), so there is no QR code. Enter that token on the "Fixed token" page in the phone app.',
     'settings.server.devices': 'Connected devices',

@@ -5,6 +5,7 @@ import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
 import '../screens/pair_screen.dart';
+import 'settings_panel.dart';
 
 /// 手机端「连接」页：我连的是哪台电脑 / 是不是加密 / 怎么换一台。
 ///
@@ -30,40 +31,21 @@ class MobileConnectSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            border: Border.all(color: PB.borderTertiary),
-          ),
+        SettingsPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                s.t('settings.connect.connectedServer'),
-                style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
+              SettingsHeading(
+                icon: LucideIcons.smartphone,
+                title: s.t('settings.connect.connectedServer'),
+                color: accent,
               ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      state.serverUrl ?? s.t('settings.connect.unknownServer'),
-                      style: TextStyle(
-                        fontFamily: PB.monoFamily,
-                        fontFamilyFallback: PB.monoFallback,
-                        fontSize: PB.fsSm,
-                        color: PB.textPrimary,
-                      ),
-                    ),
-                  ),
-                  Icon(
-                    LucideIcons.smartphone,
-                    size: 16,
-                    color: PB.textQuaternary,
-                  ),
-                ],
+              const SizedBox(height: 14),
+              Text(
+                state.serverUrl ?? s.t('settings.connect.unknownServer'),
+                style: PB.mono(
+                  TextStyle(fontSize: PB.fsSm, color: PB.textPrimary),
+                ),
               ),
               const SizedBox(height: 8),
               // 加密状态要显式写出来：用户有权知道"这条链路是不是明文"。
@@ -81,7 +63,7 @@ class MobileConnectSection extends StatelessWidget {
                           ? s.t('settings.connect.tlsOn')
                           : s.t('settings.connect.tlsOff'),
                       style: TextStyle(
-                        fontSize: PB.fsXxs,
+                        fontSize: PB.fsSm,
                         color: encrypted ? PB.textTertiary : PB.danger,
                       ),
                     ),
@@ -91,9 +73,11 @@ class MobileConnectSection extends StatelessWidget {
               if (state.fingerprintCode6.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
-                  s.tf('settings.connect.tlsCode', {'code': state.fingerprintCode6}),
+                  s.tf('settings.connect.tlsCode', {
+                    'code': state.fingerprintCode6,
+                  }),
                   style: TextStyle(
-                    fontSize: PB.fsXxs,
+                    fontSize: PB.fsSm,
                     color: PB.textQuaternary,
                     height: 1.5,
                   ),
@@ -103,7 +87,7 @@ class MobileConnectSection extends StatelessWidget {
               Text(
                 s.t('settings.connect.remoteHint'),
                 style: TextStyle(
-                  fontSize: PB.fsXxs,
+                  fontSize: PB.fsSm,
                   color: PB.textQuaternary,
                   height: 1.6,
                 ),
@@ -111,18 +95,21 @@ class MobileConnectSection extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 16),
         // ★ 用 Material 而不是 Container 包 ListTile：带背景色的 DecoratedBox
         //   会挡住 ListTile 的水波纹（debug 模式直接断言报错）。
         Material(
-          color: PB.bgPane,
+          color: SettingsPanel.surface,
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(PB.rXl),
+            borderRadius: BorderRadius.circular(PB.r3xl),
             side: BorderSide(color: PB.borderTertiary),
           ),
           child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
             // 这个按钮不是扫码 —— 它打开的是"附近的电脑"那一页。
             leading: Icon(LucideIcons.laptop, size: 20, color: accent),
             title: Text(
@@ -131,16 +118,15 @@ class MobileConnectSection extends StatelessWidget {
             ),
             subtitle: Text(
               s.t('settings.connect.rescanSubtitle'),
-              style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
+              style: TextStyle(fontSize: PB.fsSm, color: PB.textQuaternary),
             ),
             // ★ 直接打开配对页，**不先 signOut**：原来先断开再回登录页，
             //   中途想反悔时原来那台已经下线了，还得重新连一次。
             //   现在新电脑连上了才替换，没连上就原样返回。
             onTap: () async {
               final before = state.serverUrl;
-              await Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const PairScreen()),
-              );
+              await Navigator.of(context)
+                  .push(MaterialPageRoute(builder: (_) => const PairScreen()));
               if (!context.mounted) return;
               if (state.serverUrl != null && state.serverUrl != before) {
                 // 换成功：设置页压在主界面上，退回去看新电脑的会话

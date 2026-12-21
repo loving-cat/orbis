@@ -1,7 +1,6 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../widgets/settings_pairing_panel.dart';
+import '../widgets/settings_panel.dart';
 
 import '../platform.dart';
 import '../native.dart';
@@ -35,7 +34,7 @@ import '../widgets/update_prompt.dart';
 
 /// 设置页。
 ///
-/// 桌面端在这里「展示」二维码给手机扫（PC 是宿主，不需要自己去配对）。
+/// 宿主端提供手机配对码，手机端管理当前连接。
 /// 手机端在这里能看到自己连的是哪台机器，也能断开重配。
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -45,7 +44,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  Timer? _ticker;
 
   @override
   void initState() {
@@ -53,19 +51,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       AppScope.read(context).loadPairingInfo();
     });
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
   }
 
   /// 当前选中的标签页
   int _tab = 0;
 
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -147,169 +137,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  /// 标签页一：手机连接与设备
   List<Widget> get _connectTab {
-    final s = L10n.s(context);
-    final pairing = AppScope.read(context).pairing;
-    final base = AppScope.read(context).serverUrl ?? '';
-    final expiresAt = pairing?['expiresAt'] is num
-        ? (pairing!['expiresAt'] as num).toInt()
-        : 0;
-    final remaining = expiresAt > 0
-        ? ((expiresAt - DateTime.now().millisecondsSinceEpoch) / 1000).round()
-        : 0;
+    final state = AppScope.read(context);
+    final pairing = state.pairing;
+    // ★ 手机配对后也可能收到 pairing，仍须显示换机入口，不能展示宿主配对码。
+    if (!isHostPlatform) return const [MobileConnectSection()];
+    if (pairing != null) {
+      return [
+        SettingsPairingPanel(pairing: pairing, base: state.serverUrl ?? ''),
+      ];
+    }
     return [
-      _SectionTitle(
-        icon: LucideIcons.smartphone,
-        title: s.t('settings.connect.title'),
-        subtitle: isHostPlatform
-            ? s.t('settings.connect.subtitleHost')
-            : s.t('settings.connect.subtitleRemote'),
+      SettingsPanel(
+        child: SettingsHeading(
+          icon: LucideIcons.keyRound,
+          title: L10n.s(context).t('settings.connect.title'),
+          subtitle: L10n.s(context).t('settings.connect.fixedTokenHint'),
+        ),
       ),
-      // ★ 手机端（远程客户端）自己的块。抽成独立 widget 的原因见它的注释：
-      //   原来这块被嵌在宿主端的条件里，手机上永远不显示（"换不了电脑"）。
-      if (!isHostPlatform) ...[
-        const MobileConnectSection(),
-        const SizedBox(height: 14),
-      ],
-      // ★ 二维码只有**宿主端**（跑服务端的那台电脑）才画。
-      //
-      //   只判 `pairing != null` 不够：手机连上自己的服务端之后 pairing 也非空，
-      //   于是手机上也会画出一张"等人来扫"的码，用户看到的是"手机端跟电脑端
-      //   一模一样，也在等待被扫码"。手机上该给的是"我连的是哪台 / 重新扫码"。
-      if (isHostPlatform && pairing != null) ...[
-        _Card(
-          child: Column(
-            children: [
-              // ★ 这里不画二维码给手机扫：扫码入口已取消（相机起不来），
-              //   再画一张没人扫得了的码只会让人对着它发呆 —— 直接给
-              //   **地址**和**配对码**，手机上照着填就行。
-              Row(
-                children: [
-                  Icon(
-                    LucideIcons.link,
-                    size: 14,
-                    color: PB.textTertiary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      base,
-                      style: TextStyle(
-                        fontFamily: PB.monoFamily,
-                        fontFamilyFallback: PB.monoFallback,
-                        fontSize: PB.fsSm,
-                        color: PB.textSecondary,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: s.t('settings.connect.copyUrl'),
-                    icon: const Icon(LucideIcons.copy, size: 15),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: base));
-                      toast(context, s.t('settings.connect.urlCopied'));
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    '${pairing['code']}',
-                    style: TextStyle(
-                      fontFamily: PB.monoFamily,
-                      fontFamilyFallback: PB.monoFallback,
-                      fontSize: 30,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 7,
-                      color: PB.colors(context).accentBright,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  GestureDetector(
-                    onTap: () {
-                      Clipboard.setData(
-                        ClipboardData(text: '${pairing['code']}'),
-                      );
-                      toast(context, s.t('settings.connect.codeCopied'));
-                    },
-                    child: Icon(
-                      LucideIcons.copy,
-                      size: 15,
-                      color: PB.textQuaternary,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                remaining > 0
-                    ? s.tf('settings.connect.codeRefreshIn', {'n': remaining})
-                    : s.t('settings.connect.codeRefreshing'),
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  color: PB.textQuaternary,
-                ),
-              ),
-              const SizedBox(height: 14),
-              _Hint(s.t('settings.connect.wifiHint')),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        _Card(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.t('settings.connect.manualAddress'),
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  fontWeight: FontWeight.w600,
-                  color: PB.textTertiary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              for (final addr in ((pairing['addresses'] as List?) ?? const []))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    children: [
-                      Icon(
-                        LucideIcons.network,
-                        size: 14,
-                        color: PB.textQuaternary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: SelectableText(
-                          '${(addr as Map)['url']}',
-                          style: TextStyle(
-                            fontFamily: PB.monoFamily,
-                            fontFamilyFallback: PB.monoFallback,
-                            fontSize: PB.fsXs,
-                            color: PB.textSecondary,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${addr['name']}',
-                        style: TextStyle(
-                          fontSize: PB.fsXxs,
-                          color: PB.textQuaternary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ] else
-        _Card(child: _Hint(s.t('settings.connect.fixedTokenHint'))),
     ];
   }
 
