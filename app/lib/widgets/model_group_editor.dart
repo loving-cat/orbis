@@ -8,6 +8,7 @@ import '../scope.dart';
 import '../theme.dart';
 import 'model_capacity_fields.dart';
 import 'model_preset_strip.dart';
+import 'settings_panel.dart';
 
 /// 设置里的「模型组」区块。
 ///
@@ -24,197 +25,182 @@ class ModelGroupsSection extends StatelessWidget {
     final strings = L10n.s(context);
     final groups = state.modelGroups;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(LucideIcons.boxes, size: 15, color: PB.textTertiary),
-            const SizedBox(width: 8),
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.boxes,
+            title: strings.t('model.groupTitle'),
+            actions: [
+              SettingsAction(
+                icon: LucideIcons.plus,
+                label: strings.t('common.add'),
+                onPressed: () => _openEditor(context),
+                primary: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (groups.isEmpty)
             Text(
-              strings.t('model.groupTitle'),
+              strings.t('model.groupEmpty'),
               style: TextStyle(
                 fontSize: PB.fsSm,
-                fontWeight: FontWeight.w600,
-                color: PB.textSecondary,
+                color: PB.textTertiary,
+                height: 1.6,
               ),
             ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: () => _openEditor(context),
-              icon: const Icon(LucideIcons.plus, size: 15),
-              label: Text(
-                strings.t('common.add'),
-                style: const TextStyle(fontSize: PB.fsXs),
-              ),
-            ),
+          for (var i = 0; i < groups.length; i++) ...[
+            if (i > 0) Divider(height: 24, color: PB.borderTertiary),
+            _row(context, groups[i]),
           ],
-        ),
-        const SizedBox(height: 4),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            border: Border.all(color: PB.borderTertiary),
-          ),
-          child: groups.isEmpty
-              ? Text(
-                  strings.t('model.groupEmpty'),
-                  style: TextStyle(
-                    fontSize: PB.fsXs,
-                    color: PB.textQuaternary,
-                    height: 1.6,
-                  ),
-                )
-              : Column(
-                  children: [
-                    for (var i = 0; i < groups.length; i++) ...[
-                      if (i > 0) Divider(height: 18, color: PB.borderTertiary),
-                      _row(context, groups[i]),
-                    ],
-                  ],
-                ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _row(BuildContext context, ModelGroup g) {
     final strings = L10n.s(context);
-    return Row(
+    final detail = TextStyle(fontSize: PB.fsSm, color: PB.textTertiary);
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Icon(
-            g.hasKey ? LucideIcons.keyRound : LucideIcons.circleAlert,
-            size: 15,
-            color: g.hasKey ? PB.textTertiary : PB.warn,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        Row(
+          children: [
+            Expanded(
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
                 children: [
-                  Flexible(
-                    child: Text(
-                      g.name,
-                      style: TextStyle(
-                        fontSize: PB.fsSm,
-                        color: PB.textPrimary,
-                      ),
+                  Text(
+                    g.name,
+                    style: TextStyle(
+                      fontSize: PB.fsLg,
+                      fontWeight: FontWeight.w600,
+                      color: PB.textPrimary,
                     ),
                   ),
-                  if (g.builtin) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: PB.success.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(PB.rFull),
-                      ),
-                      child: Text(
-                        strings.t('model.inUse'),
-                        style: TextStyle(
-                          fontSize: PB.fsXxs,
-                          color: PB.success,
-                        ),
-                      ),
-                    ),
-                  ],
+                  if (g.builtin) _badge(strings.t('model.inUse'), PB.success),
+                  if (!g.enabled)
+                    _badge(strings.t('model.groupDisabled'), PB.textTertiary),
                 ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                g.baseUrl,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                ),
+            ),
+            TextButton.icon(
+              onPressed: () => _openEditor(context, group: g),
+              icon: const Icon(LucideIcons.pencil, size: 14),
+              label: Text(strings.t('common.edit')),
+            ),
+            // 内置组（从本机配置带出来的）不给删 —— 删了等于把自己踢下线
+            if (!g.builtin)
+              IconButton(
+                tooltip: strings.t('common.delete'),
+                icon: Icon(LucideIcons.trash2, size: 15, color: PB.danger),
+                onPressed: () async {
+                  final app = AppScope.read(context);
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      backgroundColor: PB.bgElevated,
+                      title: Text(
+                        strings.tf('model.deleteTitle', {'name': g.name}),
+                        style: const TextStyle(fontSize: PB.fsLg),
+                      ),
+                      content: Text(
+                        strings.t('model.deleteBody'),
+                        style: TextStyle(
+                          fontSize: PB.fsSm,
+                          color: PB.textSecondary,
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: Text(strings.t('common.cancel')),
+                        ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: PB.danger,
+                          ),
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(strings.t('common.delete')),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok == true) await app.deleteModelGroup(g.id);
+                },
               ),
-              const SizedBox(height: 3),
-              Text(
-                [
-                  strings.tf('model.count', {'n': g.models.length}),
-                  if (g.hasKey)
-                    strings.tf('model.keyMasked', {'key': g.keyMasked})
-                  else
-                    strings.t('model.noKey'),
-                  if (!g.enabled) strings.t('model.groupDisabled'),
-                ].join(' · '),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textTertiary,
+          ],
+        ),
+        Wrap(
+          spacing: 14,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (g.baseUrl.isNotEmpty) Text(g.baseUrl, style: PB.mono(detail)),
+            Text(
+              strings.tf('model.count', {'n': g.models.length}),
+              style: detail,
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  g.hasKey ? LucideIcons.keyRound : LucideIcons.circleAlert,
+                  size: 13,
+                  color: g.hasKey ? PB.textTertiary : PB.warn,
                 ),
-              ),
-              ModelGroupModelSummary(
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    g.hasKey
+                        ? strings.tf('model.keyMasked', {'key': g.keyMasked})
+                        : strings.t('model.noKey'),
+                    style: g.hasKey ? detail : detail.copyWith(color: PB.warn),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        // 摘要独占整行，窄屏下不与编辑、删除按钮争抢宽度。
+        if (g.models.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Material(
+            color: PB.bgInput,
+            borderRadius: BorderRadius.circular(PB.rXl),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: ModelGroupModelSummary(
                 group: g,
                 onEdit: (model) =>
                     _openEditor(context, group: g, modelId: model.id),
               ),
-            ],
-          ),
-        ),
-        TextButton(
-          onPressed: () => _openEditor(context, group: g),
-          child: Text(
-            strings.t('common.edit'),
-            style: const TextStyle(fontSize: PB.fsXs),
-          ),
-        ),
-        // 内置组（从本机配置带出来的）不给删 —— 删了等于把自己踢下线
-        if (!g.builtin)
-          TextButton(
-            onPressed: () async {
-              final app = AppScope.read(context);
-              final ok = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  backgroundColor: PB.bgElevated,
-                  title: Text(
-                    strings.tf('model.deleteTitle', {'name': g.name}),
-                    style: const TextStyle(fontSize: PB.fsLg),
-                  ),
-                  content: Text(
-                    strings.t('model.deleteBody'),
-                    style: TextStyle(
-                      fontSize: PB.fsSm,
-                      color: PB.textSecondary,
-                    ),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: Text(strings.t('common.cancel')),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: PB.danger),
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: Text(strings.t('common.delete')),
-                    ),
-                  ],
-                ),
-              );
-              if (ok == true) await app.deleteModelGroup(g.id);
-            },
-            child: Text(
-              strings.t('common.delete'),
-              style: TextStyle(fontSize: PB.fsXs, color: PB.danger),
             ),
           ),
+        ],
       ],
     );
   }
+
+  Widget _badge(String text, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(PB.rFull),
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        color: color,
+        fontSize: PB.fsXs,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 
   Future<void> _openEditor(
     BuildContext context, {

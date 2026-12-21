@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 设置里的「群聊轮次」区块。
@@ -28,6 +29,8 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
 
   /// 单轮最长几分钟（存的是毫秒，界面给人看分钟）
   final _turnMin = TextEditingController();
+  // 字段在宽屏的 Row 与窄屏的 Column 之间移动时保留输入焦点和选区。
+  final _inputKeys = <TextEditingController, GlobalKey>{};
   bool _dirty = false;
   bool _saving = false;
 
@@ -88,215 +91,118 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
     _fill(state.groupLimits);
     final policy = state.policy;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(
-              LucideIcons.usersRound,
-              size: 15,
-              color: PB.textTertiary,
-            ),
-            const SizedBox(width: 8),
-            Text(
-              strings.t('limits.title'),
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                fontWeight: FontWeight.w600,
-                color: PB.textSecondary,
-              ),
-            ),
-            const Spacer(),
-            if (_dirty)
-              FilledButton(
-                onPressed: _saving ? null : _save,
-                child: Text(
-                  _saving
-                      ? strings.t('common.saving')
-                      : strings.t('common.save'),
+    final hintStyle = TextStyle(
+      fontSize: PB.fsSm,
+      color: PB.textTertiary,
+      height: 1.5,
+    );
+
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.usersRound,
+            title: strings.t('limits.title'),
+            subtitle: strings.t('limits.intro'),
+            actions: [
+              if (_dirty)
+                SettingsAction(
+                  icon: LucideIcons.check,
+                  primary: true,
+                  label: strings.t(_saving ? 'common.saving' : 'common.save'),
+                  onPressed: _saving ? null : _save,
                 ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Container(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            border: Border.all(color: PB.borderTertiary),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                strings.t('limits.intro'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 14),
-              // 第一组：单个 bot 能跑多少（最常调的）
-              _groupTitle(strings.t('limits.groupPerBot')),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _num(
-                    strings.t('limits.turnMinutes'),
-                    _turnMin,
-                    '10',
-                    desc: strings.t('limits.turnMinutesDesc'),
-                  ),
-                  const SizedBox(width: 10),
-                  _num(
-                    strings.t('limits.leadTurns'),
-                    _lead,
-                    '15',
-                    desc: strings.t('limits.leadTurnsDesc'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _num(
-                    strings.t('limits.memberTurns'),
-                    _member,
-                    '15',
-                    desc: strings.t('limits.memberTurnsDesc'),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(child: SizedBox()),
-                ],
-              ),
-              const SizedBox(height: 16),
-              // 第二组：整个任务的兜底上限（很少需要动）
-              _groupTitle(strings.t('limits.groupPerTask')),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _num(
-                    strings.t('limits.runsPerMessage'),
-                    _runs,
-                    '20',
-                    desc: strings.t('limits.runsPerMessageDesc'),
-                  ),
-                  const SizedBox(width: 10),
-                  _num(
-                    strings.t('limits.stepsPerRun'),
-                    _steps,
-                    '30',
-                    desc: strings.t('limits.stepsPerRunDesc'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                strings.t('limits.turnHint'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Divider(height: 1, color: PB.borderTertiary),
-              const SizedBox(height: 14),
-              Text(
-                strings.t('limits.rulesTitle'),
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  fontWeight: FontWeight.w600,
-                  color: PB.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                strings.t('limits.rulesHint'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      strings.t('limits.fileAndCommand'),
-                      style: TextStyle(
-                        fontSize: PB.fsSm,
-                        color: PB.textPrimary,
-                      ),
-                    ),
-                  ),
-                  SegmentedButton<String>(
-                    segments: [
-                      ButtonSegment(
-                        value: 'allow',
-                        label: Text(strings.t('limits.allow')),
-                      ),
-                      ButtonSegment(
-                        value: 'ask',
-                        label: Text(strings.t('limits.ask')),
-                      ),
-                      ButtonSegment(
-                        value: 'deny',
-                        label: Text(strings.t('limits.deny')),
-                      ),
-                    ],
-                    selected: {
-                      policy['dangerous'] == 'deny'
-                          ? 'deny'
-                          : policy['dangerous'] == 'ask'
-                          ? 'ask'
-                          : 'allow',
-                    },
-                    onSelectionChanged: (v) =>
-                        _savePolicy({'dangerous': v.first}),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                strings.t('limits.policyHint'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                value: policy['requireProof'] == true,
-                onChanged: (v) => _savePolicy({'requireProof': v}),
-                title: Text(
-                  strings.t('limits.requireProof'),
-                  style: TextStyle(
-                    fontSize: PB.fsSm,
-                    color: PB.textPrimary,
-                  ),
-                ),
-                subtitle: Text(
-                  strings.t('limits.requireProofHint'),
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: PB.textQuaternary,
-                  ),
-                ),
-              ),
             ],
           ),
-        ),
-      ],
+          const SizedBox(height: 20),
+          _groupTitle(strings.t('limits.groupPerBot')),
+          const SizedBox(height: 10),
+          _numbers([
+            ('limits.turnMinutes', _turnMin, '10'),
+            ('limits.leadTurns', _lead, '15'),
+            ('limits.memberTurns', _member, '15'),
+          ]),
+          const SizedBox(height: 18),
+          _groupTitle(strings.t('limits.groupPerTask')),
+          const SizedBox(height: 10),
+          _numbers([
+            ('limits.runsPerMessage', _runs, '20'),
+            ('limits.stepsPerRun', _steps, '30'),
+          ]),
+          const SizedBox(height: 8),
+          Text(strings.t('limits.turnHint'), style: hintStyle),
+          Divider(height: 32, color: PB.borderTertiary),
+          _groupTitle(strings.t('limits.rulesTitle')),
+          const SizedBox(height: 4),
+          Text(strings.t('limits.rulesHint'), style: hintStyle),
+          const SizedBox(height: 14),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final scale =
+                  MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+              final selector = SegmentedButton<String>(
+                direction: constraints.maxWidth < 280 * scale
+                    ? Axis.vertical
+                    : Axis.horizontal,
+                selectedIcon: const Icon(LucideIcons.check, size: 14),
+                segments: [
+                  for (final action in const ['allow', 'ask', 'deny'])
+                    ButtonSegment(
+                      value: action,
+                      label: Text(
+                        strings.t('limits.$action'),
+                        style: const TextStyle(
+                          fontFamilyFallback: PB.fontFallback,
+                        ),
+                      ),
+                    ),
+                ],
+                selected: {
+                  policy['dangerous'] == 'deny'
+                      ? 'deny'
+                      : policy['dangerous'] == 'ask'
+                      ? 'ask'
+                      : 'allow',
+                },
+                onSelectionChanged: (v) => _savePolicy({'dangerous': v.first}),
+              );
+              final label = Text(
+                strings.t('limits.fileAndCommand'),
+                style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
+              );
+              if (constraints.maxWidth >= 550 * scale) {
+                return Row(
+                  children: [
+                    Expanded(child: label),
+                    selector,
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [label, const SizedBox(height: 8), selector],
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+          Text(strings.t('limits.policyHint'), style: hintStyle),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: policy['requireProof'] == true,
+            onChanged: (v) => _savePolicy({'requireProof': v}),
+            title: Text(
+              strings.t('limits.requireProof'),
+              style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
+            ),
+            subtitle: Text(
+              strings.t('limits.requireProofHint'),
+              style: hintStyle,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -304,64 +210,79 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
   Widget _groupTitle(String text) => Text(
     text,
     style: TextStyle(
-      fontSize: PB.fsXxs,
+      fontSize: PB.fsBase,
       fontWeight: FontWeight.w600,
-      color: PB.textTertiary,
+      color: PB.textPrimary,
     ),
   );
 
-  /// 一个数字输入项。
-  ///
-  /// [desc] 是这个数到底管什么 —— 光有名字（"负责人一次发言跑几步"）
-  /// 用户还是不知道几步算多、几步算少，必须给一句具体的。
-  Widget _num(
-    String label,
-    TextEditingController c,
-    String hint, {
-    String? desc,
-  }) {
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: PB.fsXxs, color: PB.textTertiary),
+  /// 宽屏分别对齐各列的标签、输入框和说明。窄屏按参数依次排，保留控制器。
+  Widget _numbers(List<(String, TextEditingController, String)> fields) {
+    final strings = L10n.s(context);
+    final scale = MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+    final tiles = [
+      for (final (key, controller, hint) in fields)
+        (
+          label: Text(
+            strings.t(key),
+            style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
           ),
-          const SizedBox(height: 4),
-          TextField(
-            controller: c,
-            keyboardType: TextInputType.number,
-            onChanged: (_) {
-              if (!_dirty) setState(() => _dirty = true);
-            },
-            style: const TextStyle(fontSize: PB.fsSm),
-            decoration: InputDecoration(
-              hintText: hint,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 10,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(PB.rLg),
-                borderSide: BorderSide(color: PB.borderSecondary),
-              ),
+          input: _num(controller, hint),
+          desc: Text(
+            strings.t('${key}Desc'),
+            style: TextStyle(
+              fontSize: PB.fsXs,
+              color: PB.textTertiary,
+              height: 1.5,
             ),
           ),
-          if (desc != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              desc,
-              style: TextStyle(
-                fontSize: PB.fsXxs,
-                color: PB.textQuaternary,
-                height: 1.45,
+        ),
+    ];
+    Widget line(List<Widget> children) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 14,
+      children: [for (final child in children) Expanded(child: child)],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 190 * fields.length * scale) {
+          return Column(
+            spacing: 5,
+            children: [
+              line([for (final tile in tiles) tile.label]),
+              line([for (final tile in tiles) tile.input]),
+              line([for (final tile in tiles) tile.desc]),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 14,
+          children: [
+            for (final tile in tiles)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 5,
+                children: [tile.label, tile.input, tile.desc],
               ),
-            ),
           ],
-        ],
-      ),
+        );
+      },
     );
   }
+
+  Widget _num(TextEditingController c, String hint) => TextField(
+    key: _inputKeys.putIfAbsent(c, GlobalKey.new),
+    controller: c,
+    keyboardType: TextInputType.number,
+    onChanged: (_) {
+      if (!_dirty) setState(() => _dirty = true);
+    },
+    style: const TextStyle(fontSize: PB.fsBase),
+    decoration: InputDecoration(
+      hintText: hint,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    ),
+  );
 }

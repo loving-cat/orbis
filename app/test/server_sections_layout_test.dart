@@ -1,0 +1,154 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/decision_mode.dart';
+import 'package:pi_bot/l10n/l10n.dart';
+import 'package:pi_bot/models.dart';
+import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/theme.dart';
+import 'package:pi_bot/widgets/decision_section.dart';
+import 'package:pi_bot/widgets/group_limits_section.dart';
+import 'package:pi_bot/widgets/model_group_editor.dart';
+
+class _State extends AppState {
+  Map<String, dynamic>? savedLimits;
+  Map<String, dynamic>? savedPolicy;
+
+  @override
+  Future<void> saveGroupLimits(Map<String, dynamic> patch) async {
+    savedLimits = patch;
+  }
+
+  @override
+  Future<void> savePolicy(Map<String, dynamic> patch) async {
+    savedPolicy = patch;
+  }
+}
+
+void main() {
+  late _State state;
+
+  setUp(() => state = _State());
+  tearDown(() => state.dispose());
+
+  Future<void> show(
+    WidgetTester tester,
+    Widget child, {
+    double width = 860,
+  }) async {
+    final locale = LocaleController(initial: AppLanguage.en);
+    addTearDown(locale.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(Size(width, 920));
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: L10n(
+          controller: locale,
+          child: MaterialApp(
+            theme: PB.theme(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  testWidgets('模型摘要在窄屏独占整行，删除入口只属于自定义组', (tester) async {
+    state.modelGroups = [
+      ModelGroup(
+        id: 'default',
+        name: 'Built-in',
+        baseUrl: 'https://example.com/v1',
+        builtin: true,
+        hasKey: true,
+        keyMasked: 'ab…cd',
+      ),
+      ModelGroup(
+        id: 'custom',
+        name: 'Second',
+        baseUrl: 'https://example.org/v1',
+        models: [ModelSpec(id: 'reasoning')],
+      ),
+    ];
+    await show(tester, const ModelGroupsSection(), width: 320);
+    final summary = find.byKey(
+      const ValueKey('model-summary-custom-reasoning'),
+    );
+    expect(tester.getSize(summary).width, greaterThan(230));
+    expect(find.text('In use'), findsOneWidget);
+    expect(find.textContaining('ab…cd'), findsOneWidget);
+    expect(find.text('Edit'), findsNWidgets(2));
+    final delete = find.byTooltip('Delete');
+    expect(delete, findsOneWidget);
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete "Second"?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Second'), findsOneWidget);
+  });
+
+  testWidgets('群聊参数宽屏同排，窄屏分行仍能保存正在编辑的分钟数', (tester) async {
+    await show(tester, const GroupLimitsSection());
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(5));
+    double top(int i) => tester.getTopLeft(fields.at(i)).dy;
+    expect(top(2), top(0));
+    await tester.enterText(fields.first, '23');
+    await tester.binding.setSurfaceSize(const Size(320, 920));
+    await tester.pumpAndSettle();
+    expect(top(1), greaterThan(top(0)));
+    final field = tester.widget<EditableText>(find.byType(EditableText).first);
+    expect(field.focusNode.hasFocus, isTrue, reason: '窗口缩窄后继续编辑原字段');
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    expect(state.savedLimits?['turnMaxMs'], 23 * 60000);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('官方快速决策地址与模型在窄屏分行，调整宽度不丢失密钥输入', (tester) async {
+    await show(tester, const DecisionSection());
+    double top(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(top(kDecisionOfficialModel), top(kDecisionOfficialBaseUrl));
+    final key = find.byType(TextField);
+    await tester.enterText(key, 'sample-value');
+    await tester.binding.setSurfaceSize(const Size(320, 920));
+    await tester.pumpAndSettle();
+    expect(
+      top(kDecisionOfficialModel),
+      greaterThan(top(kDecisionOfficialBaseUrl)),
+    );
+    final field = tester.widget<TextField>(key);
+    expect(field.obscureText, isTrue);
+    expect(field.controller!.text, 'sample-value');
+    expect(find.text('Save'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('放大字号后文件权限在小屏纵向排列，选中只读仍写入 deny', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await show(tester, const GroupLimitsSection(), width: 320);
+    final readOnly = find.text('Read-only');
+    expect(
+      tester.getTopLeft(readOnly).dy,
+      greaterThan(tester.getTopLeft(find.text('Ask first')).dy),
+    );
+    await tester.ensureVisible(readOnly);
+    await tester.tap(readOnly);
+    await tester.pump();
+    expect(state.savedPolicy, {'dangerous': 'deny'});
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+}

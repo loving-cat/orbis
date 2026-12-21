@@ -5,6 +5,7 @@ import '../decision_mode.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 设置里的「快速决策」区块。
@@ -78,10 +79,18 @@ class _DecisionSectionState extends State<DecisionSection> {
     if (saved == null) return;
     final stillHasKey = state.decision['hasApiKey'] == true;
     if (hadKey && !stillHasKey) {
-      toast(context, L10n.s(context).t('decision.keyCleared'), kind: ToastKind.error);
+      toast(
+        context,
+        L10n.s(context).t('decision.keyCleared'),
+        kind: ToastKind.error,
+      );
       return;
     }
-    toast(context, L10n.s(context).t('decision.saved'), kind: ToastKind.success);
+    toast(
+      context,
+      L10n.s(context).t('decision.saved'),
+      kind: ToastKind.success,
+    );
   }
 
   Future<void> _save() async {
@@ -181,215 +190,220 @@ class _DecisionSectionState extends State<DecisionSection> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(
-              s.t('decision.title'),
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                fontWeight: FontWeight.w600,
-                color: PB.textSecondary,
-              ),
-            ),
-            const Spacer(),
-            if (_dirty)
-              FilledButton(
-                onPressed: _saving ? null : _save,
-                child: Text(
-                  _saving ? s.t('common.saving') : s.t('common.save'),
+    final hintStyle = TextStyle(
+      fontSize: PB.fsSm,
+      color: PB.textTertiary,
+      height: 1.5,
+    );
+
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.zap,
+            title: s.t('decision.title'),
+            subtitle: s.t('decision.intro'),
+            color: PB.warn,
+            actions: [
+              if (_dirty)
+                SettingsAction(
+                  icon: LucideIcons.check,
+                  primary: true,
+                  label: s.t(_saving ? 'common.saving' : 'common.save'),
+                  onPressed: _saving ? null : _save,
                 ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Container(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            border: Border.all(color: PB.borderTertiary),
+            ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.t('decision.intro'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.t('decision.enable'),
-                          style: TextStyle(
-                            fontSize: PB.fsSm,
-                            color: PB.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _enabled
-                              ? s.t('decision.enabledHint')
-                              : s.t('decision.disabledHint'),
-                          style: TextStyle(
-                            fontSize: PB.fsXxs,
-                            color: PB.textQuaternary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Switch(
-                    value: _enabled,
-                    onChanged: _saving ? null : (v) => _patch({'enabled': v}),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                s.t('decision.mode'),
-                style: TextStyle(fontSize: PB.fsXxs, color: PB.textTertiary),
-              ),
-              const SizedBox(height: 6),
-              SegmentedButton<String>(
-                segments: [
-                  ButtonSegment(
-                    value: 'typesafe',
-                    label: Text(s.t('decision.modeTypesafe')),
-                  ),
-                  ButtonSegment(
-                    value: 'custom',
-                    label: Text(s.t('decision.modeCustom')),
-                  ),
-                ],
-                selected: {_custom ? 'custom' : 'typesafe'},
-                onSelectionChanged: _saving
-                    ? null
-                    : (v) => _patch({'mode': v.first}),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _custom
-                    ? s.t('decision.modeCustomHint')
-                    : s.t('decision.modeTypesafeHint'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                  height: 1.5,
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (_custom) ...[
-                _field(
-                  label: s.t('decision.url'),
-                  hint: 'https://your-service/v1',
-                  controller: _url,
-                ),
-                const SizedBox(height: 10),
-              ] else ...[
-                // 官方模式把固定值显示出来：用户知道它连的是哪，但改不了。
-                // 改不了不是防他，是防他填错一个 /v1 就全是 404 还查不出原因。
-                _readonly(
-                  context,
-                  label: s.t('decision.url'),
-                  value: kDecisionOfficialBaseUrl,
-                ),
-                const SizedBox(height: 10),
-                _readonly(
-                  context,
-                  label: s.t('decision.model'),
-                  value: kDecisionOfficialModel,
-                ),
-                const SizedBox(height: 10),
-              ],
-              _field(
-                label: s.t('decision.key'),
-                hint: _hasKey ? s.t('decision.keySaved') : 'sk-...',
-                controller: _key,
-                obscure: true,
-              ),
-              if (_custom) ...[
-                const SizedBox(height: 10),
-                _field(
-                  label: s.t('decision.model'),
-                  hint: s.t('decision.modelHint'),
-                  controller: _model,
-                ),
-              ],
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _probing ? null : _probe,
-                    icon: _probing
-                        ? const SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(LucideIcons.zap, size: 14),
-                    label: Text(
-                      _probing ? s.t('decision.probing') : s.t('decision.probe'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _custom
-                          ? s.t('decision.probeNoteCustom')
-                          : s.t('decision.probeNote'),
-                      style: TextStyle(
-                        fontSize: PB.fsXxs,
-                        color: PB.textQuaternary,
-                        height: 1.4,
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _enabled,
+            onChanged: _saving ? null : (v) => _patch({'enabled': v}),
+            title: Text(
+              s.t('decision.enable'),
+              style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
+            ),
+            subtitle: Text(
+              _enabled
+                  ? s.t('decision.enabledHint')
+                  : s.t('decision.disabledHint'),
+              style: hintStyle,
+            ),
+          ),
+          Divider(height: 24, color: PB.borderTertiary),
+          _modeSelector(s, hintStyle),
+          const SizedBox(height: 18),
+          if (_custom)
+            _field(
+              label: s.t('decision.url'),
+              hint: 'https://your-service/v1',
+              controller: _url,
+            )
+          else
+            // 官方模式把固定值显示出来：用户知道它连的是哪，但改不了。
+            // 改不了不是防他，是防他填错一个 /v1 就全是 404 还查不出原因。
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final scale =
+                    MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+                final wide = constraints.maxWidth >= 520 * scale;
+                final width = wide
+                    ? (constraints.maxWidth - 14) / 2
+                    : constraints.maxWidth;
+                return Wrap(
+                  runSpacing: 14,
+                  spacing: 14,
+                  children: [
+                    SizedBox(
+                      width: width,
+                      child: _readonly(
+                        label: s.t('decision.url'),
+                        value: kDecisionOfficialBaseUrl,
                       ),
                     ),
-                  ),
-                ],
+                    SizedBox(
+                      width: width,
+                      child: _readonly(
+                        label: s.t('decision.model'),
+                        value: kDecisionOfficialModel,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          const SizedBox(height: 14),
+          _field(
+            label: s.t('decision.key'),
+            hint: _hasKey ? s.t('decision.keySaved') : 'sk-...',
+            controller: _key,
+            obscure: true,
+          ),
+          if (_custom) ...[
+            const SizedBox(height: 14),
+            _field(
+              label: s.t('decision.model'),
+              hint: s.t('decision.modelHint'),
+              controller: _model,
+            ),
+          ],
+          const SizedBox(height: 14),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _probing ? null : _probe,
+                icon: _probing
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(LucideIcons.zap, size: 14),
+                label: Text(
+                  _probing ? s.t('decision.probing') : s.t('decision.probe'),
+                ),
+              ),
+              Text(
+                _custom
+                    ? s.t('decision.probeNoteCustom')
+                    : s.t('decision.probeNote'),
+                style: hintStyle,
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _modeSelector(AppStrings s, TextStyle hintStyle) {
+    final description = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          s.t('decision.mode'),
+          style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          _custom
+              ? s.t('decision.modeCustomHint')
+              : s.t('decision.modeTypesafeHint'),
+          style: hintStyle,
         ),
       ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+        final selector = SegmentedButton<String>(
+          direction: constraints.maxWidth < 280 * scale
+              ? Axis.vertical
+              : Axis.horizontal,
+          selectedIcon: const Icon(LucideIcons.check, size: 14),
+          segments: [
+            ButtonSegment(
+              value: 'typesafe',
+              label: Text(
+                s.t('decision.modeTypesafe'),
+                style: const TextStyle(fontFamilyFallback: PB.fontFallback),
+              ),
+            ),
+            ButtonSegment(
+              value: 'custom',
+              label: Text(
+                s.t('decision.modeCustom'),
+                style: const TextStyle(fontFamilyFallback: PB.fontFallback),
+              ),
+            ),
+          ],
+          selected: {_custom ? 'custom' : 'typesafe'},
+          onSelectionChanged: _saving ? null : (v) => _patch({'mode': v.first}),
+        );
+        if (constraints.maxWidth >= 620 * scale) {
+          return Row(
+            children: [
+              Expanded(child: description),
+              const SizedBox(width: 16),
+              selector,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [description, const SizedBox(height: 10), selector],
+        );
+      },
     );
   }
 
   /// 只读展示（官方模式下地址和模型名是固定的）。
-  Widget _readonly(
-    BuildContext context, {
-    required String label,
-    required String value,
-  }) {
+  Widget _readonly({required String label, required String value}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           label,
-          style: TextStyle(fontSize: PB.fsXxs, color: PB.textTertiary),
+          style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
         ),
         const SizedBox(height: 4),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           decoration: BoxDecoration(
-            color: PB.bgHover,
+            color: PB.bgApp,
             borderRadius: BorderRadius.circular(PB.rLg),
             border: Border.all(color: PB.borderTertiary),
           ),
           child: Text(
             value,
-            style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
+            style: PB.mono(
+              TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
+            ),
           ),
         ),
       ],
@@ -407,7 +421,7 @@ class _DecisionSectionState extends State<DecisionSection> {
       children: [
         Text(
           label,
-          style: TextStyle(fontSize: PB.fsXxs, color: PB.textTertiary),
+          style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
         ),
         const SizedBox(height: 4),
         TextField(
@@ -416,7 +430,7 @@ class _DecisionSectionState extends State<DecisionSection> {
           onChanged: (_) {
             if (!_dirty) setState(() => _dirty = true);
           },
-          style: const TextStyle(fontSize: PB.fsSm),
+          style: const TextStyle(fontSize: PB.fsBase),
           decoration: InputDecoration(
             hintText: hint,
             isDense: true,

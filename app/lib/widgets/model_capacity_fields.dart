@@ -642,7 +642,10 @@ class ModelGroupModelSummary extends StatelessWidget {
           TextButton(
             key: ValueKey('model-summary-${group.id}-${model.id}'),
             onPressed: () => onEdit(model),
-            style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+            style: TextButton.styleFrom(
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -653,10 +656,7 @@ class ModelGroupModelSummary extends StatelessWidget {
                           'name': model.name,
                           'id': model.id,
                         }),
-                  style: TextStyle(
-                    fontSize: PB.fsXs,
-                    color: PB.textSecondary,
-                  ),
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
                 Text(
                   strings.tf('model.summary', {
@@ -664,10 +664,7 @@ class ModelGroupModelSummary extends StatelessWidget {
                     'output': _tokens(strings, model.maxTokens),
                     'thinking': _thinking(strings, model),
                   }),
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: PB.textQuaternary,
-                  ),
+                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary, height: 1.6),
                 ),
               ],
             ),
