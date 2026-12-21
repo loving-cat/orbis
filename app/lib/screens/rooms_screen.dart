@@ -26,6 +26,7 @@ import 'pair_screen.dart';
 import '../widgets/theme_toggle_button.dart';
 import '../widgets/blob_avatar.dart';
 import '../widgets/main_bot_mark.dart';
+import '../widgets/mobile_main_bot.dart';
 import '../widgets/floating_menu.dart';
 import '../widgets/skeleton.dart';
 import 'bots_screen.dart';
@@ -305,12 +306,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
       body: ListenableBuilder(
         listenable: state.taskRuns,
         builder: (context, _) {
-          final visibleAll = state.rooms.where((r) => !r.hidden).toList();
+          final main = MobileMainBot.selected(state);
+          final fixed = main == null ? null : state.rooms.where((r) => MobileMainBot.matches(r, main)).firstOrNull;
+          final visible = state.rooms.any((r) => !r.hidden);
           final pendingList = collectPendingRoomActions(state);
           final pendingMap = {
             for (final item in pendingList) item.room.id: item,
           };
-          final showFilters = visibleAll.isNotEmpty || _filter != _RoomFilter.all;
+          final showFilters = visible || _filter != _RoomFilter.all;
 
           final matched = state.rooms.where(
             (r) => _matchesQuery(r, state, _query),
@@ -324,9 +327,16 @@ class _RoomsScreenState extends State<RoomsScreen> {
               _RoomFilter.pending => pendingMap.containsKey(r.id),
             };
           }).toList();
-          final hidden = matched.where((r) => r.hidden).toList();
+          final hidden = matched.where((r) => r.hidden && r.id != fixed?.id).toList();
+          final empty = rooms.isEmpty && (main == null || _query.isNotEmpty || _filter != _RoomFilter.all);
+          // 用原会话 key 和同一行组件，固定时继续显示实时未读、审批和忙碌状态。
+          Widget row(Room r) => _RoomRow(
+            key: ValueKey(r.id), room: r, sidebar: widget.embedded, state: state,
+            pending: pendingMap[r.id], selected: widget.selectedId == r.id,
+            onOpen: _openRoom, fixed: r.id == fixed?.id,
+          );
 
-          return RefreshIndicator(
+          final list = RefreshIndicator(
             color: PB.colors(context).accent,
             backgroundColor: PB.bgElevated,
             onRefresh: () => state.refresh(),
@@ -354,12 +364,12 @@ class _RoomsScreenState extends State<RoomsScreen> {
                         pendingCount: pendingList.length,
                         onSelect: (next) => setState(() => _filter = next),
                       ),
-                    if (rooms.isEmpty &&
+                    if (empty &&
                         _query.isEmpty &&
                         _filter == _RoomFilter.all &&
                         state.link != LinkState.online)
                       const RoomListSkeleton()
-                    else if (rooms.isEmpty)
+                    else if (empty)
                       Padding(
                         padding: const EdgeInsets.only(top: 110),
                         child: Column(
@@ -385,7 +395,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                                   : _filter == _RoomFilter.pending
                                   ? s.t('rooms.pendingEmpty')
                                   : (_filter != _RoomFilter.all &&
-                                            visibleAll.isNotEmpty
+                                            visible
                                         ? s.t('rooms.filterEmpty')
                                         : s.t('rooms.empty')),
                               style: TextStyle(
@@ -407,18 +417,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                           ],
                         ),
                       ),
-                    for (final room in rooms)
-                      _RoomRow(
-                        // 按会话 id 加 key：列表重排（新消息把会话顶上来）时
-                        // 元素跟着挪，而不是整行销毁重建（会重播 hover/动画状态）
-                        key: ValueKey(room.id),
-                        room: room,
-                        sidebar: widget.embedded,
-                        state: state,
-                        pending: pendingMap[room.id],
-                        selected: widget.selectedId == room.id,
-                        onOpen: _openRoom,
-                      ),
+                    for (final room in rooms) if (room.id != fixed?.id) row(room),
                     if (hidden.isNotEmpty)
                       _HiddenRow(
                         count: hidden.length,
@@ -428,6 +427,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
                 ),
               ),
             ),
+          );
+          return main == null ? list : MobileMainBot(
+            bot: main, room: fixed, state: state, row: row, onOpen: _openRoom, child: list,
           );
         },
       ),
@@ -800,6 +802,7 @@ class _RoomRow extends StatefulWidget {
     required this.state,
     required this.onOpen,
     this.pending,
+    required this.fixed,
     this.selected = false,
   });
 
@@ -808,6 +811,7 @@ class _RoomRow extends StatefulWidget {
   final AppState state;
   final void Function(Room room) onOpen;
   final PendingRoomAction? pending;
+  final bool fixed;
   final bool selected;
 
   @override
@@ -830,9 +834,7 @@ class _RoomRowState extends State<_RoomRow> {
     final state = widget.state;
     final last = room.lastMessage;
     final busy = state.typing[room.id] == true;
-    final bot = state.botById(
-      room.botIds.isNotEmpty ? room.botIds.first : null,
-    );
+    final bot = state.botById(room.botIds.firstOrNull);
     final branded = bot != null && bot.isMain && usesOrbisMark(bot.emoji);
     final s = L10n.s(context);
     final noMessages = s.t('rooms.noMessages');
@@ -942,14 +944,8 @@ class _RoomRowState extends State<_RoomRow> {
                           )
                         else
                           BlobAvatar(
-                            seed: room.botIds.isNotEmpty
-                                ? room.botIds.first
-                                : room.id,
-                            color: PB.colorFor(
-                              room.botIds.isNotEmpty
-                                  ? room.botIds.first
-                                  : room.id,
-                            ),
+                            seed: room.botIds.firstOrNull ?? room.id,
+                            color: PB.colorFor(room.botIds.firstOrNull ?? room.id),
                             emoji: branded ? null : bot?.emoji,
                             size: 46,
                             animate: false,
@@ -1210,14 +1206,12 @@ class _RoomRowState extends State<_RoomRow> {
   Future<void> _roomMenu(BuildContext context, Room room, Offset at) async {
     final s = L10n.s(context);
     final state = widget.state;
-    final bot = state.botById(
-      room.botIds.isNotEmpty ? room.botIds.first : null,
-    );
+    final bot = state.botById(room.botIds.firstOrNull);
     await showFloatingMenu(
       context: context,
       at: at,
       entries: [
-        FloatingMenuEntry(
+        if (!widget.fixed) FloatingMenuEntry(
           icon: room.pinned ? LucideIcons.pinOff : LucideIcons.pin,
           label: room.pinned ? s.t('rooms.unpin') : s.t('rooms.pin'),
           onTap: () => state.updateRoom(room.id, {'pinned': !room.pinned}),
@@ -1242,7 +1236,7 @@ class _RoomRowState extends State<_RoomRow> {
             toast(context, s.t('rooms.idCopied'));
           },
         ),
-        FloatingMenuEntry(
+        if (!widget.fixed) FloatingMenuEntry(
           icon: room.hidden ? LucideIcons.eye : LucideIcons.eyeOff,
           label: room.hidden ? s.t('rooms.unhide') : s.t('rooms.hide'),
           onTap: () => state.updateRoom(room.id, {'hidden': !room.hidden}),

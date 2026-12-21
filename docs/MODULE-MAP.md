@@ -331,7 +331,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（259 个文件）
+### 客户端 `app/lib`（260 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -529,6 +529,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/message_anchor_rail.dart` | 聊天区右侧的滑轮式滚动条（可拖拽） |
 | `app/lib/widgets/mobile_alert_popup.dart` | /// 测试用：强制按移动端渲染（避免依赖真实平台） |
 | `app/lib/widgets/mobile_connect_section.dart` | 手机端「连接」页：我连的是哪台电脑 / 是不是加密 / 怎么换一台 |
+| `app/lib/widgets/mobile_main_bot.dart` | 手机主控入口固定在滚动区之外，不覆盖服务端的隐藏与置顶偏好 |
 | `app/lib/widgets/model_capacity_fields.dart` | 模型卡片只展示和回传输入 |
 | `app/lib/widgets/model_editor_directory.dart` | 模型组编辑器的目录和工作区 |
 | `app/lib/widgets/model_editor_fields.dart` | 模型连接与容量编辑共用的标签和输入区，必填字段和可选字段保持同一基线 |
