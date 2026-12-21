@@ -319,6 +319,38 @@ test('★ 覆盖不许改能力字段 —— 走 store 也拦得住', () => {
   assert.equal(store.botOverride(bot.id), null);
 });
 
+test('ensureSession 按有效模型和思考覆盖复用，覆盖变更只重建一次', async () => {
+  const bot = store.createBot({ name: 'override-cache', thinking: 'low' });
+  const room = store.ensureDm(bot.id);
+  const build = createSessionBuilder({ runner, sessionApi, resolveModel: id => ({...runner.model,id}), modelLabel: () => 'fixture' });
+  let builds = 0;
+  runner.__buildSession = (...args) => {
+    // 防止回归版无限递归，超过必要的两次就让测试失败。
+    assert.ok(++builds <= 2, '覆盖未变化却持续重建');
+    return build(...args);
+  };
+  const set = (model, thinking) => store.setBotOverride({ botId:bot.id, values:{model, thinking} });
+  set('override-a', 'high');
+  const first = await runner.ensureSession(room.id, bot.id);
+  assert.equal(first.bot.model, 'override-a');
+  assert.equal(first.bot.thinking, 'high');
+  first.busy = false;
+  assert.equal(await runner.ensureSession(room.id, bot.id), first);
+  assert.equal(builds, 1);
+  first.busy = false;
+  set('override-b', 'medium');
+  assert.equal(first.configurationCurrent(), false);
+  const next = await runner.ensureSession(room.id, bot.id);
+  assert.notEqual(next, first);
+  assert.equal(next.bot.model, 'override-b');
+  assert.equal(next.bot.thinking, 'medium');
+  assert.equal(next.configurationCurrent(), true);
+  assert.equal(builds, 2);
+  next.busy = false;
+  store.clearBotOverride(bot.id);
+  assert.equal(next.configurationCurrent(), false);
+});
+
 await runAll();
 clearTimeout(store.saveTimer);
 const failed = results.filter((r) => !r.ok);

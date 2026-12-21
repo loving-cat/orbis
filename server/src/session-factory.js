@@ -559,7 +559,7 @@ export function createSessionBuilder({
       session,
       bot,
       configurationCurrent: () => roleKey ===
-        roleConfigurationKey(store.getRoom(roomId), store.getBot(botId))
+        roleConfigurationKey(store.getRoom(roomId), applyBotOverride(store.getBot(botId), store.botOverride(botId)))
         // ★ MCP 挂载状态也是"这份会话够不够新"的一部分：
         //   会话建好后用户才给 Bot 挂上 MCP → 这版会话里没有沙箱命令工具，
         //   再复用它就是「有外部能力却没沙箱」。判成过期，让它重建。
