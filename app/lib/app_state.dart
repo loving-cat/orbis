@@ -40,6 +40,7 @@ import 'update_info.dart';
 import 'typing_restore.dart';
 
 part 'room_activity.dart';
+part 'bot_roster.dart';
 part 'settings_writer.dart';
 
 /// 全局状态：连接、房间、消息、流式输出。
@@ -2262,10 +2263,7 @@ class AppState extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(Room.fromJson)
           .toList();
-      bots = ((res['bots'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(Bot.fromJson)
-          .toList();
+      if (current('bots')) _applyRoster(res, read);
       rooms.sort(_roomOrder);
       if (current('group')) {
         modelGroups = ((res['modelGroups'] as List?) ?? const [])
@@ -2985,16 +2983,17 @@ class AppState extends ChangeNotifier {
     String? thinking,
   }) async {
     try {
-      final res = await api?.post('/api/bots', {
+      final client = api;
+      final res = await client?.post('/api/bots', {
         'name': name,
         'persona': persona,
         if (emoji != null) 'emoji': emoji,
         if (model != null) 'model': model,
         if (thinking != null) 'thinking': thinking,
       });
+      if (client == null || !_settingsCurrent(client)) return null;
       final bot = Bot.fromJson((res?['bot'] as Map).cast<String, dynamic>());
-      bots = [...bots, bot];
-      _notify();
+      applyBotUpdate(bot);
       return bot;
     } catch (err) {
       lastError = '$err';
@@ -3005,8 +3004,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteBot(String botId) async {
     try {
-      await api?.delete('/api/bots/$botId');
-      bots = bots.where((b) => b.id != botId).toList();
+      final client = api;
+      if (client == null) return;
+      await client.delete('/api/bots/$botId');
+      if (!_settingsCurrent(client)) return;
+      _removeBot(botId);
       _notify();
     } catch (err) {
       lastError = '$err';
@@ -3015,32 +3017,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> updateBot(String botId, Map<String, dynamic> patch) async {
-    final client = api;
-    if (client == null || _disposed) {
-      if (!_disposed) {
-        lastError = '服务未连接，无法保存';
-        _notify();
-      }
-      return;
-    }
-    try {
-      final response = await client.patch('/api/bots/$botId', patch);
-      if (_disposed || !identical(api, client)) return;
-      final saved = response['bot'];
-      if (saved is! Map<String, dynamic> || saved['id'] != botId) {
-        throw const FormatException('服务端未返回已保存的 Bot');
-      }
-      lastError = null;
-      applyBotUpdate(Bot.fromJson(saved));
-      await refresh();
-      return;
-    } catch (err) {
-      if (_disposed || !identical(api, client)) return;
-      lastError = '$err';
-      _notify();
-      return;
-    }
+    await updateBotConfirmed(botId, patch);
   }
+
+  Future<Bot?> updateBotConfirmed(String botId, Map<String, dynamic> patch) => _patchBot(botId, patch);
 
   /// 保存 Bot 并报告结果；失败保留错误，连接切换不确认旧请求。
   Future<bool> tryUpdateBot(String botId, Map<String, dynamic> patch) async {
@@ -3064,11 +3044,6 @@ class AppState extends ChangeNotifier {
     _upsertBot(bot);
     connectionsRevision++;
     _notify();
-  }
-
-  void _upsertBot(Bot bot) {
-    final index = bots.indexWhere((item) => item.id == bot.id);
-    bots = index < 0 ? [...bots, bot] : ([...bots]..[index] = bot);
   }
 
   // ---------------------------------------------------------------- WS
@@ -3298,10 +3273,7 @@ class AppState extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(Room.fromJson)
             .toList();
-        bots = ((ev['bots'] as List?) ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(Bot.fromJson)
-            .toList();
+        _applyRoster(ev, ++_settingSequence);
         rooms.sort(_roomOrder);
         _streamTicks.clear();
         final open = _openRoomId;
@@ -3782,7 +3754,7 @@ class AppState extends ChangeNotifier {
       case 'bot.deleted':
         connectionsRevision++;
         final botId = ev['botId'] as String?;
-        if (botId != null) bots = bots.where((b) => b.id != botId).toList();
+        if (botId != null) _removeBot(botId);
         break;
 
       case 'error':

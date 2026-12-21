@@ -14,6 +14,7 @@ ModelSelectionSave botModelSelection(AppState state, Bot bot) {
     initialValue: bot.model ?? '',
     save: (value) async {
       if (api == null) throw StateError('未连接服务端');
+      final before = state.botById(id);
       final response = await api.patch('/api/bots/${Uri.encodeComponent(id)}', {
         'model': value,
       });
@@ -24,7 +25,9 @@ ModelSelectionSave botModelSelection(AppState state, Bot bot) {
       if (updated.id != id || confirmed.isEmpty != value.isEmpty) {
         throw StateError('模型保存响应不一致');
       }
-      if (identical(state.api, api)) state.applyBotUpdate(updated);
+      if (identical(state.api, api) && identical(state.botById(id), before)) {
+        state.applyBotUpdate(updated);
+      }
       return confirmed;
     },
   );
@@ -43,9 +46,8 @@ ModelSelectionSave botThinkingSelection(AppState state, Bot bot) {
     save: (level) async {
       // 这笔可能在面板关闭或换服后才出队，不能把旧选择发给新服务。
       if (!identical(state.api, api)) throw StateError('服务端已切换');
-      await state.updateBot(id, {'thinking': level});
-      // updateBot 内部处理请求失败，最终以花名册中已确认的档位为准。
-      if (!identical(state.api, api) || state.botById(id)?.thinking != level) {
+      final saved = await state.updateBotConfirmed(id, {'thinking': level});
+      if (!identical(state.api, api) || saved?.thinking != level) {
         throw StateError('思考等级保存未确认');
       }
       return level;

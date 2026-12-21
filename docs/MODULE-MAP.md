@@ -331,7 +331,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（255 个文件）
+### 客户端 `app/lib`（256 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -346,6 +346,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/badge_summary.dart` | 一次角标汇总：未读消息 + 待审批 + 待用户拍板的任务 |
 | `app/lib/bot_appearance_save.dart` | 外观保存绑定到原连接 |
 | `app/lib/bot_model_selection.dart` | 将模型写入队列绑定到原服务端和 Bot，成功响应只回写仍相同的连接 |
+| `app/lib/bot_roster.dart` | 花名册快照、推送与单次保存回执分开处理，既防止旧读取回滚，也避免误报保存失败 |
 | `app/lib/browser_navigation.dart` | 网络主框架地址的比较键 |
 | `app/lib/browser_pane_state.dart` | 展示栏状态、完整导航历史与多栏活动顺序 |
 | `app/lib/browser_platform_policy.dart` | 桌面展示栏的网页导航与原生资源限制 |

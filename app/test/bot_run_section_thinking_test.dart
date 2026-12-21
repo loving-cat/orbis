@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/api.dart';
+import 'package:pi_bot/bot_model_selection.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';
@@ -25,11 +26,14 @@ class _SlowState extends AppState {
   final List<Map<String, dynamic>> patches = [];
 
   @override
-  Future<void> updateBot(String botId, Map<String, dynamic> patch) async {
+  Future<Bot?> updateBotConfirmed(
+    String botId,
+    Map<String, dynamic> patch,
+  ) async {
     patches.add(Map.of(patch));
     await gate.future;
     final thinking = patch['thinking'] as String?;
-    if (thinking == null) return;
+    if (thinking == null) return null;
     // 模拟服务端已保存：本地花名册换成新档位（真实实现走 applyBotUpdate + refresh）
     bots = [
       for (final b in bots)
@@ -45,6 +49,7 @@ class _SlowState extends AppState {
           b,
     ];
     notifyListeners();
+    return botById(botId);
   }
 }
 
@@ -98,7 +103,10 @@ class _DelayedApi extends Api {
 
   @override
   Future<Map<String, dynamic>> patch(String path, Map<String, dynamic> body) {
-    writes.add((path.split('/').last, body['thinking'] as String));
+    writes.add((
+      path.split('/').last,
+      (body['thinking'] ?? body['model']) as String,
+    ));
     replies.add(Completer());
     return replies.last.future;
   }
@@ -147,6 +155,53 @@ void main() {
         ..bots = [for (final id in api.levels.keys) Bot.fromJson(api.bot(id))];
     });
     tearDown(() => state.dispose());
+
+    test('模型 PATCH 已确认，但不应覆盖等待中的较新 WS 推送', () async {
+      final save = botModelSelection(state, state.bots.first);
+      final done = save.select('model-a');
+      state.applyServerEvent({
+        't': 'bot.updated',
+        'bot': {...api.bot('b1'), 'model': 'model-b'},
+      });
+      api.replies.single.complete({
+        'bot': {...api.bot('b1'), 'model': 'model-a'},
+      });
+      await done;
+      expect(save.failed, isFalse);
+      expect(save.savedValue, 'model-a');
+      expect(state.botById('b1')?.model, 'model-b');
+    });
+
+    test('早于 Bot 更新或删除的 refresh 不得回滚花名册', () async {
+      final stale = state.refresh();
+      final old = api.levels.keys.map(api.bot).toList();
+      state.applyServerEvent({
+        't': 'bot.updated',
+        'bot': {...api.bot('b1'), 'thinking': 'high'},
+      });
+      state.applyServerEvent({'t': 'bot.deleted', 'botId': 'b2'});
+      api.reads.single.complete({'bots': old, 'pendingConfirmationIds': []});
+      await stale;
+      expect(state.botById('b1')?.thinking, 'high');
+      expect(state.botById('b2'), isNull);
+    });
+
+    testWidgets('PATCH 确认后，刷新期间的新推送不会导致误报保存失败', (tester) async {
+      await _pump(tester, state);
+      await _choose(tester, 'high');
+      api.confirm(0);
+      await tester.pump();
+      state.applyServerEvent({
+        't': 'bot.updated',
+        'bot': {...api.bot('b1'), 'thinking': 'medium'},
+      });
+      api.levels['b1'] = 'medium';
+      api.refresh();
+      await tester.pump();
+      await tester.pump();
+      expect(state.botById('b1')?.thinking, 'medium');
+      expect(find.textContaining('思考等级没保存成功'), findsNothing);
+    });
 
     testWidgets('慢 PATCH 和慢刷新均不能覆盖最后选择，排队期间只写最新档', (tester) async {
       await _pump(tester, state);
@@ -320,9 +375,13 @@ class _FailingState extends AppState {
   }
 
   @override
-  Future<void> updateBot(String botId, Map<String, dynamic> patch) async {
+  Future<Bot?> updateBotConfirmed(
+    String botId,
+    Map<String, dynamic> patch,
+  ) async {
     // 真实保存总有一两个帧的往返：这里留出同样的窗口，才能验「先乐观、失败再回滚」
     await Future<void>.delayed(const Duration(milliseconds: 50));
     lastError = '保存失败（测试）';
+    return null;
   }
 }
