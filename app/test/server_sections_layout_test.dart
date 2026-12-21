@@ -15,13 +15,15 @@ class _State extends AppState {
   Map<String, dynamic>? savedPolicy;
 
   @override
-  Future<void> saveGroupLimits(Map<String, dynamic> patch) async {
+  Future<bool> saveGroupLimits(Map<String, dynamic> patch) async {
     savedLimits = patch;
+    return true;
   }
 
   @override
-  Future<void> savePolicy(Map<String, dynamic> patch) async {
+  Future<bool> savePolicy(Map<String, dynamic> patch) async {
     savedPolicy = patch;
+    return true;
   }
 }
 

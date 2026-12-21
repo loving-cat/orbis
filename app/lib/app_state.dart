@@ -40,6 +40,7 @@ import 'update_info.dart';
 import 'typing_restore.dart';
 
 part 'room_activity.dart';
+part 'settings_writer.dart';
 
 /// 全局状态：连接、房间、消息、流式输出。
 /// 把新成员接到名单后面：去重、保持原有顺序。
@@ -1683,17 +1684,10 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- 本机已装能力
 
   /// 扫描本机 pi 上已装的 skill / MCP（只读，不会改用户配置）
-  Future<void> loadLocalCapabilities() async {
-    if (api == null) return;
-    try {
-      final json = await api!.get('/api/local-capabilities');
-      localCapabilities = LocalCapabilities.fromJson(json);
-      _notify();
-    } catch (err) {
-      lastError = '扫描本机能力失败：$err';
-      _notify();
-    }
-  }
+  Future<void> loadLocalCapabilities() => _loadSettingList(
+    '/api/local-capabilities', '扫描本机能力失败',
+    (json) => localCapabilities = LocalCapabilities.fromJson(json),
+  );
 
   /// 一键导入本机已装的能力。
   /// [kind] 是 'skill' 或 'mcp'，[names] 是要导入的名字列表。
@@ -1895,20 +1889,12 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- 技能库
 
   /// 拉技能库（设置页打开时调）
-  Future<void> loadSkills() async {
-    if (api == null) return;
-    try {
-      final json = await api!.get('/api/skills');
-      skills = ((json['skills'] as List?) ?? const [])
-          .map((e) => LibrarySkill.fromJson(e as Map<String, dynamic>))
-          .toList();
-      skillsLoaded = true;
-      _notify();
-    } catch (err) {
-      lastError = '技能库加载失败：$err';
-      _notify();
-    }
-  }
+  Future<void> loadSkills() => _loadSettingList('/api/skills', '技能库加载失败', (json) {
+    skills = (json['skills'] as List)
+        .map((e) => LibrarySkill.fromJson(e as Map<String, dynamic>))
+        .toList();
+    skillsLoaded = true;
+  });
 
   /// 加一条技能。返回错误文案（成功时返回 null）。
   Future<String?> addSkill({
@@ -2165,26 +2151,19 @@ class AppState extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 外部系统
 
-  Future<void> loadSites() async {
-    if (api == null) return;
-    try {
-      final json = await api!.get('/api/sites');
-      sites = ((json['sites'] as List?) ?? const [])
-          .map((e) => SiteSystem.fromJson(e as Map<String, dynamic>))
-          .toList();
-      sitesLoaded = true;
-      _notify();
-    } catch (err) {
-      lastError = '系统列表加载失败：$err';
-      _notify();
-    }
-  }
+  Future<void> loadSites() => _loadSettingList('/api/sites', '系统列表加载失败', (json) {
+    sites = (json['sites'] as List)
+        .map((e) => SiteSystem.fromJson(e as Map<String, dynamic>))
+        .toList();
+    sitesLoaded = true;
+  });
 
   /// 添加前探测：这个站能不能连、登录字段叫什么
   Future<Map<String, dynamic>> probeSite({
     required String baseUrl,
     required String account,
     required String password,
+    String loginPath = '/api/auth/login',
     String accountField = '',
     String passwordField = '',
   }) async {
@@ -2192,6 +2171,7 @@ class AppState extends ChangeNotifier {
     try {
       return await api!.post('/api/sites/probe', {
         'baseUrl': baseUrl,
+        'loginPath': loginPath,
         'account': account,
         'password': password,
         if (accountField.isNotEmpty) 'accountField': accountField,
@@ -2291,10 +2271,16 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  int _settingSequence = 0;
+  final _settingVersions = <String, int>{};
+
   Future<void> refresh() async {
     final client = api;
     if (client == null) return;
     final deletionVersion = _attachmentDeletions.version;
+    // 读取期间有新的写入确认或推送时，旧快照不再覆盖对应设置。
+    final read = ++_settingSequence;
+    bool current(String field) => (_settingVersions[field] ?? 0) < read;
     try {
       final res = await client.get('/api/state');
       if (_disposed || !identical(api, client)) return;
@@ -2310,22 +2296,34 @@ class AppState extends ChangeNotifier {
           .map(Bot.fromJson)
           .toList();
       rooms.sort(_roomOrder);
-      modelGroups = ((res['modelGroups'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(ModelGroup.fromJson)
-          .toList();
-      modelGroupsLoaded = true;
+      if (current('group')) {
+        modelGroups = ((res['modelGroups'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ModelGroup.fromJson)
+            .toList();
+        modelGroupsLoaded = true;
+        _settingVersions['group'] = read;
+      }
       // 用户自己叫什么（bot 用它称呼你）。漏了这句左上角就会退回显示服务端地址。
-      userName = ((res['user'] as Map?)?['name'] as String?)?.trim() ?? '';
-      policy =
-          ((res['policy'] as Map?) ??
-                  const {'dangerous': 'allow', 'requireProof': false})
-              .cast<String, dynamic>();
-      groupLimits = ((res['groupLimits'] as Map?) ?? const {}).map(
-        (k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0),
-      );
-      decision = ((res['decision'] as Map?) ?? decision)
-          .cast<String, dynamic>();
+      if (current('user')) {
+        userName = ((res['user'] as Map?)?['name'] as String?)?.trim() ?? '';
+        _settingVersions['user'] = read;
+      }
+      if (current('policy')) {
+        policy = ((res['policy'] as Map?) ?? const {'dangerous': 'allow', 'requireProof': false})
+            .cast<String, dynamic>();
+        _settingVersions['policy'] = read;
+      }
+      if (current('limits')) {
+        groupLimits = ((res['groupLimits'] as Map?) ?? const {}).map(
+          (k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0),
+        );
+        _settingVersions['limits'] = read;
+      }
+      if (current('decision')) {
+        decision = ((res['decision'] as Map?) ?? decision).cast<String, dynamic>();
+        _settingVersions['decision'] = read;
+      }
       tasks = ((res['tasks'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(TaskItem.fromJson)
@@ -2432,13 +2430,18 @@ class AppState extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> revokeDevice(String token) async {
+  Future<bool> revokeDevice(String id) async {
+    final client = api;
+    if (client == null || id.trim().isEmpty) return false;
     try {
-      await api?.delete('/api/devices/$token');
+      final result = await client.delete('/api/devices/${Uri.encodeComponent(id)}');
+      if (!identical(client, api) || _disposed) return false;
       await loadPairingInfo();
+      return result['revoked'] == true;
     } catch (err) {
       lastError = '$err';
       _notify();
+      return false;
     }
   }
 
@@ -2906,18 +2909,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// 改"我叫什么"。服务端会把它写进每个 bot 的系统提示（下一轮生效）。
-  Future<void> saveUserName(String name) async {
-    try {
-      await api?.patch('/api/user', {'name': name});
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<bool> saveUserName(String name) => _saveUserName(name);
 
-  /// 改群聊轮次预算。服务端会挡掉非法值（0/负数会被保持原值），
-  /// 所以这里不用自己校验，改完拉一次就是真值。
   /// 把一个部门存成模板（只存班子，不存聊天记录）。返回错误文案或 null。
   Future<String?> saveTemplateFromRoom(String roomId, String name) async {
     try {
@@ -2932,43 +2925,14 @@ class AppState extends ChangeNotifier {
   }
 
   /// 改部门规矩（危险动作 / 要不要附证据）
-  Future<void> savePolicy(Map<String, dynamic> patch) async {
-    try {
-      // 改策略要一次性 nonce（D3）：服务端在用户点击时签发、用后作废
-      await api?.patchPolicy(patch);
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  // 改策略要一次性 nonce（D3）：服务端在用户点击时签发、用后作废
+  Future<bool> savePolicy(Map<String, dynamic> patch) => _savePolicy(patch);
 
-  Future<void> saveGroupLimits(Map<String, dynamic> patch) async {
-    try {
-      await api?.patch('/api/group-limits', patch);
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<bool> saveGroupLimits(Map<String, dynamic> patch) => _saveLimits(patch);
 
   /// 改快速决策设置。
   /// 返回服务端确认后的设置（key 已被抹掉），失败返回 null。
-  Future<Map<String, dynamic>?> saveDecision(Map<String, dynamic> patch) async {
-    try {
-      final client = api;
-      if (client == null) return null;
-      final res = await client.patch('/api/decision', patch);
-      final saved = (res['decision'] as Map?)?.cast<String, dynamic>();
-      await refresh();
-      return saved;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
-  }
+  Future<Map<String, dynamic>?> saveDecision(Map<String, dynamic> patch) => _saveDecision(patch);
 
   /// 测一下决策服务通不通（只读模型列表，不产生推理费用）。
   ///
@@ -2998,22 +2962,7 @@ class AppState extends ChangeNotifier {
 
   /// 新增或更新一个模型组。`id` 为空 = 新增。
   /// 服务端会**热注册**，不用重启就能在模型列表里选到。
-  Future<String?> saveModelGroup(Map<String, dynamic> patch) async {
-    try {
-      final id = patch['id'] as String?;
-      if (id == null || id.isEmpty) {
-        await api?.post('/api/model-groups', patch);
-      } else {
-        await api?.patch('/api/model-groups/$id', patch);
-      }
-      await refresh();
-      return null; // null = 成功
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return '$err';
-    }
-  }
+  Future<String?> saveModelGroup(Map<String, dynamic> patch) => _saveModelGroup(patch);
 
   /// 测一下这套 baseUrl + key 通不通（学 CC Switch 那种"先测一下"）。
   /// 返回服务端给的结果：{ok, ms, via, count, models, note, error}
@@ -3673,9 +3622,11 @@ class AppState extends ChangeNotifier {
 
       case 'user.updated':
         userName = ((ev['user'] as Map?)?['name'] as String?)?.trim() ?? '';
+        _settingVersions['user'] = ++_settingSequence;
         break;
       case 'policy.updated':
         policy = ((ev['policy'] as Map?) ?? policy).cast<String, dynamic>();
+        _settingVersions['policy'] = ++_settingSequence;
         _notify();
         break;
 
@@ -3683,6 +3634,7 @@ class AppState extends ChangeNotifier {
         groupLimits = ((ev['limits'] as Map?) ?? const {}).map(
           (k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0),
         );
+        _settingVersions['limits'] = ++_settingSequence;
         break;
       case 'context':
         {

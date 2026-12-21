@@ -323,7 +323,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（238 个文件）
+### 客户端 `app/lib`（239 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -429,6 +429,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/server/server_log.dart` | 服务端日志文件的读写封装 |
 | `app/lib/server/spawn_posix.dart` | POSIX 服务端启动脚本：独立进程组运行，日志直连文件后释放辅助进程 |
 | `app/lib/server/supervisor.dart` | 启动本机服务端，并让它独立于 App 运行 |
+| `app/lib/settings_writer.dart` | 设置请求只接收当前主机的应答，写入确认后直接更新相应字段 |
 | `app/lib/task_bot_name.dart` | 任务面板里的「这是谁」统一从这一处解析 |
 | `app/lib/task_kanban_model.dart` | 任务看板的**归类纯逻辑**（W5a） |
 | `app/lib/task_run_api.dart` | TaskRun HTTP API：只封装协议，不持状态 |

@@ -16,9 +16,10 @@ class _State extends AppState {
   Future<void> refresh() async => refreshes++;
 
   @override
-  Future<void> saveUserName(String name) async {
+  Future<bool> saveUserName(String name) async {
     userName = name;
     notifyListeners();
+    return true;
   }
 }
 

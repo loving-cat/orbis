@@ -49,9 +49,10 @@ class _SetupState extends AppState {
   }
 
   @override
-  Future<void> saveUserName(String name) async {
+  Future<bool> saveUserName(String name) async {
     savedUserName = name;
     userName = name;
+    return true;
   }
 
   @override
