@@ -223,6 +223,30 @@ test('不展示历史非法登录地址，修改其它站点时保留旧密文',
   assert.deepEqual(store.state.sites.find(item=>item.id===hidden.id), hidden);
 });
 
+test('同源局部 PATCH 登录路径保留已配置字段、token 路径与鉴权头', () => {
+  const auth = {
+    loginPath: '/session', accountField: 'user', passwordField: 'pass',
+    tokenPath: 'session.result.ticket', header: 'X-Session', scheme: '',
+  };
+  const initial = store.updateSite(siteId, { auth }).site;
+  assert.ok(initial);
+  for (const bad of ['invalid', []]) {
+    assert.ok(store.updateSite(siteId, { auth: bad }).error);
+    assert.deepEqual(store.getSite(siteId).auth, initial.auth);
+  }
+  const partial = store.updateSite(siteId, { auth: { loginPath: '/new-session' } });
+  assert.deepEqual(partial.site.auth, { ...initial.auth, loginPath: '/new-session' });
+  assert.deepEqual(store.getSite(siteId).auth, partial.site.auth);
+  assert.equal(store.getSite(siteId)[PASSWORD], 'pw-original');
+  const reset = store.updateSite(siteId, { auth: { tokenPath: null, scheme: null } });
+  assert.equal(reset.site.auth.tokenPath, 'accessToken');
+  assert.equal(reset.site.auth.scheme, 'Bearer');
+  assert.equal(reset.site.auth.header, 'X-Session');
+  const defaults = store.updateSite(siteId, { auth: null });
+  assert.equal(defaults.site.auth.loginPath, '/api/auth/login');
+  assert.equal(defaults.site.auth.header, 'Authorization');
+});
+
 test('★ updateSite：改了站点域名（origin 变了）→ 旧口令必须清掉', () => {
   const r = store.updateSite(siteId, { baseUrl: 'https://evil.example.net/app' });
   assert.equal(r.error, undefined, r.error);

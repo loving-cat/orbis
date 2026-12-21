@@ -1515,11 +1515,11 @@ export class Store {
     //   把 baseUrl 指到攻击者的服务器、口令留着不改，下一条「登录」就会把
     //   旧口令明文发过去 —— 一个改配置的动作变成凭据外泄。除非这次同时给了新口令。
     const incomingPassword = Object.hasOwn(patch ?? {}, 'password') ? String(patch['password'] ?? '') : '';
-    const prevOrigin = siteOrigin(prev.baseUrl);
-    const nextOrigin = siteOrigin(draft.baseUrl);
-    const targetChanged = (prevOrigin && nextOrigin)
-      ? prevOrigin !== nextOrigin
-      : String(prev.baseUrl ?? '').trim() !== String(draft.baseUrl ?? '').trim();
+    const prevOrigin = siteOrigin(prev.baseUrl), nextOrigin = siteOrigin(draft.baseUrl);
+    const targetChanged = !prevOrigin || !nextOrigin || prevOrigin !== nextOrigin;
+    const auth = patch?.auth;
+    if (auth != null && (typeof auth !== 'object' || Array.isArray(auth))) return { error: '登录配置无效' };
+    if (auth && !targetChanged) draft.auth = { ...prev.auth, ...auth }; // 同源部分更新；显式 null 仍按默认值重置
     if (targetChanged && !incomingPassword) draft['password'] = '';
     const merged = normalizeSite(draft);
     if (!merged) return { error: '请检查网址、登录路径和账号' };
