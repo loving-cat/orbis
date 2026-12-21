@@ -346,7 +346,7 @@ void main() {
         final model = buildModelCardModels([edited]).models.single;
         expect(model, containsPair('thinkingFormat', null));
         expect(model['reasoning'], isTrue);
-        expect(model['thinkingLevelMap'], {'high': 'high'});
+        expect(model, containsPair('thinkingLevelMap', null));
         final fresh = modelCardDrafts([ModelSpec(id: 'new', reasoning: true)]);
         expect(
           buildModelCardModels(fresh).models.single,
@@ -382,6 +382,28 @@ void main() {
         expect(rows.single.thinking.reasoning, isTrue);
         expect(rows.single.thinking.format, 'deepseek');
         expect(rows.single.thinking.levels['xhigh'], 'max');
+      });
+
+      test('两种保存入口恢复默认、清空映射以及提交新的映射行为一致', () {
+        final old = ModelSpec(
+          id: 'a', reasoning: true, thinkingFormat: 'openai',
+          thinkingLevelMap: const {'high': 'high'},
+        );
+        final row = modelCardDrafts([old]).single;
+        for (final item in [
+          row.thinking.copyWith(format: ''),
+          row.thinking.copyWith(levels: const {}),
+          row.thinking.copyWith(format: '', levels: const {'low': 'new'}),
+        ]) {
+          final list = buildModelGroupModels(
+            modelText: 'a', inputs: {}, existingModels: [old], thinking: {'a': item},
+          ).models.single;
+          final card = buildModelCardModels([row.copyWith(thinking: item)]).models.single;
+          for (final saved in [list, card]) {
+            expect(saved, containsPair('thinkingFormat', item.format.isEmpty ? null : 'openai'));
+            expect(saved, containsPair('thinkingLevelMap', item.levels.containsKey('low') ? item.levels : null));
+          }
+        }
       });
 
       test('旧格式 buildModelGroupModels 能用思考参数保留设置', () {

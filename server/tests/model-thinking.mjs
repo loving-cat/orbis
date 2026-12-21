@@ -213,6 +213,27 @@ await test('mergeGroupModels 把思考设置合进模型，且不碰容量', () 
   assert.equal(model.maxTokens, 128000);
 });
 
+await test('恢复默认格式不继承旧映射，显式清空映射后重载也不重建预设', () => {
+  const old = { id: 'm', reasoning: true, thinkingFormat: 'deepseek', thinkingLevelMap: { high: 'legacy' } };
+  const reset = mergeGroupModels([{ id: 'm', thinkingFormat: null }], {}, [old]).models[0];
+  assert.equal(reset.thinkingFormat, undefined);
+  assert.equal(reset.thinkingLevelMap, undefined);
+  const clear = mergeGroupModels([{ id: 'm', thinkingLevelMap: null }], {}, [old]).models[0];
+  assert.equal(clear.thinkingFormat, 'deepseek');
+  assert.equal(clear.thinkingLevelMap, null);
+  const disk = JSON.parse(JSON.stringify([clear]));
+  assert.equal(mergeGroupModels(disk, {}, disk).models[0].thinkingLevelMap, null);
+  assert.equal(mergeGroupModels(['m'], {}, disk).models[0].thinkingLevelMap, null);
+});
+
+await test('mergeGroupModels 在规范化和关闭思考前先校验原始映射', () => {
+  for (const bad of [[], '', 7, { high: 7 }, { high: [] }, { high: {} }]) {
+    const result = mergeGroupModels([{ id: 'm', reasoning: true, thinkingLevelMap: bad }]);
+    assert.match(result.error, /模型 m/);
+    assert.match(mergeGroupModels([{ id: 'm', reasoning: false, thinkingLevelMap: bad }]).error, /模型 m/);
+  }
+});
+
 await test('mergeGroupModels 拒绝非法档位映射', () => {
   const merged = mergeGroupModels(
     [{ id: 'm', reasoning: true, thinkingLevelMap: { turbo: 'high' } }],

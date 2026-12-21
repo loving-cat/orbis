@@ -122,7 +122,10 @@ export function normalizeThinking(src = {}, previous = {}) {
   // 用户显式给了映射就用它（允许只给几档）；否则回退到该格式的预设
   // 格式换了一一旧格式的映射对新格式无意义（比如 openai 没有 xhigh），
   // 必须重套预设，否则会静默少一档。
-  const formatChanged = format !== '' && format !== previousFormat;
+  const formatChanged = resetFormat || format !== previousFormat;
+  // null 是显式清空，持久保留这个信号，以免重载时把格式预设又补回来。
+  const clearMap = own(src, 'thinkingLevelMap') ? src.thinkingLevelMap === null
+    : !formatChanged && previous.reasoning === true && previous.thinkingLevelMap === null;
   let map = null;
   if (own(src, 'thinkingLevelMap') && src.thinkingLevelMap != null) {
     map = {};
@@ -132,7 +135,9 @@ export function normalizeThinking(src = {}, previous = {}) {
       if (value != null && value !== '') map[level] = value;
       else if (value === null) map[level] = null;
     }
-  } else if (!formatChanged && own(previous, 'thinkingLevelMap') && previous.thinkingLevelMap) {
+  } else if (clearMap) {
+    map = null;
+  } else if (!formatChanged && previous.thinkingLevelMap) {
     map = { ...previous.thinkingLevelMap };
   } else if (reasoning && format) {
     map = { ...(THINKING_PRESETS[format] ?? {}) };
@@ -148,7 +153,7 @@ export function normalizeThinking(src = {}, previous = {}) {
   // 只在真有值时才写字段：早期配置只有 reasoning、没有格式，
   // 凭空补一个空格式会把"没声明格式"改成"声明了空格式"。
   if (format) thinking.thinkingFormat = format;
-  if (map) thinking.thinkingLevelMap = map;
+  if (map || clearMap) thinking.thinkingLevelMap = map;
   return thinking;
 }
 

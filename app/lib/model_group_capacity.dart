@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show mapEquals;
+
 import 'models.dart';
 import 'token_count.dart';
 
@@ -268,6 +270,7 @@ Map<String, dynamic> _modelWithCapacity(
   int? previousWindow,
   int? previousOutput,
   ModelThinkingInput thinking = const ModelThinkingInput(),
+  ModelThinkingInput retained = const ModelThinkingInput(),
 }) {
   final window = _capacityValue(
     input.contextWindow,
@@ -279,12 +282,20 @@ Map<String, dynamic> _modelWithCapacity(
   if (window != null && output != null && output > window) {
     throw FormatException('模型 $id 的最大输出不能超过上下文窗口');
   }
+  final resetFormat = thinking.enabled &&
+      thinking.format.isEmpty &&
+      retained.format.isNotEmpty;
+  final clearLevels = thinking.enabled && retained.levels.isNotEmpty &&
+      (thinking.levels.isEmpty && (resetFormat || retained.format == thinking.format) ||
+          resetFormat && mapEquals(thinking.levels, retained.levels));
   return {
     'id': id,
     if (window != null) 'contextWindow': window,
     if (output != null) 'maxTokens': output,
     // 思考强度：未设置时不提交，交给服务端保留原值
     ...thinking.toJson(),
+    if (resetFormat) 'thinkingFormat': null,
+    if (clearLevels) 'thinkingLevelMap': null,
   };
 }
 
@@ -316,13 +327,8 @@ ModelGroupModelsPayload buildModelCardModels(Iterable<ModelCardDraft> rows) {
         previousOutput: int.tryParse(row.retainedCapacity.maxTokens),
         // 用户没动思考设置时回传已存那份；动过就提交用户的选择
         thinking: row.thinking.touched ? row.thinking : row.retainedThinking,
+        retained: row.retainedThinking,
       );
-      // 省略字段会沿用旧格式，只有主动改回默认才发送重置信号。
-      if (row.thinking.enabled &&
-          row.thinking.format.isEmpty &&
-          row.retainedThinking.format.isNotEmpty) {
-        model['thinkingFormat'] = null;
-      }
       model['name'] = row.name.trim().isEmpty ? id : row.name.trim();
       models.add(model);
     } on FormatException catch (error) {
@@ -376,6 +382,7 @@ ModelGroupModelsPayload buildModelGroupModels({
           input,
           previousWindow: old?.contextWindow,
           previousOutput: old?.maxTokens,
+          retained: retainedThinking,
           thinking: explicit == null || !explicit.touched
               ? retainedThinking
               : explicit,

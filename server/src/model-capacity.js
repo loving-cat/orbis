@@ -32,6 +32,8 @@ export function mergeGroupModels(rawModels, group = {}, previous = []) {
     seen.add(id);
     const error = capacityError(src);
     if (error) return { error };
+    const rawError = thinkingLevelMapError(src.thinkingLevelMap);
+    if (rawError) return { error: `模型 ${id}：${rawError}` };
     const old = saved.get(id) ?? {};
     // 旧模型上根本没有思考字段时（早期配置）不要凭空长出新字段，
     // 否则"只改容量"会把模型对象改写成另一份形状。
