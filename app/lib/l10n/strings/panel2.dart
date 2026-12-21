@@ -4,6 +4,15 @@ import 'area.dart';
 
 const areaPanel2 = StringArea(
   zh: {
+    'model.keyCleared': '已更换接口地址，请重新输入 API Key。',
+    'model.searchGroups': '搜索模型组、地址或模型',
+    'model.searchModels': '搜索模型 ID 或显示名',
+    'model.noMatch': '没有匹配的模型',
+    'model.connection': '连接配置',
+    'model.chooseModel': '切换模型',
+    'model.discardTitle': '放弃未保存的修改？',
+    'model.discard': '放弃修改',
+    'model.keepEditing': '继续编辑',
     // ---- 通用小词 ----
     'misc.mainBot': '助手',
     'misc.default': '默认',
@@ -32,7 +41,7 @@ const areaPanel2 = StringArea(
     'model.upstreamFormat': '上游格式',
     'model.formatDefault': '用默认（不指定）',
     'model.noLevelMapped': '当前没有任何档位映射，前台不会展示思考档位。',
-    'model.levelsMapped': '前台只会展示映射过的 {n} 个档位；要增减就展开微调。',
+    'model.levelsMapped': '已映射 {n} 个档位，点击下方档位可更改。',
     'model.levelMapping': '档位映射',
     'model.resetSameName': '恢复同名',
     'model.collapseTuner': '收起微调',
@@ -480,6 +489,15 @@ const areaPanel2 = StringArea(
     'msg.copied': '已复制',
   },
   en: {
+    'model.keyCleared': 'The endpoint changed. Enter the API key again.',
+    'model.searchGroups': 'Search groups, URLs or models',
+    'model.searchModels': 'Search by model ID or name',
+    'model.noMatch': 'No matching models',
+    'model.connection': 'Connection',
+    'model.chooseModel': 'Switch model',
+    'model.discardTitle': 'Discard unsaved changes?',
+    'model.discard': 'Discard',
+    'model.keepEditing': 'Keep editing',
     // ---- common small words ----
     'misc.mainBot': 'Assistant',
     'misc.default': 'Default',
@@ -510,7 +528,7 @@ const areaPanel2 = StringArea(
     'model.formatDefault': 'Default (unspecified)',
     'model.noLevelMapped':
         'No level is mapped yet, so no reasoning slider is shown.',
-    'model.levelsMapped': 'Only the {n} mapped levels appear in the app; expand the tuner to change them.',
+    'model.levelsMapped': '{n} levels mapped. Select a level below to change it.',
     'model.levelMapping': 'Level mapping',
     'model.resetSameName': 'Reset to same name',
     'model.collapseTuner': 'Hide tuner',

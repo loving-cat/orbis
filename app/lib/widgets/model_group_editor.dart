@@ -1,14 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../desktop_shortcuts.dart';
+import '../ime_guard.dart';
 import '../l10n/l10n.dart';
 import '../models.dart';
 import '../model_group_capacity.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'model_capacity_fields.dart';
+import 'model_editor_directory.dart';
 import 'model_preset_strip.dart';
 import 'settings_panel.dart';
+import 'toast.dart';
 
 /// 设置里的「模型组」区块。
 ///
@@ -16,14 +21,42 @@ import 'settings_panel.dart';
 /// 去改 pi 的 models.json —— 那是全局的，格式还得现学。
 /// 这里填 baseUrl + key + 一组 modelId 就行，**加完立刻能在模型选择器里选到**
 /// （服务端用 registerProvider 热注册，不用重启）。
-class ModelGroupsSection extends StatelessWidget {
+class ModelGroupsSection extends StatefulWidget {
   const ModelGroupsSection({super.key});
+
+  @override
+  State<ModelGroupsSection> createState() => _ModelGroupsSectionState();
+}
+
+class _ModelGroupsSectionState extends State<ModelGroupsSection> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final strings = L10n.s(context);
-    final groups = state.modelGroups;
+    final q = _search.text.trim().toLowerCase();
+    final visible = <ModelGroup, List<ModelSpec>>{};
+    bool matches(String value) => value.toLowerCase().contains(q);
+    for (final group in state.modelGroups) {
+      if (q.isEmpty ||
+          matches(group.name) ||
+          matches(group.baseUrl) ||
+          matches(group.id)) {
+        visible[group] = group.models;
+      } else {
+        final models = group.models
+            .where((model) => matches(model.id) || matches(model.name))
+            .toList();
+        if (models.isNotEmpty) visible[group] = models;
+      }
+    }
 
     return SettingsPanel(
       child: Column(
@@ -42,25 +75,51 @@ class ModelGroupsSection extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          if (groups.isEmpty)
+          if (state.modelGroups.isNotEmpty) ...[
+            TextField(
+              key: const ValueKey('model-groups-search'),
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: PB.fsBase),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(LucideIcons.search, size: 16),
+                hintText: strings.t('model.searchGroups'),
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        key: const ValueKey('model-groups-clear'),
+                        tooltip: strings.t('common.reset'),
+                        onPressed: () => setState(_search.clear),
+                        icon: const Icon(LucideIcons.x, size: 15),
+                      ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (visible.isEmpty)
             Text(
-              strings.t('model.groupEmpty'),
+              strings.t(
+                state.modelGroups.isEmpty
+                    ? 'model.groupEmpty'
+                    : 'model.noMatch',
+              ),
               style: TextStyle(
                 fontSize: PB.fsSm,
                 color: PB.textTertiary,
                 height: 1.6,
               ),
             ),
-          for (var i = 0; i < groups.length; i++) ...[
-            if (i > 0) Divider(height: 24, color: PB.borderTertiary),
-            _row(context, groups[i]),
+          for (final entry in visible.entries) ...[
+            if (entry.key != visible.keys.first)
+              Divider(height: 24, color: PB.borderTertiary),
+            _row(context, entry.key, entry.value),
           ],
         ],
       ),
     );
   }
 
-  Widget _row(BuildContext context, ModelGroup g) {
+  Widget _row(BuildContext context, ModelGroup g, List<ModelSpec> models) {
     final strings = L10n.s(context);
     final detail = TextStyle(fontSize: PB.fsSm, color: PB.textTertiary);
     return Column(
@@ -100,6 +159,7 @@ class ModelGroupsSection extends StatelessWidget {
                 icon: Icon(LucideIcons.trash2, size: 15, color: PB.danger),
                 onPressed: () async {
                   final app = AppScope.read(context);
+                  final origin = app.api;
                   final ok = await showDialog<bool>(
                     context: context,
                     builder: (ctx) => AlertDialog(
@@ -130,7 +190,16 @@ class ModelGroupsSection extends StatelessWidget {
                       ],
                     ),
                   );
-                  if (ok == true) await app.deleteModelGroup(g.id);
+                  if (ok != true || !context.mounted) return;
+                  if (!identical(app.api, origin)) {
+                    toast(
+                      context,
+                      strings.t('conn.serverSwitched'),
+                      kind: ToastKind.error,
+                    );
+                    return;
+                  }
+                  await app.deleteModelGroup(g.id);
                 },
               ),
           ],
@@ -167,19 +236,13 @@ class ModelGroupsSection extends StatelessWidget {
           ],
         ),
         // 摘要独占整行，窄屏下不与编辑、删除按钮争抢宽度。
-        if (g.models.isNotEmpty) ...[
+        if (models.isNotEmpty) ...[
           const SizedBox(height: 10),
-          Material(
-            color: PB.bgInput,
-            borderRadius: BorderRadius.circular(PB.rXl),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: ModelGroupModelSummary(
-                group: g,
-                onEdit: (model) =>
-                    _openEditor(context, group: g, modelId: model.id),
-              ),
-            ),
+          ModelGroupModelSummary(
+            group: g,
+            models: models,
+            onEdit: (model) =>
+                _openEditor(context, group: g, modelId: model.id),
           ),
         ],
       ],
@@ -217,6 +280,7 @@ Future<void> openModelGroupEditor(
 }) async {
   await showDialog<void>(
     context: context,
+    barrierDismissible: false,
     builder: (ctx) => _Editor(group: group, modelId: modelId),
   );
 }
@@ -247,6 +311,38 @@ class _EditorState extends State<_Editor> {
   String? _variantId;
   String? _error;
   bool _saving = false;
+  bool _dirty = false;
+  int _revision = 0;
+  Object? _origin;
+  String? _keyTarget;
+  bool _cleared = false;
+
+  bool _current() {
+    if (identical(AppScope.read(context).api, _origin)) return true;
+    setState(() {
+      _error = L10n.s(context).t('conn.serverSwitched');
+      _testing = false;
+      _saving = false;
+      _test = null;
+    });
+    return false;
+  }
+
+  void _updateKeyTarget() {
+    if (_key.text.trim().isEmpty) {
+      _keyTarget = null;
+      return;
+    }
+    final target = _baseUrl.text.trim();
+    if (_keyTarget != null && _keyTarget != target) {
+      _key.clear();
+      _keyTarget = null;
+      _cleared = true;
+    } else {
+      _keyTarget = target;
+      _cleared = false;
+    }
+  }
 
   /// 思考强度可选项（服务端下发，Windows 与 Mac 共用同一份）
   List<String> _thinkingFormats = const [];
@@ -260,8 +356,8 @@ class _EditorState extends State<_Editor> {
   @override
   void initState() {
     super.initState();
+    _origin = AppScope.read(context).api;
     _api = widget.group?.api ?? 'openai-completions';
-    if (_modelRows.isEmpty) _modelRows = [const ModelCardDraft(rowId: 0)];
     _nextRowId = _modelRows.length;
     for (final row in _modelRows) {
       if (row.id == widget.modelId) _focusedRowId = row.rowId;
@@ -269,22 +365,25 @@ class _EditorState extends State<_Editor> {
     _loadThinkingOptions();
   }
 
-  /// 思考强度的可选项从服务端取（Windows 与 Mac 共用同一套枚举）。
-  /// 拿不到时界面会自动回退内置的七档，不会白屏。
   Future<void> _loadThinkingOptions() async {
     final options = await AppScope.read(context).loadThinkingOptions();
-    if (!mounted) return;
+    if (!mounted || !_current()) return;
+    final valid = RegExp(r'^[a-zA-Z0-9_-]{1,64}$');
+    List<String> strings(String key) {
+      final field = options[key];
+      if (field is! List) return const [];
+      return field
+          .whereType<String>()
+          .where(valid.hasMatch)
+          .toSet()
+          .take(64)
+          .toList();
+    }
+
     setState(() {
-      _thinkingFormats = ((options['formats'] as List?) ?? const [])
-          .map((e) => '$e')
-          .toList();
-      _thinkingLevels = ((options['levels'] as List?) ?? const [])
-          .map((e) => '$e')
-          .toList();
-      _thinkingUpstreamValues =
-          ((options['upstreamValues'] as List?) ?? const [])
-              .map((e) => '$e')
-              .toList();
+      _thinkingFormats = strings('formats');
+      _thinkingLevels = strings('levels');
+      _thinkingUpstreamValues = strings('upstreamValues');
     });
   }
 
@@ -296,7 +395,49 @@ class _EditorState extends State<_Editor> {
     super.dispose();
   }
 
+  void _changed({bool connection = false}) {
+    _dirty = true;
+    _error = null;
+    if (connection) {
+      _updateKeyTarget();
+      // 切换服务商或密钥后不显示旧请求的探测结果。
+      _revision++;
+      _test = null;
+      _testing = false;
+    }
+  }
+
+  Future<void> _close() async {
+    if (_saving) return;
+    if (_dirty) {
+      final s = L10n.s(context);
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.t('model.discardTitle')),
+          actions: [
+            TextButton(
+              key: const ValueKey('model-continue'),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.t('model.keepEditing')),
+            ),
+            FilledButton(
+              key: const ValueKey('model-discard'),
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: PB.danger),
+              child: Text(s.t('model.discard')),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
+    Navigator.pop(context);
+  }
+
   Future<void> _runTest() async {
+    if (_testing || _saving || !_current()) return;
+    final revision = _revision;
     setState(() {
       _testing = true;
       _test = null;
@@ -311,41 +452,50 @@ class _EditorState extends State<_Editor> {
           .map((row) => row.id.trim())
           .firstWhere((l) => l.isNotEmpty, orElse: () => ''),
     });
-    if (!mounted) return;
+    if (!mounted || revision != _revision || !_current()) return;
     setState(() {
       _testing = false;
       _test = r;
     });
   }
 
-  /// 把服务端 /models 返回的模型一次性填进卡片。
-  ///
-  /// 合并规则（不改用户已经填过的内容）：
-  ///   · 已在卡片里的模型：保留它原来的容量、显示名和思考设置，只补进列表；
-  ///   · 新出现的模型：追加一张空容量卡片（容量交给服务端默认值）；
-  ///   · 已存在但这次没返回的模型：**保留**，不删 —— 探测接口偶尔少返回几个，
-  ///     不能因为一次探测就把用户配好的条目抹掉。
   void _autoFillModels(List<String> ids) {
-    final existing = {for (final row in _modelRows) row.id.trim(): row};
-    final next = <ModelCardDraft>[];
-    for (final id in ids) {
-      final row = existing.remove(id);
-      next.add(row ?? ModelCardDraft(rowId: _nextRowId++, id: id));
-    }
-    // 剩下的：卡片里已有、但这次没探测到的，原样保留
-    for (final row in _modelRows) {
-      if (existing.containsKey(row.id.trim())) next.add(row);
-    }
+    if (!_current()) return;
+    final next = mergeDiscoveredModels(
+      _modelRows,
+      ids,
+      nextRowId: () => _nextRowId++,
+    );
     setState(() {
+      _changed();
       _modelRows = next;
-      _error = null;
+      // 保持在连接配置页，填入后可直接保存，不主动唤起模型键盘。
+      _focusedRowId = null;
     });
   }
 
   Future<void> _save() async {
+    if (_saving || !_current()) return;
+    final focus = FocusManager.instance.primaryFocus?.context;
+    final field = focus?.findAncestorWidgetOfExactType<EditableText>();
+    if (field != null && isImeComposing(field.controller)) return;
     final payload = buildModelCardModels(_modelRows);
     if (payload.error != null) {
-      setState(() => _error = payload.error);
+      final seen = <String>{};
+      final invalid = _modelRows
+          .where((row) => !row.isPlaceholder)
+          .where(
+            (row) =>
+                !seen.add(row.id.trim()) ||
+                buildModelCardModels([row]).error != null,
+          )
+          .firstOrNull;
+      setState(() {
+        if (_modelRows.isEmpty)
+          _modelRows = [ModelCardDraft(rowId: _nextRowId++)];
+        _error = payload.error;
+        _focusedRowId = invalid?.rowId ?? _modelRows.firstOrNull?.rowId;
+      });
       return;
     }
     setState(() {
@@ -361,340 +511,310 @@ class _EditorState extends State<_Editor> {
       if (_key.text.trim().isNotEmpty) 'apiKey': _key.text.trim(),
       'models': payload.models,
     });
-    if (!mounted) return;
+    if (!mounted || !_current()) return;
     if (err != null) {
       setState(() {
         _saving = false;
         _error = err;
+        _focusedRowId = null;
       });
       return;
     }
     Navigator.pop(context);
   }
 
+  void _add() {
+    setState(() {
+      final placeholder = _modelRows
+          .where((row) => row.isPlaceholder)
+          .firstOrNull;
+      if (placeholder != null) {
+        _focusedRowId = placeholder.rowId;
+        return;
+      }
+      final row = ModelCardDraft(rowId: _nextRowId++);
+      _modelRows = [..._modelRows, row];
+      _focusedRowId = row.rowId;
+      _changed();
+    });
+  }
+
+  void _remove(int rowId) {
+    final index = _modelRows.indexWhere((r) => r.rowId == rowId);
+    setState(() {
+      _changed(connection: true);
+      _modelRows = List.of(_modelRows)..removeAt(index);
+      _focusedRowId = _modelRows.isEmpty
+          ? null
+          : _modelRows[index.clamp(0, _modelRows.length - 1)].rowId;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
-    final isNew = widget.group == null;
-    final accent = PB.colors(context).accentBright;
-
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      child: Container(
-        width: 560,
-        constraints: const BoxConstraints(maxHeight: 760),
-        decoration: BoxDecoration(
-          color: PB.bgPane,
-          borderRadius: BorderRadius.circular(PB.rXl),
-          border: Border.all(color: PB.borderSecondary),
-          boxShadow: PB.shadow(y: 18, blur: 48, alpha: 0.55),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // ── 标题 ──
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 16, 14),
-              child: Row(
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: PB.colors(context).accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(PB.rBase),
-                    ),
-                    child: Icon(
-                      LucideIcons.server,
-                      size: 15,
-                      color: accent,
-                    ),
-                  ),
-                  const SizedBox(width: 11),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        isNew
-                            ? strings.t('model.addGroup')
-                            : strings.t('model.editGroup'),
-                        style: TextStyle(
-                          fontSize: PB.fsLg,
-                          fontWeight: FontWeight.w600,
-                          color: PB.textPrimary,
-                        ),
-                      ),
-                      Text(
-                        '填好地址和 key，模型可以自动探测',
-                        style: TextStyle(
-                          fontSize: PB.fsXxs,
-                          color: PB.textQuaternary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  _DialogCloseBtn(
-                    onTap: _saving ? null : () => Navigator.pop(context),
-                  ),
-                ],
-              ),
+    return PopScope<void>(
+      canPop: !_saving && !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
+      },
+      child: CallbackShortcuts(
+        bindings: {withModifier(LogicalKeyboardKey.keyS): _save},
+        child: Focus(
+          autofocus: true,
+          child: ModelEditorDirectory(
+            title: strings.t(
+              widget.group == null ? 'model.addGroup' : 'model.editGroup',
             ),
-            Divider(height: 1, color: PB.borderTertiary),
-
-            // ── 内容 ──
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(22, 16, 22, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (isNew) ...[
-                      ModelPresetStrip(
-                        selectedPresetId: _presetId,
-                        selectedVariantId: _variantId,
-                        onSelectPreset: (p) => setState(() {
-                          final v = p.defaultVariant;
-                          _presetId = p.id;
-                          _variantId = v?.id;
-                          _name.text = p.name;
-                          _baseUrl.text = v?.baseUrl ?? p.baseUrl;
-                          _api = v?.api ?? p.api;
-                          _test = null;
-                        }),
-                        onSelectVariant: (p, v) => setState(() {
-                          _presetId = p.id;
-                          _variantId = v.id;
-                          _baseUrl.text = v.baseUrl;
-                          _api = v.api;
-                          _test = null;
-                        }),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    _GroupCard(
-                      icon: LucideIcons.link,
-                      title: '服务端',
-                      children: [
-                        _field(strings.t('model.fieldName'), _name, strings.t('model.fieldNameHint')),
-                        _field('baseUrl', _baseUrl, 'https://api.example.com/v1'),
-                        _field(
-                          isNew ? strings.t('model.apiKey') : strings.t('model.apiKeyUnchanged'),
-                          _key,
-                          isNew ? 'sk-…' : (widget.group!.hasKey ? widget.group!.keyMasked : 'sk-…'),
-                          obscure: true,
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: DropdownButtonFormField<String>(
-                            initialValue: _api,
-                            dropdownColor: PB.bgElevated,
-                            style: TextStyle(fontSize: PB.fsSm, color: PB.textPrimary),
-                            decoration: InputDecoration(
-                              labelText: strings.t('model.apiType'),
-                              labelStyle: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-                              isDense: true,
-                              filled: true,
-                              fillColor: PB.bgInput,
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(PB.rLg), borderSide: BorderSide(color: PB.borderTertiary)),
-                              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(PB.rLg), borderSide: BorderSide(color: PB.borderTertiary)),
-                            ),
-                            items: [
-                              DropdownMenuItem(value: 'openai-completions', child: Text(strings.t('model.openaiCompatible'))),
-                              const DropdownMenuItem(value: 'openai-responses', child: Text('OpenAI Responses')),
-                              const DropdownMenuItem(value: 'anthropic-messages', child: Text('Anthropic Messages')),
-                            ],
-                            onChanged: (v) => setState(() => _api = v ?? _api),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        // 连通性测试放在服务端这组里 —— 测的就是这几项配得对不对
-                        Row(
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: _testing ? null : _runTest,
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                side: BorderSide(color: PB.borderTertiary),
-                              ),
-                              icon: _testing
-                                  ? const SizedBox(
-                                      width: 13,
-                                      height: 13,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(LucideIcons.plugZap, size: 14),
-                              label: Text(
-                                _testing
-                                    ? strings.t('model.testing')
-                                    : strings.t('model.testConnection'),
-                                style: const TextStyle(fontSize: PB.fsXs),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                strings.t('model.testHint'),
-                                style: TextStyle(
-                                  fontSize: PB.fsXxs,
-                                  color: PB.textQuaternary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_test != null) ...[
-                          const SizedBox(height: 8),
-                          _testResult(_test!),
-                        ],
-                        if (_discoveredModels.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          _autoFillRow(),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-
-                    // 模型（一组）
-                    _GroupCard(
-                      icon: LucideIcons.layers,
-                      title: '模型',
-                      trailing: Text(
-                        '每个可单独设容量，留空用默认',
-                        style: TextStyle(
-                          fontSize: PB.fsXxs,
-                          color: PB.textQuaternary,
-                        ),
-                      ),
-                      children: [
-                        ModelCardsEditor(
-                          rows: _modelRows,
-                          focusedRowId: _focusedRowId,
-                          enabled: !_saving,
-                          thinkingFormats: _thinkingFormats,
-                          thinkingLevels: _thinkingLevels,
-                          thinkingUpstreamValues: _thinkingUpstreamValues,
-                          onChanged: (id, update) => setState(() {
-                            _modelRows = [
-                              for (final old in _modelRows)
-                                old.rowId == id ? update(old) : old,
-                            ];
-                          }),
-                          onAdd: () => setState(() {
-                            final row = ModelCardDraft(rowId: _nextRowId++);
-                            _modelRows = [..._modelRows, row];
-                            _focusedRowId = row.rowId;
-                          }),
-                          onRemove: (id) => setState(() {
-                            _modelRows = _modelRows
-                                .where((row) => row.rowId != id)
-                                .toList();
-                          }),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // ── 底部 ──
-            Divider(height: 1, color: PB.borderTertiary),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 12, 22, 14),
-              child: Row(
-                children: [
-                  if (_error != null)
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Icon(
-                            LucideIcons.circleAlert,
-                            size: 13,
-                            color: PB.danger,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _error!,
-                              style: TextStyle(
-                                fontSize: PB.fsXs,
-                                color: PB.danger,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    const Spacer(),
-                  TextButton(
-                    onPressed: _saving ? null : () => Navigator.pop(context),
-                    child: Text(strings.t('common.cancel')),
+            rows: _modelRows,
+            selected: _focusedRowId,
+            onSelect: (id) => setState(() => _focusedRowId = id),
+            onAdd: _add,
+            onSave: _save,
+            onClose: _close,
+            saving: _saving,
+            error: _error,
+            child: _focusedRowId == null
+                ? _connection(strings)
+                : ModelCardsEditor(
+                    rows: _modelRows,
+                    focusedRowId: _focusedRowId,
+                    enabled: !_saving,
+                    thinkingFormats: _thinkingFormats,
+                    thinkingLevels: _thinkingLevels,
+                    thinkingUpstreamValues: _thinkingUpstreamValues,
+                    onChanged: (id, update) => setState(() {
+                      final index = _modelRows.indexWhere((r) => r.rowId == id);
+                      final row = update(_modelRows[index]);
+                      _changed(
+                        connection:
+                            row.id != _modelRows[index].id &&
+                            (_testing || _test != null),
+                      );
+                      _modelRows[index] = row;
+                    }),
+                    onAdd: _add,
+                    onRemove: _remove,
                   ),
-                  const SizedBox(width: 6),
-                  FilledButton(
-                    onPressed: _saving ? null : _save,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 12,
-                      ),
-                    ),
-                    child: Text(
-                      _saving
-                          ? strings.t('common.saving')
-                          : strings.t('common.save'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  /// 服务端 /models 探测回来的模型列表（没有则为空）。
-  List<String> get _discoveredModels {
-    final raw = _test?['models'];
-    if (raw is! List) return const [];
-    return [
-      for (final item in raw)
-        if (item is String && item.trim().isNotEmpty) item.trim(),
-    ];
+  Widget _connection(AppStrings strings) {
+    final isNew = widget.group == null;
+    final discovered = _discoveredModels;
+    final originalKey =
+        !isNew &&
+        widget.group!.hasKey &&
+        _baseUrl.text.trim() == widget.group!.baseUrl.trim();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          strings.t('model.connection'),
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        if (isNew) ...[
+          const SizedBox(height: 14),
+          ModelPresetStrip(
+            selectedPresetId: _presetId,
+            selectedVariantId: _variantId,
+            onSelectPreset: (p) => setState(() {
+              final variant = p.defaultVariant;
+              _presetId = p.id;
+              _variantId = variant?.id;
+              _name.text = p.name;
+              _baseUrl.text = variant?.baseUrl ?? p.baseUrl;
+              _api = variant?.api ?? p.api;
+              _changed(connection: true);
+            }),
+            onSelectVariant: (p, v) => setState(() {
+              _presetId = p.id;
+              _variantId = v.id;
+              _baseUrl.text = v.baseUrl;
+              _api = v.api;
+              _changed(connection: true);
+            }),
+          ),
+        ],
+        const SizedBox(height: 20),
+        LayoutBuilder(
+          builder: (context, box) {
+            final width = box.maxWidth >= 410
+                ? (box.maxWidth - 14) / 2
+                : box.maxWidth;
+            return Wrap(
+              spacing: 14,
+              runSpacing: 18,
+              children: [
+                SizedBox(
+                  width: width,
+                  child: _field(
+                    'model-group-name',
+                    strings.t('model.fieldName'),
+                    _name,
+                    strings.t('model.fieldNameHint'),
+                  ),
+                ),
+                SizedBox(
+                  width: width,
+                  child: DropdownButtonFormField<String>(
+                    key: ValueKey(_api),
+                    initialValue: _api,
+                    dropdownColor: PB.bgElevated,
+                    isExpanded: true,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                    decoration: InputDecoration(
+                      labelText: strings.t('model.apiType'),
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: 'openai-completions',
+                        child: Text(
+                          strings.t('model.openaiCompatible'),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const DropdownMenuItem(
+                        value: 'openai-responses',
+                        child: Text(
+                          'OpenAI Responses',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const DropdownMenuItem(
+                        value: 'anthropic-messages',
+                        child: Text(
+                          'Anthropic Messages',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                    onChanged: _saving
+                        ? null
+                        : (api) => setState(() {
+                            _api = api ?? _api;
+                            _changed(connection: true);
+                          }),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 18),
+        _field(
+          'model-group-url',
+          strings.t('model.baseUrl'),
+          _baseUrl,
+          'https://api.example.com/v1',
+        ),
+        const SizedBox(height: 18),
+        _field(
+          'model-group-key',
+          strings.t(originalKey ? 'model.apiKeyUnchanged' : 'model.apiKey'),
+          _key,
+          originalKey ? widget.group!.keyMasked : 'sk-…',
+          obscure: true,
+        ),
+        if (_cleared) ...[
+          const SizedBox(height: 6),
+          Text(
+            strings.t('model.keyCleared'),
+            style: TextStyle(fontSize: PB.fsSm, color: PB.warn),
+          ),
+        ],
+        Divider(height: 32, color: PB.borderTertiary),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              key: const ValueKey('model-probe'),
+              onPressed: _testing || _saving ? null : _runTest,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: PB.colors(context).accentBright,
+                side: BorderSide(color: PB.borderSecondary),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(9),
+                ),
+              ),
+              icon: _testing
+                  ? const SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(LucideIcons.plugZap, size: 16),
+              label: Text(
+                strings.t(_testing ? 'model.testing' : 'model.testConnection'),
+              ),
+            ),
+            if (discovered.isNotEmpty) _autoFillRow(discovered),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_test != null)
+          _testResult(_test!)
+        else
+          Text(
+            strings.t('model.testHint'),
+            style: TextStyle(color: PB.textTertiary, fontSize: PB.fsSm),
+          ),
+      ],
+    );
   }
 
-  /// 一键把探测到的模型填进卡片；全部已在卡片里时按钮变成「已填入」。
-  Widget _autoFillRow() {
+  Widget _field(
+    String key,
+    String label,
+    TextEditingController c,
+    String hint, {
+    bool obscure = false,
+  }) => TextField(
+    key: ValueKey(key),
+    controller: c,
+    enabled: !_saving,
+    onChanged: (_) => setState(() => _changed(connection: c != _name)),
+    obscureText: obscure,
+    enableSuggestions: !obscure,
+    autocorrect: false,
+    style: const TextStyle(fontSize: PB.fsBase),
+    decoration: InputDecoration(
+      labelText: label,
+      hintText: hint,
+      floatingLabelBehavior: FloatingLabelBehavior.always,
+    ),
+  );
+
+  List<String> get _discoveredModels {
+    final raw = _test?['models'];
+    if (raw is! List || _test?['ok'] != true) return const [];
+    return raw
+        .whereType<String>()
+        .map((id) => id.trim())
+        .where(
+          (id) => id.isNotEmpty && !id.contains('\n') && !id.contains('\r'),
+        )
+        .toSet()
+        .toList();
+  }
+
+  Widget _autoFillRow(List<String> discovered) {
     final strings = L10n.s(context);
-    final discovered = _discoveredModels;
     final existing = {for (final row in _modelRows) row.id.trim()};
-    final missing = discovered.where((id) => !existing.contains(id)).toList();
-    final done = missing.isEmpty;
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        key: const ValueKey('model-autofill'),
-        onPressed: done ? null : () => _autoFillModels(discovered),
-        icon: Icon(done ? LucideIcons.check : LucideIcons.listPlus, size: 15),
-        label: Text(
-          '${strings.t(done ? 'model.autoFillDone' : 'model.autoFill')}'
-          ' · ${strings.tf('model.count', {'n': discovered.length})}',
-          style: const TextStyle(fontSize: PB.fsXs),
-        ),
-      ),
+    final done =
+        !_modelRows.any((r) => r.isPlaceholder) &&
+        discovered.every(existing.contains);
+    return SettingsAction(
+      key: const ValueKey('model-autofill'),
+      primary: !done,
+      onPressed: done || _saving ? null : () => _autoFillModels(discovered),
+      icon: done ? LucideIcons.check : LucideIcons.listPlus,
+      label:
+          '${strings.t(done ? 'model.autoFillDone' : 'model.autoFill')} · ${strings.tf('model.count', {'n': discovered.length})}',
     );
   }
 
@@ -703,19 +823,22 @@ class _EditorState extends State<_Editor> {
     final strings = L10n.s(context);
     final ok = r['ok'] == true;
     final ms = r['ms'];
+    final count = r['count'];
     final lines = <String>[
       if (ok)
         [
           strings.t('model.connectionOk'),
-          if (ms != null) '${ms}ms',
-          if (r['via'] != null)
+          if (ms is num && ms.isFinite && ms >= 0) '${ms}ms',
+          if (r['via'] is String)
             strings.tf('model.connectionVia', {'via': '${r['via']}'}),
-          if ((r['count'] as num?) != null && (r['count'] as num).toInt() > 0)
+          if (count is int && count > 0)
             strings.tf('model.foundCount', {'n': r['count']}),
         ].join(' · ')
       else
-        '${r['error'] ?? strings.t('model.connectionFailed')}',
-      if (r['note'] != null) '${r['note']}',
+        r['error'] is String
+            ? r['error'] as String
+            : strings.t('model.connectionFailed'),
+      if (r['note'] is String) '${r['note']}',
     ];
     return Container(
       width: double.infinity,
@@ -753,141 +876,6 @@ class _EditorState extends State<_Editor> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _field(
-    String label,
-    TextEditingController c,
-    String hint, {
-    int lines = 1,
-    bool obscure = false,
-  }) {
-    final accent = PB.colors(context).accent;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: TextField(
-        controller: c,
-        maxLines: lines,
-        obscureText: obscure,
-        style: TextStyle(fontSize: PB.fsSm, color: PB.textPrimary),
-        decoration: InputDecoration(
-          labelText: label,
-          labelStyle: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-          floatingLabelStyle: TextStyle(fontSize: PB.fsXs, color: accent),
-          hintText: hint,
-          hintStyle: TextStyle(fontSize: PB.fsSm, color: PB.textQuaternary),
-          isDense: true,
-          filled: true,
-          fillColor: PB.bgInput,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 13,
-          ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(PB.rLg),
-            borderSide: BorderSide(color: PB.borderTertiary),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(PB.rLg),
-            borderSide: BorderSide(color: PB.borderTertiary),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(PB.rLg),
-            borderSide: BorderSide(color: accent),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-
-/// 一组字段装在一个带图标标题的卡片里。
-///
-/// 分组的意义：模型组里「服务端信息」（地址/key/接口类型）和「模型列表」
-/// 是两类完全不同的配置，平铺在一列里读者要自己找边界。
-class _GroupCard extends StatelessWidget {
-  const _GroupCard({
-    required this.icon,
-    required this.title,
-    required this.children,
-    this.trailing,
-  });
-
-  final IconData icon;
-  final String title;
-  final List<Widget> children;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
-      decoration: BoxDecoration(
-        color: PB.bgElevated.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(PB.rXl),
-        border: Border.all(color: PB.borderTertiary),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 13, color: PB.textTertiary),
-              const SizedBox(width: 6),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  fontWeight: FontWeight.w600,
-                  color: PB.textSecondary,
-                ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 10),
-                Expanded(child: trailing!),
-              ],
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...children,
-        ],
-      ),
-    );
-  }
-}
-
-/// 对话框右上角的关闭按钮。
-class _DialogCloseBtn extends StatefulWidget {
-  const _DialogCloseBtn({required this.onTap});
-  final VoidCallback? onTap;
-
-  @override
-  State<_DialogCloseBtn> createState() => _DialogCloseBtnState();
-}
-
-class _DialogCloseBtnState extends State<_DialogCloseBtn> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            color: _hover ? PB.bgHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(PB.rBase),
-          ),
-          child: Icon(LucideIcons.x, size: 14, color: PB.textTertiary),
-        ),
       ),
     );
   }
