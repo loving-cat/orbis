@@ -139,6 +139,13 @@ class _PermissionSetupViewState extends State<PermissionSetupView> {
                   ),
                 ],
                 const SizedBox(height: 22),
+                if (widget.plan.firstRun && widget.onDismiss != null) ...[
+                  Text(
+                    s.t('perm.pureChatHint'),
+                    style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary, height: 1.5),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 _actions(s, state),
               ],
             ),
@@ -150,34 +157,53 @@ class _PermissionSetupViewState extends State<PermissionSetupView> {
 
   Widget _header(AppStrings s) {
     final accent = PB.colors(context).accentBright;
-    return Row(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: accent.withValues(alpha: .14),
-            borderRadius: BorderRadius.circular(PB.rLg),
+        if (widget.plan.firstRun) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(PB.rFull),
+            ),
+            child: Text(
+              s.t('perm.stepBadge2'),
+              style: TextStyle(fontSize: PB.fsXxs, fontWeight: FontWeight.w600, color: accent),
+            ),
           ),
-          child: Icon(LucideIcons.shieldCheck, size: 20, color: accent),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.t('perm.title'),
-                style: const TextStyle(fontSize: PB.fsXl, fontWeight: FontWeight.w600),
+          const SizedBox(height: 12),
+        ],
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: .14),
+                borderRadius: BorderRadius.circular(PB.rLg),
               ),
-              const SizedBox(height: 6),
-              Text(
-                widget.plan.headline(projectId: _projectId, gitScope: _gitScope),
-                style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
+              child: Icon(LucideIcons.shieldCheck, size: 20, color: accent),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    s.t('perm.title'),
+                    style: const TextStyle(fontSize: PB.fsXl, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    widget.plan.headline(projectId: _projectId, gitScope: _gitScope),
+                    style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ],
     );

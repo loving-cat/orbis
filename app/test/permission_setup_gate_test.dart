@@ -269,6 +269,14 @@ void main() {
     await pumpPage(tester, host(json: planJson(firstRun: false)));
     expect(find.text('保存改动'), findsOneWidget);
     expect(find.text('开始'), findsNothing);
+    expect(find.text('第 2/2 步 · 安全范围'), findsNothing);
+    expect(find.textContaining('先纯聊天'), findsNothing);
+  });
+
+  testWidgets('首启时展示步骤指示与纯聊天提示', (tester) async {
+    await pumpPage(tester, host(json: planJson(firstRun: true), onDismiss: () {}));
+    expect(find.text('第 2/2 步 · 安全范围'), findsOneWidget);
+    expect(find.textContaining('先纯聊天'), findsOneWidget);
   });
 
   testWidgets('★ 提交失败要把错误显示出来（否则看起来像"点了没反应"）', (tester) async {
