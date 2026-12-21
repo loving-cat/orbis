@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/api.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/grant_view.dart';
+import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/widgets/grants_section.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -166,5 +169,63 @@ void main() {
     expect(first.requests.last, '/api/grants/shared/revoke');
     expect(second.requests, isEmpty);
     expect(app.grants, isEmpty);
+  });
+
+  Future<void> render(WidgetTester tester, Widget child) async {
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          home: Scaffold(body: SingleChildScrollView(child: child)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('授权页换机可重载，旧确认框不能收回新服务的同名授权', (tester) async {
+    await render(tester, const GrantsSection());
+    expect(find.text('first'), findsOneWidget);
+    await tester.tap(find.text('收回'));
+    await tester.pumpAndSettle();
+    app.api = second;
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('收回').last);
+    await tester.pumpAndSettle();
+    expect(find.text('second'), findsOneWidget);
+    expect(find.text('first'), findsNothing);
+    expect(second.requests, ['/api/grants']);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('授权记录页切服后重新加载，只允许筛选新服务的动作', (tester) async {
+    await render(tester, const GrantAuditSection());
+    expect(find.text('action-first'), findsOneWidget);
+    app.api = second;
+    await tester.pumpAndSettle();
+    expect(find.text('action-second'), findsOneWidget);
+    expect(find.text('action-first'), findsNothing);
+    await tester.tap(find.text('全部动作'));
+    await tester.pumpAndSettle();
+    expect(find.text('action-second'), findsNWidgets(2));
+    expect(find.text('action-first'), findsNothing);
+  });
+
+  testWidgets('更换完整 AppScope 时也须隔离会话和收回确认框', (tester) async {
+    await render(tester, const GrantsSection());
+    await tester.tap(find.text('收回'));
+    await tester.pumpAndSettle();
+    final previous = app;
+    addTearDown(previous.dispose);
+    app = AppState()..api = second;
+    await render(tester, const GrantsSection());
+    await tester.tap(find.text('收回').last);
+    await tester.pumpAndSettle();
+    expect(first.requests, ['/api/grants']);
+    expect(second.requests, ['/api/grants']);
+    expect(find.text('second'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
   });
 }

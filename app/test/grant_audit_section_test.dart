@@ -41,9 +41,22 @@ class _AuditState extends AppState {
   }
 
   final List<(GrantAuditFilter, bool)> calls = [];
+  final revoked = <String>[];
 
   @override
-  Future<void> loadGrantAudit({GrantAuditFilter? filter, bool append = false}) async {
+  Future<void> loadGrants() async {}
+
+  @override
+  Future<String?> revokeGrant(String id) async {
+    revoked.add(id);
+    return null;
+  }
+
+  @override
+  Future<void> loadGrantAudit({
+    GrantAuditFilter? filter,
+    bool append = false,
+  }) async {
     calls.add((filter ?? grantAuditFilter, append));
     // 模拟服务端回包：筛选条件落到状态里，列表清空（测试只关心条件与文案）
     grantAuditFilter = filter ?? grantAuditFilter;
@@ -75,10 +88,8 @@ Future<void> _pump(
               padding: const EdgeInsets.all(16),
               child: AnimatedBuilder(
                 animation: state,
-                builder: (context, _) => L10n(
-                  controller: locale,
-                  child: const GrantAuditSection(),
-                ),
+                builder: (context, _) =>
+                    L10n(controller: locale, child: const GrantAuditSection()),
               ),
             ),
           ),
@@ -103,8 +114,204 @@ GrantAuditEntry _denied({
   detail: '',
 );
 
+Future<void> _chooseTime(WidgetTester tester, String label) async {
+  await tester.tap(find.byKey(const ValueKey('audit-time')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label).last);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   group('GrantAuditSection', () {
+    test('会话字段只接受合法文本，兼容没有 roomId 的旧记录', () {
+      expect(GrantAuditEntry.fromJson({'roomId': ' r1 '}).roomId, 'r1');
+      expect(GrantAuditEntry.fromJson({}).roomId, isEmpty);
+      for (final invalid in [null, 3, <String>[], <String, dynamic>{}]) {
+        expect(GrantAuditEntry.fromJson({'roomId': invalid}).roomId, isEmpty);
+      }
+    });
+
+    testWidgets('桌面滚动时列头停在顶部，只创建屏幕附近的判定行', (tester) async {
+      final state = _AuditState(
+        rows: List.generate(500, (i) => _denied(action: 'action-$i')),
+        total: 500,
+      );
+      addTearDown(state.dispose);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: const MaterialApp(home: Scaffold(body: GrantAuditSection())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('action-0'), findsOneWidget);
+      expect(find.text('action-499'), findsNothing);
+      await tester.drag(find.text('action-0'), const Offset(0, -750));
+      await tester.pumpAndSettle();
+      expect(find.text('action-0'), findsNothing);
+      expect(tester.getTopLeft(find.text('时间')).dy, lessThan(40));
+      expect(tester.takeException(), isNull);
+    });
+    testWidgets('紧凑桌面保留列头与操作翻译，旧动作保留原值，会话可在详情核对', (tester) async {
+      final state =
+          _AuditState(
+              rows: [
+                GrantAuditEntry(
+                  at: 1700000000000,
+                  action: 'file.read',
+                  roomId: 'work',
+                  risk: 'low',
+                  result: 'allow',
+                ),
+                GrantAuditEntry(
+                  at: 1700000000000,
+                  action: 'custom.legacy',
+                  risk: 'medium',
+                  result: 'allow',
+                ),
+              ],
+              total: 2,
+            )
+            ..rooms = [
+              Room(id: 'work', name: 'Delivery', kind: 'group', botIds: []),
+            ];
+      addTearDown(state.dispose);
+      await _pump(tester, state, language: AppLanguage.en, width: 552);
+      expect(find.text('Time'), findsOneWidget);
+      expect(find.text('Action'), findsOneWidget);
+      expect(find.text('Read file'), findsOneWidget);
+      expect(find.text('custom.legacy'), findsOneWidget);
+      await tester.tap(find.text('Read file'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delivery'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('宽屏列头与时间、操作、风险对齐，长目标或原因可点进详情复制', (tester) async {
+      final target = 'path:/docs/${'project-' * 25}result.md';
+      final detail = '超出授权范围' * 20;
+      final state = _AuditState(
+        bots: [Bot(id: 'b1', name: 'Designer')],
+        rows: [
+          GrantAuditEntry(
+            at: 1700000000000,
+            action: 'file.write',
+            botId: 'b1',
+            targets: [target, 'path:/docs/index'],
+            risk: 'medium',
+            result: 'deny',
+            code: 'no_grant',
+            detail: detail,
+          ),
+          GrantAuditEntry(
+            at: 1700000000000,
+            action: 'cmd.exec',
+            result: 'allow',
+            risk: 'high',
+          ),
+        ],
+        total: 2,
+      );
+      addTearDown(state.dispose);
+      await _pump(tester, state);
+      for (final label in [
+        '时间',
+        '执行者',
+        '操作',
+        '目标',
+        '结果',
+        '风险',
+        '放行',
+        '拒绝',
+        '中',
+        '高',
+        'Designer',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      double left(String label) => tester.getTopLeft(find.text(label)).dx;
+      expect(left('写入文件'), left('执行命令'));
+      expect(left('操作'), left('写入文件'));
+      expect(left('放行'), left('拒绝'));
+      expect(left('中'), left('高'));
+      await tester.tap(find.text('写入文件'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      for (final value in [target, detail, 'path:/docs/index']) {
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.textContaining(value),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(find.byType(SelectableText), findsWidgets);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+    });
+
+    testWidgets('重置筛选一次清掉时间、结果、Bot、群和动作', (tester) async {
+      final state = _AuditState(
+        filter: const GrantAuditFilter(
+          botId: 'b1',
+          roomId: 'r1',
+          action: 'cmd.exec',
+          deniedOnly: true,
+          windowMs: 86400000,
+        ),
+      );
+      addTearDown(state.dispose);
+      await _pump(tester, state, width: 320);
+      state.calls.clear();
+      await tester.tap(find.byTooltip('重置'));
+      await tester.pumpAndSettle();
+      expect(state.calls.single.$1.isFiltered, isFalse);
+      expect(find.byTooltip('重置'), findsNothing);
+    });
+
+    testWidgets('失效授权提示原因，收回操作必须经过确认，可取消', (tester) async {
+      final state = _AuditState()
+        ..grantsLoaded = true
+        ..grantGeneration = 'generation-current'
+        ..grants = [
+          GrantView(
+            id: 'g1',
+            botId: 'bot-1',
+            actions: ['cmd.exec', 'file.write', 'git.read', 'file.read'],
+            generation: 'generation-past',
+            resourceRefs: ['path:docs/'],
+            maxUses: 10,
+            usedUses: 4,
+          ),
+        ];
+      addTearDown(state.dispose);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: const MaterialApp(
+            home: Scaffold(body: SingleChildScrollView(child: GrantsSection())),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('任务授权已随服务重启失效'), findsOneWidget);
+      expect(find.textContaining('读取文件'), findsOneWidget);
+      expect(find.textContaining('4/10'), findsOneWidget);
+      await tester.tap(find.text('收回'));
+      await tester.pumpAndSettle();
+      expect(state.revoked, isEmpty);
+      expect(find.textContaining('读取文件'), findsWidgets);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(state.revoked, isEmpty);
+      await tester.tap(find.text('收回'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('收回').last);
+      await tester.pumpAndSettle();
+      expect(state.revoked, ['g1']);
+    });
     for (final language in AppLanguage.values) {
       testWidgets('${language.name} 时间筛选不会改变 7 天和 500 条自动清理提示', (tester) async {
         final state = _AuditState();
@@ -123,12 +330,13 @@ void main() {
         for (final (label, days) in [
           (zh ? '近 24 小时' : 'Last 24h', 1),
           (zh ? '近 7 天' : 'Last 7 days', 7),
-          (zh ? '近 7 天' : 'Last 7 days', null),
+          (zh ? '不限时间' : 'All time', null),
         ]) {
-          await tester.tap(find.text(label));
-          await tester.pumpAndSettle();
-          expect(state.calls.last.$1.windowMs,
-              days == null ? null : Duration(days: days).inMilliseconds);
+          await _chooseTime(tester, label);
+          expect(
+            state.calls.last.$1.windowMs,
+            days == null ? null : Duration(days: days).inMilliseconds,
+          );
           expect(find.text(message), findsOneWidget);
           expect(tester.takeException(), isNull);
         }
@@ -144,9 +352,13 @@ void main() {
           summary: const GrantAuditSummary(total: 1, allow: 0, deny: 1),
         ),
       );
-      expect(find.text('写文件 · 拒绝'), findsOneWidget);
-      expect(find.text('没有任何授权覆盖这个动作'), findsOneWidget,
-          reason: '光一个红叉等于让用户去翻服务端日志');
+      expect(find.text('写入文件'), findsOneWidget);
+      expect(find.text('拒绝'), findsOneWidget);
+      expect(
+        find.text('此操作尚未获得授权'),
+        findsOneWidget,
+        reason: '光一个红叉等于让用户去翻服务端日志',
+      );
     });
 
     testWidgets('不认识的拒绝码原样显示（比“未知原因”有用）', (tester) async {
@@ -161,12 +373,12 @@ void main() {
       expect(find.text('some_old_code'), findsOneWidget);
     });
 
-    testWidgets('点「只看被拒的」把条件传下去，再点「全部」清掉', (tester) async {
+    testWidgets('点「仅看拒绝」把条件传下去，再点「全部」清掉', (tester) async {
       final state = _AuditState(rows: [_denied()], total: 1);
       await _pump(tester, state);
       state.calls.clear();
 
-      await tester.tap(find.text('只看被拒的'));
+      await tester.tap(find.text('仅看拒绝'));
       await tester.pumpAndSettle();
       expect(state.calls.single.$1.deniedOnly, isTrue);
       expect(state.calls.single.$1.toQuery()['result'], 'deny');
@@ -174,22 +386,24 @@ void main() {
       await tester.tap(find.text('全部'));
       await tester.pumpAndSettle();
       expect(state.calls.last.$1.deniedOnly, isFalse);
-      expect(state.calls.last.$1.toQuery().containsKey('result'), isFalse,
-          reason: '选回全部要把 result 去掉，不能发一个空 result');
+      expect(
+        state.calls.last.$1.toQuery().containsKey('result'),
+        isFalse,
+        reason: '选回全部要把 result 去掉，不能发一个空 result',
+      );
     });
 
-    testWidgets('时间窗是切换式：点「近 24 小时」开，再点关掉', (tester) async {
+    testWidgets('时间窗单选，切回不限时间后请求不能残留 from', (tester) async {
       final state = _AuditState(rows: [_denied()], total: 1);
       await _pump(tester, state);
       state.calls.clear();
 
-      await tester.tap(find.text('近 24 小时'));
-      await tester.pumpAndSettle();
+      await _chooseTime(tester, '近 24 小时');
       expect(state.calls.last.$1.windowMs, 24 * 60 * 60 * 1000);
 
-      await tester.tap(find.text('近 24 小时'));
-      await tester.pumpAndSettle();
+      await _chooseTime(tester, '不限时间');
       expect(state.calls.last.$1.windowMs, isNull);
+      expect(state.calls.last.$1.toQuery().containsKey('from'), isFalse);
     });
 
     testWidgets('还有下一页时给「加载更多」，到底了明说已全部载入', (tester) async {
@@ -216,10 +430,10 @@ void main() {
           summary: const GrantAuditSummary(total: 9, allow: 6, deny: 3),
         ),
       );
-      expect(find.text('命中 9 条 · 放行 6 · 拒绝 3'), findsOneWidget);
+      expect(find.text('共 9 条 · 放行 6 · 拒绝 3'), findsOneWidget);
     });
 
-    testWidgets('筛空了说「没有符合条件的记录」，不是「还没有判定记录」', (tester) async {
+    testWidgets('筛空了说「没有符合条件的记录」，不是「暂无授权记录」', (tester) async {
       await _pump(
         tester,
         _AuditState(
@@ -229,10 +443,10 @@ void main() {
         ),
       );
       expect(find.text('没有符合条件的记录'), findsOneWidget);
-      expect(find.text('还没有判定记录'), findsNothing);
+      expect(find.text('暂无授权记录'), findsNothing);
 
       await _pump(tester, _AuditState(rows: const [], loaded: true));
-      expect(find.text('还没有判定记录'), findsOneWidget);
+      expect(find.text('暂无授权记录'), findsOneWidget);
     });
 
     testWidgets('Bot 下拉能真的选中，也能真的选回「全部 Bot」', (tester) async {
@@ -274,10 +488,13 @@ void main() {
         filter: const GrantAuditFilter(deniedOnly: true),
       );
       await _pump(tester, state);
-      expect(find.text('命中 1 条 · 放行 0 · 拒绝 1'), findsNothing,
-          reason: '没有 summary 时不该画汇总行');
-      // 只看被拒的 chip 处于选中态：用文本颜色区分，这里只确认它还在
-      expect(find.text('只看被拒的'), findsOneWidget);
+      expect(
+        find.text('共 1 条 · 放行 0 · 拒绝 1'),
+        findsNothing,
+        reason: '没有 summary 时不该画汇总行',
+      );
+      // 仅看拒绝 chip 处于选中态：用文本颜色区分，这里只确认它还在
+      expect(find.text('仅看拒绝'), findsOneWidget);
       expect(state.grantAuditFilter.deniedOnly, isTrue);
     });
   });

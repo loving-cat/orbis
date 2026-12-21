@@ -324,7 +324,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（246 个文件）
+### 客户端 `app/lib`（247 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -497,6 +497,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/desktop_window_frame.dart` | 页面保持全尺寸，只在控制角绘制窗口操作 |
 | `app/lib/widgets/diagnostics_sheet.dart` | 后台诊断日志面板（Mac 实机 UX-4） |
 | `app/lib/widgets/floating_menu.dart` | 悬浮菜单里的一项 |
+| `app/lib/widgets/grant_audit_table.dart` | 判定记录表 |
 | `app/lib/widgets/grants_section.dart` | 授权面板（设置在「系统」标签页里） |
 | `app/lib/widgets/group_limits_section.dart` | 设置里的「群聊轮次」区块 |
 | `app/lib/widgets/html_attachment_preview.dart` | HTML 附件的加载、预览和源码切换 |

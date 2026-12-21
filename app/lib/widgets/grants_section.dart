@@ -5,7 +5,9 @@ import '../grant_view.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'grant_audit_table.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 import 'toast.dart';
 
 /// 授权面板（设置在「系统」标签页里）。
@@ -27,24 +29,39 @@ class GrantsSection extends StatefulWidget {
 }
 
 class _GrantsSectionState extends State<GrantsSection> {
+  Object? _session;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = AppScope.of(context);
+    final session = state.grantSession;
+    if (_session == session) return;
+    _session = session;
+    _busy.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.of(context).loadGrants();
+      if (mounted && session == AppScope.read(context).grantSession)
+        state.loadGrants();
     });
   }
 
+  final _busy = <String>{};
+
   Future<void> _revoke(GrantView g, String botName) async {
+    if (_busy.contains(g.id)) return;
+    final state = AppScope.read(context);
+    final session = state.grantSession;
+    if (_session != session || !state.grants.contains(g)) return;
     final s = L10n.s(context);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: Text(s.t('settings.grants.revokeTitle')),
         content: Text(
           s.tf('settings.grants.revokeBody', {
             'bot': botName,
-            'actions': g.actionSummary,
+            'actions': grantActions(g, s),
           }),
         ),
         actions: [
@@ -52,160 +69,89 @@ class _GrantsSectionState extends State<GrantsSection> {
             onPressed: () => Navigator.pop(ctx, false),
             child: Text(s.t('common.cancel')),
           ),
-          TextButton(
+          FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(
-              s.t('settings.grants.revoke'),
-              style: TextStyle(color: PB.danger),
-            ),
+            style: FilledButton.styleFrom(backgroundColor: PB.danger),
+            child: Text(s.t('settings.grants.revoke')),
           ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
-    final err = await AppScope.read(context).revokeGrant(g.id);
-    if (!mounted) return;
-    if (err != null) {
+    if (session != AppScope.read(context).grantSession) {
+      toast(context, s.t('conn.serverSwitched'), kind: ToastKind.error);
+      return;
+    }
+    setState(() => _busy.add(g.id));
+    final err = await state.revokeGrant(g.id);
+    if (!mounted || session != AppScope.read(context).grantSession) return;
+    setState(() => _busy.remove(g.id));
+    if (err != null)
       toast(
         context,
         s.tf('settings.grants.revokeFailed', {'error': err}),
         kind: ToastKind.error,
       );
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
     final state = AppScope.of(context);
-    final list = state.grants;
-    final current = state.grantPolicyRevision;
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    String botName(String id) {
-      for (final b in state.bots) {
-        if (b.id == id) return b.name;
-      }
-      return id;
-    }
-
+    final names = {for (final bot in state.bots) bot.id: bot.name};
     return SettingsPanel(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SettingsHeading(
             icon: LucideIcons.keyRound,
-            title: s.t('settings.grants.title'),
+            title: s.t('settings.nav.grants'),
             subtitle: s.t('settings.grants.hint'),
             actions: [
-              SettingsAction(
-                icon: LucideIcons.refreshCw,
-                label: s.t('common.refresh'),
-                onPressed: state.loadGrants,
-              ),
+              if (!SettingsStyle.inWorkspace(context))
+                SettingsAction(
+                  icon: LucideIcons.refreshCw,
+                  label: s.t('common.refresh'),
+                  onPressed: state.loadGrants,
+                ),
             ],
           ),
-          const SizedBox(height: 12),
-          if (!state.grantsLoaded)
-            _placeholder(s.t('settings.grants.loading'))
-          else if (list.isEmpty)
-            _placeholder(s.t('settings.grants.empty'))
-          else
-            for (final g in list) ...[
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-                decoration: BoxDecoration(
-                  color: PB.bgBubble,
-                  borderRadius: BorderRadius.circular(PB.r2xl),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            botName(g.botId),
-                            style: TextStyle(
-                              fontSize: PB.fsSm,
-                              fontWeight: FontWeight.w600,
-                              color: PB.textPrimary,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => _revoke(g, botName(g.botId)),
-                          style: TextButton.styleFrom(
-                            foregroundColor: PB.danger,
-                            minimumSize: const Size(0, 30),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
-                          child: Text(
-                            s.t('settings.grants.revoke'),
-                            style: const TextStyle(fontSize: PB.fsXs),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${g.actionSummary} · ${g.scopeSummary} · ${g.limitSummary}',
-                      style: TextStyle(
-                        fontSize: PB.fsXs,
-                        height: 1.5,
-                        color: PB.textSecondary,
-                      ),
-                    ),
-                    if (g.staleForPolicy(current)) ...[
-                      const SizedBox(height: 6),
-                      _badge(
-                        s.t('settings.grants.stale'),
-                        color: PB.warn,
-                      ),
-                    ] else if (g.expiredAt(now)) ...[
-                      const SizedBox(height: 6),
-                      _badge(s.t('settings.grants.expired'), color: PB.warn),
-                    ],
-                  ],
-                ),
+          const SizedBox(height: 20),
+          if (!state.grantsLoaded || state.grants.isEmpty)
+            _message(
+              s.t(
+                state.grantsLoaded
+                    ? 'settings.grants.empty'
+                    : 'settings.grants.loading',
               ),
-            ],
+            )
+          else
+            GrantListTable(
+              grants: state.grants,
+              names: names,
+              busy: _busy,
+              generation: state.grantGeneration,
+              policyRevision: state.grantPolicyRevision,
+              revoke: _revoke,
+            ),
         ],
       ),
     );
   }
-
-  Widget _placeholder(String text) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 14),
-    child: Center(
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: PB.fsXs, color: PB.textQuaternary),
-      ),
-    ),
-  );
-
-  Widget _badge(String text, {required Color color}) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.12),
-      borderRadius: BorderRadius.circular(999),
-    ),
-    child: Text(
-      text,
-      style: TextStyle(fontSize: PB.fsXxs, color: color),
-    ),
-  );
 }
 
-/// 授权判定记录面板（与 GrantsSection 同页）。
-///
-/// 为什么和「授权列表」分开放：一个回答“现在谁能动什么”，
-/// 一个回答“最近谁动过、被拦了没有”。混在一起时，用户想查
-/// “这活为什么被拒”要在一长串授权里翻。
+Widget _message(String text) => Padding(
+  padding: const EdgeInsets.symmetric(vertical: 22),
+  child: Center(
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
+    ),
+  ),
+);
+
+/// 授权记录按结果、时间和对象独立筛选。
 class GrantAuditSection extends StatefulWidget {
   const GrantAuditSection({super.key});
 
@@ -220,12 +166,19 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
   /// 汇总里就只剩这个动作，下拉框会退化成「只有一个选项」，换别的动作还得先
   /// 清空筛选。这里只增不减，切换筛选时选项不会消失。
   final Set<String> _knownActions = {};
+  Object? _session;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = AppScope.of(context);
+    final session = state.grantSession;
+    if (_session == session) return;
+    _session = session;
+    _knownActions.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.read(context).loadGrantAudit();
+      if (mounted && session == AppScope.read(context).grantSession)
+        state.loadGrantAudit();
     });
   }
 
@@ -251,38 +204,92 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
       if (filter.action != null) filter.action!,
     }.toList()..sort();
 
-    String botName(String id) {
-      for (final b in state.bots) {
-        if (b.id == id) return b.name;
-      }
-      return id;
-    }
-
-    String roomName(String id) {
-      for (final r in state.rooms) {
-        if (r.id == id) return r.name;
-      }
-      return id;
-    }
-
-    return SettingsPanel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SettingsHeading(
-            icon: LucideIcons.scrollText,
-            color: PB.link,
-            title: s.t('settings.audit.title'),
-            subtitle: s.t('settings.audit.hint'),
-            actions: [
-              if (state.grantAuditLoading)
-                SizedBox.square(
-                  dimension: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.6,
-                    color: PB.textQuaternary,
-                  ),
-                ),
+    final botNames = {for (final b in state.bots) b.id: b.name};
+    final roomNames = {for (final r in state.rooms) r.id: r.name};
+    final days = filter.windowMs;
+    final periods = [
+      (0, s.t('settings.audit.windowAll')),
+      (_day, s.t('settings.audit.window24h')),
+      (_day * 7, s.t('settings.audit.window7d')),
+    ];
+    final selectors = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _menu<int>(
+          key: const ValueKey('audit-time'),
+          icon: LucideIcons.calendar,
+          label: periods
+              .firstWhere((v) => v.$1 == days, orElse: () => periods.first)
+              .$2,
+          active: days != null,
+          items: periods,
+          onPick: (n) => _apply(filter.withWindow(n == 0 ? null : n)),
+        ),
+        if (botNames.length > 1 || filter.botId != null)
+          _menu<String>(
+            label:
+                botNames[filter.botId] ??
+                filter.botId ??
+                s.t('settings.audit.botAll'),
+            active: filter.botId != null,
+            items: [
+              ('', s.t('settings.audit.botAll')),
+              for (final b in botNames.entries) (b.key, b.value),
+            ],
+            onPick: (id) => _apply(filter.withBot(id)),
+          ),
+        if (roomNames.isNotEmpty || filter.roomId != null)
+          _menu<String>(
+            label:
+                roomNames[filter.roomId] ??
+                filter.roomId ??
+                s.t('settings.audit.roomAll'),
+            active: filter.roomId != null,
+            items: [
+              ('', s.t('settings.audit.roomAll')),
+              for (final r in roomNames.entries) (r.key, r.value),
+            ],
+            onPick: (id) => _apply(filter.withRoom(id)),
+          ),
+        if (actionChoices.isNotEmpty)
+          _menu<String>(
+            label: filter.action == null
+                ? s.t('settings.audit.actionAll')
+                : grantActionLabel(s, filter.action!),
+            active: filter.action != null,
+            items: [
+              ('', s.t('settings.audit.actionAll')),
+              for (final name in actionChoices)
+                (name, grantActionLabel(s, name)),
+            ],
+            onPick: (action) => _apply(filter.withAction(action)),
+          ),
+        if (filter.isFiltered)
+          IconButton(
+            onPressed: () => _apply(const GrantAuditFilter()),
+            tooltip: s.t('common.reset'),
+            icon: const Icon(LucideIcons.rotateCcw, size: 15),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          ),
+      ],
+    );
+    final toolbar = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsHeading(
+          icon: LucideIcons.scrollText,
+          color: PB.link,
+          title: s.t('settings.audit.title'),
+          subtitle: s.t('settings.audit.hint'),
+          actions: [
+            if (state.grantAuditLoading)
+              const SizedBox.square(
+                dimension: 14,
+                child: CircularProgressIndicator(strokeWidth: 1.6),
+              ),
+            if (!SettingsStyle.inWorkspace(context))
               SettingsAction(
                 icon: LucideIcons.refreshCw,
                 label: s.t('common.refresh'),
@@ -290,235 +297,187 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
                     ? null
                     : () => state.loadGrantAudit(),
               ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          // 结果 + 时间窗
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _chip(s.t('settings.audit.all'), !filter.deniedOnly, () {
-                _apply(filter.withDeniedOnly(false));
-              }),
-              _chip(s.t('settings.audit.deniedOnly'), filter.deniedOnly, () {
-                _apply(filter.withDeniedOnly(true));
-              }),
-              _chip(s.t('settings.audit.window24h'), filter.windowMs == _day, () {
-                _apply(filter.withWindow(filter.windowMs == _day ? null : _day));
-              }),
-              _chip(s.t('settings.audit.window7d'), filter.windowMs == _week, () {
-                _apply(filter.withWindow(filter.windowMs == _week ? null : _week));
-              }),
-            ],
-          ),
-          // 范围筛选（Bot / 群 / 动作）：没有可选项时不画，免得一排“全部”占地方
-          if (state.bots.length > 1 || state.rooms.isNotEmpty || actionChoices.isNotEmpty) ...[
-            const SizedBox(height: 8),
+          ],
+        ),
+        const SizedBox(height: 20),
+        Wrap(
+          spacing: 18,
+          runSpacing: 10,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
             Wrap(
-              spacing: 8,
+              spacing: 14,
               runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (state.bots.length > 1)
-                  _menu<String>(
-                    label: filter.botId == null
-                        ? s.t('settings.audit.botAll')
-                        : botName(filter.botId!),
-                    active: filter.botId != null,
-                    items: [
-                      ('', s.t('settings.audit.botAll')),
-                      for (final b in state.bots) (b.id, b.name),
-                    ],
-                    onPick: (id) => _apply(filter.withBot(id)),
-                  ),
-                if (state.rooms.isNotEmpty)
-                  _menu<String>(
-                    label: filter.roomId == null
-                        ? s.t('settings.audit.roomAll')
-                        : roomName(filter.roomId!),
-                    active: filter.roomId != null,
-                    items: [
-                      ('', s.t('settings.audit.roomAll')),
-                      for (final r in state.rooms) (r.id, r.name),
-                    ],
-                    onPick: (id) => _apply(filter.withRoom(id)),
-                  ),
-                if (actionChoices.isNotEmpty)
-                  _menu<String>(
-                    label: filter.action == null
-                        ? s.t('settings.audit.actionAll')
-                        : (grantActionLabels[filter.action] ?? filter.action!),
-                    active: filter.action != null,
-                    items: [
-                      ('', s.t('settings.audit.actionAll')),
-                      for (final a in actionChoices)
-                        (a, grantActionLabels[a] ?? a),
-                    ],
-                    onPick: (a) => _apply(filter.withAction(a)),
-                  ),
-              ],
-            ),
-          ],
-          if (summary != null && summary.total > 0) ...[
-            const SizedBox(height: 10),
-            Text(
-              s.tf('settings.audit.summary', {
-                'total': '${summary.total}',
-                'allow': '${summary.allow}',
-                'deny': '${summary.deny}',
-              }),
-              style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
-            ),
-          ],
-          const SizedBox(height: 10),
-          if (!state.grantAuditLoaded)
-            _line(s.t('settings.audit.loading'))
-          else if (rows.isEmpty)
-            _line(
-              filter.isFiltered
-                  ? s.t('settings.audit.emptyFiltered')
-                  : s.t('settings.audit.empty'),
-            )
-          else
-            for (final e in rows) _row(s, e),
-          if (state.grantAuditLoaded && rows.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            if (state.grantAuditNextOffset != null)
-              Center(
-                child: TextButton(
-                  onPressed: state.grantAuditLoading
-                      ? null
-                      : () => state.loadMoreGrantAudit(),
-                  child: Text(
-                    s.tf('settings.audit.loadMore', {
-                      'shown': '${rows.length}',
-                      'total': '${state.grantAuditTotal}',
-                    }),
-                    style: const TextStyle(fontSize: PB.fsXs),
-                  ),
-                ),
-              )
-            else
-              Center(
-                child: Text(
-                  s.tf('settings.audit.loadedAll', {
-                    'total': '${state.grantAuditTotal}',
-                  }),
-                  style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
-                ),
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  static const int _day = 24 * 60 * 60 * 1000;
-  static const int _week = 7 * _day;
-
-  Widget _row(AppStrings s, GrantAuditEntry e) {
-    // 被拒的条目要说清「为什么」：光一个红色禁止图标等于让用户去猜。
-    // 不认识的码原样显示，比「未知原因」更有用（还能拿去搜）。
-    final reasonKey = auditDenyReasonKey(e.code);
-    final reason = reasonKey.isEmpty ? e.code : s.t(reasonKey);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 3),
-            child: Icon(
-              e.allowed ? LucideIcons.check : LucideIcons.ban,
-              size: 13,
-              color: e.allowed ? PB.success : PB.danger,
-            ),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  e.summary,
-                  style: TextStyle(
-                    fontSize: PB.fsXs,
-                    color: PB.textSecondary,
-                  ),
-                ),
-                if (!e.allowed)
+                _results(s, filter),
+                if (summary != null && summary.total > 0)
                   Text(
-                    reason.isEmpty
-                        ? e.detail
-                        : (e.detail.isEmpty ? reason : '$reason · ${e.detail}'),
-                    style: TextStyle(
-                      fontSize: PB.fsXxs,
-                      height: 1.4,
-                      color: PB.textQuaternary,
+                    s.tf('settings.audit.summary', {
+                      'total': summary.total,
+                      'allow': summary.allow,
+                      'deny': summary.deny,
+                    }),
+                    style: SettingsStyle.text(
+                      12,
+                      color: SettingsStyle.secondary,
                     ),
                   ),
               ],
             ),
-          ),
-          const SizedBox(width: 6),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (e.at > 0)
-                Text(
-                  auditTimeLabel(e.at),
-                  style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
-                ),
-              if (e.risk.isNotEmpty)
-                Text(
-                  e.risk,
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: e.risk == 'critical' || e.risk == 'high'
-                        ? PB.warn
-                        : PB.textQuaternary,
+            selectors,
+          ],
+        ),
+        const SizedBox(height: 14),
+      ],
+    );
+
+    final footer = !state.grantAuditLoaded
+        ? _message(s.t('settings.audit.loading'))
+        : rows.isEmpty
+        ? _message(
+            s.t(
+              filter.isFiltered
+                  ? 'settings.audit.emptyFiltered'
+                  : 'settings.audit.empty',
+            ),
+          )
+        : state.grantAuditNextOffset != null
+        ? Center(
+            child: TextButton(
+              onPressed: state.grantAuditLoading
+                  ? null
+                  : state.loadMoreGrantAudit,
+              child: Text(
+                s.tf('settings.audit.loadMore', {
+                  'shown': rows.length,
+                  'total': state.grantAuditTotal,
+                }),
+              ),
+            ),
+          )
+        : _message(
+            s.tf('settings.audit.loadedAll', {'total': state.grantAuditTotal}),
+          );
+    return SettingsPanel(
+      child: GrantAuditTable(
+        rows: state.grantAuditLoaded ? rows : const [],
+        toolbar: toolbar,
+        footer: footer,
+        botName: (id) => botNames[id] ?? id,
+        roomName: (id) => roomNames[id] ?? id,
+      ),
+    );
+  }
+
+  static const _day = 24 * 60 * 60 * 1000;
+
+  Widget _results(AppStrings s, GrantAuditFilter filter) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isLightMode ? PB.bgInput : SettingsStyle.rail,
+        borderRadius: SettingsStyle.radius,
+      ),
+      child: Wrap(
+        children: [
+          for (final denied in [false, true])
+            Semantics(
+              button: true,
+              selected: filter.deniedOnly == denied,
+              child: Material(
+                color: filter.deniedOnly == denied
+                    ? (isLightMode ? PB.bgElevated : SettingsStyle.selected)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => _apply(filter.withDeniedOnly(denied)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 6,
+                      horizontal: 12,
+                    ),
+                    child: Text(
+                      s.t(
+                        denied
+                            ? 'settings.audit.deniedOnly'
+                            : 'settings.audit.all',
+                      ),
+                      style: TextStyle(
+                        fontSize: PB.fsSm,
+                        height: 1.35,
+                        fontWeight: FontWeight.w500,
+                        color: denied == filter.deniedOnly
+                            ? PB.textPrimary
+                            : PB.textTertiary,
+                      ),
+                    ),
                   ),
                 ),
-            ],
-          ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _line(String text) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12),
-    child: Center(
-      child: Text(
-        text,
-        style: TextStyle(fontSize: PB.fsXs, color: PB.textQuaternary),
-      ),
-    ),
-  );
-
-  Widget _chip(String label, bool selected, VoidCallback onTap) =>
-      SettingsFilterChip(label: label, selected: selected, onTap: onTap);
-
-  /// 下拉式筛选。用 PopupMenuButton 而不是 DropdownButton：
-  /// 前者能复用上面的 chip 外观，也不会在窄窗口里被 Material 的默认内边距挤爆。
-  ///
+  /// 下拉式筛选。
   /// ★ 「全部」用空串当哨兵，**不能用 null**：PopupMenuButton 拿到 null 会走
   ///   onCanceled 而不是 onSelected —— 表现是「点『全部 Bot』毫无反应」，
   ///   而且不报错，只有真的点一次才发现。`withBot('')` 之类的入口已经把空串
   ///   归一成 null 了。
   Widget _menu<T>({
+    Key? key,
+    IconData? icon,
     required String label,
     required bool active,
     required List<(T, String)> items,
-    required void Function(T) onPick,
-  }) => PopupMenuButton<T>(
-    tooltip: '',
-    padding: EdgeInsets.zero,
-    onSelected: onPick,
-    itemBuilder: (ctx) => [
-      for (final (value, text) in items)
-        PopupMenuItem<T>(value: value, child: Text(text, style: const TextStyle(fontSize: PB.fsXs))),
-    ],
-    child: SettingsFilterChip.menu(label: label, selected: active),
-  );
+    required ValueChanged<T> onPick,
+  }) {
+    final tint = active ? PB.colors(context).accentBright : PB.textSecondary;
+    final session = _session;
+    return PopupMenuButton<T>(
+      key: key,
+      tooltip: label,
+      padding: EdgeInsets.zero,
+      position: PopupMenuPosition.under,
+      onSelected: (value) {
+        if (mounted && session == AppScope.read(context).grantSession)
+          onPick(value);
+      },
+      itemBuilder: (ctx) => [
+        for (final (value, text) in items)
+          PopupMenuItem(
+            value: value,
+            child: Text(text, style: const TextStyle(fontSize: PB.fsSm)),
+          ),
+      ],
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 200, minHeight: 34),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          border: Border.all(color: PB.borderSecondary),
+          borderRadius: SettingsStyle.radius,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 7,
+          children: [
+            if (icon != null) Icon(icon, size: 14, color: tint),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: tint, fontSize: PB.fsSm),
+              ),
+            ),
+            Icon(LucideIcons.chevronDown, size: 13, color: tint),
+          ],
+        ),
+      ),
+    );
+  }
 }

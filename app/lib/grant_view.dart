@@ -160,6 +160,7 @@ List<GrantView> grantsFromResponse(Map<String, dynamic>? json) {
 class GrantAuditEntry {
   GrantAuditEntry({
     required this.at,
+    this.roomId = '',
     this.botId = '',
     this.role = '',
     this.action = '',
@@ -172,6 +173,7 @@ class GrantAuditEntry {
   });
 
   final int at;
+  final String roomId;
   final String botId;
   final String role;
   final String action;
@@ -190,6 +192,7 @@ class GrantAuditEntry {
 
   factory GrantAuditEntry.fromJson(Map<String, dynamic> json) => GrantAuditEntry(
     at: (json['at'] as num?)?.toInt() ?? 0,
+    roomId: json['roomId'] is String ? (json['roomId'] as String).trim() : '',
     botId: json['botId'] as String? ?? '',
     role: json['role'] as String? ?? '',
     action: json['action'] as String? ?? '',
