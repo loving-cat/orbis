@@ -1,4 +1,7 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/theme.dart';
@@ -120,5 +123,134 @@ void main() {
     await show(tester, {'url': lan, 'code': '987654', 'expiresAt': expiry(90)});
     expect(find.text('987654'), findsOneWidget);
     expect(find.byTooltip('复制配对码'), findsOneWidget);
+  });
+
+  final qr = find.byKey(const ValueKey('pairing-qr'));
+
+  Map<String, dynamic> matrix(int n) => {
+    'size': n,
+    // 左上角的第二格和右下角涂黑，可区分矩阵转置和边界裁剪。
+    'bits': '01${'0' * (n * n - 3)}1',
+  };
+
+  testWidgets('桌面二维码排在手填信息左侧，按设备像素绘制并保留四格静区', (tester) async {
+    tester.view.devicePixelRatio = 1.25;
+    tester.view.physicalSize = const Size(1000, 760);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const n = 53;
+    await show(tester, {
+      'url': lan,
+      'code': '012345',
+      'expiresAt': expiry(90),
+      'qr': matrix(n),
+    });
+    expect(qr, findsOneWidget);
+    expect(
+      tester.getTopRight(qr).dx,
+      lessThan(tester.getTopLeft(find.text(lan)).dx),
+    );
+    expect(
+      tester.getCenter(find.text(lan)).dy,
+      lessThan(tester.getCenter(find.text('012345')).dy),
+    );
+    final boundary = tester.renderObject<RenderRepaintBoundary>(qr);
+    await tester.runAsync(() async {
+      final image = await boundary.toImage(
+        pixelRatio: tester.view.devicePixelRatio,
+      );
+      try {
+        final bytes = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        expect(image.height, image.width);
+        expect(image.width % (n + 8), 0);
+        final pitch = image.width ~/ (n + 8);
+        expect(pitch, greaterThanOrEqualTo(3));
+        for (var y = 0; y < image.height; y++) {
+          for (var x = 0; x < image.width; x++) {
+            final cell = (x ~/ pitch - 4, y ~/ pitch - 4);
+            final dark = cell == (1, 0) || cell == (n - 1, n - 1);
+            final rgba = bytes.getUint32((y * image.width + x) * 4);
+            if (rgba != (dark ? 0x000000ff : 0xffffffff)) {
+              fail('二维码像素 ($x, $y) 与矩阵或四格静区不符');
+            }
+          }
+        }
+      } finally {
+        image.dispose();
+      }
+    });
+  });
+
+  testWidgets('窄屏把二维码放在地址上方，时限一到同时移除二维码和数字码', (tester) async {
+    await show(tester, {
+      'url': lan,
+      'code': '012345',
+      'expiresAt': expiry(2),
+      'qr': matrix(57),
+    }, width: 300);
+    expect(qr, findsOneWidget);
+    expect(
+      tester.getBottomLeft(qr).dy,
+      lessThan(tester.getTopLeft(find.text(lan)).dy),
+    );
+    expect(tester.getSize(qr).width, greaterThanOrEqualTo(195));
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+    expect(qr, findsNothing);
+    expect(find.text('012345'), findsNothing);
+    expect(find.text(lan), findsOneWidget);
+    expect(find.textContaining('配对码已过期'), findsOneWidget);
+  });
+
+  testWidgets('旧服务端、异常矩阵和空间不足时保留手动连接', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final data = {'url': lan, 'code': '123456', 'expiresAt': expiry(90)};
+    await show(tester, {...data, 'qr': matrix(21)});
+    expect(qr, findsOneWidget);
+    for (final raw in [
+      null,
+      'bad',
+      {},
+      {'size': '21', 'bits': '0' * 441},
+      matrix(17),
+      matrix(22),
+      matrix(181),
+      {'size': 21, 'bits': '0' * 440},
+      {'size': 21, 'bits': '${'0' * 440}x'},
+      {'size': 21, 'bits': List.filled(441, 1)},
+      matrix(177),
+    ]) {
+      await show(tester, {...data, 'qr': raw}, width: 300);
+      expect(tester.takeException(), isNull);
+      expect(qr, findsNothing);
+      expect(find.text(lan), findsOneWidget);
+      expect(find.text('123456'), findsOneWidget);
+      expect(find.byTooltip('复制配对码'), findsOneWidget);
+    }
+  });
+
+  testWidgets('地址、授权码或时效无效时即使有矩阵也不显示二维码', (tester) async {
+    final data = {
+      'url': lan,
+      'code': '123456',
+      'expiresAt': expiry(90),
+      'qr': matrix(41),
+    };
+    await show(tester, data);
+    expect(qr, findsOneWidget);
+    for (final patch in [
+      {'url': base},
+      {'url': 'bad'},
+      {'code': null},
+      {'code': '01234X'},
+      {'expiresAt': expiry(-1)},
+      {'expiresAt': null},
+    ]) {
+      await show(tester, {...data, ...patch});
+      expect(qr, findsNothing);
+    }
   });
 }

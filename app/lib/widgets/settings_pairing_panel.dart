@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../l10n/l10n.dart';
 import '../theme.dart';
+import 'pairing_qr.dart';
 import 'settings_panel.dart';
 import 'toast.dart';
 
@@ -63,8 +64,8 @@ class SettingsPairingPanel extends StatelessWidget {
       }
     }
     // 服务端已经按网卡优先顺序排列，首选地址可能也会出现在列表中。
-    final primary =
-        _address(pairing['url']) ?? networks.keys.firstOrNull ?? _address(base);
+    final advertised = _address(pairing['url']);
+    final primary = advertised ?? networks.keys.firstOrNull ?? _address(base);
     final name = networks.remove(primary) ?? '';
     final code = pairing['code'];
     final expires = pairing['expiresAt'];
@@ -73,9 +74,16 @@ class SettingsPairingPanel extends StatelessWidget {
         _codePattern.hasMatch(code) &&
         expires is int &&
         expires > 0;
-    final codeBlock = valid
-        ? _CodeBlock(key: ValueKey(expires), code: code, expires: expires)
-        : _Hint(s.t('settings.connect.noCode'));
+    final address = primary == null
+        ? null
+        : _AddressRow(
+            label: [
+              s.t('pair.serverUrl'),
+              if (name.isNotEmpty) name,
+            ].join('  ·  '),
+            url: primary,
+            primary: true,
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -103,43 +111,31 @@ class SettingsPairingPanel extends StatelessWidget {
                   title: s.t('settings.connect.pair'),
                 ),
                 const SizedBox(height: 24),
-                if (primary == null)
-                  codeBlock
-                else
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final address = _AddressRow(
-                        label: [
-                          s.t('pair.serverUrl'),
-                          if (name.isNotEmpty) name,
-                        ].join('  ·  '),
-                        url: primary,
-                        primary: true,
+                LayoutBuilder(
+                  builder: (context, box) {
+                    if (!valid) {
+                      return _Methods(
+                        address: address,
+                        code: _Hint(s.t('settings.connect.noCode')),
                       );
-                      if (constraints.maxWidth < 600) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            address,
-                            Divider(height: 32, color: PB.borderTertiary),
-                            codeBlock,
-                          ],
-                        );
-                      }
-                      return Row(
-                        children: [
-                          Expanded(flex: 6, child: address),
-                          Container(
-                            margin: const EdgeInsets.symmetric(horizontal: 28),
-                            color: PB.borderSecondary,
-                            height: 66,
-                            width: 1,
-                          ),
-                          Expanded(flex: 5, child: codeBlock),
-                        ],
-                      );
-                    },
-                  ),
+                    }
+                    // 备用地址可用于手填，但不能据此认定矩阵里的主地址有效。
+                    final qr = advertised == null
+                        ? null
+                        : PairingQr.from(
+                            pairing['qr'],
+                            maxWidth: box.maxWidth,
+                            pixelRatio: MediaQuery.devicePixelRatioOf(context),
+                          );
+                    return _CodeBlock(
+                      key: ValueKey(expires),
+                      code: code,
+                      expires: expires,
+                      address: address,
+                      qr: qr,
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -212,9 +208,96 @@ class _AddressRow extends StatelessWidget {
   }
 }
 
-/// 只有配对码部分需要计时。有效期变化后由 key 更换计时器。
+/// 有二维码时并排展示两种配对方式，旧服务端保留原来的双列布局。
+class _Methods extends StatelessWidget {
+  const _Methods({required this.address, required this.code, this.qr});
+
+  final Widget? address;
+  final Widget code;
+  final PairingQr? qr;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = address;
+    final image = qr;
+    if (primary == null) return code;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        if (image == null && width >= 600) {
+          return Row(
+            children: [
+              Expanded(flex: 6, child: primary),
+              Container(
+                margin: const EdgeInsets.symmetric(horizontal: 28),
+                color: PB.borderSecondary,
+                height: 66,
+                width: 1,
+              ),
+              Expanded(flex: 5, child: code),
+            ],
+          );
+        }
+        final beside = image != null && width >= image.width + 360;
+        final details = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (image != null) ...[
+              Row(
+                children: [
+                  Icon(
+                    LucideIcons.scanLine,
+                    size: 17,
+                    color: PB.colors(context).accentBright,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      L10n.s(context).t('settings.connect.scanHint'),
+                      style: TextStyle(
+                        fontSize: PB.fsBase,
+                        color: PB.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              if (!beside) ...[
+                Center(child: image),
+                const SizedBox(height: 20),
+              ],
+            ],
+            primary,
+            Divider(height: 32, color: PB.borderTertiary),
+            code,
+          ],
+        );
+        if (!beside) return details;
+        return Row(
+          children: [
+            image,
+            const SizedBox(width: 32),
+            Expanded(child: details),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 二维码和数字码共用一个倒计时。有效期变化后由 key 更换计时器。
 class _CodeBlock extends StatefulWidget {
-  const _CodeBlock({super.key, required this.code, required this.expires});
+  const _CodeBlock({
+    super.key,
+    required this.code,
+    required this.expires,
+    required this.address,
+    required this.qr,
+  });
+
+  final Widget? address;
+  final PairingQr? qr;
 
   final String code;
   final int expires;
@@ -254,9 +337,17 @@ class _CodeBlockState extends State<_CodeBlock> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    if (_remaining <= 0 || _timeLeft <= 0) {
-      return _Hint(s.t('settings.connect.expired'));
-    }
+    final active = _remaining > 0 && _timeLeft > 0;
+    return _Methods(
+      address: widget.address,
+      qr: active ? widget.qr : null,
+      code: active
+          ? _digits(context, s)
+          : _Hint(s.t('settings.connect.expired')),
+    );
+  }
+
+  Widget _digits(BuildContext context, AppStrings s) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

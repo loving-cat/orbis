@@ -7,7 +7,7 @@ import 'area.dart';
 const areaSettings2 = StringArea(
   zh: {
     'settings.connect.title': '手机连接',
-    'settings.connect.subtitleHost': '在同一 Wi-Fi 下，打开手机上的 Orbis，输入地址和配对码',
+    'settings.connect.subtitleHost': '将手机和电脑连接到同一 Wi-Fi，在手机上打开 Orbis 配对页面',
     'settings.connect.subtitleRemote': '这台设备是通过配对连上服务端的',
     'settings.connect.copyUrl': '复制地址',
     'settings.connect.urlCopied': '地址已复制',
@@ -72,7 +72,7 @@ const areaSettings2 = StringArea(
   en: {
     'settings.connect.title': 'Phone connection',
     'settings.connect.subtitleHost':
-        'On the same Wi-Fi network, enter the address and code in Orbis on your phone.',
+        'Connect both devices to the same Wi-Fi and open the pairing screen in Orbis on your phone.',
     'settings.connect.subtitleRemote':
         'This device reached the server through pairing',
     'settings.connect.copyUrl': 'Copy address',
