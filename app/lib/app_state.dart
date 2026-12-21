@@ -363,10 +363,10 @@ class AppState extends ChangeNotifier {
   /// 每个会话未发送的草稿。切换 bot/会话时输入框会被重建，草稿必须放在
   /// 会话之外，切回来才能恢复；发送成功或清空时移除。
   ///
-  /// ★ 必须落盘：只放内存的话，切换会话能保住，但**重启应用就全丢**。
+  /// ★ 普通草稿必须落盘：只放内存的话，切换会话能保住，但**重启应用就全丢**。
   ///   用户写了一长段话，关一次 App 就没了 —— 这是最容易被骂的那类丢数据。
   final Map<String, String> _drafts = {};
-
+  final _privateDrafts = <(String, String), String>{};
   static const _kDrafts = 'room_drafts';
 
   /// 是否已经从磁盘载入过草稿（避免用空表覆盖已存内容）。
@@ -407,16 +407,18 @@ class AppState extends ChangeNotifier {
   }
 
   /// 读取某会话的草稿；没有返回空串。
-  String draftFor(String roomId) => _drafts[roomId] ?? '';
+  String draftFor(String roomId) =>
+      _privateDrafts[(_serviceIdentity, roomId)] ?? _drafts[roomId] ?? '';
 
   /// 保存某会话草稿；空内容即删除，避免留一堆空串。
   void setDraft(String roomId, String text) {
-    final before = _drafts[roomId] ?? '';
-    if (text.isEmpty) {
-      if (before.isEmpty) return;
-      _drafts.remove(roomId);
-    } else {
-      if (before == text) return;
+    if (draftFor(roomId) == text) return;
+    final key = (_serviceIdentity, roomId);
+    _drafts.remove(roomId);
+    _privateDrafts.remove(key);
+    if (keepCredentialInMemory(text, desktopSettings['privacyMasking'])) {
+      _privateDrafts[key] = text;
+    } else if (text.isNotEmpty) {
       _drafts[roomId] = text;
     }
     // 防抖：输入每个字符都写盘既费电又没必要。
@@ -424,17 +426,14 @@ class AppState extends ChangeNotifier {
     // ★ 但**不能留下悬挂的 Timer**：组件销毁后它还挂着，测试里会直接报
     //   「A Timer is still pending」，真机上则是销毁后仍可能触发写盘。
     //   在测试环境（binding 存在）直接同步写，不留定时器。
-    _draftSaveTimer?.cancel();
-    _draftSaveTimer = null;
-    if (_isTestBinding()) {
-      unawaited(_persistDrafts());
-      return;
-    }
-    _draftSaveTimer = Timer(const Duration(milliseconds: 600), () {
+    void save() {
       _draftSaveTimer = null;
       if (_disposed) return;
       unawaited(_persistDrafts());
-    });
+    }
+    _draftSaveTimer?.cancel();
+    if (_isTestBinding()) return save();
+    _draftSaveTimer = Timer(const Duration(milliseconds: 600), save);
   }
 
   Timer? _draftSaveTimer;
@@ -2656,6 +2655,7 @@ class AppState extends ChangeNotifier {
       await outbox.remember(
         requestId: effectiveRequestId, roomId: roomId, text: trimmed, mode: mode,
         attachmentIds: ids, serverIdentity: identityAtSend,
+        privacyMasking: desktopSettings['privacyMasking'],
       );
     } catch (err) {
       lastError = '$err';

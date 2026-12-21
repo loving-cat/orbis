@@ -5,6 +5,28 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+// 设置在 WS hello 后异步加载。未确认关闭前，明确的口令值不写入本机偏好。
+// 这里只决定恢复策略，不改发送文本或签发授权，登录指令仍由服务端解析。
+const _label =
+    r'(?:密码|密碼|口令|パスワード|비밀번호|пароль|كلمة المرور|'
+    r'\b(?:password|passwd|pwd|passphrase|passwort|contraseña|senha|mot de passe)\b)';
+const _value = r'''(?:["'“‘]\s*)?(?!\[PASSWORD_[a-f0-9]{8}_\d+\])[^\s"'“‘，,；;。]''';
+final _assigned = RegExp(_label + r'''["']?\s*(?:[:=：]|是|为|為|\bis\b)\s*''' + _value, caseSensitive: false);
+final _spoken = RegExp(
+  _label + r'(?:\s+|[,，]\s*)(?!(?:reset|recovery|manager|field|input|page|form)(?=\s|$|[.。]))' + _value,
+  caseSensitive: false,
+);
+final _login = RegExp(r'登[录陸陆入]|ログイン|로그인|\b(?:log|sign)[ -]*in(?:to)?\b|https?://', caseSensitive: false);
+final _adjacent = RegExp(r'''(?:用|输入|輸入)(?:密码|密碼|口令)[\w"'“「『]''');
+final _urlCredential = RegExp(r'\b[a-z][a-z0-9+.-]{0,15}://[^/\s:@]*:[^/\s@]+@', caseSensitive: false);
+
+bool keepCredentialInMemory(String text, Object? masking) =>
+    masking != false &&
+    (_assigned.hasMatch(text) ||
+        _adjacent.hasMatch(text) ||
+        _urlCredential.hasMatch(text) ||
+        (_login.hasMatch(text) && _spoken.hasMatch(text)));
+
 class OutboxPersistException implements Exception {
   OutboxPersistException(this.message);
   final String message;
@@ -21,6 +43,7 @@ class RequestOutboxEntry {
     required this.attachmentIds,
     required this.serverIdentity,
     required this.createdAt,
+    this.memoryOnly = false,
   });
 
   final String requestId;
@@ -30,16 +53,17 @@ class RequestOutboxEntry {
   final List<String> attachmentIds;
   final String serverIdentity;
   final int createdAt;
+  final bool memoryOnly;
 
   Map<String, dynamic> toJson() => {
-        'requestId': requestId,
-        'roomId': roomId,
-        'text': text,
-        'mode': mode,
-        'attachments': attachmentIds,
-        'serverIdentity': serverIdentity,
-        'createdAt': createdAt,
-      };
+    'requestId': requestId,
+    'roomId': roomId,
+    'text': text,
+    'mode': mode,
+    'attachments': attachmentIds,
+    'serverIdentity': serverIdentity,
+    'createdAt': createdAt,
+  };
 
   static RequestOutboxEntry? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -75,27 +99,29 @@ class RequestOutbox {
   }
 
   bool get loaded => _loaded;
-  Map<String, dynamic> get snapshot =>
-      {for (final e in _entries.entries) e.key: e.value.toJson()};
+  Map<String, dynamic> get snapshot => {
+    for (final e in _entries.values)
+      if (!e.memoryOnly) e.requestId: e.toJson(),
+  };
   List<RequestOutboxEntry> get entries => List.unmodifiable(_entries.values);
 
   RequestOutboxEntry? entry(String requestId) => _entries[requestId];
 
   Future<void> load() {
     return _exclusive(() async {
-    if (_loaded) return;
-    _loaded = true;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_storageKey);
-      if (raw == null || raw.isEmpty) return;
-      final parsed = jsonDecode(raw);
-      if (parsed is! Map) return;
-      for (final value in parsed.values) {
-        final entry = RequestOutboxEntry.fromJson(value);
-        if (entry != null) _entries[entry.requestId] = entry;
-      }
-    } catch (_) {}
+      if (_loaded) return;
+      _loaded = true;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(_storageKey);
+        if (raw == null || raw.isEmpty) return;
+        final parsed = jsonDecode(raw);
+        if (parsed is! Map) return;
+        for (final value in parsed.values) {
+          final entry = RequestOutboxEntry.fromJson(value);
+          if (entry != null) _entries[entry.requestId] = entry;
+        }
+      } catch (_) {}
     });
   }
 
@@ -111,36 +137,37 @@ class RequestOutbox {
     required String mode,
     required List<String> attachmentIds,
     required String serverIdentity,
+    Object? privacyMasking,
   }) {
     return _exclusive(() async {
-    final previous = _entries[requestId];
-    final candidate = RequestOutboxEntry(
-      requestId: requestId,
-      roomId: roomId,
-      text: text,
-      mode: mode,
-      attachmentIds: attachmentIds,
-      serverIdentity: serverIdentity,
-      createdAt: DateTime.now().millisecondsSinceEpoch,
-    );
-    // 先以候选快照写盘；成功后才提交内存。失败恢复原记录，不能把待确认请求删掉。
-    final nextSnapshot = <String, dynamic>{
-      ...snapshot,
-      requestId: candidate.toJson(),
-    };
-    final ok = await _persistSnapshot(nextSnapshot);
-    if (!ok) {
-      if (previous != null) _entries[requestId] = previous; else _entries.remove(requestId);
-      throw OutboxPersistException('发送前未能保存请求，未发送');
-    }
-    _entries[requestId] = candidate;
+      final previous = _entries[requestId];
+      final candidate = RequestOutboxEntry(
+        requestId: requestId,
+        roomId: roomId,
+        text: text,
+        mode: mode,
+        attachmentIds: attachmentIds,
+        serverIdentity: serverIdentity,
+        createdAt: previous?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+        memoryOnly: previous?.memoryOnly == true || keepCredentialInMemory(text, privacyMasking),
+      );
+      // 一旦被标为仅内存，原操作重试、开关切换和其他会话保存都不能让它重新落盘。
+      // 已持久化的请求若在重试时改为受保护，先从持久快照移除旧行。
+      if (!candidate.memoryOnly || previous?.memoryOnly == false) {
+        final next = snapshot..remove(requestId);
+        if (!candidate.memoryOnly) next[requestId] = candidate.toJson();
+        if (!await _persistSnapshot(next)) {
+          throw OutboxPersistException('发送前未能保存请求，未发送');
+        }
+      }
+      _entries[requestId] = candidate;
     });
   }
 
   Future<void> clear(String? requestId) {
     if (requestId == null || requestId.isEmpty) return Future<void>.value();
     return _exclusive(() async {
-      if (_entries.remove(requestId) == null) return;
+      if (_entries.remove(requestId)?.memoryOnly != false) return;
       await _persistSnapshot(snapshot);
     });
   }
