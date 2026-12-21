@@ -72,6 +72,23 @@ check('中英文混排、引号和中文口令上下文', () => {
   verify(`我的口令是${value}帮我登录。`, [['PASSWORD', value]]);
 });
 
+check('带模板符号或方括号的引号密码仍遮盖，标准代号和纯占位词保留', () => {
+  for (const raw of ['[' + value + ']', '$' + '{' + value + '}', '{{' + value + '}}',
+    '<' + value + '>', '<secret>' + value, 'env.' + value, '[PASSWORD_1234abcd_1]' + value]) {
+    verify('pwd="' + raw + '"', [['PASSWORD', raw]]);
+  }
+  for (const raw of ['[PASSWORD_1234abcd_1]', '[已脱敏]', '$' + '{PASSWORD}', 'your_password_here']) {
+    verify('pwd="' + raw + '"', []);
+  }
+});
+
+check('裸密码的未闭合括号与内嵌尖括号属于值，明确代码调用仍跳过', () => {
+  for (const raw of ['my(' + value, 'a(' + value + '(blue', 'ab<' + value + '>c']) {
+    verify('pwd=' + raw + '，请核对', [['PASSWORD', raw]]);
+  }
+  verify('pwd = getPassword(); token = getSecret("id");', []);
+});
+
 check('JSON 转义与环境变量赋值，仅替换值', () => {
   const escaped = ['a', '\\', '"', 'two three', opaque].join('');
   verify(`{"password":"${escaped}","apiKey":"${opaque}","access_token":"${opaque}"}`,

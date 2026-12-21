@@ -10,7 +10,7 @@ import { maskPrivacyText } from './privacy-text.js';
 const INTENT = /登[录陆]|\b(?:log|sign)\s*in(?:to)?\b/i;
 const LABEL = /登录密码|密码|口令|\b(?:password|passwd|pwd)\b/i;
 const ACCOUNT = /账号|帐号|用户名|账户|邮箱|手机号|\b(?:account|user(?:name)?|e-?mail|phone)\b/i;
-const VALUE = /(?:[ \t]*(?:[=：:]|是|为|\bis\b)[ \t]*|\s+)(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)'|“([^”\r\n]+)”|([^\s,;，。；、"'“”<>\\]+))/;
+const VALUE = /(?:[ \t]*(?:[=：:]|是|为|\bis\b)[ \t]*|\s+)(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)'|“([^”\r\n]+)”|([^\s,;，。；、"'“”]+))/;
 const PART = new RegExp([
   /(?<target>https:\/\/[a-z0-9._~:/-]+)(?=$|[\s，。；、,;])/.source,
   '(?<label>' + LABEL.source + '|' + ACCOUNT.source + ')' + VALUE.source,

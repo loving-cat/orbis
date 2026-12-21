@@ -49,18 +49,24 @@ const LABEL = new RegExp([
   CHINESE.source + '(?:' + ASSIGN.source + '|' + /[ \t]*[是为][ \t]*[:：]?|[ \t]+/.source + ')',
 ].join('|'), 'gi');
 const QUOTES = new Map([['"', '"'], ["'", "'"], ['`', '`'], ['「', '」'], ['“', '”'], ['‘', '’'], ['『', '』']]);
-const BARE = /(?:[^\s,;，。；、！？："'`“”‘’「」『』<>()[\]{}&]|&(?![\w-]{1,64}=)|\([^\s,;，。；"'`()]*\))+/y;
+const BARE = /(?:[^\s,;，。；、！？："'`“”‘’「」『』()[\]{}&]|&(?![\w-]{1,64}=)|\([^\s,;，。；"'`()]*\)?)+/y;
 const QUERY = /[^\s#&"'`<>，。；！？)）\]}]+/y;
 const AUTH = /(?:Bearer|Basic)[ \t]+/iy;
 const PLACEHOLDER = /^(?:null|undefined|none|true|false|bool|boolean|integer|number|string|str|object|redacted|hidden|masked|secret|token|password|passwd|pwd|(?:your|insert|replace|example|dummy|test)[_-]?(?:api[_-]?)?(?:key|token|secret|password)(?:[_-]?here)?|(?:sk-(?:proj-|ant-)?)?[x*•.…_-]{3,}|已脱敏|已隐藏)$/i;
 const REFERENCE = /^(?:\$[a-z_][\w.]*|%[\w.]+%|(?:process\.env|import\.meta\.env|os\.environ|env|secrets|config|settings|form|args|request|this)(?:\.[\w.]+)?|(?:apiKey|accessToken|refreshToken))$/i;
 
 function skipValue(value, kind, { quoted, query, key, next }) {
-  if (!value.trim() || PLACEHOLDER.test(value) || REFERENCE.test(value)) return true;
+  if (!value.trim() || PLACEHOLDER.test(value)) return true;
+  // 引号里的符号通常是凭据本身。仅跳过完整的脱敏标记和明确的示例占位符。
+  if (quoted) {
+    return /^\[(?:(?:EMAIL|PHONE|PASSWORD|TOKEN|API_KEY|PRIVATE_KEY)_[0-9a-f]{8}_[1-9]\d*|已脱敏|已隐藏)\]$/.test(value) ||
+      /^\$\{(?:PASSWORD|PASSWD|TOKEN|API_KEY|SECRET|PRIVATE_KEY)\}$/.test(value);
+  }
+  if (REFERENCE.test(value)) return true;
   if (value === '$' && (next === '{' || next === '(')) return true;
   if (/^(?:\$\{|\{\{|<[^>]*>|\[|https?:\/\/|\.{3})/.test(value) || value.endsWith('…')) return true;
-  if (!quoted && !query && (next === '(' || /^(?:getenv|os\.getenv|process\.env|os\.environ)$/i.test(value))) return true;
-  if (!quoted && !query && /^(?:[\w$.]+\.)?(?:get|read|fetch|load|input|prompt|resolve)\w*\(/i.test(value)) return true;
+  if (!query && /^(?:getenv|os\.getenv|process\.env|os\.environ)$/i.test(value)) return true;
+  if (!query && /^(?:[\w$.]+\.)?(?:get|read|fetch|load|input|prompt|resolve)\w*\(/i.test(value)) return true;
   if (kind === 'TOKEN' && !query && key.toLowerCase() === 'token' &&
       /^(?:\d+(?:\.\d+)?[kmb]?|预算|用量|数量|上限)$/i.test(value)) return true;
   return false;

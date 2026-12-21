@@ -68,6 +68,22 @@ await test('私聊投递、补充、连发合并与群聊均在写入与路由�
   }
 });
 
+await test('裸口令含反斜杠、尖括号时完整识别，签发与降级路径都不泄漏后缀', async () => {
+  for (const raw of ['abc\\def123','abc<def123','abc>def123','abc<def123>']) {
+    const input = '登录 ' + url + '，账号=' + user + '，密码=' + raw;
+    const { called, result } = await parse(input);
+    assert.ok(!result.text.includes('def123'));
+    assert.equal(called.length, 1);
+    assert.equal(called[0].password, raw);
+    const group = (await parse(input, { kind:'group' })).result.text;
+    assert.match(group, masked);
+    assert.ok(!group.includes('def123'));
+    const partial = (await parse(input + '，继续聊天')).result.text;
+    assert.match(partial, masked);
+    assert.ok(!partial.includes('def123'));
+  }
+});
+
 await test('首轮与忙时队列剔除 scope.text 明文，保留不可变作用域、请求身份和原始去重指纹', async () => {
   for (const busy of [true, false]) {
     const { runner, writes } = fixture({ busy });
