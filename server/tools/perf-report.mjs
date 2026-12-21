@@ -5,6 +5,7 @@
  *   node tools/perf-report.mjs                 # 用默认数据目录
  *   node tools/perf-report.mjs --data=DIR      # 指定数据目录
  *   node tools/perf-report.mjs --json          # 输出机器可读 JSON
+ *   node tools/perf-report.mjs --since=2026-12-22   # 调用类统计只看这天（UTC 0 点）之后
  *
  * ## 只打聚合，不打正文
  *
@@ -17,7 +18,10 @@
  *
  *   1. `<dataDir>/run-stats.json`：运行记录（`endedBy` / TTFT / SDK 重试等待 / 失败分类）；
  *   2. `<dataDir>/sessions/*.jsonl`：每条 assistant 消息带 `durationMs`，
- *      工具调用与工具结果按条计数 —— 用来切「等模型 vs 跑工具」。
+ *      工具调用与工具结果按条计数 —— 用来切「等模型 vs 跑工具」；
+ *      同一批文件再交给 `src/context-report.js` 算「上下文」段：每次调用的提示 token、
+ *      在用会话（`state.json` 的 `sessions` 指着的文件）的当前构成、重复注入、
+ *      工具重复执行与回放思考的计费系数。
  *
  * 两者都缺失时如实说"没有数据"，不造零。
  */
@@ -25,6 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { summarize } from '../src/run-stats.js';
+import { analyzeSession, summarizeContext } from '../src/context-report.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.find((a) => a === `--${name}`) != null;
@@ -44,6 +49,11 @@ if (!dataDir) {
     dataDir = '';
   }
 }
+
+// `--since=YYYY-MM-DD`：只影响「上下文」段里按调用统计的数（提示 token、增量回归、工具重复），
+// 当前构成永远看此刻。解析失败按不限处理，不猜。
+const sinceArg = value('since');
+const since = sinceArg && Number.isFinite(Date.parse(sinceArg)) ? Date.parse(sinceArg) : 0;
 
 const pct = (sorted, q) => (sorted.length
   ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]
@@ -66,8 +76,25 @@ function readRunStats(dir) {
  * 会话行形状（pi）：`{ type:'message', message:{ role, durationMs?, usage?, content? } }`。
  * 认不出来的行直接跳过 —— 报告宁可少一行，也不能因为一条怪数据炸掉。
  */
+/**
+ * 还被 `state.json` 的 `sessions` 指着的会话文件名（模型当前真在用的上下文）。
+ * 读不到 state.json 时返回 null：调用方把所有文件都当在用（测试 fixture 常见）。
+ */
+function liveSessionNames(dir) {
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+    const files = Object.values(state?.sessions ?? {}).filter((v) => typeof v === 'string');
+    return new Set(files.map((f) => path.basename(f.replace(/\\/g, '/'))));
+  } catch {
+    return null;
+  }
+}
+
 function readSessions(dir) {
-  const out = { files: 0, assistantRounds: 0, modelMs: [], toolCalls: 0, toolMs: [], skipped: 0 };
+  const out = {
+    files: 0, assistantRounds: 0, modelMs: [], toolCalls: 0, toolMs: [], skipped: 0,
+    contextSessions: [],
+  };
   let names = [];
   try {
     names = fs.readdirSync(path.join(dir, 'sessions')).filter((n) => n.endsWith('.jsonl'));
@@ -75,6 +102,7 @@ function readSessions(dir) {
     return out;
   }
   out.files = names.length;
+  const live = liveSessionNames(dir);
   for (const name of names) {
     let text = '';
     try {
@@ -83,6 +111,7 @@ function readSessions(dir) {
       out.skipped++;
       continue;
     }
+    const entries = [];
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
       let row = null;
@@ -92,6 +121,7 @@ function readSessions(dir) {
         out.skipped++;
         continue;
       }
+      if (row && typeof row === 'object') entries.push(row);
       const message = row?.message;
       if (row?.type !== 'message' || !message) continue;
       const ms = Number(message.durationMs);
@@ -104,6 +134,8 @@ function readSessions(dir) {
         if (Number.isFinite(ms) && ms > 0) out.toolMs.push(Math.round(ms));
       }
     }
+    // 每个文件只留数字（正文不出这个函数）
+    out.contextSessions.push({ stats: analyzeSession(entries, { since }), live: live ? live.has(name) : true });
   }
   return out;
 }
@@ -161,6 +193,8 @@ function buildReport(dir) {
       // 「时间花在哪」：等模型 vs 跑工具（立项值 75% / 25%）
       modelShare: busyTotal > 0 ? Number((modelTotal / busyTotal).toFixed(3)) : null,
     },
+    // 上下文段：上下文治理（收起旧输出 / 去重注入 / 压缩预算）前后的对照基线
+    context: { since: since ? new Date(since).toISOString().slice(0, 10) : null, ...summarizeContext(sessions.contextSessions) },
     days: Object.keys(days).length,
   };
 }
@@ -198,6 +232,31 @@ if (flag('json')) {
   line('工具批次', r.sessions.toolCalls);
   line('跑工具 p50 / p90', `${r.sessions.toolMs.p50 ?? '—'} ms / ${r.sessions.toolMs.p90 ?? '—'} ms`);
   line('等模型占比', r.sessions.modelShare == null ? '—' : `${(r.sessions.modelShare * 100).toFixed(1)}%`);
+  const c = r.context;
+  const pctOf = (v) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
+  const num = (v) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+  console.log(`\n上下文（每次调用的提示与当前构成${c.since ? `；调用类统计自 ${c.since} 起` : ''}）`);
+  line('调用次数 / 缓存命中', `${num(c.calls.n)} / ${pctOf(c.calls.cacheShare)}`);
+  line('提示 p50 / p90', `${num(c.calls.promptP50)} / ${num(c.calls.promptP90)} token`);
+  line('提示 p99 / 最大', `${num(c.calls.promptP99)} / ${num(c.calls.promptMax)} token`);
+  line('在用会话 / 会话文件', `${c.sessions.live} / ${c.sessions.files}`);
+  const labels = {
+    toolResult: '工具输出', thinking: '回放思考', toolCall: '工具参数', assistantText: 'bot 正文',
+    userTranscript: '群聊记录', userGroupRules: '群规与花名册', userBrief: '简报与前置', userOther: '用户原话等',
+    summary: '压缩摘要', system: '系统提示', tools: '工具定义',
+  };
+  const shares = Object.entries(c.composition.shares ?? {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1]);
+  if (!shares.length) line('构成（在用会话）', '—');
+  for (const [key, v] of shares) line(`构成·${labels[key] ?? key}`, pctOf(v));
+  line('user 侧重复行', pctOf(c.userRepeatShare));
+  line('工具重复执行', `${pctOf(c.toolReexecution.rate)}（${c.toolReexecution.repeats}/${c.toolReexecution.calls}）`);
+  line('压缩次数', c.compactions);
+  console.log('\n回放思考的计费系数（≈1 全额计费 / ≈0 未计；同回合 · 跨回合）');
+  if (!c.reasoning.length) line('（无）', '—');
+  for (const m of c.reasoning) {
+    const fmt = (x) => (x.think == null ? `— (n=${x.n})` : `${x.think} (n=${x.n})`);
+    line(`模型${m.label} ${m.family}`, `${fmt(m.within)} · ${fmt(m.cross)}`);
+  }
   console.log('');
   if (!r.runs.total && !r.sessions.files) {
     console.log('（没有读到达数据：用 --data=<数据目录> 指定，或先跑一段时间）\n');

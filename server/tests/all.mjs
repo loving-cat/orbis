@@ -274,6 +274,8 @@ const TESTS = [
   'long-task-restart',
   // 运行统计埋点 + 只读性能报告（SPEC-PERF-V1 M1-b）
   'perf-report',
+  // 上下文构成报告：投影 / 构成分桶 / 重复注入 / 工具重复执行 / 回放思考计费回归
+  'context-report',
   // Windows 桌面助手（SPEC-PERF-V1 P1-2 阶段 A）：契约 + 回退
   'desktop-helper-win',
   // 流式期间不重写 state.json（SPEC-PERF-V1 §8 / P2-4）

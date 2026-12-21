@@ -109,6 +109,8 @@ const PURE_MODULES = [
   'message-payload.js',
   // 上游原始 DSML 工具调用泄露：识别 / 剥离 / 流式遮罩 / 解析成标准调用（纯字符串处理）
   'raw-tool-call.js',
+  // 上下文构成报告：只吃解析好的会话 entry、只吐聚合数（perf-report 负责读盘）
+  'context-report.js',
 ];
 
 const TEST_OVERRIDES = new Map([

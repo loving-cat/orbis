@@ -270,6 +270,53 @@ await test('perf-report：fixture 上跑得通，聚合正确且不泄露正文'
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+await test('perf-report：上下文段 —— 在用会话、提示分位、--since 过滤，且不泄露模型全名', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Orbis-perf-ctx-'));
+  fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
+  const usage = (input, cacheRead) => ({ input, cacheRead, output: 5 });
+  const entry = (id, parentId, timestamp, message) => ({ type: 'message', id, parentId, timestamp, message });
+  const live = [
+    { type: 'session', id: 's-live', timestamp: '2026-12-01T00:00:00.000Z', cwd: '/secret/path' },
+    entry('a1', null, '2026-12-01T00:00:00.000Z', { role: 'user', content: [{ type: 'text', text: '【同事】甲（成员：写代码的那位）\n机密正文-SHOULD-NOT-APPEAR' }] }),
+    entry('a2', 'a1', '2026-12-01T00:00:01.000Z', { role: 'assistant', model: 'secret-vendor/deepseek-v9', usage: usage(1000, 9000), content: [{ type: 'toolCall', name: 'bash', arguments: { command: 'ls' } }] }),
+    entry('a3', 'a2', '2026-12-01T00:00:02.000Z', { role: 'toolResult', toolName: 'bash', content: [{ type: 'text', text: 'x'.repeat(400) }] }),
+    entry('a4', 'a3', '2026-12-20T00:00:00.000Z', { role: 'user', content: [{ type: 'text', text: '【同事】甲（成员：写代码的那位）\n第二轮' }] }),
+    entry('a5', 'a4', '2026-12-20T00:00:01.000Z', { role: 'assistant', model: 'secret-vendor/deepseek-v9', usage: usage(500, 20000), content: [{ type: 'toolCall', name: 'bash', arguments: { command: 'ls' } }] }),
+  ];
+  const orphan = [
+    entry('b1', null, '2026-12-20T00:00:00.000Z', { role: 'user', content: [{ type: 'text', text: '孤儿会话' }] }),
+    entry('b2', 'b1', '2026-12-20T00:00:01.000Z', { role: 'assistant', model: 'x/gpt-9', usage: usage(10, 90), content: [{ type: 'text', text: 'ok' }] }),
+  ];
+  const write = (name, rows) => fs.writeFileSync(path.join(dir, 'sessions', name), rows.map((r) => JSON.stringify(r)).join('\n'), 'utf8');
+  write('live.jsonl', live);
+  write('orphan.jsonl', orphan);
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ sessions: { 'r1:b1': path.join(dir, 'sessions', 'live.jsonl') } }), 'utf8');
+
+  const tool = path.join(import.meta.dirname, '..', 'tools', 'perf-report.mjs');
+  const all = JSON.parse((await run(process.execPath, [tool, `--data=${dir}`, '--json'], { timeout: 30_000 })).stdout);
+  assert.equal(all.context.sessions.files, 2);
+  assert.equal(all.context.sessions.live, 1, '只有 state.sessions 指着的才算在用');
+  assert.equal(all.context.calls.n, 3);
+  assert.equal(all.context.calls.promptMax, 20500);
+  assert.ok(all.context.composition.shares.toolResult > 0);
+  assert.ok(all.context.userRepeatShare > 0, '第二轮重复的花名册行要计入重复');
+  assert.equal(all.context.toolReexecution.repeats, 1);
+
+  const { stdout } = await run(process.execPath, [tool, `--data=${dir}`, '--json', '--since=2026-12-15'], { timeout: 30_000 });
+  const recent = JSON.parse(stdout);
+  assert.equal(recent.context.since, '2026-12-15');
+  assert.equal(recent.context.calls.n, 2, 'since 之前的调用不计');
+  assert.equal(stdout.includes('secret-vendor'), false);
+  assert.equal(stdout.includes('deepseek-v9'), false);
+  assert.equal(stdout.includes('机密正文'), false);
+  assert.equal(/"(model|provider|baseUrl|endpoint)"/.test(stdout), false);
+
+  const text = (await run(process.execPath, [tool, `--data=${dir}`], { timeout: 30_000 })).stdout;
+  assert.ok(text.includes('上下文'), '文本报告要有上下文段');
+  assert.equal(text.includes('secret-vendor'), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 let failed = 0;
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : '\n    ' + r.err}`);
