@@ -54,7 +54,7 @@ import { intakeEnabled } from './coordination/intake-tool.js';
 import { sessionKey } from './runner/runner-utils.js';
 import { sessionLaneKey, baseBotIdOfKey } from './runner/session-lanes.js';
 import {
-  MEMORY_WINDOW, TARGET_RECENT_TOKENS, TARGET_RECENT_TOKENS_LIGHT, COMPACT_PROMPT,
+  MEMORY_WINDOW, TARGET_RECENT_TOKENS, COMPACT_PROMPT,
   planCompaction, maybeAutoSummarize, summarizeMemory, compactIfNeeded,
 } from './runner/memory-compactor.js';
 import {
@@ -78,7 +78,6 @@ import { executeTurn } from './runner/turn-executor.js';
 export class PiRunner {
   static MEMORY_WINDOW = MEMORY_WINDOW;
   static TARGET_RECENT_TOKENS = TARGET_RECENT_TOKENS;
-  static TARGET_RECENT_TOKENS_LIGHT = TARGET_RECENT_TOKENS_LIGHT;
   static COMPACT_PROMPT = COMPACT_PROMPT;
 
   /** @see planCompaction */

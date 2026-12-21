@@ -63,7 +63,6 @@ const EXPECTED_SUBMODULES = {
   'memory-compactor.js': [
     'MEMORY_WINDOW',
     'TARGET_RECENT_TOKENS',
-    'TARGET_RECENT_TOKENS_LIGHT',
     'COMPACT_PROMPT',
     'planCompaction',
     'calibrateKeepRecent',
@@ -137,7 +136,6 @@ await check('4. PiRunner 静态常量/planCompaction 与无实例 isRoomBusy 兼
   const { PiRunner } = await import('../src/pi-runner.js');
   assert.equal(typeof PiRunner.MEMORY_WINDOW, 'number');
   assert.equal(typeof PiRunner.TARGET_RECENT_TOKENS, 'number');
-  assert.equal(typeof PiRunner.TARGET_RECENT_TOKENS_LIGHT, 'number');
   assert.equal(PiRunner.COMPACT_PROMPT, null);
   assert.equal(typeof PiRunner.planCompaction, 'function');
 

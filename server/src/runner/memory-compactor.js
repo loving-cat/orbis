@@ -32,7 +32,6 @@ import {
 
 export { MEMORY_WINDOW };
 export const TARGET_RECENT_TOKENS = 200_000;
-export const TARGET_RECENT_TOKENS_LIGHT = 80_000;
 export const COMPACT_PROMPT = null;
 
 /**
