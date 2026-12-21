@@ -207,6 +207,18 @@ function phoneDigits(value) {
   });
 }
 const COMPACT_DATE = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
+// 各国号段的并集过宽，单靠位数会把文件大小、编号和端口范围也判作手机。
+// 仅对有拨号分组的候选使用号段库。连续数字只认明确电话标签和高置信号段。
+function groupedPhone(value) {
+  const parts = value.split(/[^\p{Nd}]+/u).filter(Boolean);
+  if (parts.length >= 3) return parts.every(p => p.length <= 6);
+  if (parts.length !== 2) return false;
+  const [prefix, subscriber] = parts;
+  return /^\(\d{2,4}\)/.test(value) ||
+    (/^0\d{1,4}$/.test(prefix) && subscriber.length >= 6 && subscriber.length <= 8) ||
+    (prefix.length === 3 && subscriber.length === 4);
+}
+
 function isPhone(value, local) {
   const normalized = value.normalize('NFKC');
   const digits = phoneDigits(normalized);
@@ -220,10 +232,10 @@ function isPhone(value, local) {
       (plus && dial.length >= 7));
   }
   return (local && digits.length >= 4 && digits.length <= 15) ||
-    (digits.length >= 7 && digits.length <= 12 && NATIONAL_MOBILE.test(digits)) ||
+    /^(?:86)?1[3-9]\d{9}$/.test(digits) ||
+    (digits.length >= 7 && digits.length <= 12 && groupedPhone(normalized) && NATIONAL_MOBILE.test(digits)) ||
     // 部分本地格式会额外插入运营商接入码，按分组形状识别。
-    (digits.length >= 7 && digits.length <= 15 && /^(?:0\d{2,4} 15-|8 0\d{2} )/.test(normalized)) ||
-    /^861[3-9]\d{9}$/.test(digits);
+    (digits.length >= 7 && digits.length <= 15 && /^(?:0\d{2,4} 15-|8 0\d{2} )/.test(normalized));
 }
 
 function phones(source, add) {

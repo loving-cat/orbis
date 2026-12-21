@@ -226,6 +226,24 @@ check('关闭个人信息保护不遮盖国内外号码，显式密码仍要保�
   verify(contacts.join('\n') + '\npwd=' + value, [['PASSWORD', value]], { personal: false });
 });
 
+check('无电话语境的大小、端口范围、编号、金额、裸整数不触发工具占位符', () => {
+  for (const line of [
+    'Installer size is 73989884 bytes and zip is 128551048',
+    'Port range 10000-65535 and code 90074140',
+    'Issue #12345678', 'Price is 10000000 RMB', '1234567890', '88888888',
+    '10000-65535', '1024-65535', 'Port range 12345-23456',
+    '12345678 90074140', '端口范围 10000–65535', 'Zip size 128551048',
+  ]) verify(line, []);
+});
+
+check('明确分段、显式联系方式和高置信度本地手机号继续脱敏', () => {
+  for (const [, number] of local) verify(number, [['PHONE', number]]);
+  for (const number of [phone, '86' + phone, ['202','555','0173'].join('-')]) {
+    verify(number, [['PHONE', number]]);
+  }
+  for (const number of ['1234567890', '88888888']) verify('Phone: ' + number, [['PHONE', number]]);
+});
+
 check('日期、订单号、版本、时间戳及 ID 内嵌数字不当作电话', () => {
   const order = ['202', '555', '0173'].join('');
   const epoch = ['17', '4032', '4800'].join('');
