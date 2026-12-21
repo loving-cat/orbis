@@ -4,7 +4,7 @@
  * 收敛：
  *   1. 房间级串行锁与代数失效（`dispatchGroupRound` / `drainGroupRounds` / `interruptRoundForUser`）；
  *   2. 便宜同步 + Jev 兜底的发言判断（`shouldBotReplySync` / `askShouldReply`）；
- *   3. 受管单次执行（`runManagedOnce`）与非受管群波次并发调度、熔断重试、PASS 剔除及老大收尾轮（`executeGroupRound`）。
+ *   3. 受管单次执行（`runManagedOnce`，实现在 `managed-once.js`）与非受管群波次并发调度、熔断重试、PASS 剔除及老大收尾轮（`executeGroupRound`）。
  *
  * 约定：所有实际触发单 Bot 运行的调用均经由 `runner.run(...)` 与 `runner.runRound(...)`，
  * 保持对外部测试桩与原型拦截的 100% 兼容。
@@ -65,7 +65,7 @@ import {
 import { parseSingleEmojiReaction } from '../reactions.js';
 import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
-import { sessionLaneKey } from './session-lanes.js';
+import { runManagedOnce } from './managed-once.js';
 
 // 供外观层（`pi-runner.js` 的 abort / disposeAll）直接取消挂起的续派，不必再造入口
 export { cancelGroupRetries, cancelAllGroupRetries } from './group-retry.js';
@@ -130,85 +130,6 @@ export async function dispatchGroupRound(
     // ★ handedOff 之后锁归 drainGroupRounds 管：它可能已经把新一波接力加锁了，
     //   外层再 delete 一次会把那一波刚上的锁反手删掉（并发缝隙）。
     if (!handedOff) runner.roundLocks.delete(roomId);
-  }
-}
-
-
-
-
-async function runManagedOnce(runner, {
-  room,
-  botId,
-  managedContext,
-  openerText = '',
-  openerBotId = null,
-  groupPeerTurn = false,
-  openerName = '用户',
-  attachments = [],
-  attachmentContext = null,
-  kickoff = false,
-  cloneId = null,
-  modelOverride = null,
-  workDir = null,
-} = {}) {
-  const roomId = room.id;
-  const bot = runner.store.getBot(botId);
-  if (!bot) {
-    return { ok: false, code: 'MANAGED_TARGET_MISSING', error: '受管目标 Bot 不存在', stop: STOP.failed };
-  }
-
-  const dept = departmentOf(room, runner.store);
-  const fresh = transcriptFor(roomId, botId, undefined, { store: runner.store });
-  const prompt = composeGroupPrompt(room, bot, fresh, {
-    isLead: botId === (dept.leadId ?? null),
-    managed: true,
-    reason: kickoff ? '部门刚成立，先由你安排' : openerBotId ? openerName + ' 叫了你' : '用户发了新消息',
-    members: dept.members,
-    leadId: dept.leadId,
-    order: { index: 1 },
-  });
-
-  const taskPrompt = typeof openerText === 'string' && openerText.trim() ? openerText.trim() : '';
-  const composed = [taskPrompt, prompt].filter(Boolean).join('\n\n');
-
-  // ★ 泳道键：分身走自己的会话与自己的 dispatching 槽位，
-  //   主会话的 busy/中止判定不受分身影响，分身之间也互不阻塞。
-  const key = sessionLaneKey({ roomId, botId, cloneId, modelOverride });
-  const managedTaskRun = managedContext?.taskRunId ?? null;
-  runner.dispatching.add(key);
-  if (managedTaskRun) {
-    const entry = runner.sessions.get(key);
-    runner.managedInflight.set(managedTaskRun, {
-      key, botId, roomId, session: entry?.session ?? null, attemptId: managedContext?.attemptId ?? null,
-    });
-  }
-  try {
-    const res = await runner.run(roomId, botId, attachmentContext ? attachmentContext + '\n\n' + composed : composed, {
-      groupTurn: true,
-      groupPeerTurn: Boolean(groupPeerTurn || openerBotId),
-      retryManaged: true,
-      taskRunId: newId('run_'),
-      attemptIndex: 1,
-      attachments,
-      managedContext,
-      human: !openerBotId,
-      cloneId,
-      modelOverride,
-      workDir,
-    });
-    return res;
-  } catch (err) {
-    log('【' + room.name + '】受管单次执行异常：', err?.message || err);
-    return {
-      ok: false,
-      code: 'MANAGED_EXECUTION_FAILED',
-      error: err?.message || String(err),
-      reason: '执行失败：' + String(err?.message ?? err).slice(0, 200),
-      stop: STOP.failed,
-    };
-  } finally {
-    runner.dispatching.delete(key);
-    if (managedTaskRun) runner.managedInflight.delete(managedTaskRun);
   }
 }
 
