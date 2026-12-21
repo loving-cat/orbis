@@ -23,15 +23,13 @@ import '../task_kanban_model.dart';
 import '../task_run_models.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
+import 'kanban_lessons_strip.dart';
 import 'task_run_card.dart';
 import 'task_run_sheet.dart';
 
 /// 打开全局任务看板（整页路由：手机和桌面同一套，避免再养一个浮层）。
-Future<void> showTaskKanban(BuildContext context, AppState state) {
-  return Navigator.of(
-    context,
-  ).push(MaterialPageRoute<void>(builder: (_) => TaskKanbanPage(state: state)));
-}
+Future<void> showTaskKanban(BuildContext context, AppState state) =>
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TaskKanbanPage(state: state)));
 
 class TaskKanbanPage extends StatefulWidget {
   const TaskKanbanPage({super.key, required this.state});
@@ -54,6 +52,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
     // 所以进板时主动拉一次，不靠“等下一次推送”。
     unawaited(widget.state.taskRuns.refresh());
     unawaited(widget.state.taskRuns.refreshHistory());
+    if (!widget.state.lessonsLoaded) unawaited(widget.state.loadLessons());
   }
 
   static const double _minColumnWidth = 260;
@@ -132,6 +131,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
           return Column(
             children: [
               _SummaryLine(stats: stats),
+              KanbanLessonsStrip(state: widget.state),
               if (leads.isNotEmpty)
                 _LeadFilter(
                   leads: leads,
@@ -154,11 +154,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
                                 showLegacy: _showLegacy,
                                 onToggleLegacy: () =>
                                     setState(() => _showLegacy = !_showLegacy),
-                                onOpen: (card) => showTaskRunSheet(
-                                  context,
-                                  widget.state,
-                                  card.run,
-                                ),
+                                onOpen: (card) => showTaskRunSheet(context, widget.state, card.run),
                               ),
                             ),
                         ],
@@ -178,11 +174,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
                               showLegacy: _showLegacy,
                               onToggleLegacy: () =>
                                   setState(() => _showLegacy = !_showLegacy),
-                              onOpen: (card) => showTaskRunSheet(
-                                context,
-                                widget.state,
-                                card.run,
-                              ),
+                              onOpen: (card) => showTaskRunSheet(context, widget.state, card.run),
                             ),
                           ),
                       ],

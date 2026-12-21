@@ -323,7 +323,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（229 个文件）
+### 客户端 `app/lib`（231 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -497,7 +497,9 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/grants_section.dart` | 授权面板（设置在「系统」标签页里） |
 | `app/lib/widgets/group_limits_section.dart` | 设置里的「群聊轮次」区块 |
 | `app/lib/widgets/html_attachment_preview.dart` | HTML 附件的加载、预览和源码切换 |
+| `app/lib/widgets/kanban_lessons_strip.dart` | 任务看板顶部的待确认经验折叠审阅条（默认收起为 1 行，0 条时占 0 像素） |
 | `app/lib/widgets/language_card.dart` | 设置页的语言切换：点一下立即生效并落盘 |
+| `app/lib/widgets/lesson_actions_dialog.dart` | 经验编辑与「转为技能」共用对话框（看板折叠条与设置页经验中心复用） |
 | `app/lib/widgets/lesson_adoption_banner.dart` | 候选经验「一键采纳」卡（C5） |
 | `app/lib/widgets/lessons_section.dart` | 经验库面板（设置在「技能」标签页里，技能库下面） |
 | `app/lib/widgets/local_capabilities_section.dart` | 「本机已装」区块：把用户在终端 pi 里已经装好的东西一键导进来 |

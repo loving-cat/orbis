@@ -346,7 +346,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                             : LucideIcons.cloudOff,
                       ),
                     const UpdateBanner(),
-                    _KanbanEntry(onTap: () => showTaskKanban(context, state), needsYou: buildKanbanCards(state.taskRuns.tasks, onlyNeedsYou: true).length),
+                    _KanbanEntry(onTap: () => showTaskKanban(context, state), needsYou: buildKanbanCards(state.taskRuns.tasks, onlyNeedsYou: true).length + state.lessons.where((l) => l.isCandidate).length),
                     if (showFilters)
                       _FilterStrip(
                         selected: _filter,
