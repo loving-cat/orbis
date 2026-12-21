@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+part 'private_login_api.dart';
+
 /// 响应体超过这个大小就丢给 isolate 解码：UTF-8 + JSON 在主线程做会把帧卡住
 /// （SPEC-PERF P3-2）。手机打开一个大房间时，这一下正好卡在滑动里。
 const int kIsolateDecodeThreshold = 64 * 1024;
@@ -141,6 +143,7 @@ class Api {
     // 首启页的“开始”会建授权根（范围由用户在页面上选定），
     // 和改规矩同一档：它改的是“谁能动什么”。
     if (m == 'POST' && path == '/api/onboarding/apply') return 'policy';
+    if (m == 'POST' && path == _loginRoute) return 'policy';
     // 桌面设置里那两个开关都是**放宽**（信任合成输入 / 允许本机批准），
     // 所以和改规矩同一档：要 nonce，也要进审计。
     if (m == 'PATCH' && path == '/api/desktop-settings') return 'policy';
@@ -275,22 +278,17 @@ class Api {
       {..._headers, nonceHeader: await issueNonce(purpose)};
 
   /// 改策略（危险动作档位等）。除了 token 还要一次性 nonce。
-  Future<Map<String, dynamic>> patchPolicy(Map<String, dynamic> body) async {
-    final headers = await _headersWithNonce('policy');
-    final res = await http
-        .patch(_uri('/api/policy'), headers: headers, body: jsonEncode(body))
-        .timeout(const Duration(seconds: 20));
-    return _decode(res);
-  }
+  Future<Map<String, dynamic>> patchPolicy(Map<String, dynamic> body) =>
+      patch('/api/policy', body);
+
+  Future<String?> requestPrivateLogin(
+    Map<String, String> body, {
+    required bool Function() current,
+  }) => _submitLogin(this, body, current);
 
   /// MCP 库的增（POST）。
-  Future<Map<String, dynamic>> addMcpServer(Map<String, dynamic> body) async {
-    final headers = await _headersWithNonce('mcp');
-    final res = await http
-        .post(_uri('/api/mcp'), headers: headers, body: jsonEncode(body))
-        .timeout(const Duration(seconds: 30));
-    return _decode(res);
-  }
+  Future<Map<String, dynamic>> addMcpServer(Map<String, dynamic> body) =>
+      post('/api/mcp', body);
 
   /// MCP 库的改（PATCH）。
   Future<Map<String, dynamic>> updateMcpServer(String id, Map<String, dynamic> body) async {

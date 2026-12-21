@@ -17,9 +17,18 @@ const _stages = [
   ('privacy.display', LucideIcons.monitorSmartphone),
 ];
 
+const _loginStages = [
+  ('privateLogin.input', LucideIcons.userRound),
+  ('privateLogin.local', LucideIcons.lockKeyhole),
+  ('privateLogin.request', LucideIcons.bot),
+  ('privateLogin.confirm', LucideIcons.shieldCheck),
+  ('privateLogin.send', LucideIcons.globe),
+];
+
 /// 离线演示只有固定样例，不接收聊天、凭据或请求接口。
 class PrivacyDemo extends StatefulWidget {
-  const PrivacyDemo({super.key});
+  const PrivacyDemo({super.key, this.loginAvailable = false});
+  final bool loginAvailable;
 
   @override
   State<PrivacyDemo> createState() => _PrivacyDemoState();
@@ -28,6 +37,7 @@ class PrivacyDemo extends StatefulWidget {
 class _PrivacyDemoState extends State<PrivacyDemo> {
   int _step = 0;
   bool _masked = true;
+  bool _website = false;
   Timer? _timer;
 
   bool get _last => _step == _stages.length - 1;
@@ -65,6 +75,13 @@ class _PrivacyDemoState extends State<PrivacyDemo> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
+    final login = _website && widget.loginAvailable;
+    final stages = login ? _loginStages : _stages;
+    void choose(bool site) => setState(() {
+      _pause();
+      _website = site;
+      _step = 0;
+    });
     final action = _last
         ? 'replay'
         : _playing
@@ -82,22 +99,23 @@ class _PrivacyDemoState extends State<PrivacyDemo> {
           title: s.t('privacy.demo'),
           subtitle: s.t('privacy.demoHint'),
           actions: [
-            Wrap(
-              spacing: 2,
-              runSpacing: 4,
-              children: [
-                for (final flag in [true, false])
-                  SettingsFilterChip(
-                    key: ValueKey('privacy.demo.${flag ? 'on' : 'off'}'),
-                    selected: _masked == flag,
-                    label: s.t(flag ? 'privacy.demo.on' : 'privacy.demo.off'),
-                    onTap: () => setState(() {
-                      _masked = flag;
-                      _pause();
-                    }),
-                  ),
-              ],
-            ),
+            if (!login)
+              Wrap(
+                spacing: 2,
+                runSpacing: 4,
+                children: [
+                  for (final flag in [true, false])
+                    SettingsFilterChip(
+                      key: ValueKey('privacy.demo.${flag ? 'on' : 'off'}'),
+                      selected: _masked == flag,
+                      label: s.t(flag ? 'privacy.demo.on' : 'privacy.demo.off'),
+                      onTap: () => setState(() {
+                        _masked = flag;
+                        _pause();
+                      }),
+                    ),
+                ],
+              ),
             SettingsAction(
               key: ValueKey('privacy.$action'),
               label: s.t('privacy.$action'),
@@ -110,7 +128,28 @@ class _PrivacyDemoState extends State<PrivacyDemo> {
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        if (widget.loginAvailable) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              SettingsFilterChip(
+                key: const ValueKey('privacy.demo.chat'),
+                selected: !login,
+                label: s.t('privacy.chatDemo'),
+                onTap: () => choose(false),
+              ),
+              SettingsFilterChip(
+                key: const ValueKey('privateLogin.demo'),
+                selected: login,
+                label: s.t('privateLogin.title'),
+                onTap: () => choose(true),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 14),
         Material(
           color: SettingsStyle.rail,
           shape: RoundedRectangleBorder(
@@ -122,14 +161,19 @@ class _PrivacyDemoState extends State<PrivacyDemo> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(10, 18, 10, 14),
-                child: _Steps(step: _step, onSelect: _seek, duration: duration),
+                child: _Steps(
+                  step: _step,
+                  onSelect: _seek,
+                  duration: duration,
+                  stages: stages,
+                ),
               ),
               const Divider(),
               AnimatedSize(
                 duration: duration,
                 curve: Motion.inC,
                 alignment: Alignment.topLeft,
-                child: _Example(step: _step, masked: _masked),
+                child: _Example(step: _step, masked: _masked, login: login),
               ),
             ],
           ),
@@ -144,15 +188,17 @@ class _Steps extends StatelessWidget {
     required this.step,
     required this.onSelect,
     required this.duration,
+    required this.stages,
   });
   final int step;
   final ValueChanged<int> onSelect;
   final Duration duration;
+  final List<(String, IconData)> stages;
 
   Widget _node(BuildContext context, int index, bool showLabels) {
     final colors = PB.colors(context);
     final current = step == index;
-    final (key, icon) = _stages[index];
+    final (key, icon) = stages[index];
     final label = L10n.s(context).t(key);
     void select() => onSelect(index);
     final circle = AnimatedContainer(
@@ -219,7 +265,7 @@ class _Steps extends StatelessWidget {
     final s = L10n.s(context);
     return LayoutBuilder(
       builder: (context, box) {
-        final unit = box.maxWidth / _stages.length;
+        final unit = box.maxWidth / stages.length;
         final showLabels =
             unit >=
             MediaQuery.textScalerOf(context)
@@ -233,7 +279,7 @@ class _Steps extends StatelessWidget {
               child: TweenAnimationBuilder<double>(
                 duration: duration,
                 curve: Motion.move,
-                tween: Tween(end: step / (_stages.length - 1)),
+                tween: Tween(end: step / (stages.length - 1)),
                 builder: (context, position, _) => LinearProgressIndicator(
                   value: position,
                   minHeight: 2,
@@ -245,7 +291,7 @@ class _Steps extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (int i = 0; i < _stages.length; i++)
+                for (int i = 0; i < stages.length; i++)
                   Expanded(child: _node(context, i, showLabels)),
               ],
             ),
@@ -257,15 +303,20 @@ class _Steps extends StatelessWidget {
 }
 
 class _Example extends StatelessWidget {
-  const _Example({required this.step, required this.masked});
+  const _Example({
+    required this.step,
+    required this.masked,
+    required this.login,
+  });
+  final bool login;
   final int step;
   final bool masked;
 
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    final stage = _stages[step].$1;
-    final hint = s.t('$stage${masked || step == 0 ? 'Hint' : 'Raw'}');
+    final stage = (login ? _loginStages : _stages)[step].$1;
+    final hint = s.t('$stage${login || masked || step == 0 ? 'Hint' : 'Raw'}');
     final hideEmail = masked && step > 0 && step < 4;
     final hidePass = masked && step > 0;
     Widget field(String label, String value, bool hidden) {
@@ -334,26 +385,44 @@ class _Example extends StatelessWidget {
             const SizedBox(height: 14),
             Wrap(
               key: ValueKey(
-                hideEmail ? 'privacy.sample.masked' : 'privacy.sample.original',
+                login
+                    ? 'privateLogin.example'
+                    : hideEmail
+                    ? 'privacy.sample.masked'
+                    : 'privacy.sample.original',
               ),
               spacing: 24,
               runSpacing: 10,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  s.t(step < 3 ? 'privacy.login' : 'privacy.ticket'),
-                  style: SettingsStyle.text(13, weight: FontWeight.w600),
-                ),
-                field(
-                  s.t('privacy.email'),
-                  hideEmail ? '[EMAIL_1]' : 'rui@example.com',
-                  hideEmail,
-                ),
-                field(
-                  s.t('privacy.password'),
-                  hidePass ? '[PASSWORD_1]' : 'demo-only',
-                  hidePass,
-                ),
+                if (login) ...[
+                  field(s.t('privateLogin.site'), 'example.com', false),
+                  if (step == 0)
+                    field(s.t('privacy.password'), '••••••••', true)
+                  else if (step <= 2)
+                    field(s.t('privateLogin.ref'), 'login_demo', true)
+                  else
+                    field(
+                      s.t('privateLogin.access'),
+                      s.t('privateLogin.once'),
+                      true,
+                    ),
+                ] else ...[
+                  Text(
+                    s.t(step < 3 ? 'privacy.login' : 'privacy.ticket'),
+                    style: SettingsStyle.text(13, weight: FontWeight.w600),
+                  ),
+                  field(
+                    s.t('privacy.email'),
+                    hideEmail ? '[EMAIL_1]' : 'rui@example.com',
+                    hideEmail,
+                  ),
+                  field(
+                    s.t('privacy.password'),
+                    hidePass ? '[PASSWORD_1]' : 'demo-only',
+                    hidePass,
+                  ),
+                ],
               ],
             ),
           ],

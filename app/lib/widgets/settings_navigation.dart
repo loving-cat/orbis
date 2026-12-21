@@ -76,7 +76,7 @@ enum SettingsPage {
   privacy(
     SettingsGroup.system,
     'privacy.title',
-    '隐私 脱敏 隐藏 邮箱 密码 手机号 令牌 masking redact personal privacy email',
+    '隐私 脱敏 隐藏 邮箱 密码 手机号 令牌 网站登录 安全登录 masking redact personal privacy email website sign-in login',
   ),
   advanced(
     SettingsGroup.advanced,

@@ -5,6 +5,7 @@ import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'privacy_demo.dart';
+import 'private_login.dart';
 import 'settings_panel.dart';
 import 'settings_style.dart';
 
@@ -63,6 +64,7 @@ class _PrivacySectionState extends State<_PrivacyControls> {
     final settings = AppScope.of(context).desktopSettings;
     final supported = settings['privacyMasking'] is bool;
     final masking = settings['privacyMasking'] == true;
+    final login = settings['privateLoginAvailable'] == true;
     final enabled = supported && !_loading && !_saving;
     return SettingsPanel(
       child: Column(
@@ -71,7 +73,7 @@ class _PrivacySectionState extends State<_PrivacyControls> {
           SettingsHeading(
             icon: LucideIcons.shieldCheck,
             title: s.t('privacy.title'),
-            subtitle: s.t('privacy.subtitle'),
+            subtitle: s.t(login ? 'privacy.subtitle' : 'privacy.legacySubtitle'),
           ),
           const SizedBox(height: 14),
           const Divider(),
@@ -93,6 +95,8 @@ class _PrivacySectionState extends State<_PrivacyControls> {
                 : null,
           ),
           const Divider(),
+          PrivateLoginEntry(enabled: enabled),
+          const Divider(),
           if (_saving || _loading) const LinearProgressIndicator(minHeight: 2),
           if (!_loading && (!supported || _failed))
             Padding(
@@ -112,7 +116,7 @@ class _PrivacySectionState extends State<_PrivacyControls> {
               ),
             ),
           const SizedBox(height: 28),
-          const PrivacyDemo(),
+          PrivacyDemo(loginAvailable: login),
           const SizedBox(height: 14),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,

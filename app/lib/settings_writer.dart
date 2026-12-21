@@ -20,6 +20,9 @@ extension _SettingsWriter on AppState {
     if (raw['privacyMasking'] is bool &&
         (!raw.containsKey('privacyPersonal') || raw['privacyPersonal'] is bool)) {
       settings['privacyMasking'] = raw['privacyMasking'];
+      if (raw['privateLoginAvailable'] == true) {
+        settings['privateLoginAvailable'] = true;
+      }
       if (raw.containsKey('privacyPersonal')) {
         settings['privacyPersonal'] = raw['privacyPersonal'];
       }
