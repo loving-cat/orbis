@@ -4,8 +4,8 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
-import 'settings_panel.dart';
-import 'toast.dart';
+import '../ime_guard.dart';
+import 'settings_form_actions.dart';
 
 /// 设置里的「群聊轮次」区块。
 ///
@@ -15,7 +15,8 @@ import 'toast.dart';
 ///
 /// 服务端读的是 store 里这份（不是环境变量），改完立刻生效，不用重启。
 class GroupLimitsSection extends StatefulWidget {
-  const GroupLimitsSection({super.key});
+  const GroupLimitsSection({super.key, this.onDirty});
+  final ValueChanged<bool>? onDirty;
 
   @override
   State<GroupLimitsSection> createState() => _GroupLimitsSectionState();
@@ -33,6 +34,18 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
   final _inputKeys = <TextEditingController, GlobalKey>{};
   bool _dirty = false;
   bool _saving = false;
+  bool _policySaving = false;
+  Object? _api;
+
+  // 和服务端 GROUP_LIMITS_BOUNDS、GROUP_LIMITS_DEFAULT 对齐。UI 单轮时长按分钟填写。
+  late final _limits = {
+    _turnMin: (key: 'turnMaxMs', initial: 10, max: 60),
+    _lead: (key: 'leadTurns', initial: 15, max: 50),
+    _member: (key: 'memberTurns', initial: 15, max: 50),
+    _runs: (key: 'maxRuns', initial: 40, max: 50),
+    _steps: (key: 'maxSteps', initial: 30, max: 120),
+  };
+  final _original = <TextEditingController, String>{};
 
   @override
   void dispose() {
@@ -44,50 +57,72 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
     super.dispose();
   }
 
-  void _fill(Map<String, int> l) {
-    if (_dirty) return; // 用户正在改，别被刷新冲掉
-    // 兜底值必须和服务端 GROUP_LIMITS_DEFAULT 一致，
-    // 否则拿不到数据时会显示一个用户从没设置过的数字。
-    _lead.text = '${l['leadTurns'] ?? 15}';
-    _member.text = '${l['memberTurns'] ?? 15}';
-    _runs.text = '${l['maxRuns'] ?? 20}';
-    _steps.text = '${l['maxSteps'] ?? 30}';
-    final ms = l['turnMaxMs'] ?? 600000;
-    _turnMin.text = '${(ms / 60000).round()}';
+  void _fill(Map<String, int> values) {
+    if (_dirty) return;
+    _limits.forEach((controller, limit) {
+      final value = values[limit.key];
+      final n = value == null
+          ? limit.initial
+          : controller == _turnMin
+          ? (value / 60000).round()
+          : value;
+      _original[controller] = '$n';
+      if (controller.text != '$n') controller.text = '$n';
+    });
   }
 
+  void _setDirty(bool dirty) {
+    final changed = _dirty != dirty;
+    setState(() => _dirty = dirty);
+    if (changed) widget.onDirty?.call(dirty);
+  }
+
+  void _changed(String _) =>
+      _setDirty(_limits.keys.any((c) => c.text != _original[c]));
+
+  int? _value(TextEditingController c) {
+    final n = int.tryParse(c.text.trim(), radix: 10);
+    return n != null && n >= 1 && n <= _limits[c]!.max ? n : null;
+  }
+
+  bool get _valid => _limits.keys.every((c) => _value(c) != null);
+
   Future<void> _savePolicy(Map<String, dynamic> patch) async {
-    await AppScope.read(context).savePolicy(patch);
+    if (_policySaving) return;
+    setState(() => _policySaving = true);
+    final ok = await AppScope.read(context).savePolicy(patch);
     if (!mounted) return;
-    toast(
+    setState(() => _policySaving = false);
+    settingsSaveFeedback(
       context,
-      L10n.s(context).t('limits.savedRunning'),
-      kind: ToastKind.success,
+      ok,
+      'limits.savedRunning',
+      failure: 'common.error',
     );
   }
 
   Future<void> _save() async {
+    if (!_dirty || _saving || !_valid || _limits.keys.any(isImeComposing))
+      return;
+    if (!isCurrentSettingsServer(context, _api)) return;
     setState(() => _saving = true);
-    await AppScope.read(context).saveGroupLimits({
-      'leadTurns': int.tryParse(_lead.text.trim()) ?? 0,
-      'memberTurns': int.tryParse(_member.text.trim()) ?? 0,
-      'maxRuns': int.tryParse(_runs.text.trim()) ?? 0,
-      'maxSteps': int.tryParse(_steps.text.trim()) ?? 0,
-      // 界面填分钟，服务端收毫秒
-      'turnMaxMs': (int.tryParse(_turnMin.text.trim()) ?? 10) * 60000,
+    final ok = await AppScope.read(context).saveGroupLimits({
+      for (final field in _limits.entries)
+        if (field.key.text != _original[field.key])
+          field.value.key:
+              _value(field.key)! * (field.key == _turnMin ? 60000 : 1),
     });
     if (!mounted) return;
-    setState(() {
-      _saving = false;
-      _dirty = false;
-    });
-    toast(context, L10n.s(context).t('limits.saved'));
+    setState(() => _saving = false);
+    if (ok) _setDirty(false);
+    settingsSaveFeedback(context, ok, 'limits.saved');
   }
 
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
     final state = AppScope.of(context);
+    if (!_dirty) _api = state.api;
     _fill(state.groupLimits);
     final policy = state.policy;
 
@@ -97,38 +132,31 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
       height: 1.5,
     );
 
-    return SettingsPanel(
+    return SettingsFormPanel(
+      title: strings.t('limits.title'),
+      icon: LucideIcons.usersRound,
+      subtitle: strings.t('limits.intro'),
+      dirty: _dirty,
+      saving: _saving,
+      onReset: () => _setDirty(false),
+      onSave: _valid ? _save : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SettingsHeading(
-            icon: LucideIcons.usersRound,
-            title: strings.t('limits.title'),
-            subtitle: strings.t('limits.intro'),
-            actions: [
-              if (_dirty)
-                SettingsAction(
-                  icon: LucideIcons.check,
-                  primary: true,
-                  label: strings.t(_saving ? 'common.saving' : 'common.save'),
-                  onPressed: _saving ? null : _save,
-                ),
-            ],
-          ),
           const SizedBox(height: 20),
           _groupTitle(strings.t('limits.groupPerBot')),
           const SizedBox(height: 10),
           _numbers([
-            ('limits.turnMinutes', _turnMin, '10'),
-            ('limits.leadTurns', _lead, '15'),
-            ('limits.memberTurns', _member, '15'),
+            ('limits.turnMinutes', _turnMin),
+            ('limits.leadTurns', _lead),
+            ('limits.memberTurns', _member),
           ]),
           const SizedBox(height: 18),
           _groupTitle(strings.t('limits.groupPerTask')),
           const SizedBox(height: 10),
           _numbers([
-            ('limits.runsPerMessage', _runs, '20'),
-            ('limits.stepsPerRun', _steps, '30'),
+            ('limits.runsPerMessage', _runs),
+            ('limits.stepsPerRun', _steps),
           ]),
           const SizedBox(height: 8),
           Text(strings.t('limits.turnHint'), style: hintStyle),
@@ -165,7 +193,9 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
                       ? 'ask'
                       : 'allow',
                 },
-                onSelectionChanged: (v) => _savePolicy({'dangerous': v.first}),
+                onSelectionChanged: _policySaving
+                    ? null
+                    : (v) => _savePolicy({'dangerous': v.first}),
               );
               final label = Text(
                 strings.t('limits.fileAndCommand'),
@@ -191,7 +221,9 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: policy['requireProof'] == true,
-            onChanged: (v) => _savePolicy({'requireProof': v}),
+            onChanged: _policySaving
+                ? null
+                : (v) => _savePolicy({'requireProof': v}),
             title: Text(
               strings.t('limits.requireProof'),
               style: TextStyle(fontSize: PB.fsBase, color: PB.textPrimary),
@@ -217,17 +249,17 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
   );
 
   /// 宽屏分别对齐各列的标签、输入框和说明。窄屏按参数依次排，保留控制器。
-  Widget _numbers(List<(String, TextEditingController, String)> fields) {
+  Widget _numbers(List<(String, TextEditingController)> fields) {
     final strings = L10n.s(context);
     final scale = MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
     final tiles = [
-      for (final (key, controller, hint) in fields)
+      for (final (key, controller) in fields)
         (
           label: Text(
             strings.t(key),
             style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
           ),
-          input: _num(controller, hint),
+          input: _num(controller),
           desc: Text(
             strings.t('${key}Desc'),
             style: TextStyle(
@@ -271,16 +303,20 @@ class _GroupLimitsSectionState extends State<GroupLimitsSection> {
     );
   }
 
-  Widget _num(TextEditingController c, String hint) => TextField(
+  Widget _num(TextEditingController c) => TextField(
     key: _inputKeys.putIfAbsent(c, GlobalKey.new),
     controller: c,
     keyboardType: TextInputType.number,
-    onChanged: (_) {
-      if (!_dirty) setState(() => _dirty = true);
-    },
+    readOnly: _saving,
+    onChanged: _changed,
     style: const TextStyle(fontSize: PB.fsBase),
     decoration: InputDecoration(
-      hintText: hint,
+      hintText: '${_limits[c]!.initial}',
+      errorText: _value(c) == null
+          ? L10n.s(context)
+                .tf('settings.numberRange', {'min': 1, 'max': _limits[c]!.max})
+          : null,
+      errorMaxLines: 3,
       isDense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     ),

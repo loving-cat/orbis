@@ -5,8 +5,7 @@ import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../ime_guard.dart';
 import '../theme.dart';
-import 'settings_panel.dart';
-import 'toast.dart';
+import 'settings_form_actions.dart';
 
 /// 设置里的「我是谁」。
 ///
@@ -15,7 +14,8 @@ import 'toast.dart';
 /// 设了之后服务端会把它拼进每个 bot 的系统提示（下一轮生效），
 /// 你不用再往每个人的人设里写"用户叫 XX"。
 class UserNameSection extends StatefulWidget {
-  const UserNameSection({super.key});
+  const UserNameSection({super.key, this.onDirty});
+  final ValueChanged<bool>? onDirty;
 
   @override
   State<UserNameSection> createState() => _UserNameSectionState();
@@ -24,6 +24,15 @@ class UserNameSection extends StatefulWidget {
 class _UserNameSectionState extends State<UserNameSection> {
   final _c = TextEditingController();
   bool _dirty = false;
+  bool _saving = false;
+  String _original = '';
+  Object? _api;
+
+  void _setDirty(bool dirty) {
+    if (_dirty == dirty) return;
+    setState(() => _dirty = dirty);
+    widget.onDirty?.call(dirty);
+  }
 
   @override
   void dispose() {
@@ -32,45 +41,41 @@ class _UserNameSectionState extends State<UserNameSection> {
   }
 
   Future<void> _save() async {
-    await AppScope.read(context).saveUserName(_c.text.trim());
+    if (!_dirty || _saving || isImeComposing(_c)) return;
+    if (!isCurrentSettingsServer(context, _api)) return;
+    setState(() => _saving = true);
+    final ok = await AppScope.read(context).saveUserName(_c.text.trim());
     if (!mounted) return;
-    setState(() => _dirty = false);
-    toast(context, L10n.s(context).t('user.saved'));
+    setState(() => _saving = false);
+    if (ok) _setDirty(false);
+    settingsSaveFeedback(context, ok, 'user.saved');
   }
 
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
     final state = AppScope.of(context);
-    if (!_dirty && _c.text != state.userName) _c.text = state.userName;
-
-    return SettingsPanel(
+    if (!_dirty) {
+      _api = state.api;
+      _original = state.userName;
+      if (_c.text != _original) _c.text = _original;
+    }
+    return SettingsFormPanel(
+      icon: LucideIcons.userRound,
+      color: PB.colors(context).accentBright,
+      title: strings.t('settings.server.user'),
+      dirty: _dirty,
+      saving: _saving,
+      onReset: () => _setDirty(false),
+      onSave: _save,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 34),
-            child: SettingsHeading(
-              icon: LucideIcons.userRound,
-              color: PB.colors(context).accentBright,
-              title: strings.t('settings.server.user'),
-              actions: [
-                if (_dirty)
-                  SettingsAction(
-                    onPressed: _save,
-                    primary: true,
-                    icon: LucideIcons.check,
-                    label: strings.t('common.save'),
-                  ),
-              ],
-            ),
-          ),
           const SizedBox(height: 14),
           TextField(
             controller: _c,
-            onChanged: (_) {
-              if (!_dirty) setState(() => _dirty = true);
-            },
+            readOnly: _saving,
+            onChanged: (value) => _setDirty(value != _original),
             onSubmitted: submitUnlessComposing(_c, _save),
             style: const TextStyle(fontSize: PB.fsBase, height: 1.4),
             decoration: InputDecoration(

@@ -6,6 +6,12 @@ import 'area.dart';
 
 const areaSettings2 = StringArea(
   zh: {
+    'settings.decisionKeyTarget': '服务地址已更改。请先清空输入的密钥，再为新地址填写密钥。',
+    'settings.decisionChanged': '服务配置已更新。请撤销当前修改后重新编辑。',
+    'settings.decisionAddress': '请填写有效的 HTTP 或 HTTPS 服务地址',
+    'settings.resetDraft': '撤销修改',
+    'settings.writeFailed': '保存未成功，修改已保留，请检查连接后重试。',
+    'settings.numberRange': '填写 {min} 到 {max} 的整数',
     'settings.connect.title': '手机连接',
     'settings.connect.subtitleHost': '将手机和电脑连接到同一 Wi-Fi，在手机上打开 Orbis 配对页面',
     'settings.connect.subtitleRemote': '这台设备是通过配对连上服务端的',
@@ -70,6 +76,12 @@ const areaSettings2 = StringArea(
     'shell.closePane': '关闭右侧面板',
   },
   en: {
+    'settings.decisionKeyTarget': 'The endpoint changed. Clear the entered key before entering one for the new endpoint.',
+    'settings.decisionChanged': 'The service configuration changed. Undo your changes and edit again.',
+    'settings.decisionAddress': 'Enter a valid HTTP or HTTPS endpoint.',
+    'settings.resetDraft': 'Undo changes',
+    'settings.writeFailed': 'Could not save. Your edits are still here. Check the connection and retry.',
+    'settings.numberRange': 'Enter a whole number from {min} to {max}',
     'settings.connect.title': 'Phone connection',
     'settings.connect.subtitleHost':
         'Connect both devices to the same Wi-Fi and open the pairing screen in Orbis on your phone.',
