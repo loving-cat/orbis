@@ -20,7 +20,18 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
   bool _active = false;
   bool _initialRequest = true;
   int _generation = 0;
-  Future<void> _pending = Future.value();
+  // mobile_scanner 的原生通道所有页面共用。释放也必须入队，不能只等某次 start 完成。
+  static Future<void>? _pending;
+
+  static void _enqueue(Future<void> Function() action) {
+    final task = (_pending ?? Future<void>.value()).then((_) => action());
+    _pending = task;
+    unawaited(
+      task.whenComplete(() {
+        if (identical(task, _pending)) _pending = null;
+      }),
+    );
+  }
 
   bool get running =>
       _active &&
@@ -47,7 +58,7 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
       _generation++;
       _timer?.cancel();
       notifyListeners();
-      _pending = _pending.then((_) => _stop());
+      _enqueue(_stop);
     }
   }
 
@@ -86,7 +97,7 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     // Android 的权限对话框也会触发 inactive/resumed。把启动、停止、释放
     // 排成一列，并在每次等待后判定页面是否仍在前台，避免重复打开相机。
-    _pending = _pending.then((_) async {
+    _enqueue(() async {
       if (!current()) return;
       try {
         var status = await Permission.camera.status;
@@ -117,6 +128,19 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  void toggleTorch() {
+    if (!running) return;
+    final generation = _generation;
+    _enqueue(() async {
+      if (!running || generation != _generation) return;
+      try {
+        await controller.toggleTorch();
+      } catch (_) {
+        // 系统可能刚刚收回闪光灯，预览仍可能可用。
+      }
+    });
+  }
+
   Future<void> _stop() async {
     try {
       await controller.stop();
@@ -131,16 +155,14 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     // 启动尚未完成时直接 dispose 可能留下随后才创建的原生纹理。
-    unawaited(
-      _pending.then((_) async {
-        await _stop();
-        try {
-          await controller.dispose();
-        } catch (_) {
-          // 系统退出时原生通道可能已经拆除。
-        }
-      }),
-    );
+    _enqueue(() async {
+      await _stop();
+      try {
+        await controller.dispose();
+      } catch (_) {
+        // 系统退出时原生通道可能已经拆除。
+      }
+    });
     super.dispose();
   }
 }

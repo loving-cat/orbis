@@ -185,7 +185,7 @@ class _ScanScreenState extends State<ScanScreen> {
                           if (ready && torch != TorchState.unavailable)
                             IconButton(
                               tooltip: s.t('scan.flash'),
-                              onPressed: _camera.controller.toggleTorch,
+                              onPressed: _camera.toggleTorch,
                               icon: Icon(
                                 torch == TorchState.on
                                     ? LucideIcons.flashlight

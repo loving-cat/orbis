@@ -16,6 +16,8 @@ void main() {
   late List<String> calls;
   Completer<void>? pending;
   bool fail = false;
+  bool torchFails = false;
+  Completer<void>? stopping;
 
   Future<void> show(WidgetTester tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -35,6 +37,9 @@ void main() {
       if (call.method == 'state') return 1;
       if (call.method == 'stop' && call.arguments['force'] == true) return null;
       calls.add(call.method);
+      if (call.method == 'stop' && stopping != null) await stopping!.future;
+      if (call.method == 'toggleTorch' && torchFails)
+        throw PlatformException(code: 'gone');
       if (call.method == 'start') {
         if (fail) throw PlatformException(code: 'cameraError');
         if (pending != null) await pending!.future;
@@ -65,6 +70,8 @@ void main() {
     status = PermissionStatus.granted;
     pending = null;
     fail = false;
+    torchFails = false;
+    stopping = null;
   });
 
   testWidgets('权限已给时预览铺满屏幕，横屏也不会缩成顶栏', (tester) async {
@@ -121,6 +128,32 @@ void main() {
     await tester.pump();
     expect(calls, contains('stop'));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('旧扫码页仍在释放相机时，重新进入必须等原生停止完成', (tester) async {
+    await show(tester);
+    stopping = Completer<void>();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(calls, contains('stop'));
+    await show(tester);
+    final starts = calls.where((v) => v == 'start').length;
+    stopping!.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(starts, 1);
+    expect(calls.where((v) => v == 'start'), hasLength(2));
+    expect(find.byType(Texture), findsOneWidget);
+  });
+
+  testWidgets('预览可用时原生手电筒异常也能继续扫码', (tester) async {
+    await show(tester);
+    torchFails = true;
+    await tester.tap(find.byTooltip('切换手电筒'));
+    await tester.pump();
+    expect(calls, contains('toggleTorch'));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Texture), findsOneWidget);
   });
 
   testWidgets('原生相机未应答时可退出，不重复排队启动', (tester) async {
