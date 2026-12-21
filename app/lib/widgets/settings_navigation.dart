@@ -7,6 +7,7 @@ import '../l10n/l10n.dart';
 import '../motion.dart';
 import '../platform.dart';
 import '../theme.dart';
+import 'settings_style.dart';
 
 /// 一处声明分区与可直接访问的页面，侧栏、子导航和搜索使用同一份入口。
 enum SettingsGroup {
@@ -75,7 +76,7 @@ enum SettingsPage {
   advanced(
     SettingsGroup.advanced,
     'settings.languages',
-    '语言 断开 重新配对 切换服务端 language disconnect',
+    '语言 主题 明暗 浅色 深色 外观 断开 重新配对 切换服务端 theme dark light language disconnect',
   );
 
   const SettingsPage(this.group, this.titleKey, this.keywords);
@@ -83,26 +84,10 @@ enum SettingsPage {
   final String titleKey;
   final String keywords;
 
-  String get summaryKey => switch (group) {
-    SettingsGroup.connect =>
-      this == devices
-          ? 'settings.devices.summary'
-          : isHostPlatform
-          ? 'settings.connect.subtitleHost'
-          : 'settings.connect.subtitleRemote',
-    SettingsGroup.server => 'settings.server.summary',
-    SettingsGroup.skills => 'settings.skills.summary',
-    SettingsGroup.apps => 'settings.sites.summary',
-    SettingsGroup.system => 'settings.system.summary',
-    SettingsGroup.advanced =>
-      isMobilePlatform
-          ? 'settings.advanced.mobileSummary'
-          : 'settings.advanced.summary',
-  };
-
   bool matches(String query, AppStrings s) {
     final parts = [
       s.t(titleKey),
+      s.t(menu),
       s.t(group.labelKey),
       keywords,
       if (this == overview && isHostPlatform) '端口 目录 启动配置 port server node',
@@ -110,6 +95,34 @@ enum SettingsPage {
     ].join(' ').toLowerCase();
     return query.split(' ').every(parts.contains);
   }
+}
+
+extension SettingsLink on SettingsPage {
+  IconData get icon => switch (this) {
+    SettingsPage.connect => LucideIcons.smartphone,
+    SettingsPage.devices => LucideIcons.monitorSmartphone,
+    SettingsPage.advanced => LucideIcons.slidersHorizontal,
+    SettingsPage.overview => LucideIcons.server,
+    SettingsPage.models => LucideIcons.boxes,
+    SettingsPage.limits => LucideIcons.messagesSquare,
+    SettingsPage.decision => LucideIcons.zap,
+    SettingsPage.info => LucideIcons.activity,
+    SettingsPage.skills => LucideIcons.bookOpen,
+    SettingsPage.lessons => LucideIcons.lightbulb,
+    SettingsPage.mcp => LucideIcons.plug,
+    SettingsPage.sites => LucideIcons.globe,
+    SettingsPage.approvals => LucideIcons.shieldCheck,
+    SettingsPage.grants => LucideIcons.keyRound,
+    SettingsPage.audit => LucideIcons.scrollText,
+  };
+
+  String get menu => switch (this) {
+    SettingsPage.overview => 'settings.tab.server',
+    SettingsPage.lessons => 'settings.nav.lessons',
+    SettingsPage.advanced => 'settings.nav.preferences',
+    SettingsPage.grants => 'settings.nav.grants',
+    _ => titleKey,
+  };
 }
 
 class SettingsSubnav extends StatefulWidget {
@@ -238,9 +251,9 @@ class SettingsSearchButton extends StatelessWidget {
       );
     }
     return Material(
-      color: PB.bgInput,
+      color: SettingsStyle.field,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: SettingsStyle.radius,
         side: BorderSide(color: PB.borderTertiary),
       ),
       child: InkWell(
@@ -248,7 +261,7 @@ class SettingsSearchButton extends StatelessWidget {
         onTap: onOpen,
         borderRadius: BorderRadius.circular(10),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
           child: Row(
             children: [
               Icon(LucideIcons.search, size: 15, color: PB.textTertiary),
@@ -264,7 +277,7 @@ class SettingsSearchButton extends StatelessWidget {
               const SizedBox(width: 4),
               Text(
                 isMacLike ? '⌘ K' : 'Ctrl K',
-                style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
+                style: SettingsStyle.text(11, color: SettingsStyle.secondary),
               ),
             ],
           ),
@@ -418,7 +431,7 @@ class _SettingsSearchDialogState extends State<SettingsSearchDialog> {
                             child: Row(
                               children: [
                                 Icon(
-                                  p.group.icon,
+                                  p.icon,
                                   size: 17,
                                   color: i == _index
                                       ? PB.colors(context).accentBright
@@ -427,7 +440,7 @@ class _SettingsSearchDialogState extends State<SettingsSearchDialog> {
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Text(
-                                    s.t(p.titleKey),
+                                    s.t(p.menu),
                                     style: Theme.of(context)
                                         .textTheme
                                         .titleSmall,

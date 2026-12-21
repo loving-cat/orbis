@@ -10,6 +10,7 @@ import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/screens/settings_screen.dart';
 import 'package:pi_bot/theme.dart';
 import 'package:pi_bot/widgets/decision_section.dart';
+import 'package:pi_bot/widgets/settings_navigation.dart';
 import 'package:pi_bot/widgets/desktop_approval_section.dart';
 import 'package:pi_bot/widgets/grants_section.dart';
 import 'package:pi_bot/widgets/group_limits_section.dart';
@@ -142,24 +143,20 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('六个一级入口与真实页面一一对应，服务端记住上次访问的子页', (tester) async {
+  testWidgets('桌面所有设置可从同一列直接打开，选择后不再重复放置横向页签', (tester) async {
     await render(tester);
-    double previous = 0;
-    for (final tab in [
-      'connect',
-      'server',
-      'skills',
-      'sites',
-      'system',
-      'advanced',
-    ]) {
-      final key = find.byKey(ValueKey('settings.tab.$tab'));
-      expect(key, findsOneWidget);
-      final y = tester.getCenter(key).dy;
-      expect(y, greaterThan(previous));
-      previous = y;
+    expect(find.byType(SettingsSubnav), findsNothing);
+    final positions = <double>{};
+    for (final page in SettingsPage.values) {
+      final row = find.byKey(ValueKey('settings.page.${page.name}'));
+      expect(row, findsOneWidget, reason: page.name);
+      final rect = tester.getRect(row);
+      expect(rect.right, lessThan(250));
+      expect(rect.height, lessThanOrEqualTo(40));
+      positions.add(rect.top);
     }
-    await select(tester, 'settings.tab.server');
+    expect(positions.length, SettingsPage.values.length);
+    await select(tester, 'settings.page.overview');
     expect(find.byType(UserNameSection), findsOneWidget);
     expect(find.byType(ModelGroupsSection), findsNothing);
     await select(tester, 'settings.page.models');
@@ -168,6 +165,29 @@ void main() {
     expect(find.byType(GroupLimitsSection), findsOneWidget);
     await select(tester, 'settings.page.decision');
     expect(find.byType(DecisionSection), findsOneWidget);
+    await select(tester, 'settings.page.advanced');
+    expect(find.text('简体中文'), findsOneWidget);
+  });
+
+  testWidgets('窄屏六分区与原顺序一致，返回分区记住上次子页', (tester) async {
+    await render(tester, width: 420);
+    double previous = 0;
+    for (final key in [
+      'connect',
+      'server',
+      'skills',
+      'sites',
+      'system',
+      'advanced',
+    ]) {
+      final item = find.byKey(ValueKey('settings.tab.$key'));
+      expect(item, findsOneWidget);
+      final x = tester.getCenter(item).dx;
+      expect(x, greaterThan(previous));
+      previous = x;
+    }
+    await select(tester, 'settings.tab.server');
+    await select(tester, 'settings.page.decision');
     await select(tester, 'settings.tab.advanced');
     expect(find.text('简体中文'), findsOneWidget);
     await select(tester, 'settings.tab.server');
@@ -176,14 +196,14 @@ void main() {
 
   testWidgets('系统只含批准、授权和审计，网站与 MCP 在应用连接', (tester) async {
     await render(tester);
-    await select(tester, 'settings.tab.system');
+    await select(tester, 'settings.page.approvals');
     expect(find.byType(DesktopApprovalSection), findsOneWidget);
     expect(find.byType(SitesSection), findsNothing);
     await select(tester, 'settings.page.grants');
     expect(find.byType(GrantsSection), findsOneWidget);
     await select(tester, 'settings.page.audit');
     expect(find.byType(GrantAuditSection), findsOneWidget);
-    await select(tester, 'settings.tab.sites');
+    await select(tester, 'settings.page.mcp');
     expect(find.byType(McpSection), findsOneWidget);
     expect(find.byType(GrantsSection), findsNothing);
     await select(tester, 'settings.page.sites');
@@ -214,7 +234,7 @@ void main() {
 
   testWidgets('切换标签和搜索跳转后仍能用 Ctrl+K，方向键与回车定位', (tester) async {
     await render(tester);
-    await select(tester, 'settings.tab.server');
+    await select(tester, 'settings.page.overview');
     for (final key in ['授权', 'api key']) {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
@@ -234,9 +254,30 @@ void main() {
     }
   });
 
+  testWidgets('缩小桌面窗口后保持当前侧栏项可见', (tester) async {
+    await render(tester);
+    await select(tester, 'settings.page.audit');
+    await tester.binding.setSurfaceSize(const Size(760, 520));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('settings.page.audit')).hitTestable(),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('切换到窄屏时保留授权记录的分页状态', (tester) async {
+    await render(tester);
+    await select(tester, 'settings.page.audit');
+    final section = find.byType(GrantAuditSection);
+    final previous = tester.state(section);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.pumpAndSettle();
+    expect(tester.state(section), same(previous));
+  });
+
   testWidgets('缩窄后保持当前子页入口可见', (tester) async {
     await render(tester);
-    await select(tester, 'settings.tab.server');
+    await select(tester, 'settings.page.overview');
     await select(tester, 'settings.page.info');
     await tester.binding.setSurfaceSize(const Size(320, 700));
     await tester.pumpAndSettle();
@@ -249,7 +290,7 @@ void main() {
   testWidgets('连续点击刷新只发起一次未完成的请求', (tester) async {
     final state = await render(tester);
     state.waiting = Completer<void>();
-    await select(tester, 'settings.tab.server');
+    await select(tester, 'settings.page.overview');
     await tester.tap(find.byTooltip('刷新'));
     await tester.pump(const Duration(milliseconds: 80));
     await tester.tap(find.byTooltip('刷新'));
@@ -283,7 +324,7 @@ void main() {
 
   testWidgets('未保存修改时切换子页可取消，确认后才丢弃', (tester) async {
     await render(tester);
-    await select(tester, 'settings.tab.server');
+    await select(tester, 'settings.page.overview');
     final field = find.descendant(
       of: find.byType(UserNameSection),
       matching: find.byType(TextField),

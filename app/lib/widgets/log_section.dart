@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import 'diagnostics_sheet.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 
 /// 设置里的「日志」：告诉用户日志在哪、一键打开目录。
 ///
@@ -18,52 +19,25 @@ class LogSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
     return SettingsPanel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SettingsHeading(
-            icon: LucideIcons.fileText,
-            title: strings.t('log.title'),
-            color: PB.link,
-            actions: [
-              SettingsAction(
-                onPressed: () => showDiagnosticsSheet(context),
-                icon: LucideIcons.scrollText,
-                label: strings.t('diag.open'),
-              ),
-              SettingsAction(
-                onPressed: openLogFolder,
-                icon: LucideIcons.folderOpen,
-                label: strings.t('log.openFolder'),
-              ),
-            ],
+      child: SettingsProperty(
+        label: strings.t('settings.server.toolsLabel'),
+        description: strings.t('settings.server.logHint'),
+        actions: [
+          SettingsAction(
+            onPressed: () => showDiagnosticsSheet(context),
+            icon: LucideIcons.scrollText,
+            label: strings.t('diag.open'),
           ),
-          const SizedBox(height: 14),
-          Container(
-            constraints: const BoxConstraints(minHeight: 40),
-            alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: PB.bgInput,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: SelectableText(
-              appLogDir,
-              style: PB.mono(
-                TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            strings.t('settings.server.logHint'),
-            style: TextStyle(
-              fontSize: PB.fsSm,
-              color: PB.textTertiary,
-              height: 1.5,
-            ),
+          SettingsAction(
+            onPressed: openLogFolder,
+            icon: LucideIcons.folderOpen,
+            label: strings.t('log.openFolder'),
           ),
         ],
+        child: SelectableText(
+          appLogDir,
+          style: PB.mono(SettingsStyle.text(13)),
+        ),
       ),
     );
   }

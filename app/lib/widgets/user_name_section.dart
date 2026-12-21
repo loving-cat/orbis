@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:flutter/services.dart';
+
+import '../desktop_shortcuts.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../ime_guard.dart';
-import '../theme.dart';
+import 'settings_style.dart';
+import 'settings_panel.dart';
 import 'settings_form_actions.dart';
 
 /// 设置里的「我是谁」。
@@ -60,49 +64,44 @@ class _UserNameSectionState extends State<UserNameSection> {
       _original = state.userName;
       if (_c.text != _original) _c.text = _original;
     }
-    return SettingsFormPanel(
-      icon: LucideIcons.userRound,
-      color: PB.colors(context).accentBright,
-      title: strings.t('settings.server.user'),
-      dirty: _dirty,
-      saving: _saving,
-      onReset: () => _setDirty(false),
-      onSave: _save,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: 14),
-          TextField(
-            controller: _c,
-            readOnly: _saving,
-            onChanged: (value) => _setDirty(value != _original),
-            onSubmitted: submitUnlessComposing(_c, _save),
-            style: const TextStyle(fontSize: PB.fsBase, height: 1.4),
-            decoration: InputDecoration(
-              hintText: strings.t('user.hint'),
-              constraints: const BoxConstraints(minHeight: 40),
-              visualDensity: VisualDensity.standard,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 10,
+    return CallbackShortcuts(
+      bindings: {
+        if (_dirty && !_saving) withModifier(LogicalKeyboardKey.keyS): _save,
+      },
+      child: SettingsPanel(
+        child: SettingsProperty(
+          label: strings.t('settings.server.user'),
+          description: strings.t('settings.server.userHint'),
+          actions: [
+            if (_dirty) ...[
+              SettingsAction(
+                icon: LucideIcons.undo2,
+                label: strings.t('settings.resetDraft'),
+                onPressed: _saving ? null : () => _setDirty(false),
               ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(9),
-                borderSide: BorderSide(color: PB.borderSecondary),
+              SettingsAction(
+                icon: LucideIcons.check,
+                primary: true,
+                label: strings.t(_saving ? 'common.saving' : 'common.save'),
+                onPressed: _saving ? null : _save,
+              ),
+            ],
+          ],
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 340),
+            child: TextField(
+              controller: _c,
+              readOnly: _saving,
+              onChanged: (value) => _setDirty(value != _original),
+              onSubmitted: submitUnlessComposing(_c, _save),
+              style: SettingsStyle.text(13.5),
+              decoration: InputDecoration(
+                hintText: strings.t('user.hint'),
+                isDense: true,
               ),
             ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            strings.t('settings.server.userHint'),
-            style: TextStyle(
-              fontSize: PB.fsSm,
-              color: PB.textTertiary,
-              height: 1.5,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

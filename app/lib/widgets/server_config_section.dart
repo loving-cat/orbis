@@ -7,7 +7,7 @@ import '../platform.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'settings_panel.dart';
-import 'settings_server_art.dart';
+import 'settings_style.dart';
 import 'toast.dart';
 
 /// 设置里的「本机服务端」：查看并修改启动配置。
@@ -23,114 +23,51 @@ class ServerConfigSection extends StatelessWidget {
     final strings = L10n.s(context);
     final state = AppScope.of(context);
 
-    final colors = PB.colors(context);
-    return LayoutBuilder(
-      builder: (context, box) {
-        final showArt = box.maxWidth >= 640;
-        final illustration = (box.maxWidth * .39).clamp(250.0, 370.0);
-        return SettingsPanel(
-          padding: EdgeInsets.zero,
-          child: Stack(
-            children: [
-              if (showArt)
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          colors.accent.withAlpha(0),
-                          colors.accent.withValues(alpha: .07),
-                        ],
-                        stops: const [.4, 1],
-                      ),
-                    ),
-                  ),
-                ),
-              if (showArt)
-                Positioned(
-                  right: 0,
-                  width: illustration,
-                  top: 0,
-                  bottom: 0,
-                  child: const SettingsServerArt(),
-                ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  18,
-                  showArt ? illustration - 12 : 20,
-                  18,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SettingsHeading(
-                      icon: LucideIcons.serverCog,
-                      color: colors.accentBright,
-                      title: strings.t('servercfg.title'),
-                      subtitle: strings.t('settings.server.startup'),
-                      actions: [
-                        SettingsAction(
-                          onPressed: () => showServerConfigDialog(context),
-                          icon: LucideIcons.slidersHorizontal,
-                          label: strings.t('servercfg.edit'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    _Row(strings.t('servercfg.port'), '${state.serverPort}'),
-                    // ★ 偏好端口被占用时桌面端会自动换端口。这里如实显示实际端口，
-                    //   否则用户看到"端口 8787"却连的是 8788，排查时会绕远路。
-                    //   只在实际值和偏好值不同时显示，正常情况下不干扰。
-                    if (state.activePort != null &&
-                        state.activePort != state.serverPort)
-                      _Row(
-                        strings.t('servercfg.actualPort'),
-                        '${state.activePort}',
-                      ),
-                    _Row(
-                      strings.t('servercfg.dataDir'),
-                      state.serverDataDir,
-                      fallback: strings.t('settings.server.defaultData'),
-                    ),
-                    _Row(
-                      strings.t('servercfg.entry'),
-                      state.serverEntryPath,
-                      fallback: strings.t('settings.server.defaultEntry'),
-                    ),
-                    _Row(
-                      'Node.js',
-                      state.serverNodePath,
-                      fallback: strings.t('settings.server.defaultNode'),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Icon(
-                          LucideIcons.info,
-                          size: 13,
-                          color: PB.textQuaternary,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            strings.t('settings.server.folderNote'),
-                            style: TextStyle(
-                              fontSize: PB.fsXs,
-                              color: PB.textTertiary,
-                              height: 1.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.server,
+            title: strings.t('servercfg.title'),
+            subtitle: strings.t('settings.server.startup'),
+            actions: [
+              SettingsAction(
+                onPressed: () => showServerConfigDialog(context),
+                icon: LucideIcons.slidersHorizontal,
+                label: strings.t('servercfg.edit'),
               ),
             ],
           ),
-        );
-      },
+          Divider(height: 29, color: PB.borderTertiary),
+          if (state.localMode && state.serverInfo?.hostname.isNotEmpty == true)
+            _Row(
+              strings.t('settings.server.hostname'),
+              state.serverInfo!.hostname,
+            ),
+          _Row(strings.t('settings.server.portLabel'), '${state.serverPort}'),
+          // ★ 偏好端口被占用时桌面端会自动换端口。正常情况下不重复显示，
+          // 排查时仍要能看到与偏好值不同的实际端口。
+          if (state.activePort != null && state.activePort != state.serverPort)
+            _Row(strings.t('servercfg.actualPort'), '${state.activePort}'),
+          _Row(
+            strings.t('servercfg.dataDir'),
+            state.serverDataDir,
+            fallback: strings.t('settings.server.defaultData'),
+            note: strings.t('settings.server.folderNote'),
+          ),
+          _Row(
+            strings.t('servercfg.entry'),
+            state.serverEntryPath,
+            fallback: strings.t('settings.server.defaultEntry'),
+          ),
+          _Row(
+            strings.t('settings.server.runtimeLabel'),
+            state.serverNodePath,
+            fallback: strings.t('settings.server.defaultNode'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -140,11 +77,14 @@ Future<void> showServerConfigDialog(BuildContext context) async {
   final state = AppScope.read(context);
   final result = await showDialog<_ServerConfig>(
     context: context,
-    builder: (_) => _ServerConfigDialog(
-      port: state.serverPort,
-      dataDir: state.serverDataDir,
-      entryPath: state.serverEntryPath,
-      nodePath: state.serverNodePath,
+    builder: (ctx) => Theme(
+      data: SettingsStyle.theme(ctx),
+      child: _ServerConfigDialog(
+        port: state.serverPort,
+        dataDir: state.serverDataDir,
+        entryPath: state.serverEntryPath,
+        nodePath: state.serverNodePath,
+      ),
     ),
   );
   if (result == null || !context.mounted) return;
@@ -160,54 +100,38 @@ Future<void> showServerConfigDialog(BuildContext context) async {
 }
 
 class _Row extends StatelessWidget {
-  const _Row(this.label, this.value, {this.fallback});
+  const _Row(this.label, this.value, {this.fallback, this.note});
   final String label;
   final String value;
   final String? fallback;
+  final String? note;
 
   @override
   Widget build(BuildContext context) {
     final automatic = value.isEmpty && fallback != null;
-    final style = TextStyle(
-      fontSize: PB.fsSm,
-      height: 1.55,
-      color: PB.textPrimary,
+    final style = SettingsStyle.text(13.5);
+    final text = SelectableText(
+      automatic ? fallback! : value,
+      style: automatic ? style : PB.mono(style),
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 90,
-            child: Text(label, style: style.copyWith(color: PB.textTertiary)),
-          ),
-          if (automatic) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: PB.bgInput,
-                borderRadius: BorderRadius.circular(5),
-              ),
-              child: Text(
-                L10n.s(context).t('settings.server.auto'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  height: 1.5,
-                  color: PB.textSecondary,
+    return SettingsProperty(
+      vertical: 12,
+      label: label,
+      description: note,
+      child: automatic
+          ? Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                text,
+                Text(
+                  L10n.s(context).t('settings.server.auto'),
+                  style: SettingsStyle.text(12, color: SettingsStyle.secondary),
                 ),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          Expanded(
-            child: SelectableText(
-              automatic ? fallback! : value,
-              style: automatic ? style : PB.mono(style),
-            ),
-          ),
-        ],
-      ),
+              ],
+            )
+          : text,
     );
   }
 }
@@ -286,10 +210,10 @@ class _ServerConfigDialogState extends State<_ServerConfigDialog> {
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
     return AlertDialog(
-      backgroundColor: PB.bgPane,
+      backgroundColor: SettingsStyle.background,
       title: Text(
         strings.t('servercfg.dialogTitle'),
-        style: const TextStyle(fontSize: PB.fsLg),
+        style: Theme.of(context).textTheme.titleLarge,
       ),
       content: SizedBox(
         width: 520,
@@ -301,7 +225,7 @@ class _ServerConfigDialogState extends State<_ServerConfigDialog> {
               Text(
                 strings.t('servercfg.dialogIntro'),
                 style: TextStyle(
-                  fontSize: PB.fsXxs,
+                  fontSize: PB.fsSm,
                   color: PB.textQuaternary,
                   height: 1.6,
                 ),
@@ -337,7 +261,7 @@ class _ServerConfigDialogState extends State<_ServerConfigDialog> {
                 const SizedBox(height: 8),
                 Text(
                   _error!,
-                  style: TextStyle(fontSize: PB.fsXs, color: PB.danger),
+                  style: TextStyle(fontSize: PB.fsBase, color: PB.danger),
                 ),
               ],
             ],
@@ -370,7 +294,7 @@ class _ServerConfigDialogState extends State<_ServerConfigDialog> {
         children: [
           Text(
             label,
-            style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
+            style: TextStyle(fontSize: PB.fsBase, color: PB.textTertiary),
           ),
           const SizedBox(height: 6),
           TextField(
@@ -380,14 +304,17 @@ class _ServerConfigDialogState extends State<_ServerConfigDialog> {
             style: const TextStyle(
               fontFamily: PB.monoFamily,
               fontFamilyFallback: PB.monoFallback,
-              fontSize: PB.fsXs,
+              fontSize: PB.fsBase,
             ),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: TextStyle(fontSize: PB.fsXs, color: PB.textQuaternary),
+              hintStyle: TextStyle(
+                fontSize: PB.fsBase,
+                color: PB.textQuaternary,
+              ),
               isDense: true,
               filled: true,
-              fillColor: PB.bgApp,
+              fillColor: SettingsStyle.field,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(PB.rLg),
                 borderSide: BorderSide(color: PB.borderTertiary),

@@ -10,12 +10,14 @@ import '../notify.dart';
 import '../scope.dart';
 import '../theme.dart';
 import '../l10n/l10n.dart';
-import '../widgets/language_card.dart';
+import '../widgets/settings_appearance.dart';
+import '../widgets/settings_form_actions.dart';
 import '../widgets/settings_layout.dart';
 import '../widgets/settings_navigation.dart';
 import '../widgets/settings_devices.dart';
 import '../widgets/settings_pairing_panel.dart';
 import '../widgets/settings_panel.dart';
+import '../widgets/settings_style.dart';
 import '../widgets/toast.dart';
 import '../widgets/decision_section.dart';
 import '../widgets/group_limits_section.dart';
@@ -122,7 +124,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     AppScope.of(context);
-    final s = L10n.s(context);
     final active = _page;
     void edited(bool value) {
       if (mounted && active == _page && _dirty != value)
@@ -146,13 +147,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             selectGroup: (group) => _select(_last[group] ?? group.pages.first),
             openSearch: _search,
             refresh: _refreshing ? null : _refresh,
-            summary: s.t(_page.summaryKey),
             sections: switch (_page) {
               SettingsPage.connect => _connectTab,
               SettingsPage.devices => const [SettingsDevices()],
               SettingsPage.overview => [
                 if (isHostPlatform) const ServerConfigSection(),
-                _ServerTools(onDirty: edited),
+                const LogSection(),
+                UserNameSection(onDirty: edited),
               ],
               SettingsPage.models => const [ModelGroupsSection()],
               SettingsPage.limits => [GroupLimitsSection(onDirty: edited)],
@@ -204,7 +205,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           SettingsHeading(
             icon: LucideIcons.server,
-            title: s.t('settings.server.info'),
+            title: s.t('settings.info'),
             actions: [_UpdateRow(state: state)],
           ),
           const SizedBox(height: 14),
@@ -233,6 +234,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final s = L10n.s(context);
     final state = AppScope.read(context);
     return [
+      const SettingsAppearance(),
       // 「后台通知」是手机专属（前台服务 + 电池白名单），桌面端不显示
       if (isMobilePlatform)
         SettingsPanel(
@@ -289,113 +291,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       SettingsPanel(
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SettingsHeading(
-              icon: LucideIcons.languages,
-              title: s.t('settings.language'),
+            Text(
+              s.t('settings.advanced.session'),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(height: 12),
-            const LanguageCard(),
-          ],
-        ),
-      ),
-      SettingsPanel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SettingsHeading(
-              icon: LucideIcons.slidersHorizontal,
-              title: s.t('settings.actions.title'),
-            ),
-            const SizedBox(height: 12),
-            if (isHostPlatform)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(LucideIcons.house, size: 20),
-                title: Text(
-                  s.t('settings.actions.reconnectLocal'),
-                  style: const TextStyle(fontSize: PB.fsBase),
+            const SizedBox(height: 4),
+            if (isHostPlatform) ...[
+              SettingsFormRow(
+                title: s.t('settings.actions.reconnectLocal'),
+                subtitle: s.tf('settings.actions.reconnectLocalSubtitle', {
+                  'port': state.effectivePort,
+                }),
+                control: SettingsAction(
+                  icon: LucideIcons.refreshCw,
+                  label: s.t('settings.session.reconnect'),
+                  onPressed: () => state.connectLocal(),
                 ),
-                subtitle: Text(
-                  s.tf('settings.actions.reconnectLocalSubtitle', {
-                    'port': state.effectivePort,
-                  }),
-                  style: TextStyle(fontSize: PB.fsSm, color: PB.textQuaternary),
+              ),
+              const Divider(),
+            ],
+            SettingsFormRow(
+              title: s.t(
+                isHostPlatform
+                    ? 'settings.actions.switchServer'
+                    : 'settings.actions.repair',
+              ),
+              subtitle: s.t('settings.reconnectBody'),
+              control: OutlinedButton.icon(
+                icon: const Icon(LucideIcons.unlink, size: 15),
+                label: Text(
+                  s.t(
+                    isHostPlatform
+                        ? 'settings.session.switch'
+                        : 'settings.session.disconnect',
+                  ),
                 ),
-                onTap: () => state.connectLocal(),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: PB.danger,
+                  side: BorderSide(color: PB.danger.withValues(alpha: .4)),
+                ),
+                onPressed: () async {
+                  final confirmed = await confirmSettingsAction(
+                    context,
+                    title: s.t('settings.reconnectConfirm'),
+                    body: s.t('settings.reconnectBody'),
+                    action: s.t('common.confirm'),
+                  );
+                  if (!confirmed || !mounted) return;
+                  await state.signOut();
+                  if (mounted) Navigator.pop(context);
+                },
               ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                isHostPlatform
-                    ? LucideIcons.unlink
-                    : LucideIcons.arrowLeftRight,
-                size: 20,
-                color: PB.danger,
-              ),
-              title: Text(
-                isHostPlatform
-                    ? s.t('settings.actions.switchServer')
-                    : s.t('settings.actions.repair'),
-                style: TextStyle(fontSize: PB.fsBase, color: PB.danger),
-              ),
-              onTap: () async {
-                final confirmed = await confirmSettingsAction(
-                  context,
-                  title: s.t('settings.reconnectConfirm'),
-                  body: s.t('settings.reconnectBody'),
-                  action: s.t('common.confirm'),
-                );
-                if (!confirmed || !mounted) return;
-                await state.signOut();
-                if (mounted) Navigator.pop(context);
-              },
             ),
           ],
         ),
       ),
     ];
-  }
-}
-
-/// 桌面按面板实际高度对齐，手机让两个面板各自排版。
-class _ServerTools extends StatefulWidget {
-  const _ServerTools({required this.onDirty});
-  final ValueChanged<bool> onDirty;
-
-  @override
-  State<_ServerTools> createState() => _ServerToolsState();
-}
-
-class _ServerToolsState extends State<_ServerTools> {
-  // 将称呼输入框从表格移入单列时，连同焦点和编辑选区一起保留。
-  final _name = GlobalKey();
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final name = UserNameSection(key: _name, onDirty: widget.onDirty);
-        if (constraints.maxWidth < 720 ||
-            MediaQuery.textScalerOf(context).scale(13) >= 16) {
-          return Column(spacing: 16, children: [const LogSection(), name]);
-        }
-        return Table(
-          defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
-          columnWidths: const {
-            0: FlexColumnWidth(54),
-            1: FixedColumnWidth(16),
-            2: FlexColumnWidth(46),
-          },
-          children: [
-            TableRow(
-              children: [const LogSection(), const SizedBox.shrink(), name],
-            ),
-          ],
-        );
-      },
-    );
   }
 }
 
@@ -454,7 +407,7 @@ class _UpdateRowState extends State<_UpdateRow> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    return TextButton.icon(
+    return OutlinedButton.icon(
       onPressed: _checking ? null : _check,
       icon: _checking
           ? const SizedBox(
@@ -468,50 +421,18 @@ class _UpdateRowState extends State<_UpdateRow> {
             ? s.t('settings.update.checking')
             : s.t('settings.update.check'),
       ),
-      style: TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        foregroundColor: PB.colors(context).accentBright,
-        textStyle: const TextStyle(fontSize: PB.fsXs),
-      ),
     );
   }
 }
 
 class _InfoRow extends StatelessWidget {
   const _InfoRow(this.label, this.value);
-
   final String label;
   final String value;
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 96,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: PB.fsSm, color: PB.textQuaternary),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value,
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                color: PB.textSecondary,
-                fontFamily: PB.monoFamily,
-                fontFamilyFallback: PB.monoFallback,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => SettingsProperty(
+    label: label,
+    child: SelectableText(value, style: PB.mono(SettingsStyle.text(13.5))),
+  );
 }

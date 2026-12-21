@@ -324,7 +324,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（249 个文件）
+### 客户端 `app/lib`（248 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -544,7 +544,6 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/settings_navigation.dart` | 一处声明分区与可直接访问的页面，侧栏、子导航和搜索使用同一份入口 |
 | `app/lib/widgets/settings_pairing_panel.dart` | 设置连接页的宿主配对面板，展示局域网地址和有效期内的六位码 |
 | `app/lib/widgets/settings_panel.dart` | 设置区块的公共表面 |
-| `app/lib/widgets/settings_server_art.dart` | 服务端概览的装饰插画 |
 | `app/lib/widgets/settings_style.dart` | 设置工作区的表面、文字和控件规格 |
 | `app/lib/widgets/site_setup.dart` | 网站接入表单 |
 | `app/lib/widgets/sites_section.dart` | 系统接入面板（设置里的「系统接入」标签页） |

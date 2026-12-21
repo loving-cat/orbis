@@ -53,24 +53,53 @@ void main() {
     return state;
   }
 
-  testWidgets('桌面纵向导航，日志与称呼并排，刷新仍调用原入口', (tester) async {
+  testWidgets('桌面概览与日志、称呼对齐，滚动内容后刷新仍可使用', (tester) async {
     final state = await show(tester, 1280);
-    final first = tester.getCenter(find.text('连接').first);
-    final last = tester.getCenter(find.text('高级'));
+    final first = tester.getCenter(
+      find.byKey(const ValueKey('settings.page.connect')),
+    );
+    final last = tester.getCenter(
+      find.byKey(const ValueKey('settings.page.audit')),
+    );
     expect(last.dy, greaterThan(first.dy + 150));
-    await tester.tap(find.text('服务端').first);
+    await tester.tap(find.byKey(const ValueKey('settings.page.overview')));
     await tester.pumpAndSettle();
     final logs = tester.getRect(find.byType(LogSection));
     final name = tester.getRect(find.byType(UserNameSection));
-    expect(logs.right, lessThan(name.left));
-    expect(logs.top, closeTo(name.top, 1));
-    expect(logs.bottom, closeTo(name.bottom, 1));
+    expect(logs.bottom, lessThan(name.top));
+    expect(logs.left, closeTo(name.left, 1));
+    expect(logs.right, closeTo(name.right, 1));
+    expect(tester.getRect(find.text('本机服务端')).top, lessThan(110));
     await tester.drag(find.byType(ListView).first, const Offset(0, -540));
     await tester.pumpAndSettle();
     expect(find.byTooltip('刷新').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('刷新').first);
     await tester.pump();
     expect(state.refreshes, 1);
+  });
+
+  testWidgets('偏好设置可直达外观，和主窗口共用明暗偏好并保留语言入口', (tester) async {
+    final mode = pbColorMode.value;
+    addTearDown(() => pbColorMode.value = mode);
+    pbColorMode.value = PBColorMode.dark;
+    await show(tester, 1280);
+    await tester.tap(find.byKey(const ValueKey('settings.page.advanced')));
+    await tester.pumpAndSettle();
+    final light = find.byKey(const ValueKey('settings.mode.light'));
+    expect(light, findsOneWidget);
+    await tester.tap(light);
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(isLightMode, isTrue);
+    expect(prefs.getString('ui_color_mode'), 'light');
+    await tester.tap(find.byKey(const ValueKey('settings.mode.dark')));
+    await tester.pumpAndSettle();
+    expect(isLightMode, isFalse);
+    expect(prefs.getString('ui_color_mode'), 'dark');
+    await tester.tap(find.byKey(const ValueKey('language-en')));
+    await tester.pumpAndSettle();
+    expect(find.text('Light'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('缩窄窗口改为横向导航，保留正在修改的用户称呼', (tester) async {
@@ -113,7 +142,7 @@ void main() {
   testWidgets('长英文按钮在小窗可见，实际端口与偏好端口均保留', (tester) async {
     final state = await show(tester, 340, language: AppLanguage.en);
     state.activePort = 9123;
-    await tester.tap(find.text('Server').first);
+    await tester.tap(find.byKey(const ValueKey('settings.tab.server')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('8787'), findsOneWidget);

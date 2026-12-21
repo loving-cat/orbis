@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../window_chrome.dart';
 import 'app_logo.dart';
 import 'settings_navigation.dart';
+import 'settings_style.dart';
 
 /// 分区和页签固定在滚动内容之外，调整窗口时保留同一棵表单。
 class SettingsLayout extends StatelessWidget {
@@ -17,7 +18,6 @@ class SettingsLayout extends StatelessWidget {
     required this.page,
     required this.selectGroup,
     required this.select,
-    required this.summary,
     required this.sections,
     required this.refresh,
     required this.openSearch,
@@ -25,206 +25,204 @@ class SettingsLayout extends StatelessWidget {
   final SettingsPage page;
   final ValueChanged<SettingsGroup> selectGroup;
   final ValueChanged<SettingsPage> select;
-  final String summary;
   final List<Widget> sections;
   final VoidCallback? refresh;
   final VoidCallback openSearch;
 
   @override
   Widget build(BuildContext context) {
-    final s = L10n.s(context);
     final reduce = MediaQuery.disableAnimationsOf(context);
-    return Scaffold(
-      backgroundColor: isLightMode ? const Color(0xFFF5F6F9) : PB.bgApp,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final wide = box.maxWidth >= 880;
-            final pad = wide ? 36.0 : (box.maxWidth >= 600 ? 24.0 : 14.0);
-            final compact = box.maxHeight < 600;
-            return Flex(
-              direction: wide ? Axis.horizontal : Axis.vertical,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _Navigation(
-                  wide: wide,
-                  openSearch: openSearch,
-                  index: page.group.index,
-                  onChanged: (i) => selectGroup(SettingsGroup.values[i]),
-                  refresh: refresh,
-                ),
-                Expanded(
-                  child: Column(
-                    children: [
-                      SizedBox(
-                        height: wide ? windowChromeHeaderHeight : 0,
-                        child: const WindowDragArea(),
-                      ),
-                      Expanded(
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: 1024 + pad * 2,
+    return Theme(
+      data: SettingsStyle.theme(context),
+      child: Scaffold(
+        backgroundColor: SettingsStyle.background,
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final desktop = box.maxWidth >= kTwoPaneMinWidth;
+              final pad = desktop
+                  ? (box.maxWidth * .05).clamp(28.0, 72.0)
+                  : 18.0;
+              final gap = desktop ? 12.0 : 8.0;
+              final bounded = page == SettingsPage.audit;
+              final section = SettingsStyle(
+                primary: true,
+                child: sections.first,
+              );
+              // 主体始终处在同一棵 Flex 下。跨断点移动窗口时不卸载输入框。
+              return Flex(
+                direction: desktop ? Axis.horizontal : Axis.vertical,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _Navigation(
+                    viewport: box.biggest,
+                    desktop: desktop,
+                    page: page,
+                    select: select,
+                    selectGroup: selectGroup,
+                    openSearch: openSearch,
+                    refresh: refresh,
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          height: desktop ? windowChromeHeaderHeight : 0,
+                          child: const WindowDragArea(),
+                        ),
+                        if (!desktop && page.group.pages.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: SettingsSubnav(
+                              viewportWidth: box.maxWidth,
+                              page: page,
+                              select: select,
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Padding(
-                                  padding: EdgeInsets.fromLTRB(
-                                    pad,
-                                    wide ? 6 : 4,
-                                    pad,
-                                    0,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (wide) ...[
-                                        Text(
-                                          s.t(page.group.labelKey),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .displaySmall,
+                          ),
+                        Expanded(
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: 1024 + pad * 2,
+                              ),
+                              child: AnimatedSwitcher(
+                                duration: reduce ? Duration.zero : Motion.fast,
+                                switchInCurve: Motion.inC,
+                                child: bounded
+                                    ? Padding(
+                                        key: PageStorageKey(
+                                          'settings.content.${page.name}',
                                         ),
-                                        const SizedBox(height: 6),
-                                      ],
-                                      if (!compact &&
-                                          (wide ||
-                                              page.group.pages.length == 1 ||
-                                              page == SettingsPage.connect))
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                            top: 4,
-                                            bottom: 8,
-                                          ),
-                                          child: Text(
-                                            summary,
-                                            style: TextStyle(
-                                              fontSize: wide
-                                                  ? PB.fsBase
-                                                  : PB.fsSm,
-                                              height: 1.45,
-                                              color: PB.textTertiary,
-                                            ),
-                                          ),
+                                        padding: EdgeInsets.fromLTRB(
+                                          pad,
+                                          18,
+                                          pad,
+                                          0,
                                         ),
-                                      if (page.group.pages.length > 1)
-                                        SettingsSubnav(
-                                          viewportWidth: box.maxWidth,
-                                          page: page,
-                                          select: select,
+                                        child: section,
+                                      )
+                                    : ListView(
+                                        key: PageStorageKey(
+                                          'settings.content.${page.name}',
                                         ),
-                                    ],
-                                  ),
-                                ),
-                                Expanded(
-                                  child: AnimatedSwitcher(
-                                    duration: reduce
-                                        ? Duration.zero
-                                        : Motion.fast,
-                                    switchInCurve: Motion.inC,
-                                    child: ListView(
-                                      key: PageStorageKey(
-                                        'settings.content.${page.name}',
-                                      ),
-                                      primary: false,
-                                      padding: EdgeInsets.fromLTRB(
-                                        pad,
-                                        wide ? 22 : 14,
-                                        pad,
-                                        44,
-                                      ),
-                                      children: [
-                                        for (final (i, section)
-                                            in sections.indexed) ...[
-                                          if (i > 0) const SizedBox(height: 16),
+                                        primary: false,
+                                        padding: EdgeInsets.fromLTRB(
+                                          pad,
+                                          18,
+                                          pad,
+                                          44,
+                                        ),
+                                        children: [
                                           section,
+                                          for (final child in sections.skip(
+                                            1,
+                                          )) ...[
+                                            Divider(height: gap * 2 + 1),
+                                            SettingsStyle(
+                                              primary: false,
+                                              child: child,
+                                            ),
+                                          ],
                                         ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
+                                      ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
   }
 }
 
+// 桌面直接列出叶子页面。窄屏共用同一组页面，保留按分区切换与记忆。
+const _groups = <String, List<SettingsPage>>{
+  'settings.general': [
+    SettingsPage.connect,
+    SettingsPage.devices,
+    SettingsPage.advanced,
+  ],
+  'settings.nav.services': [
+    SettingsPage.overview,
+    SettingsPage.models,
+    SettingsPage.limits,
+    SettingsPage.decision,
+    SettingsPage.info,
+  ],
+  'settings.nav.tools': [
+    SettingsPage.skills,
+    SettingsPage.lessons,
+    SettingsPage.mcp,
+    SettingsPage.sites,
+  ],
+  'settings.nav.access': [
+    SettingsPage.approvals,
+    SettingsPage.grants,
+    SettingsPage.audit,
+  ],
+};
+
 class _Navigation extends StatelessWidget {
   const _Navigation({
-    required this.wide,
+    required this.viewport,
+    required this.desktop,
+    required this.page,
+    required this.select,
+    required this.selectGroup,
     required this.openSearch,
-    required this.index,
-    required this.onChanged,
     required this.refresh,
   });
-
-  final bool wide;
+  final Size viewport;
+  final bool desktop;
+  final SettingsPage page;
+  final ValueChanged<SettingsPage> select;
+  final ValueChanged<SettingsGroup> selectGroup;
   final VoidCallback openSearch;
-  static const items = SettingsGroup.values;
-  final int index;
-  final ValueChanged<int> onChanged;
   final VoidCallback? refresh;
-
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
     final insets = windowChromeHeaderInsets(context);
-    final side = BorderSide(color: PB.borderTertiary);
-    Widget entry(int i) => _Entry(
-      key: ValueKey(items[i].labelKey),
-      wide: wide,
-      label: s.t(items[i].labelKey),
-      icon: items[i].icon,
-      active: index == i,
-      onTap: () => onChanged(i),
-    );
+    final border = BorderSide(color: PB.borderTertiary);
     return Container(
-      width: wide
-          ? (MediaQuery.sizeOf(context).width >= 1100 ? 232 : 196)
-          : null,
+      width: desktop ? (viewport.width >= 1040 ? 228 : 196) : null,
       decoration: BoxDecoration(
-        color: isLightMode ? PB.bgElevated : const Color(0xFF151518),
-        border: wide ? Border(right: side) : Border(bottom: side),
+        color: SettingsStyle.rail,
+        border: desktop ? Border(right: border) : Border(bottom: border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
+        mainAxisSize: desktop ? MainAxisSize.max : MainAxisSize.min,
         children: [
-          // ★ 拖动区只能是标题和留白。刷新、返回和搜索按钮必须是它的兄弟节点，
-          // 否则双击按钮会被父节点判定为窗口最大化，单击也会等待双击超时。
+          // ★ 拖动区只包含标题和留白；按钮必须是兄弟节点，不能让双击冒泡成窗口缩放。
           SizedBox(
-            height: wide ? windowChromeHeaderHeight : insets.top,
+            height: desktop ? insets.top + 14 : insets.top,
             child: const WindowDragArea(),
           ),
           Padding(
             padding: EdgeInsets.fromLTRB(
-              wide ? 16 : 6,
+              desktop ? 10 : 5,
               0,
-              wide ? 16 : insets.right + 6,
-              wide ? 14 : 0,
+              desktop ? 12 : insets.right + 5,
+              desktop ? 8 : 0,
             ),
             child: SizedBox(
-              height: wide ? 54 : 48,
+              height: desktop ? 44 : 46,
               child: Row(
                 children: [
                   IconButton(
                     tooltip: MaterialLocalizations.of(context)
                         .backButtonTooltip,
-                    icon: const Icon(LucideIcons.arrowLeft, size: 19),
                     onPressed: () => Navigator.maybePop(context),
+                    icon: const Icon(LucideIcons.arrowLeft, size: 18),
                   ),
                   Expanded(
                     child: WindowDragArea(
@@ -235,57 +233,62 @@ class _Navigation extends StatelessWidget {
                           s.t('settings.title'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: wide
-                              ? Theme.of(context).textTheme.headlineSmall
-                              : Theme.of(context).textTheme.titleLarge,
+                          style: Theme.of(context).textTheme.titleLarge,
                         ),
                       ),
                     ),
                   ),
-                  if (!wide)
+                  if (!desktop)
                     SettingsSearchButton(wide: false, onOpen: openSearch),
-                  _Refresh(onTap: refresh),
+                  IconButton(
+                    tooltip: s.t('common.refresh'),
+                    onPressed: refresh,
+                    icon: refresh == null
+                        ? const SizedBox.square(
+                            dimension: 15,
+                            child: CircularProgressIndicator(strokeWidth: 1.8),
+                          )
+                        : const Icon(LucideIcons.refreshCw, size: 16),
+                  ),
                 ],
               ),
             ),
           ),
-          if (wide) ...[
+          if (desktop) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
               child: SettingsSearchButton(wide: true, onOpen: openSearch),
             ),
+            const SizedBox(height: 6),
             Expanded(
               child: SingleChildScrollView(
                 primary: false,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (int i = 0; i < items.length; i++) ...[
-                      if (i == 0 || i == 4)
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            14,
-                            i == 0 ? 8 : 26,
-                            12,
-                            10,
-                          ),
-                          child: Text(
-                            s.t(
-                              i == 0
-                                  ? 'settings.general'
-                                  : 'settings.management',
-                            ),
-                            style: TextStyle(
-                              fontSize: PB.fsXs,
-                              color: PB.textQuaternary,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: .5,
-                            ),
+                    for (final group in _groups.entries) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(11, 16, 0, 5),
+                        child: Text(
+                          s.t(group.key),
+                          style: SettingsStyle.text(
+                            11.5,
+                            color: SettingsStyle.secondary,
+                            weight: FontWeight.w500,
                           ),
                         ),
-                      entry(i),
-                      const SizedBox(height: 4),
+                      ),
+                      for (final target in group.value)
+                        _Entry(
+                          key: ValueKey('settings.page.${target.name}'),
+                          viewport: viewport,
+                          wide: true,
+                          label: s.t(target.menu),
+                          icon: target.icon,
+                          active: page == target,
+                          onTap: () => select(target),
+                        ),
                     ],
                   ],
                 ),
@@ -294,11 +297,22 @@ class _Navigation extends StatelessWidget {
             const _ConnectionStatus(),
           ] else
             SingleChildScrollView(
-              primary: false,
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(10, 2, 10, 9),
+              primary: false,
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
               child: Row(
-                children: [for (int i = 0; i < items.length; i++) entry(i)],
+                children: [
+                  for (final group in SettingsGroup.values)
+                    _Entry(
+                      key: ValueKey(group.labelKey),
+                      viewport: viewport,
+                      wide: false,
+                      label: s.t(group.labelKey),
+                      icon: group.icon,
+                      active: page.group == group,
+                      onTap: () => selectGroup(group),
+                    ),
+                ],
               ),
             ),
         ],
@@ -310,6 +324,7 @@ class _Navigation extends StatelessWidget {
 class _Entry extends StatefulWidget {
   const _Entry({
     super.key,
+    required this.viewport,
     required this.wide,
     required this.label,
     required this.icon,
@@ -317,6 +332,7 @@ class _Entry extends StatefulWidget {
     required this.onTap,
   });
 
+  final Size viewport;
   final bool wide;
   final String label;
   final IconData icon;
@@ -337,12 +353,23 @@ class _EntryState extends State<_Entry> {
   @override
   void didUpdateWidget(_Entry oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) _reveal();
+    if (widget.active &&
+        (!oldWidget.active || widget.viewport != oldWidget.viewport)) {
+      _reveal();
+    }
   }
 
   void _reveal() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.wide) return;
+      if (!mounted || !widget.active) return;
+      final view = Scrollable.of(context);
+      final box = context.findRenderObject() as RenderBox;
+      final parent = view.context.findRenderObject() as RenderBox;
+      final bounds = box.localToGlobal(Offset.zero, ancestor: parent);
+      if (widget.wide &&
+          bounds.dy >= 0 &&
+          bounds.dy + box.size.height <= parent.size.height)
+        return;
       Scrollable.ensureVisible(
         context,
         alignment: .5,
@@ -355,68 +382,49 @@ class _EntryState extends State<_Entry> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = widget.wide;
-    final colors = PB.colors(context);
-    final foreground = widget.active ? colors.accentBright : PB.textSecondary;
+    final selected = widget.active;
+    final accent = PB.colors(context).accentBright;
     return Semantics(
       button: true,
-      selected: widget.active,
-      child: Material(
-        color: widget.active ? colors.accentSoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          onTap: widget.onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: wide ? 14 : 11,
-              vertical: 12,
-            ),
-            child: Row(
-              mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
-              children: [
-                Icon(widget.icon, size: wide ? 18 : 15, color: foreground),
-                SizedBox(width: wide ? 13 : 7),
-                Flexible(
-                  child: Text(
-                    widget.label,
-                    style: TextStyle(
-                      fontSize: wide ? PB.fsLg : PB.fsBase,
-                      fontWeight: widget.active
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                      color: foreground,
+      selected: selected,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1),
+        child: Material(
+          color: selected ? SettingsStyle.selected : Colors.transparent,
+          borderRadius: SettingsStyle.radius,
+          child: InkWell(
+            onTap: widget.onTap,
+            borderRadius: SettingsStyle.radius,
+            hoverColor: PB.borderTertiary,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 11,
+                vertical: widget.wide ? 6.5 : 9,
+              ),
+              child: Row(
+                mainAxisSize: widget.wide ? MainAxisSize.max : MainAxisSize.min,
+                children: [
+                  Icon(
+                    widget.icon,
+                    size: 16,
+                    color: selected ? accent : SettingsStyle.secondary,
+                  ),
+                  SizedBox(width: widget.wide ? 11 : 7),
+                  Flexible(
+                    child: Text(
+                      widget.label,
+                      style: SettingsStyle.text(
+                        widget.wide ? 13.5 : 13,
+                        color: selected ? PB.textPrimary : PB.textSecondary,
+                        weight: selected ? FontWeight.w600 : FontWeight.w400,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _Refresh extends StatelessWidget {
-  const _Refresh({required this.onTap});
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: L10n.s(context).t('common.refresh'),
-      onPressed: onTap,
-      icon: onTap == null
-          ? const SizedBox.square(
-              dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(LucideIcons.refreshCw, size: 17),
-      style: IconButton.styleFrom(
-        backgroundColor: isLightMode ? PB.bgElevated : PB.bgPane,
-        side: BorderSide(color: PB.borderSecondary),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     );
   }
@@ -436,21 +444,21 @@ class _ConnectionStatus extends StatelessWidget {
     };
     final version = state.serverInfo?.version ?? '';
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 20),
-      padding: const EdgeInsets.symmetric(vertical: 20),
+      margin: const EdgeInsets.symmetric(horizontal: 17),
+      padding: const EdgeInsets.symmetric(vertical: 13),
       decoration: BoxDecoration(
         border: Border(top: BorderSide(color: PB.borderTertiary)),
       ),
       child: Row(
         children: [
-          const AppLogo(size: 36, radius: 10, glow: false),
+          const AppLogo(size: 30, radius: 8, glow: false),
           const SizedBox(width: 11),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Orbis', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
+                Text('Orbis', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 2),
                 Row(
                   children: [
                     Container(
