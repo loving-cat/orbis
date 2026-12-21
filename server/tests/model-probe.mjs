@@ -24,6 +24,8 @@ async function test(name, fn) {
   }
 }
 
+// publicFetch 在调用 fetchImpl 之前会先解析目标。模拟请求使用 TEST-NET-1 文档地址，
+// 避免访问真实 DNS。每条模拟请求仍须传入 fetchImpl，防止意外外连。
 const jsonRes = (status, body) => new Response(JSON.stringify(body), {
   status,
   headers: { 'content-type': 'application/json' },
@@ -51,7 +53,7 @@ await test('anthropic-messages：用 x-api-key + anthropic-version，不发 Bear
     return jsonRes(404, {});
   };
   const r = await testModelGroup({
-    baseUrl: 'https://api.example.com',
+    baseUrl: 'https://192.0.2.10',
     apiKey: 'sk-ant-test',
     api: 'anthropic-messages',
     verifyKey: true,
@@ -60,8 +62,8 @@ await test('anthropic-messages：用 x-api-key + anthropic-version，不发 Bear
   assert.equal(r.ok, true);
   assert.equal(r.keyVerified, true);
   assert.equal(r.verifiedModel, 'claude-sonnet-4-5');
-  assert.equal(seen[0].url, 'https://api.example.com/v1/models');
-  assert.equal(seen[1].url, 'https://api.example.com/v1/messages');
+  assert.equal(seen[0].url, 'https://192.0.2.10/v1/models');
+  assert.equal(seen[1].url, 'https://192.0.2.10/v1/messages');
   for (const req of seen) {
     assert.equal(req.headers['x-api-key'], 'sk-ant-test');
     assert.equal(req.headers['anthropic-version'], '2023-06-01');
@@ -78,7 +80,7 @@ await test('openai-responses：/models 404 时回退 /responses', async () => {
     return jsonRes(404, {});
   };
   const r = await testModelGroup({
-    baseUrl: 'https://api.example.com/v1',
+    baseUrl: 'https://192.0.2.10/v1',
     apiKey: 'sk-test',
     api: 'openai-responses',
     model: 'gpt-6-luna',
@@ -86,22 +88,22 @@ await test('openai-responses：/models 404 时回退 /responses', async () => {
   });
   assert.equal(r.ok, true);
   assert.equal(r.keyVerified, true);
-  assert.equal(urls.includes('https://api.example.com/v1/responses'), true);
+  assert.equal(urls.includes('https://192.0.2.10/v1/responses'), true);
 });
 
 await test('缺 /v1 自动探测：返回 suggestedBaseUrl', async () => {
   const fetchImpl = async (url) => {
-    if (String(url) === 'https://relay.example.com/models') return jsonRes(404, {});
-    if (String(url) === 'https://relay.example.com/v1/models') return jsonRes(200, { data: [{ id: 'gpt-4o' }] });
+    if (String(url) === 'https://192.0.2.12/models') return jsonRes(404, {});
+    if (String(url) === 'https://192.0.2.12/v1/models') return jsonRes(200, { data: [{ id: 'gpt-4o' }] });
     return jsonRes(404, {});
   };
   const r = await testModelGroup({
-    baseUrl: 'https://relay.example.com',
+    baseUrl: 'https://192.0.2.12',
     apiKey: 'sk-test',
     fetchImpl,
   });
   assert.equal(r.ok, true);
-  assert.equal(r.suggestedBaseUrl, 'https://relay.example.com/v1');
+  assert.equal(r.suggestedBaseUrl, 'https://192.0.2.12/v1');
   assert.deepEqual(r.models, ['gpt-4o']);
 });
 
@@ -112,7 +114,7 @@ await test('verifyKey=true：拦住 /models 假通（chat 401）', async () => {
     return jsonRes(404, {});
   };
   const r = await testModelGroup({
-    baseUrl: 'https://fake-relay.example.com/v1',
+    baseUrl: 'https://192.0.2.11/v1',
     apiKey: 'sk-wrong',
     verifyKey: true,
     fetchImpl,
@@ -136,7 +138,7 @@ await test('verifyKey=true：跳过嵌入模型验通聊天模型', async () => 
     return jsonRes(404, {});
   };
   const r = await testModelGroup({
-    baseUrl: 'https://api.example.com/v1',
+    baseUrl: 'https://192.0.2.10/v1',
     apiKey: 'sk-ok',
     verifyKey: true,
     fetchImpl,
@@ -154,7 +156,7 @@ await test('verifyKey=true：非鉴权 HTTP 400 不误杀，仅返回提示', as
     return jsonRes(404, {});
   };
   const r = await testModelGroup({
-    baseUrl: 'https://quirky.example.com/v1',
+    baseUrl: 'https://192.0.2.13/v1',
     apiKey: 'sk-ok',
     verifyKey: true,
     fetchImpl,
