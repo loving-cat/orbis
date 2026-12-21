@@ -60,3 +60,38 @@ export function redactChatSecrets(text, extraSecrets = [], { minExtraLength = 8 
   out = out.replace(BEARER_PATTERN, (_m, tok) => `Bearer ${maskSecretValue(tok)}`);
   return out;
 }
+
+// 旧对话和工具历史也可能带有脱敏占位符，判定与当前开关、当前映射表无关。
+const PRIVACY_PLACEHOLDER = /\[(?:EMAIL|PHONE|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY)_[0-9a-f]{8}_[1-9][0-9]*\]/;
+
+/** 检查原始工具参数的键和值。连续的字符串分片合并检查，各字段之间不拼接。 */
+export function containsPrivacyPlaceholder(input) {
+  const pending = [input];
+  const seen = new WeakSet();
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (PRIVACY_PLACEHOLDER.test(value)) return true;
+      continue;
+    }
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      const chunks = [];
+      for (const part of value) {
+        if (typeof part === 'string') chunks.push(part);
+        else {
+          chunks.push('\0');
+          pending.push(part);
+        }
+      }
+      if (PRIVACY_PLACEHOLDER.test(chunks.join(''))) return true;
+    } else {
+      for (const key of Object.keys(value)) {
+        if (PRIVACY_PLACEHOLDER.test(key)) return true;
+        pending.push(value[key]);
+      }
+    }
+  }
+  return false;
+}

@@ -7,6 +7,7 @@
  *   · 拒绝时写一条审计记录，并把原因回给模型（模型据此换做法，不会卡死）。
  */
 import { noteGrant } from './grant-context.js';
+import { containsPrivacyPlaceholder } from './chat-redact.js';
 import crypto from 'node:crypto';
 import { config as defaultConfig } from './config.js';
 import { ACTION } from './grants.js';
@@ -26,6 +27,10 @@ import { mcpApprovalSummary } from './mcp-approval-summary.js';
 //   取决于 roleConfigurationKey —— 升级代码、改角色、或者旧版本留下的会话，都可能
 //   带着已经不该给它的工具句柄继续跑。工具集那道门在“造工具”时生效，这道在“真调用”时生效。
 const CHIEF_ONLY_SET = new Set(CHIEF_ONLY_TOOLS);
+const PRIVACY_BLOCK = Object.freeze({
+  block: true,
+  reason: '工具参数含脱敏占位符，已阻止执行。请让用户在本地手动配置相关信息，不要尝试还原或重试。',
+});
 
 /**
  * 二级强确认的“目标”：用来绑定“用户批的就是这件事”。
@@ -171,10 +176,6 @@ ${JSON.stringify(input ?? {})}${scope ? `\n${JSON.stringify(scope)}` : ''}`)
 }
 
 /**
- * @param {{roomId:string, bot:object}} ctx
- * @returns {{name:string, hidden:boolean, factory:Function}}
- */
-/**
  * 命令策略的执行点：拦截 shell 类工具调用，命中规则就阻止执行。
  *
  * @param {object} p
@@ -268,6 +269,8 @@ export function createPolicyExtension({
     factory: (pi) => {
       pi.on('tool_call', (event) => {
         const tool = event?.toolName;
+        const stdin = tool === 'write_stdin' ? previewStdin(event?.input?.shell_id, event?.input?.chars) : null;
+        if (containsPrivacyPlaceholder(event?.input) || (stdin && containsPrivacyPlaceholder(stdin))) return PRIVACY_BLOCK;
         const policy = store.policy();
 
         // 执行前读取当前角色：审批授权和缓存中的旧工具不能绕过只读模式。
@@ -381,11 +384,9 @@ export function createPolicyExtension({
         // ---- 钩子：可以先改入参（重写命令），也可以直接拦下 ----
         const hooked = applyHooks(loadHooks(), { tool, input: event?.input ?? {} });
         if (hooked.blocked) return { block: true, reason: hooked.reason };
-        if (hooked.applied.length) {
-          // 就地改写入参（SDK 约定：mutate event.input 即可生效）
-          if (event?.input && typeof event.input === 'object') {
-            Object.assign(event.input, hooked.input);
-          }
+        if (hooked.applied.length && event?.input && typeof event.input === 'object') {
+          if (containsPrivacyPlaceholder(hooked.input)) return PRIVACY_BLOCK;
+          Object.assign(event.input, hooked.input); // SDK 读取原地修改的入参
         }
 
         // ★ 防自杀守卫（P0-1）：模型不能用 shell 杀掉/重启正在服务它的 Orbis 进程。
@@ -394,9 +395,7 @@ export function createPolicyExtension({
           // ★ write_stdin 必须用 previewStdin 拼上「还没换行的半截」：
           //   否则把 `killall ` 与 `node` 拆成两次写入就能绕过 ——
           //   每次看都只是一段无害文本，拼起来才是「杀掉本机所有 node」。
-          const suicideCmd = tool === 'write_stdin'
-            ? previewStdin(event?.input?.shell_id, event?.input?.chars ?? '')
-            : (event?.input?.command ?? event?.input?.cmd ?? '');
+          const suicideCmd = stdin ?? event?.input?.command ?? event?.input?.cmd ?? '';
           const suicide = checkSelfServiceCommand(suicideCmd);
           if (suicide.block) {
             log(`⛔ ${bot?.name ?? bot?.id ?? 'bot'} 试图杀停/重启 Orbis 服务端，已拦截`);

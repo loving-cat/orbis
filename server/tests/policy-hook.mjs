@@ -496,6 +496,67 @@ await test('★ D1：MCP 启用确认票绑定完整可执行配置 —— 换�
   }
 });
 
+await test('关闭脱敏后旧占位符仍不能传给工具，不入审批、不回显也不还原', () => {
+  store.updatePolicy({ dangerous: 'allow', denyCommands: [], allowCommands: [] });
+  assert.equal(store.desktopSettings().privacyMasking, false);
+  const chief = chiefSetup();
+  const approvalCount = store.state.approvals.length;
+  const placeholder = (kind, index) => '[' + kind + '_1a9f4281_' + index + ']';
+  const cases = [
+    ['stage_site', { account: '[EMAIL_1a9f4281_1]' }],
+    ['stage_site', { password: placeholder('PASSWORD', 2) }],
+    ['manage_model_group', { op: 'upsert', endpoints: [{ apiKey: placeholder('API_KEY', 10) }] }],
+    ['bash', { command: 'echo [PHONE_000000aa_1]' }],
+    ['mcp__crm__update', { nested: [{ fields: { value: '[TOKEN_abcdef12_3]' } }] }],
+    ['write', { path: 'config', content: 'value=[PRIVATE_KEY_0123defa_999]\n' }],
+    ['custom_tool', { parts: ['[EMAIL_', '1234abcd_', '1]'] }],
+    ['custom_tool', { values: { '[TOKEN_abcdef12_13]': 'key' } }],
+  ];
+  for (const [toolName, input] of cases) {
+    const before = structuredClone(input);
+    const verdict = chief({ type: 'tool_call', toolName, toolCallId: 'masked', input });
+    assert.equal(verdict?.block, true, toolName);
+    assert.match(verdict.reason, /脱敏占位符.*本地.*手动/);
+    assert.doesNotMatch(verdict.reason, /\[/);
+    assert.deepEqual(input, before);
+  }
+  assert.equal(store.state.approvals.length, approvalCount);
+});
+
+await test('启用脱敏后也不误拦普通文本、代码或格式不匹配的标签', () => {
+  const h = install();
+  store.setDesktopSettings({ privacyMasking: true });
+  try {
+    for (const value of [
+      '[EMAIL]', '[PHONE_abc_1]', '[TOKEN_ABCDEF12_1]', '[API_KEY_abcdef12_0]',
+      '[PASSWORD_abcdef12_01]', '[NAME_abcdef12_1]', 'array[42]', 'TOKEN_abcdef12_1',
+    ]) assert.equal(call(h, 'bash', 'echo ' + value), undefined, value);
+    assert.match(call(h, 'bash', 'echo [EMAIL_1a9f4281_1]').reason, /脱敏占位符/);
+  } finally {
+    store.setDesktopSettings({ privacyMasking: false });
+  }
+});
+
+await test('命令重写与多段标准输入重新拼出占位符时仍阻止执行', async () => {
+  const { saveHooks } = await import('../src/hooks.js');
+  const h = install();
+  const id = 's_mask';
+  const send = (chars) => h({ toolName: 'write_stdin', input: { shell_id: id, chars } });
+  try {
+    saveHooks([{ when: { tool: 'bash', pattern: 'EXAMPLE' }, action: 'rewrite', rewrite: '[TOKEN_1a9f4281_1]' }]);
+    assert.match(call(h, 'bash', 'echo EXAMPLE')?.reason ?? '', /脱敏占位符/);
+    const prefix = 'echo [TOKEN_1a9';
+    assert.equal(send(prefix), undefined);
+    shellPolicy.commitStdin(id, prefix);
+    assert.match(send('f4281_1]\n')?.reason ?? '', /脱敏占位符/);
+    shellPolicy.resetStdin(id);
+    assert.equal(send('f4281_1]\n'), undefined);
+  } finally {
+    shellPolicy.resetStdin(id);
+    saveHooks([]);
+  }
+});
+
 const passed = results.filter((r) => r.ok).length;
 console.log('\n================ 命令拦截测试 ================');
 for (const r of results) {
