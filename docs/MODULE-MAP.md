@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（314 个文件）
+### 服务端 `server/src`（315 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -98,6 +98,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
+| `server/src/http-private-login.js` | 私聊登录表单入口 |
 | `server/src/http.js` | REST 接口 |
 | `server/src/image-watch.js` | 看着工作目录，发现 bot **自己刚生成**的图片 |
 | `server/src/index.js` | 进程入口：只做一件事 —— 判断这次是「跑子命令」「起服务端」还是「pi CLI 被当成了入口」 |

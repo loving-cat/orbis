@@ -253,6 +253,46 @@ await test('主控 set_policy 不能借其他桌面设置修改隐私开关', as
   assert.equal(settings.privacyPersonal, true);
 });
 
+await test('专用登录需明确开启、合法目标、空闲私聊与单次授权，凭据不回显', async () => {
+  const path = '/api/private-login';
+  const model = store.mainBot();
+  const account = 'reader@example.invalid';
+  const value = ['fake',Date.now().toString(36)].join('-');
+  const form = { botId:model.id, url:'https://accounts.example.org/login', account, password:value };
+  const post = async (body) => {
+    const n = await req('POST','/api/local-nonce',{body:{purpose:'policy'}});
+    const res = await req('POST',path,{body,nonce:n.json.nonce});
+    assert.ok(!JSON.stringify(res).includes(value));
+    return res;
+  };
+  assert.equal((await req('GET','/api/desktop-settings')).json.settings.privateLoginAvailable,true);
+  assert.equal((await req('POST',path,{body:form})).status,403);
+  await patchSettings({privacyMasking:false});
+  assert.equal((await post(form)).status,403);
+  await patchSettings({privacyMasking:true});
+  for (const extra of [{script:'extra'},{url:'http://example.org/'},{account:''},{url:form.url+'?q=1'}]){
+    assert.equal((await post({...form,...extra})).status,400);
+  }
+  runner.isBusy=()=>true;
+  assert.equal((await post(form)).status,409);
+  runner.isBusy=()=>false;
+  const calls=[];
+  runner.send = async (roomId,text,options) => {
+    calls.push({roomId,text,options});
+    return {userMessage:store.appendMessage({roomId,authorType:'user',text})};
+  };
+  const {status,json}=await post(form);
+  assert.equal(status,200);
+  assert.equal(json.ok,true);
+  assert.equal(json.roomId,store.ensureDm(model.id).id);
+  assert.ok(store.getMessage(json.roomId,json.messageId));
+  assert.equal(calls.length,1);
+  assert.match(calls[0].text,/browser_login .*login_[0-9a-f]{32}/);
+  for(const item of [value,account]) assert.ok(!JSON.stringify([json,calls,store.state]).includes(item));
+  runner.send=async()=>{throw Error(value);};
+  assert.equal((await post(form)).status,409);
+});
+
 server.close();
 clearTimeout(store.saveTimer);
 

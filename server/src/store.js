@@ -1190,7 +1190,7 @@ export class Store {
     const raw = this.state.desktop ?? {};
     const away = Number(raw.awayAfterMs);
     return {
-      privacyMasking: raw.privacyMasking === true,
+      privateLoginAvailable: true, privacyMasking: raw.privacyMasking === true,
       privacyPersonal: raw.privacyPersonal !== false,
       trustPhantomInput: raw.trustPhantomInput === true,
       /**
@@ -1230,7 +1230,7 @@ export class Store {
   }
 
   setDesktopSettings(patch = {}) {
-    const next = this.desktopSettings();
+    const { privateLoginAvailable, ...next } = this.desktopSettings();
     for (const key of ['privacyMasking', 'privacyPersonal']) {
       if (!Object.hasOwn(patch, key)) continue;
       if (typeof patch[key] !== 'boolean') {
