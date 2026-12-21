@@ -683,13 +683,12 @@ export class PiRunner {
     if (!room) return { ok: false, error: '会话不存在' };
     // 定时任务是新的一轮：粘着的 aborting 属于上一轮，必须清掉
     this.aborting.delete(room.id);
+    cancelPrivateLogin(this.store, room.id);
     const botId = automation.botId ?? this.targetBotFor(room);
     if (!botId) return { ok: false, error: '这个会话里没有 bot' };
 
     this.store.appendMessage({
-      roomId: room.id,
-      authorType: 'system',
-      authorName: '定时任务',
+      roomId: room.id, authorType: 'system', authorName: '定时任务',
       text: `⏰ ${automation.title}`,
       status: 'done',
       meta: { automation: automation.id },

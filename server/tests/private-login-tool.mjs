@@ -14,7 +14,7 @@ import { buildPrivateLoginTool } from '../src/private-login-tool.js';
 
 const url = 'https://accounts.example.org/sign-in';
 const account = 'test@example.invalid', pass = 'sample-' + Date.now();
-function fixture({main=false,network=true}={}) {
+function fixture({main=false,network=true,summary=false}={}) {
   const bus=createBus();
   const store=createStore({memory:true,bus});
   const bot=main ? store.listBots().find(b=>b.role==='main') : store.createBot({name:'Member'});
@@ -36,7 +36,7 @@ function fixture({main=false,network=true}={}) {
   const scope={runner,store,botId,roomId,sessionManager,mode};
   const tool=buildPrivateLoginTool(scope);
   let handler;
-  createPolicyExtension({store,bus,bot,roomId,grantGate:gate,mode,config:{jarvisMode:true}})
+  createPolicyExtension({store,bus,bot,roomId,grantGate:gate,mode,config:{jarvisMode:true},isSummaryTurn:()=>summary})
     .factory({on(name,cb){if(name==='tool_call')handler=cb;}});
   const input={url,loginRef};
   const call=(params=input,name=tool.name)=>handler({toolName:name,input:params});
@@ -85,6 +85,45 @@ test('他人、后台摘要、已经失效的代号不进模型，原会话只�
   assert.ok(!JSON.stringify(direct.streamSimple({},ctx,options)).includes(loginRef));
   assert.equal(ctx.messages[0].content,loginRef);
 });
+test('定时轮进入同一私聊前销毁授权，其他私聊不受影响',async()=>{
+  const { PiRunner } = await import('../src/pi-runner.js');
+  const x=fixture();
+  const other=fixture();
+  const runner={
+    store:x.store, aborting:new Set(),
+    run:async()=>x.call(),
+  };
+  const verdict=await PiRunner.prototype.runAutomation.call(runner,{
+    id:'auto',title:'daily',roomId:x.roomId,botId:x.bot.id,prompt:'weekly',
+  });
+  assert.equal(verdict?.block,true);
+  assert.equal(x.store.pendingConfirmations().length,0);
+  assert.equal(other.call()?.block,true);
+  assert.equal(other.store.pendingConfirmations().length,1);
+});
+
+test('主控总汇总启动前取消本房间的登录，不可引起确认卡',async()=>{
+  const {createChiefSummaryRunner}=await import('../src/runner/chief-summary-runner.js');
+  const x=fixture({main:true});
+  x.store.chiefSummary=()=>({id:'batch',state:'sending',originRoomId:x.roomId,targets:[]});
+  x.store.markChiefSummarySent=()=>{};
+  let checked=false;
+  const runner={runBotOnce:async()=>{
+    checked=true;
+    x.call();
+    return {ok:true,messageId:'m'};
+  }};
+  await createChiefSummaryRunner({store:x.store,runner}).summarize('batch');
+  assert.equal(checked,true);
+  assert.equal(x.store.pendingConfirmations().length,0);
+});
+
+test('汇总轮拦在策略钩子，主控也不能消费登录授权',()=>{
+  const x=fixture({main:true,summary:true});
+  assert.equal(x.call().block,true);
+  assert.equal(x.store.pendingConfirmations().length,0);
+});
+
 test('拒绝后不能再弹同一凭据；主控宿主模式不能豁免网络授权',()=>{
   const x=fixture();
   assert.ok(x.call().block);

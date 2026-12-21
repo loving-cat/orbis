@@ -13,6 +13,8 @@
  * 状态流转本身仍在纯模块 `server/src/chief-summary.js` 里 —— 这里只调它。
  */
 
+import { cancelPrivateLogin } from '../private-login.js';
+
 /** 提示词里每个部门最多给多少字（部门群的过程对话绝不进来，只有结论） */
 const LEAD_SUMMARY_CHARS = 1200;
 
@@ -117,6 +119,7 @@ export function createChiefSummaryRunner({ runner, store, logFn = null } = {}) {
     const roomId = batch.originRoomId;
     if (!roomId) return { skipped: 'no-room' };
     // 汇总轮是新的一轮：上一轮 terminate 留下的标记不能把交卷轮拦死
+    cancelPrivateLogin(store, roomId);
     runner.aborting?.delete?.(roomId);
 
     inflight.add(batch.id);

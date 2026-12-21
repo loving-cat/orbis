@@ -120,7 +120,7 @@ export function buildLoaderDefaults({
         // 这个会话这一版到底有没有沙箱命令工具：policy-hook 用它判断
         // 「会话是没沙箱建的、但 Bot 现在挂了 MCP」这种后门场景（#1）。
         sandboxedShell,
-        talkLane: isolatedLane,
+        talkLane: isolatedLane, isSummaryTurn: () => runner.isSummaryTurn?.(roomId,botId),
         config,
         store,
         bus,

@@ -227,7 +227,7 @@ function mcpServerSecretKeys(tool, st = defaultStore) {
 
 export function createPolicyExtension({
   roomId, bot, onBlocked = () => {}, managedContextOf = null, grantGate = null,
-  talkLane = false,
+  talkLane = false, isSummaryTurn = null,
   config: scopedConfig = null,
   store: scopedStore = null,
   bus: scopedBus = null,
@@ -273,7 +273,7 @@ export function createPolicyExtension({
         const stdin = tool === 'write_stdin' ? previewStdin(event?.input?.shell_id, event?.input?.chars) : null;
         const login = tool === 'browser_login';
         const targetLogin = login && loginTarget({ store, roomId, botId:bot?.id, input:event?.input });
-        if (login && (!targetLogin || talkLane || !grantGate || managedContextOf?.())) return PRIVACY_BLOCK;
+        if (login && (!targetLogin || talkLane || isSummaryTurn?.() || !grantGate || managedContextOf?.())) return PRIVACY_BLOCK;
         if (!login && (containsPrivacyPlaceholder(event?.input) || (stdin && containsPrivacyPlaceholder(stdin)))) return PRIVACY_BLOCK;
         const policy = store.policy();
 
