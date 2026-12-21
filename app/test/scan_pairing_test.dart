@@ -191,6 +191,68 @@ void main() {
     expect(state.connections, 0);
   });
 
+  testWidgets('审批发送中不能切到手动地址或配对码，等待时只有取消能恢复操作', (tester) async {
+    final sending = Completer<http.Response>();
+    final approval = Completer<http.Response>();
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          AppScope(
+            state: state,
+            child: MaterialApp(
+              theme: PB.theme(),
+              home: PairScreen(
+                discovery: () async => [
+                  DiscoveredHost(
+                    name: 'desk',
+                    hostname: 'desk',
+                    version: '2.1.4',
+                    port: 8787,
+                    urls: const [url],
+                    pairing: true,
+                    approve: true,
+                    fingerprint: pin,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('desk'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('请求连接'));
+        await tester.tap(find.text('请求连接'));
+        await tester.pump();
+        TextButton manual() =>
+            tester.widget(find.widgetWithText(TextButton, '找不到？手动填地址'));
+        expect(manual().onPressed, isNull);
+        expect(
+          tester
+              .widget<TextButton>(
+                find.widgetWithText(TextButton, '或者用电脑上显示的配对码'),
+              )
+              .onPressed,
+          isNull,
+        );
+        sending.complete(http.Response(jsonEncode({'id': 'a' * 32}), 200));
+        await tester.pump();
+        await tester.pump();
+        expect(manual().onPressed, isNull);
+        await tester.ensureVisible(find.text('取消'));
+        await tester.tap(find.text('取消'));
+        await tester.pump();
+        expect(manual().onPressed, isNotNull);
+        approval.complete(http.Response(jsonEncode({'status': 'denied'}), 200));
+        await tester.pumpAndSettle();
+        expect(state.connections, 0);
+      },
+      () => MockClient(
+        (req) => req.method == 'POST' ? sending.future : approval.future,
+      ),
+    );
+  });
+
   testWidgets('取消附近电脑请求后可立即扫码，迟来的批准不能覆盖新目标', (tester) async {
     final approval = Completer<http.Response>();
     final old = HttpOverrides.current;

@@ -371,7 +371,7 @@ class _PairScreenState extends State<PairScreen> {
         ],
         const SizedBox(height: 6),
         TextButton(
-          onPressed: () => setState(() => _useCode = true),
+          onPressed: _busy ? null : () => setState(() => _useCode = true),
           child: Text(
             s.t('pair.codeFallback'),
             style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
@@ -390,7 +390,7 @@ class _PairScreenState extends State<PairScreen> {
     ],
     if (_showManual) ...[
       const SizedBox(height: 4),
-      _Segmented(useToken: _useToken, onChanged: (v) => setState(() => _useToken = v)),
+      _Segmented(useToken: _useToken, onChanged: _busy ? null : (v) => setState(() => _useToken = v)),
       const SizedBox(height: 14),
       ..._formFields(s, withAddress: true),
     ],
@@ -408,7 +408,7 @@ class _PairScreenState extends State<PairScreen> {
     const SizedBox(height: 16),
     _ManualToggle(
       expanded: _showManual,
-      onTap: () => setState(() => _showManual = !_showManual),
+      onTap: _busy ? null : () => setState(() => _showManual = !_showManual),
     ),
     const SizedBox(height: 18),
     _StepsCard(s: s),
@@ -416,7 +416,7 @@ class _PairScreenState extends State<PairScreen> {
 
   /// 桌面端：还是原来的"地址 + 码"表单（桌面是宿主机，手边就有终端）。
   List<Widget> _desktopBody(AppStrings s) => [
-    _Segmented(useToken: _useToken, onChanged: (v) => setState(() => _useToken = v)),
+    _Segmented(useToken: _useToken, onChanged: _busy ? null : (v) => setState(() => _useToken = v)),
     const SizedBox(height: 14),
     ..._formFields(s, withAddress: true),
     const SizedBox(height: 10),
@@ -516,7 +516,7 @@ class _ManualToggle extends StatelessWidget {
   const _ManualToggle({required this.expanded, required this.onTap});
 
   final bool expanded;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -596,7 +596,7 @@ class _Segmented extends StatelessWidget {
   const _Segmented({required this.useToken, required this.onChanged});
 
   final bool useToken;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -604,7 +604,7 @@ class _Segmented extends StatelessWidget {
       final selected = useToken == value;
       return Expanded(
         child: GestureDetector(
-          onTap: () => onChanged(value),
+          onTap: onChanged == null ? null : () => onChanged!(value),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
             padding: const EdgeInsets.symmetric(vertical: 10),
