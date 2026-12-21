@@ -17,6 +17,7 @@ import { providerLeaseScope } from '../provider-updates.js';
 import { assistantFailure, formatFailureDetail, modelFailure, withModelHint } from '../model-reply.js';
 import { recordFailure } from '../diagnostics-log.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
+import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { releaseEntry } from '../session-pool.js';
 import { createSessionBuilder } from '../session-factory.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
@@ -672,7 +673,7 @@ export async function sendUserMessage(
   }
 
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
-  if (room.kind !== 'group' && runner.isBusy(roomId, botId)) {
+  if (room.kind !== 'group' && runner.isBusy(roomId, botId) && !yieldDmCompactionIfActive(runner, roomId, botId)) {
     const snapshot = runner.fullDuplexEnabled ? collectLiveSnapshot(runner, roomId, botId) : null;
     const decision = runner.fullDuplexEnabled
       ? await routeBusyMessage(runner, {
@@ -968,7 +969,6 @@ export async function sendUserMessage(
   });
 
   runner.store.answerPendingAsk(roomId, clean);
-
   if (room.kind === 'group') {
     runner.dispatchGroupRound(roomId, clean, files).catch((err) =>
       log('runRound 异常：', err?.stack || err),

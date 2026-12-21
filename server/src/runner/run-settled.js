@@ -20,6 +20,8 @@
  * 这样加一个终态事件不需要让外观层变胖，也不会给 runner 加一个只给这里用的字段。
  */
 
+import { clearIdleCompactionTimers, scheduleIdleCompaction } from './idle-compaction.js';
+
 /** `run.settled` 的去抖窗口（毫秒） */
 export const RUN_SETTLED_DEBOUNCE_MS = 150;
 
@@ -78,6 +80,7 @@ export function scheduleRunSettled(runner, roomId, { botId = '', ok = true, reas
       at: Date.now(),
       generation: runner.grantGeneration?.() ?? '',
     });
+    scheduleIdleCompaction(runner, roomId);
   }, RUN_SETTLED_DEBOUNCE_MS);
   handle.unref?.();
   timers.set(roomId, handle);
@@ -85,6 +88,7 @@ export function scheduleRunSettled(runner, roomId, { botId = '', ok = true, reas
 
 /** 清掉待发的 `run.settled`（dispose / 测试隔离用） */
 export function clearSettleTimers(runner) {
+  clearIdleCompactionTimers(runner);
   const map = timersByRunner.get(runner);
   if (!map) return;
   for (const handle of map.values()) clearTimeout(handle);

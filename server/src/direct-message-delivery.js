@@ -10,6 +10,18 @@ export async function deliverDirectInput({ prepare, run, getEntry, queue, accept
   while (result?.code === 'SESSION_BUSY') {
     checkCancelled();
     const entry = getEntry();
+    if (entry?.compactingOnly) {
+      entry.yieldCompaction?.();
+      const deadline = Date.now() + 5000;
+      while (getEntry()?.compactingOnly && Date.now() < deadline) {
+        checkCancelled();
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      checkCancelled();
+      if (getEntry()?.compactingOnly) throw new Error('后台压缩尚未结束，请稍后重试');
+      result = await run(input);
+      continue;
+    }
     if (entry?.busy && entry.session) {
       const queued = await queue(entry.session, input);
       checkCancelled();

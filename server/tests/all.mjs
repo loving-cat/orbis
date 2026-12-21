@@ -282,6 +282,8 @@ const TESTS = [
   'memory-team',
   // 上下文卫生钩子：收起旧输出 / 数据块去重 / 思考裁剪 / 双口径估算 / 会话态技能去重
   'context-hygiene',
+  // 房间安静后按绝对预算后台压缩：零竞态 / 私聊让路 / 回合前阈值不变
+  'idle-compaction',
   // Windows 桌面助手（SPEC-PERF-V1 P1-2 阶段 A）：契约 + 回退
   'desktop-helper-win',
   // 流式期间不重写 state.json（SPEC-PERF-V1 §8 / P2-4）

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（303 个文件）
+### 服务端 `server/src`（304 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -195,6 +195,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
 | `server/src/runner/group-orchestrator.js` | 群组（部门）多智能体并发轮次编排子模块 |
 | `server/src/runner/group-retry.js` | 群聊上游故障的**分钟级延时续派**（T4.1） |
+| `server/src/runner/idle-compaction.js` | 后台压缩：房间真正安静下来之后，在空闲时把超过预算的会话压回预算以内 |
 | `server/src/runner/managed-once.js` | 受管任务在部门群里的「单次执行」：只跑受管上下文指定的那一个 Bot |
 | `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
 | `server/src/runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d / §11·3） |

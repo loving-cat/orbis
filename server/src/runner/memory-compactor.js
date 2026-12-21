@@ -16,6 +16,7 @@ import {
   estimateTokenRatio,
   fixedOverheadOf,
   estimateUsagePercent,
+  latestPromptTokens,
   SMALL_CONTEXT_WINDOW,
 } from '../context-budget.js';
 import { buildMemoryDigestResult, buildSummarizePrompt, checkpointForDigest } from '../memory-digest.js';
@@ -68,7 +69,7 @@ export function planCompaction({
 }
 
 /** 按实测偏差校准 keepRecentTokens，让保留原文按真实 token 估算并扣减固定开销。 */
-export function calibrateKeepRecent(runner, session, bot) {
+export function calibrateKeepRecent(runner, session, bot, { targetRecentTokens = null } = {}) {
   try {
     const sm = session?.settingsManager;
     if (!sm || typeof sm.applyOverrides !== 'function') return;
@@ -77,7 +78,11 @@ export function calibrateKeepRecent(runner, session, bot) {
     const ratio = estimateTokenRatio(session);
     if (ratio == null) return;
 
-    const target = runner?.constructor?.TARGET_RECENT_TOKENS ?? TARGET_RECENT_TOKENS;
+    const baseTarget = runner?.constructor?.TARGET_RECENT_TOKENS ?? TARGET_RECENT_TOKENS;
+    const requestedTarget = Number(targetRecentTokens);
+    const target = Number.isFinite(requestedTarget) && requestedTarget > 0
+      ? Math.min(baseTarget, Math.floor(requestedTarget))
+      : baseTarget;
     const rawKeep = Math.max(1, Math.round(target / ratio));
 
     const cw = Number(session?.model?.contextWindow ?? 0);
@@ -253,38 +258,54 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
 
 /** 主动压缩：上下文到达阈值即收成摘要（成功后清理已注入技能缓存标记） */
 export async function compactIfNeeded(runner, entry, bot, roomId = null, {
-  signal = null, deadline = 0, force = false,
+  signal = null, deadline = 0, force = false, slotHeld = false,
+  thresholdTokens = null, targetRecentTokens = null,
 } = {}) {
   const session = entry?.session;
   if (!session) return { compacted: false, failed: false, attempts: 0, why: '没有会话' };
 
-  const usage = session.getContextUsage?.();
-  const threshold = Math.min(0.95, Math.max(0.2, runner.config.compactAtPercent || 0.6)) * 100;
   const planner = runner?.constructor?.planCompaction ?? planCompaction;
-  const cw = Number(session?.model?.contextWindow ?? 0);
-  const rawPercent = typeof usage?.percent === 'number' ? usage.percent : null;
-  // ★ 高水位补盲（真机教训）：
-  //   1) 刚压缩过时 `getContextUsage().percent` 是 null —— 以前直接放过；
-  //   2) 小上下文模型（≤128k）里，技能全文 + 工具定义是一大块，只数消息正文
-  //      的粗估会把 117k / 128k 报成 45%。
-  //   所以「拿不到真实占用」或「小窗口」时，用 fixedOverheadOf + 消息估算兜底。
-  // ★ 补盲只**往上抬**：估算器可能比真实读数高（中文按 1 token/字、把工具定义算进去），
-  //   取两者较大值；但绝不能拿一个更小的估算值盖掉可信的真实读数
-  //   （那会让本该压缩的会话被放过 —— abort-placeholder 的回归就是这类）。
-  const estimated = (rawPercent == null || (cw > 0 && cw <= SMALL_CONTEXT_WINDOW))
-    ? estimateUsagePercent(session)
-    : null;
-  const percent = rawPercent == null
-    ? estimated
-    : (typeof estimated === 'number' ? Math.max(rawPercent, estimated) : rawPercent);
-  const plan = planner({
-    percent,
-    threshold,
-    retryAfter: entry.compactRetryAfter ?? 0,
-    compacting: Boolean(session.isCompacting),
-    autoCompact: runner.config.autoCompact,
-    force,
-  });
+  const budgetThreshold = Number(thresholdTokens);
+  let plan;
+  if (Number.isFinite(budgetThreshold) && budgetThreshold > 0) {
+    const promptTokens = latestPromptTokens(session);
+    const percent = promptTokens == null ? null : (promptTokens / budgetThreshold) * 100;
+    plan = planner({
+      percent,
+      threshold: 100,
+      retryAfter: entry.compactRetryAfter ?? 0,
+      compacting: Boolean(session.isCompacting),
+      autoCompact: runner.config.autoCompact,
+      force,
+    });
+  } else {
+    const usage = session.getContextUsage?.();
+    const threshold = Math.min(0.95, Math.max(0.2, runner.config.compactAtPercent || 0.6)) * 100;
+    const cw = Number(session?.model?.contextWindow ?? 0);
+    const rawPercent = typeof usage?.percent === 'number' ? usage.percent : null;
+    // ★ 高水位补盲（真机教训）：
+    //   1) 刚压缩过时 `getContextUsage().percent` 是 null —— 以前直接放过；
+    //   2) 小上下文模型（≤128k）里，技能全文 + 工具定义是一大块，只数消息正文
+    //      的粗估会把 117k / 128k 报成 45%。
+    //   所以「拿不到真实占用」或「小窗口」时，用 fixedOverheadOf + 消息估算兜底。
+    // ★ 补盲只**往上抬**：估算器可能比真实读数高（中文按 1 token/字、把工具定义算进去），
+    //   取两者较大值；但绝不能拿一个更小的估算值盖掉可信的真实读数
+    //   （那会让本该压缩的会话被放过 —— abort-placeholder 的回归就是这类）。
+    const estimated = (rawPercent == null || (cw > 0 && cw <= SMALL_CONTEXT_WINDOW))
+      ? estimateUsagePercent(session)
+      : null;
+    const percent = rawPercent == null
+      ? estimated
+      : (typeof estimated === 'number' ? Math.max(rawPercent, estimated) : rawPercent);
+    plan = planner({
+      percent,
+      threshold,
+      retryAfter: entry.compactRetryAfter ?? 0,
+      compacting: Boolean(session.isCompacting),
+      autoCompact: runner.config.autoCompact,
+      force,
+    });
+  }
   if (!plan.compact) {
     if (entry.compactRetryAfter > Date.now()) {
       log(`【${bot.name}】跳过主动压缩：${plan.why}`);
@@ -292,26 +313,29 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
     return { compacted: false, failed: false, attempts: 0, why: plan.why };
   }
 
-  const remaining = deadline ? Math.max(1, deadline - Date.now()) : 0;
-  const configuredWait = runner.config.backgroundSlotWaitMs;
-  const waitMs = remaining && configuredWait > 0 ? Math.min(remaining, configuredWait) : remaining || configuredWait;
-  const bgTicket = await runner.acquireBackgroundSlot({
-    name: `压缩 · ${bot.name}`, signal, timeoutMs: waitMs,
-  });
-  if (signal?.aborted) {
-    bgTicket?.release?.();
-    throw signal.reason ?? Object.assign(new Error('已终止'), { name: 'AbortError' });
-  }
-  if (deadline && Date.now() >= deadline) {
-    bgTicket?.release?.();
-    throw new Error('等待上下文整理超时');
-  }
-  if (bgTicket && !bgTicket.ok) {
-    log(`【${bot.name}】压缩没拿到后台槽位（${bgTicket.reason}），本轮先不压`);
-    return { compacted: false, failed: false, attempts: 0, why: '后台槽位不可用' };
+  let bgTicket = null;
+  if (!slotHeld) {
+    const remaining = deadline ? Math.max(1, deadline - Date.now()) : 0;
+    const configuredWait = runner.config.backgroundSlotWaitMs;
+    const waitMs = remaining && configuredWait > 0 ? Math.min(remaining, configuredWait) : remaining || configuredWait;
+    bgTicket = await runner.acquireBackgroundSlot({
+      name: `压缩 · ${bot.name}`, signal, timeoutMs: waitMs,
+    });
+    if (signal?.aborted) {
+      bgTicket?.release?.();
+      throw signal.reason ?? Object.assign(new Error('已终止'), { name: 'AbortError' });
+    }
+    if (deadline && Date.now() >= deadline) {
+      bgTicket?.release?.();
+      throw new Error('等待上下文整理超时');
+    }
+    if (bgTicket && !bgTicket.ok) {
+      log(`【${bot.name}】压缩没拿到后台槽位（${bgTicket.reason}），本轮先不压`);
+      return { compacted: false, failed: false, attempts: 0, why: '后台槽位不可用' };
+    }
   }
 
-  calibrateKeepRecent(runner, session, bot);
+  calibrateKeepRecent(runner, session, bot, { targetRecentTokens });
 
   entry.compactingOnly = true;
   const beat = setInterval(() => {
@@ -324,10 +348,11 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
 
   let attempts = 0;
   let lastError = null;
+  const isYielded = () => Boolean(signal?.aborted || (roomId && runner.aborting?.has?.(roomId)));
   try {
     for (let i = 0; i < COMPACT_MAX_ATTEMPTS; i++) {
-      if (signal?.aborted || roomId && runner.aborting.has(roomId)) {
-        return { compacted: false, failed: false, attempts, why: '用户已终止' };
+      if (isYielded()) {
+        return { compacted: false, failed: false, yielded: true, attempts, why: '已让路或终止' };
       }
       attempts = i + 1;
       entry.startedAt = entry.startedAt ?? Date.now();
@@ -363,6 +388,9 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
         entry.skillsInjected = null;
         return { compacted: true, failed: false, attempts, why: plan.why };
       } catch (err) {
+        if (isYielded()) {
+          return { compacted: false, failed: false, yielded: true, attempts, why: '已让路或终止' };
+        }
         lastError = err;
         const msg = String(err?.message || err);
         if (/压缩超时/.test(msg)) break;
@@ -380,10 +408,17 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
     clearInterval(beat);
     entry.compactingOnly = false;
     try {
-      await session.abort?.();
+      if (slotHeld) {
+        if (session.isCompacting || signal?.aborted) await session.abortCompaction?.();
+      } else {
+        await session.abort?.();
+      }
     } catch {} finally {
       bgTicket?.release?.();
     }
+  }
+  if (isYielded()) {
+    return { compacted: false, failed: false, yielded: true, attempts, why: '已让路或终止' };
   }
 
   entry.compactRetryAfter = Date.now() + COMPACT_COOLDOWN_MS;

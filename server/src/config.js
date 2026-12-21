@@ -246,6 +246,7 @@ export function createConfig(overrides = {}) {
     reserveTokens: Number(readBrandEnv(env, 'RESERVE_TOKENS') || 0) || null,
     keepRecentTokens: Number(readBrandEnv(env, 'KEEP_RECENT_TOKENS') || 0) || 60_000,
     compactAtPercent: Number(readBrandEnv(env, 'COMPACT_AT_PERCENT') || 0.6),
+    contextBudget: Number(readBrandEnv(env, 'CONTEXT_BUDGET') || 200_000),
     autoCompact: readBrandEnv(env, 'AUTO_COMPACT') !== '0',
     contextHygiene: {
       enabled: readBrandEnv(env, 'CONTEXT_HYGIENE') !== '0',
