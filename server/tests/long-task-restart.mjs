@@ -6,10 +6,11 @@
  * 任务被钉在「执行结果未知，需人工确认」，用户点解除也一样，只能手动改数据。
  *
  * 现在按授权审计判断：**只要证明不了「这段没做不可逆的事」，就维持人工确认**
- * （fail-closed）。三种情况各有断言：
+ * （fail-closed）。下列情况各有断言：
  *   ① 只是只读/可逆动作，或不可逆动作被拒 → 结算成「让出」，自动续跑；
  *   ② 放行过不可逆动作（含老记录没 roomId 的）→ 保持 unresolved 等人工确认；
- *   ③ 拿不到 startedAt → 保守阻塞（分不清哪些审计属于这一段）。
+ *   ③ 拿不到 startedAt → 保守阻塞（分不清哪些审计属于这一段）；
+ *   ④ 执行期内记录可能被清理 → 只有已经结算或留有结果才可跳过审计。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -199,6 +200,67 @@ await test('③ 拿不到 startedAt → 保守阻塞', async () => {
   const found = await inspectOf()({ taskRun: { id }, attemptId });
   assert.equal(found.resolved, false, '分不清时间范围就必须人工确认');
   assert.match(String(found.reason ?? ''), /时间起点/);
+});
+
+await test('④ 清理时刻与执行区间重叠或同毫秒，记录全空也不能自动续跑', async () => {
+  const through = Date.now() - 7 * 86_400_000;
+  store.state.grantAudit = [];
+  store.state.grantAuditPrunedThrough = through;
+  for (const startedAt of [through - 1, through]) {
+    const { id, attemptId } = await makeRestartScene({ startedAt });
+    const found = await inspectOf()({ taskRun: { id }, attemptId });
+    assert.equal(found.resolved, false, '缺失的审计可能含已执行的不可逆动作');
+    assert.equal(found.attemptEvent, undefined);
+    assert.match(found.reason, /审计.*人工确认/);
+  }
+});
+
+await test('④ b 只裁剪执行开始之前的记录，仍按本次执行的审计判断', async () => {
+  const startedAt = Date.now() - 60_000;
+  const { id, attemptId } = await makeRestartScene({ startedAt });
+  store.state.grantAudit = [];
+  for (const through of [0, startedAt - 1]) {
+    store.state.grantAuditPrunedThrough = through;
+    const found = await inspectOf()({ taskRun: { id }, attemptId });
+    assert.equal(found.restarted, true, '清理没有覆盖执行区间，不应误拦');
+  }
+  store.state.grantAudit.push({ at: startedAt, action: 'file.delete', result: 'allow' });
+  const blocked = await inspectOf()({ taskRun: { id }, attemptId });
+  assert.equal(blocked.resolved, false);
+  assert.match(blocked.reason, /不可逆/);
+});
+
+await test('④ c 清理时间损坏时不把它当作从未清理', async () => {
+  const { id, attemptId } = await makeRestartScene();
+  store.state.grantAudit = [];
+  for (const invalid of [null, 'bad', [], -1, 1.5, NaN]) {
+    store.state.grantAuditPrunedThrough = invalid;
+    const found = await inspectOf()({ taskRun: { id }, attemptId });
+    assert.equal(found.resolved, false, '无法验证清理时间，需人工确认');
+    assert.match(found.reason, /审计/);
+  }
+});
+
+await test('④ d 审计清理不影响已结算或已有执行结果的尝试', async () => {
+  store.state.grantAudit = [];
+  store.state.grantAuditPrunedThrough = Date.now();
+  // 当前账本只允许 settled 记录带结果。用只读快照覆盖核验器兼容的旧记录。
+  const { id, attemptId } = await makeRestartScene();
+  const taskRun = taskRuns.read(id).taskRun;
+  const check = (state) => {
+    const record = { ...taskRun.attempts[0], state, result: { stop: 'returned' } };
+    const inspect = createOutcomeInspector({
+      runner: { store },
+      taskRuns: { read: () => ({ status: 'found', taskRun: { ...taskRun, attempts: [record] } }) },
+    });
+    return inspect({ taskRun, attemptId });
+  };
+  const done = await check('settled');
+  assert.equal(done.alreadySettled, true);
+  const result = await check('registered');
+  assert.equal(result.resolved, true);
+  assert.equal(result.attemptEvent.attempt.stop, 'returned');
+  assert.equal(result.restarted, undefined);
 });
 
 let failed = 0;

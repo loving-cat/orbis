@@ -140,9 +140,12 @@ export function createOutcomeInspector({ taskRuns, runner, routeOf = null, clock
         // 拿不到时间起点 → 分不清哪些审计属于这一段 → 保守阻塞
         return { resolved: false, reason: '这次执行没有留下结果记录，也没有可核对的时间起点' };
       }
+      const { grantAudit: audit = [], grantAuditPrunedThrough: through = 0 } = runner?.store?.state ?? { grantAudit: null };
+      // 同毫秒无法判定先后。记录已被裁掉时，不能从剩余列表推断执行安全。
+      if (!Array.isArray(audit) || !Number.isSafeInteger(through) || through < 0 || (through > 0 && startedAt <= through)) {
+        return { resolved: false, reason: '执行期间的授权审计可能不完整，需人工确认' };
+      }
       const roomId = routeOf?.(current)?.roomId ?? current.origin?.roomId ?? null;
-      const auditStore = runner?.store ?? null;
-      const audit = Array.isArray(auditStore?.state?.grantAudit) ? auditStore.state.grantAudit : [];
       const risky = audit.find((entry) => {
         if (!entry || entry.result !== 'allow') return false;
         if (!(Number(entry.at) >= startedAt)) return false;
@@ -151,12 +154,9 @@ export function createOutcomeInspector({ taskRuns, runner, routeOf = null, clock
         if (roomId && entry.roomId && entry.roomId !== roomId) return false;
         return isIrreversible(entry.action);
       });
-      if (risky) {
-        return {
-          resolved: false,
-          reason: `执行期间触发过不可逆操作（${String(risky.action ?? '未知动作')}），需人工确认`,
-        };
-      }
+      if (risky) return {
+        resolved: false, reason: `执行期间触发过不可逆操作（${String(risky.action ?? '未知动作')}），需人工确认`,
+      };
 
       // 没做过不可逆的事：结算成「让出」，让推进器按续段接着做。
       // ★ 必须用 buildAttemptEvent 造事件，不手拼字段 —— 归约会校验这些字段。

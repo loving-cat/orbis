@@ -273,12 +273,12 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 
 ### 重启后自动续跑（受管）
 
-一条尝试没留下结果记录（服务重启）时，按 `state.grantAudit` 判断那一段做过什么，**fail-closed**：
+已结算或已有结果的尝试沿用原结果。服务重启时，如果尝试没有留下结果，按以下顺序核对 `state.grantAudit`。
 
-1. 拿不到 `startedAt` → 保守阻塞；
-2. 那段期间、同 bot、同房间**放行过**不可逆动作（`capabilities.isIrreversible`）→ 保持「需人工确认」；
-   老审计记录没有 `roomId` 的按「可能命中」算；
-3. 证明没做过不可逆的事 → 结算成 `stop:'yielded'` +「服务重启，执行被中断」，推进器按让出续跑。
+1. 拿不到执行起点 `startedAt` 时，需要人工确认。
+2. 授权判定记录仅保留最近 7 天内的最新 500 条。按时间或条数清理时，用 `state.grantAuditPrunedThrough` 记录已裁剪记录的最晚时间。该字段为 0 或缺省表示没有已知清理边界。若边界损坏，或执行起点早于或等于该边界，需要人工确认。即使当前列表为空，也不能排除执行期间已放行过不可逆操作。
+3. 执行期间同 Bot、同房间放行过不可逆动作（`capabilities.isIrreversible`）时，需要人工确认。老审计记录缺少 `roomId` 时按可能命中处理。
+4. 证明没做过不可逆的事后，结算成 `stop:'yielded'` 并标注「服务重启，执行被中断」，推进器按让出续跑。
 
 ## 客户端协议
 
