@@ -218,6 +218,10 @@ const areaPanel2 = StringArea(
         '关闭 Orbis 后双击安装包，按下一步装完即可；\n数据目录和已配对的设备不会被改动。',
     'update.gotIt': '知道了',
     'update.openFolder': '打开所在目录',
+    'update.bannerTitle': '发现新版本 {version}',
+    'update.bannerAction': '立即更新',
+    'update.installNow': '立即安装并关闭',
+    'update.launchFailed': '无法启动安装程序：{error}',
 
     // ---- 经验 ----
     'lesson.title': '经验',
@@ -683,6 +687,10 @@ const areaPanel2 = StringArea(
         'Quit Orbis, then run the installer and click through the wizard.\nYour data directory and paired devices are left untouched.',
     'update.gotIt': 'Got it',
     'update.openFolder': 'Show in folder',
+    'update.bannerTitle': 'Update {version}',
+    'update.bannerAction': 'Update',
+    'update.installNow': 'Install & quit',
+    'update.launchFailed': 'Could not launch installer: {error}',
 
     // ---- lessons ----
     'lesson.title': 'Lessons',

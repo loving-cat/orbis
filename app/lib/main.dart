@@ -29,7 +29,8 @@ import 'window_chrome.dart';
 import 'screens/home_shell.dart';
 import 'screens/host_connect_screen.dart';
 import 'theme.dart';
-import 'update_info.dart';
+import 'update_installer.dart';
+import 'update_poller.dart';
 import 'widgets/pair_request_dialog.dart';
 import 'widgets/update_prompt.dart';
 import 'l10n/l10n.dart';
@@ -197,10 +198,21 @@ class _OrbisAppState extends State<OrbisApp>
 
   /// 语言在启动前就要定下来：默认中文，读到用户偏好再覆盖。
   final LocaleController _locale = LocaleController();
+  late final UpdatePoller _updatePoller;
 
   @override
   void initState() {
     super.initState();
+    onQuitForUpdateInstall = DesktopWindowFrame.isSupported ? _quitApplication : null;
+    _updatePoller = UpdatePoller(
+      check: () => _state.checkUpdate(),
+      dismissedVersion: () => _state.skippedUpdateVersion,
+      onPrompt: (info) async {
+        final navContext = _navKey.currentContext;
+        if (navContext == null || !navContext.mounted) return;
+        await runUpdatePromptFlow(navContext, info, onSkip: _state.skipUpdateVersion);
+      },
+    );
     WidgetsBinding.instance.addObserver(this);
     _loadLocale();
     // 明暗偏好要在第一帧之前读回来，否则会先闪一下深色再变浅
@@ -234,9 +246,8 @@ class _OrbisAppState extends State<OrbisApp>
       if (kDebugMode && _devUrl.isNotEmpty && _devToken.isNotEmpty && !_state.paired) {
         _state.useToken(_devUrl, _devToken, device: 'dev-shell');
       }
-      // 启动完成后查一次更新并提示。延后几秒：让界面先画出来，
-      // 别让"连服务器 / 拉状态"和检查更新挤在一起。
-      Future<void>.delayed(const Duration(seconds: 4), _maybePromptUpdate);
+      // 启动完成后延后检查一次更新，并开启 6h 静默复查（点亮前台提示条不弹窗）。
+      _updatePoller.start();
     });
   }
 
@@ -514,31 +525,6 @@ class _OrbisAppState extends State<OrbisApp>
     if (mounted) unawaited(_maybePromptPairRequest());
   }
 
-  /// 查到新版本就问用户要不要下载。
-  ///
-  /// 静默条件（不打扰）：
-  ///   · 检查本身失败 / 没有新版本；
-  ///   · 用户已经对这个版本点过"以后再说"（出了更新的版本才会再问）。
-  Future<void> _maybePromptUpdate() async {
-    if (!mounted) return;
-    final info = await _state.checkUpdate();
-    if (!mounted || info == null) return;
-    if (!shouldPromptUpdate(info, _state.skippedUpdateVersion)) return;
-
-    // ★ 必须用 **Navigator 的** context（`_navKey.currentContext`）：
-    //   `_OrbisAppState` 自己位于 MaterialApp **之上**，拿它去 showDialog /
-    //   Navigator.of 会抛 "Navigator not found" —— 真机表现就是首页弹窗里
-    //   点「下载」什么都不会发生（异常被吞进 app_log）。
-    //   每次 await 之后重新取一次并校验 mounted：弹窗期间用户可能已经关掉页面。
-    var navContext = _navKey.currentContext;
-    if (navContext == null || !navContext.mounted) return;
-    await runUpdatePromptFlow(
-      navContext,
-      info,
-      onSkip: (version) => _state.skipUpdateVersion(version),
-    );
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycle = state;
@@ -572,6 +558,8 @@ class _OrbisAppState extends State<OrbisApp>
       DesktopTray.onShowRequested = null;
       DesktopTray.onQuitRequested = null;
     }
+    _updatePoller.dispose();
+    if (identical(onQuitForUpdateInstall, _quitApplication)) onQuitForUpdateInstall = null;
     _locale.dispose();
     _state.dispose();
     super.dispose();

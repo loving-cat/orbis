@@ -105,3 +105,7 @@ bool shouldPromptUpdate(UpdateInfo info, String? dismissedVersion) {
   if (info.latest.isEmpty) return false;
   return dismissedVersion != info.latest;
 }
+
+/// 前台更新提示条是否该展示（即使点过「以后再说」仍常驻入口，不弹窗打扰）。
+bool hasAvailableUpdate(UpdateInfo? info) =>
+    info != null && info.ok && info.update && info.latest.isNotEmpty;

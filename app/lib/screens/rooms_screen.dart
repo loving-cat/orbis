@@ -18,6 +18,7 @@ import '../widgets/room_pending_banner.dart';
 import '../task_kanban_model.dart';
 import '../widgets/task_kanban.dart';
 import '../widgets/toast.dart';
+import '../widgets/update_banner.dart';
 import '../widgets/avatar_life.dart';
 import '../widgets/anchored_menu.dart';
 import '../widgets/create_group_dialog.dart';
@@ -344,11 +345,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
                             ? LucideIcons.refreshCw
                             : LucideIcons.cloudOff,
                       ),
-                    _KanbanEntry(
-                      onTap: () => showTaskKanban(context, state),
-                      needsYou:
-                          buildKanbanCards(state.taskRuns.tasks, onlyNeedsYou: true).length,
-                    ),
+                    const UpdateBanner(),
+                    _KanbanEntry(onTap: () => showTaskKanban(context, state), needsYou: buildKanbanCards(state.taskRuns.tasks, onlyNeedsYou: true).length),
                     if (showFilters)
                       _FilterStrip(
                         selected: _filter,

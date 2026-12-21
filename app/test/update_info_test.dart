@@ -60,6 +60,14 @@ void main() {
     test('远端版本号为空 → 不提示（数据不完整）', () {
       expect(shouldPromptUpdate(info(latest: ''), null), isFalse);
     });
+
+    test('hasAvailableUpdate：忽略“以后再说”仍点亮前台提示条', () {
+      expect(hasAvailableUpdate(null), isFalse);
+      expect(hasAvailableUpdate(info(ok: false, update: true)), isFalse);
+      expect(hasAvailableUpdate(info(ok: true, update: false)), isFalse);
+      expect(hasAvailableUpdate(info(ok: true, update: true, latest: '')), isFalse);
+      expect(hasAvailableUpdate(info(ok: true, update: true, latest: 'v2.2.0')), isTrue);
+    });
   });
 
   group('解析服务端响应', () {

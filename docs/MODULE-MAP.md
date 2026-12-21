@@ -321,7 +321,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（224 个文件）
+### 客户端 `app/lib`（227 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -441,6 +441,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/token_count.dart` | 把带单位的写法换算成 tokens |
 | `app/lib/typing_restore.dart` | (无文件头说明) |
 | `app/lib/update_info.dart` | 更新检查的**纯逻辑**部分：解析服务端返回、判断是否值得提示 |
+| `app/lib/update_installer.dart` | 更新包下载、落盘与 Windows 安装程序拉起（与 UI 解耦，便于单测） |
+| `app/lib/update_poller.dart` | 更新检查调度器：启动时延后检查一次（按条件弹窗），之后定期静默复查 |
 | `app/lib/widgets/activity_monitor.dart` | 输入框左上角的「谁在干活」轮播 |
 | `app/lib/widgets/anchored_menu.dart` | 浮层里的一项：比 FloatingMenuEntry 多一个副标题 |
 | `app/lib/widgets/app_logo.dart` | 应用图标（黑洞） |
@@ -536,6 +538,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/thinking_slider.dart` | 粒子物理参数（确定性种子，避免每帧随机分配） |
 | `app/lib/widgets/toast.dart` | 轻提示（toast）—— 悬浮在窗口右上角，不占布局、不挡输入 |
 | `app/lib/widgets/tool_steps.dart` | 工具调用状态：默认只显示运行中提示 |
+| `app/lib/widgets/update_banner.dart` | 左侧栏顶部的常驻更新提示条 |
 | `app/lib/widgets/update_prompt.dart` | 更新提示：问用户要不要下载，确认后才真正开始下载 |
 | `app/lib/widgets/user_msg_error_hint.dart` | 用户气泡下方的失败提示 |
 | `app/lib/widgets/user_name_section.dart` | 设置里的「我是谁」 |

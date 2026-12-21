@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -8,7 +9,10 @@ import '../l10n/l10n.dart';
 import '../save_file.dart';
 import '../theme.dart';
 import '../update_info.dart';
+import '../update_installer.dart';
 import 'toast.dart';
+
+export '../update_installer.dart' show defaultUpdateFetcher, revealInFileManager;
 
 /// 更新提示：问用户要不要下载，确认后才真正开始下载。
 ///
@@ -262,6 +266,29 @@ Future<DownloadResult> downloadUpdate(
   );
 
   try {
+    final name = info.assetName.isNotEmpty
+        ? info.assetName
+        : 'Orbis-${info.latest}${_extOf(info.assetUrl)}';
+    final useTempStream = fetch == null && !kIsWeb && !Platform.isAndroid && !Platform.isIOS;
+    if (useTempStream) {
+      final tempFile = await downloadUpdateToTempFile(
+        info.assetUrl,
+        (p) => progress.value = p,
+        cancelSignal: cancel.future,
+      );
+      if (dialogOpen && navigator.mounted) {
+        dialogOpen = false;
+        try {
+          navigator.pop();
+        } catch (_) {}
+      }
+      final path = await saveTempUpdateFile(name: name, tempFile: tempFile);
+      if (path == null) {
+        return DownloadResult(error: strings.t('update.cancelled'), cancelled: true);
+      }
+      return DownloadResult(path: path);
+    }
+
     final bytes = await (fetch ?? defaultUpdateFetcher)(
       info.assetUrl,
       (p) => progress.value = p,
@@ -270,18 +297,14 @@ Future<DownloadResult> downloadUpdate(
     if (bytes.isEmpty) {
       return DownloadResult(error: strings.t('update.emptyFile'));
     }
-
-    final name = info.assetName.isNotEmpty
-        ? info.assetName
-        : 'Orbis-${info.latest}${_extOf(info.assetUrl)}';
     final path = await saveAttachment(name: name, bytes: bytes);
     if (path == null) {
       return DownloadResult(error: strings.t('update.cancelled'), cancelled: true);
     }
     return DownloadResult(path: path);
-  } on _DownloadCancelled {
+  } on UpdateDownloadCancelled {
     return DownloadResult(error: strings.t('update.cancelled'), cancelled: true);
-  } on _UpdateHttpStatus catch (err) {
+  } on UpdateHttpStatus catch (err) {
     return DownloadResult(
       error: strings.tf('update.downloadFailed', {'status': err.status}),
     );
@@ -305,16 +328,6 @@ Future<DownloadResult> downloadUpdate(
   }
 }
 
-/// 下载被用户取消（内部信号，不往外抛）
-class _DownloadCancelled implements Exception {}
-
-/// 服务端返回非 200（内部信号，界面按当前语言拼文案）
-class _UpdateHttpStatus implements Exception {
-  const _UpdateHttpStatus(this.status);
-
-  final int status;
-}
-
 /// 下载地址必须是 https：服务端理论上只会给 GitHub 链接，
 /// 但它是网络数据，客户端要有自己的底线（防降级 / 防被篡改指向内网）。
 bool isSafeDownloadUrl(String url) {
@@ -335,62 +348,17 @@ String _extOf(String url) {
   return m == null ? '' : '.${m.group(1)!.toLowerCase()}';
 }
 
-/// 默认下载实现：流式读、边读边报进度、可取消、有超时。
-///
-/// 用流而不是一次性 `get().bodyBytes`：安装包可能上百兆，
-/// 一次性读进内存再写盘容易把内存顶爆，用户也看不到进度。
-Future<List<int>> defaultUpdateFetcher(
-  String url,
-  void Function(double progress) onProgress, {
-  Future<void>? cancelSignal,
-}) async {
-  final client = HttpClient()
-    // 连接和整体各设一个上限：卡死的连接不能永久占着弹窗
-    ..connectionTimeout = const Duration(seconds: 20);
-  var cancelled = false;
-  try {
-    // 取消信号一响就断开连接，让下面的 await 立刻返回
-    unawaited(
-      (cancelSignal ?? Completer<void>().future).then((_) {
-        cancelled = true;
-        client.close(force: true);
-      }),
-    );
-
-    final req = await client.getUrl(Uri.parse(url));
-    req.headers.set('user-agent', 'Orbis-updater');
-    final res = await req.close();
-    if (res.statusCode != 200) {
-      throw _UpdateHttpStatus(res.statusCode);
-    }
-    final total = res.contentLength;
-    final chunks = <int>[];
-    await for (final chunk in res) {
-      if (cancelled) throw _DownloadCancelled();
-      chunks.addAll(chunk);
-      if (total > 0) onProgress(chunks.length / total);
-    }
-    if (cancelled) throw _DownloadCancelled();
-    onProgress(1);
-    return chunks;
-  } on _DownloadCancelled {
-    rethrow;
-  } catch (err) {
-    if (cancelled) throw _DownloadCancelled();
-    rethrow;
-  } finally {
-    client.close(force: true);
-  }
-}
-
-/// 下载完成后问用户要不要打开文件所在目录。
+/// 下载完成后问用户要不要立即安装或打开文件所在目录。
 Future<void> showDownloadDoneDialog(
   BuildContext context, {
   required String path,
   required UpdateInfo info,
+  bool? showInstallNow,
+  Future<String?> Function(String path)? onInstallNow,
 }) async {
   final strings = L10n.s(context);
-  final open = await showDialog<bool>(
+  final canInstall = showInstallNow ?? canLaunchWindowsInstaller(path);
+  final action = await showDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: PB.bgElevated,
@@ -435,45 +403,37 @@ Future<void> showDownloadDoneDialog(
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
+          onPressed: () => Navigator.pop(ctx, 'close'),
           child: Text(strings.t('update.gotIt')),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: Text(strings.t('update.openFolder')),
-        ),
+        if (canInstall) ...[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'open'),
+            child: Text(strings.t('update.openFolder')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'install'),
+            child: Text(strings.t('update.installNow')),
+          ),
+        ] else
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'open'),
+            child: Text(strings.t('update.openFolder')),
+          ),
       ],
     ),
   );
-  if (open == true) {
+  if (action == 'open') {
     await revealInFileManager(path);
-  }
-}
-
-/// 在系统文件管理器里显示某个文件（选中它，而不是只打开目录）。
-///
-/// 各平台参数不同，失败不影响「文件已经下载好了」这件事，所以不抛错。
-Future<void> revealInFileManager(String path) async {
-  try {
-    final file = File(path);
-    if (!file.existsSync()) {
-      // 文件不在（被移走/删除）就退一步打开它的父目录
-      final parent = file.parent;
-      if (!parent.existsSync()) return;
-      path = parent.path;
+  } else if (action == 'install') {
+    final err = await (onInstallNow ?? launchWindowsInstallerAndQuit)(path);
+    if (err != null && context.mounted) {
+      toast(
+        context,
+        strings.tf('update.launchFailed', {'error': err}),
+        kind: ToastKind.error,
+      );
     }
-    if (Platform.isWindows) {
-      // /select 让资源管理器打开目录并选中该文件
-      await Process.run('explorer', ['/select,', path]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', ['-R', path]);
-    } else if (Platform.isAndroid) {
-      // Android 没有“在文件管理器里显示”的统一入口，这里就不作了
-    } else {
-      await Process.run('xdg-open', [File(path).parent.path]);
-    }
-  } catch (_) {
-    // 打不开目录无伤大雅：文件已经落盘，用户知道自己存的哪里
   }
 }
 
