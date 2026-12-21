@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（304 个文件）
+### 服务端 `server/src`（305 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -189,6 +189,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/room-activity.js` | 房间侧栏使用聊天顺序选预览，使用实际创建时间排活动 |
 | `server/src/run-slots.js` | 全局**运行槽位**（纯逻辑，无副作用）：限制同时开跑的 agent 轮次数量 |
 | `server/src/run-stats.js` | 运行统计：已报告用量、请求恢复次数及有界日汇总 |
+| `server/src/runner/bystander-catchup.js` | 旁观成员回归补课：没被叫到的成员游标在轮末会被推进，回来时按内存缺口补一次无模型摘要 |
 | `server/src/runner/chief-summary-runner.js` | 主控总汇总的**执行**薄层（Stage 2） |
 | `server/src/runner/duplex-lane.js` | 全双工双轨旁路与消息入口分流子模块 |
 | `server/src/runner/group-amend.js` | 群聊补充只投递给一个确定的执行轮 |

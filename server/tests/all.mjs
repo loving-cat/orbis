@@ -284,6 +284,8 @@ const TESTS = [
   'context-hygiene',
   // 房间安静后按绝对预算后台压缩：零竞态 / 私聊让路 / 回合前阈值不变
   'idle-compaction',
+  // 旁观成员回归补课：内存缺口 / 保留首缺口 / 过滤内部讨论 / 群提示词装饰
+  'bystander-catchup',
   // Windows 桌面助手（SPEC-PERF-V1 P1-2 阶段 A）：契约 + 回退
   'desktop-helper-win',
   // 流式期间不重写 state.json（SPEC-PERF-V1 §8 / P2-4）

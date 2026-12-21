@@ -10,6 +10,7 @@
 import { log, newId } from '../util.js';
 import { STOP } from '../tasks/task-contract.js';
 import { composeGroupPrompt, departmentOf, isStrictlyAfter, transcriptFor } from '../group-prompt.js';
+import { decorateGroupPrompt, takeBystanderCatchup } from './bystander-catchup.js';
 import { sessionLaneKey } from './session-lanes.js';
 
 export async function runManagedOnce(runner, {
@@ -47,8 +48,11 @@ export async function runManagedOnce(runner, {
     order: { index: 1 },
   });
 
+  const catchup = takeBystanderCatchup(runner, room, botId, runner.store.seenCursor(roomId, botId));
+  const decorated = decorateGroupPrompt(prompt, { catchup });
+
   const taskPrompt = typeof openerText === 'string' && openerText.trim() ? openerText.trim() : '';
-  const composed = [taskPrompt, prompt].filter(Boolean).join('\n\n');
+  const composed = [taskPrompt, decorated].filter(Boolean).join('\n\n');
 
   // ★ 泳道键：分身走自己的会话与自己的 dispatching 槽位，
   //   主会话的 busy/中止判定不受分身影响，分身之间也互不阻塞。

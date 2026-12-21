@@ -354,7 +354,9 @@ await test('(11) 群聊编排器把 res.continuation 的提示与计数带进续
   assert.match(text, /hardCapPrompt: res\.continuation\?\.prompt \?\? ''/, '队列项要带上提示');
   assert.match(text, /hardCapToolStreak: Number\(res\.continuation\?\.hardCapToolStreak \?\? 0\) \|\| 0/,
     '队列项要带上计数，否则下一段又从头续');
-  assert.match(text, /if \(item\.hardCapPrompt\) prompt = `\$\{item\.hardCapPrompt\}/, '拼 prompt 时要把提示前置');
+  const decorator = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'bystander-catchup.js'), 'utf8');
+  assert.match(text, /decorateGroupPrompt\(prompt,\s*\{[\s\S]*hardCapPrompt: item\.hardCapPrompt/, '拼 prompt 时要把提示交给 decorateGroupPrompt');
+  assert.match(decorator, /if \(hardCapPrompt\) out = `\$\{hardCapPrompt\}/, 'decorateGroupPrompt 要把硬中断提示前置');
   assert.match(text, /\.\.\.\(item\.hardCapToolStreak > 0 \? \{ hardCapToolStreak: item\.hardCapToolStreak \} : \{\}\)/,
     'runner.run 的 meta 要透传计数');
 });

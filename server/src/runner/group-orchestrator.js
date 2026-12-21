@@ -16,7 +16,7 @@ import { shouldMirrorProgress } from '../dm.js';
 import { settleRetryMessage } from '../retry-messages.js';
 import { decideRetry, failureNote, retryHint, transientBackoffMs } from '../retry-policy.js';
 import { planFallbackForBot, hasImageAttachments } from './model-fallback.js';
-import { continuationPrompt } from '../turn-continuation.js';
+import { decorateGroupPrompt, noteBystanderGap, takeBystanderCatchup } from './bystander-catchup.js';
 import {
   isUpstreamTransient,
   retrySchedulerFor,
@@ -543,11 +543,10 @@ export async function executeGroupRound(
       // 没有派活人 = 这条是用户自己发的（或在收首轮）；有人 fromId 才是同事 @
       userAddressed: Boolean(item.directMention), broadcast: Boolean(item.broadcast),
     });
-    if (attachmentContext) prompt = `${attachmentContext}\n\n${prompt}`;
-    // 续段：告诉它从断点接着做，不要把整件事从头再来
-    if (Number(item.continuation) > 0) prompt = `${continuationPrompt({ n: item.continuation })}\n\n${prompt}`;
-    // 上一段是「工具还在跑的硬中断」：先提醒改用后台运行，再说接着做
-    if (item.hardCapPrompt) prompt = `${item.hardCapPrompt}\n\n${prompt}`;
+    const catchup = takeBystanderCatchup(runner, room, bot.id, runner.store.seenCursor(roomId, bot.id));
+    prompt = decorateGroupPrompt(prompt, {
+      attachmentContext, continuation: item.continuation, hardCapPrompt: item.hardCapPrompt, catchup,
+    });
 
     pending.push(
       (async () => {
@@ -1167,6 +1166,7 @@ export async function executeGroupRound(
   const lastId = lastMessageId(roomId, runner.store);
   for (const m of members) {
     if (used.has(m.id) || called.has(m.id)) continue;
+    noteBystanderGap(runner, roomId, m.id, runner.store.seenCursor(roomId, m.id), lastId);
     runner.store.setCursor(roomId, m.id, lastId);
   }
 
