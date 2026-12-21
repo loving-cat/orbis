@@ -4,6 +4,16 @@ import 'area.dart';
 
 const areaSettings = StringArea(
   zh: {
+    'sites.fieldHint': '按目标系统的登录接口填写，只验证一次',
+    'sites.invalidUrl': '请输入完整的 HTTP 或 HTTPS 网址',
+    'sites.required': '请填写账号和密码',
+    'sites.invalidAuth': '登录信息不完整，请重新验证',
+    'sites.changed': '配置已修改，请重新验证',
+    'sites.saveFailed': '未能接入，请重试',
+    'sites.verifyAndAdd': '验证并接入',
+    'sites.loginPath': '登录路径',
+    'sites.invalidFields': '登录路径须以 / 开头，并填写两个不同的登录字段名',
+    'sites.tooLong': '内容超出限制，请缩短后再试',
     'settings.title': '设置',
     'settings.language': '语言',
     'settings.languageSubtitle': '切换后立即生效，不需要重启',
@@ -88,6 +98,16 @@ const areaSettings = StringArea(
     'settings.audit.deny.invalid': '授权本身有问题',
   },
   en: {
+    'sites.fieldHint': 'Match the sign-in endpoint. Only one request is sent.',
+    'sites.invalidUrl': 'Enter a full HTTP or HTTPS URL.',
+    'sites.required': 'Enter the account and password.',
+    'sites.invalidAuth': 'Missing sign-in details. Verify again.',
+    'sites.changed': 'Settings changed. Verify again.',
+    'sites.saveFailed': 'Could not connect. Try again.',
+    'sites.verifyAndAdd': 'Verify and connect',
+    'sites.loginPath': 'Sign-in path',
+    'sites.invalidFields': 'Start the sign-in path with / and use two different field names.',
+    'sites.tooLong': 'Shorten the highlighted value and try again.',
     'settings.title': 'Settings',
     'settings.language': 'Language',
     'settings.languageSubtitle': 'Applies immediately, no restart needed',

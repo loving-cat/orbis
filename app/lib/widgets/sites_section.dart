@@ -4,18 +4,18 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../models.dart';
-import '../motion.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'settings_panel.dart';
+import 'site_setup.dart';
 import 'toast.dart';
 
 /// 系统接入面板（设置里的「系统接入」标签页）。
 ///
-/// 用户填网址 + 账号 + 口令，先探测能不能连、登录字段叫什么，
-/// 确认后再存下来，并可以一键为它建一个团队。
+/// 用户可直接编辑登录路径和字段名。按本次输入验证通过后再保存，
+/// 并可为已接入的网站建立团队。
 ///
-/// 之所以必须先探测：不同系统的登录接口/字段名不一样，
+/// 之所以必须先验证：不同系统的登录接口/字段名不一样，
 /// 直接存进去会出现「保存成功但永远连不上」，用户完全不知道错在哪。
 class SitesSection extends StatefulWidget {
   const SitesSection({super.key});
@@ -25,11 +25,13 @@ class SitesSection extends StatefulWidget {
 }
 
 class _SitesSectionState extends State<SitesSection> {
+  final _checking = <String>{};
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.of(context).loadSites();
+      if (mounted) AppScope.read(context).loadSites();
     });
   }
 
@@ -79,7 +81,9 @@ class _SitesSectionState extends State<SitesSection> {
               (site) => _SiteCard(
                 key: ValueKey(site.id),
                 site: site,
-                onTest: () => _testSite(context, state, site),
+                onTest: _checking.contains(site.id)
+                    ? null
+                    : () => _testSite(context, state, site),
                 onDelete: () => _deleteSite(context, state, site),
                 onTeam: () => _makeTeam(context, state, site),
               ),
@@ -92,7 +96,11 @@ class _SitesSectionState extends State<SitesSection> {
   /// 提示。★ 默认 info，**不要默认 error**：这个函数原来写死
   /// `ToastKind.error`，于是"连接成功""已添加""已删除"全都顶着红叉弹出来 ——
   /// 用户以为失败了，其实早就成了。成功了就必须画对勾。
-  void _toast(BuildContext context, String text, {ToastKind kind = ToastKind.info}) {
+  void _toast(
+    BuildContext context,
+    String text, {
+    ToastKind kind = ToastKind.info,
+  }) {
     toast(context, text, kind: kind);
   }
 
@@ -102,10 +110,12 @@ class _SitesSectionState extends State<SitesSection> {
     SiteSystem site,
   ) async {
     final strings = L10n.s(context);
+    final api = state.api;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: PB.bgElevated,
+        scrollable: true,
         title: Text(
           strings.t('sites.removeTitle'),
           style: const TextStyle(fontSize: PB.fsLg),
@@ -132,6 +142,10 @@ class _SitesSectionState extends State<SitesSection> {
       ),
     );
     if (ok != true || !context.mounted) return;
+    if (!identical(api, state.api)) {
+      _toast(context, strings.t('conn.serverSwitched'), kind: ToastKind.error);
+      return;
+    }
     final err = await state.removeSite(site.id);
     if (!context.mounted) return;
     _toast(
@@ -146,20 +160,24 @@ class _SitesSectionState extends State<SitesSection> {
     AppState state,
     SiteSystem site,
   ) async {
+    if (_checking.contains(site.id)) return;
     final strings = L10n.s(context);
-    _toast(context, strings.tf('sites.connecting', {'name': site.name}));
-    final r = await state.testSite(site.id);
-    if (!context.mounted) return;
-    _toast(
-      context,
-      r['ok'] == true
-          ? strings.tf('sites.connectOk', {'name': site.name})
-          : strings.tf('sites.connectFailed', {
-              'reason': r['reason'] ?? strings.t('sites.unknownReason'),
-            }),
-      kind: r['ok'] == true ? ToastKind.success : ToastKind.error,
-    );
-    await state.loadSites();
+    final api = state.api;
+    setState(() => _checking.add(site.id));
+    try {
+      final r = await state.testSite(site.id);
+      if (!context.mounted || !identical(state.api, api)) return;
+      _toast(
+        context,
+        r['ok'] == true
+            ? strings.tf('sites.connectOk', {'name': site.name})
+            : strings.t('sites.probeFailed'),
+        kind: r['ok'] == true ? ToastKind.success : ToastKind.error,
+      );
+      await state.loadSites();
+    } finally {
+      if (mounted) setState(() => _checking.remove(site.id));
+    }
   }
 
   /// 为一个系统建团队：创建部门并把该系统的查询能力交给它
@@ -169,13 +187,16 @@ class _SitesSectionState extends State<SitesSection> {
     SiteSystem site,
   ) async {
     final strings = L10n.s(context);
-    final name = TextEditingController(
-      text: strings.tf('sites.teamName', {'name': site.name}),
-    );
+    // bindSiteTeam 使用网站名加固定后缀，服务端按 40 个 UTF-16 单元截取。
+    // 显示实际名称，避免让用户编辑一段不会提交的文字。
+    final generated = '${site.name} 团队';
+    final name = generated.length > 40 ? generated.substring(0, 40) : generated;
+    final api = state.api;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: PB.bgElevated,
+        scrollable: true,
         title: Text(
           strings.t('sites.createTeamTitle'),
           style: const TextStyle(fontSize: PB.fsLg),
@@ -195,13 +216,12 @@ class _SitesSectionState extends State<SitesSection> {
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: name,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: strings.t('sites.teamNameLabel'),
-                ),
+              Text(
+                strings.t('sites.teamNameLabel'),
+                style: TextStyle(color: PB.textTertiary, fontSize: PB.fsSm),
               ),
+              const SizedBox(height: 4),
+              Text(name, style: Theme.of(ctx).textTheme.titleMedium),
             ],
           ),
         ),
@@ -217,8 +237,11 @@ class _SitesSectionState extends State<SitesSection> {
         ],
       ),
     );
-    name.dispose();
     if (ok != true || !context.mounted) return;
+    if (!identical(api, state.api)) {
+      _toast(context, strings.t('conn.serverSwitched'), kind: ToastKind.error);
+      return;
+    }
 
     // 交给主控去建（它会按站点定制人设与技能），比自己硬编码一套更符合「主控统一调度」
     final err = await state.bindSiteTeam(site.id, site.name);
@@ -227,8 +250,6 @@ class _SitesSectionState extends State<SitesSection> {
       _toast(context, err, kind: ToastKind.error);
       return;
     }
-    await state.loadSites();
-    if (!context.mounted) return;
     _toast(
       context,
       strings.tf('sites.teamCreated', {'name': site.name}),
@@ -236,243 +257,10 @@ class _SitesSectionState extends State<SitesSection> {
     );
   }
 
-  /// 添加系统：填 → 探测 → 保存
+  /// 单独验证和验证后接入共用表单。
   Future<void> _addSite(BuildContext context, AppState state) async {
     final strings = L10n.s(context);
-    final url = TextEditingController();
-    final account = TextEditingController();
-    final password = TextEditingController();
-    final accField = TextEditingController();
-    final pwdField = TextEditingController();
-    var probing = false;
-    String? status;
-    bool? probeOk;
-    Map<String, dynamic>? auth;
-    var advanced = false;
-
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          Future<void> doProbe() async {
-            setLocal(() {
-              probing = true;
-              status = strings.t('sites.probing');
-              probeOk = null;
-            });
-            final r = await state.probeSite(
-              baseUrl: url.text.trim(),
-              account: account.text.trim(),
-              password: password.text,
-              accountField: accField.text.trim(),
-              passwordField: pwdField.text.trim(),
-            );
-            if (!ctx.mounted) return;
-            setLocal(() {
-              probing = false;
-              probeOk = r['ok'] == true;
-              status =
-                  r['reason']?.toString() ??
-                  (probeOk!
-                      ? strings.t('sites.probeOk')
-                      : strings.t('sites.probeFailed'));
-              auth = (r['auth'] as Map?)?.cast<String, dynamic>();
-            });
-          }
-
-          return AlertDialog(
-            backgroundColor: PB.bgElevated,
-            title: Text(
-              strings.t('sites.addTitle'),
-              style: const TextStyle(fontSize: PB.fsLg),
-            ),
-            content: SizedBox(
-              width: 480,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      strings.t('sites.addBody'),
-                      style: TextStyle(
-                        fontSize: PB.fsXs,
-                        color: PB.textTertiary,
-                        height: 1.7,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: url,
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        labelText: strings.t('sites.url'),
-                        hintText: 'https://your-system.com',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: account,
-                      decoration: InputDecoration(
-                        labelText: strings.t('sites.account'),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: password,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        labelText: strings.t('sites.password'),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    // 高级：探测不出来时手填字段名
-                    InkWell(
-                      onTap: () => setLocal(() => advanced = !advanced),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          children: [
-                            Icon(
-                              advanced
-                                  ? LucideIcons.chevronDown
-                                  : LucideIcons.chevronRight,
-                              size: 14,
-                              color: PB.textQuaternary,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              strings.t('sites.manualFields'),
-                              style: TextStyle(
-                                fontSize: PB.fsXxs,
-                                color: PB.textTertiary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    AnimatedCrossFade(
-                      firstChild: const SizedBox(width: double.infinity),
-                      secondChild: Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Column(
-                          children: [
-                            TextField(
-                              controller: accField,
-                              decoration: InputDecoration(
-                                labelText: strings.t('sites.accountField'),
-                                hintText: 'account / email / username',
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: pwdField,
-                              decoration: InputDecoration(
-                                labelText: strings.t('sites.passwordField'),
-                                hintText: 'password / passwd / pwd',
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      crossFadeState: advanced
-                          ? CrossFadeState.showSecond
-                          : CrossFadeState.showFirst,
-                      duration: Motion.base,
-                    ),
-                    if (status != null) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (probing)
-                            const SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.6,
-                              ),
-                            )
-                          else
-                            Icon(
-                              probeOk == true
-                                  ? LucideIcons.checkCircle2
-                                  : LucideIcons.xCircle,
-                              size: 14,
-                              color: probeOk == true
-                                  ? PB.success
-                                  : PB.danger,
-                            ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              status!,
-                              style: TextStyle(
-                                fontSize: PB.fsXs,
-                                height: 1.6,
-                                color: probeOk == true
-                                    ? PB.textSecondary
-                                    : (probeOk == false
-                                          ? PB.danger
-                                          : PB.textTertiary),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: Text(strings.t('common.cancel')),
-              ),
-              OutlinedButton(
-                onPressed: probing ? null : doProbe,
-                child: Text(
-                  probing
-                      ? strings.t('sites.connectingShort')
-                      : strings.t('sites.testConnection'),
-                ),
-              ),
-              FilledButton(
-                // 探测通过才能保存：没连上就存，等于存一条永远用不了的配置
-                onPressed: probeOk == true && !probing
-                    ? () async {
-                        final err = await state.addSite(
-                          baseUrl: url.text.trim(),
-                          account: account.text.trim(),
-                          password: password.text,
-                          auth: auth,
-                        );
-                        if (!ctx.mounted) return;
-                        if (err != null) {
-                          setLocal(() {
-                            status = err;
-                            probeOk = false;
-                          });
-                          return;
-                        }
-                        Navigator.pop(ctx, true);
-                      }
-                    : null,
-                child: Text(strings.t('common.save')),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-
-    url.dispose();
-    account.dispose();
-    password.dispose();
-    accField.dispose();
-    pwdField.dispose();
+    final saved = await showSiteSetup(context, state);
     if (saved == true && context.mounted) {
       _toast(context, strings.t('sites.added'), kind: ToastKind.success);
     }
@@ -509,7 +297,7 @@ class _EmptySites extends StatelessWidget {
   }
 }
 
-class _SiteCard extends StatefulWidget {
+class _SiteCard extends StatelessWidget {
   const _SiteCard({
     super.key,
     required this.site,
@@ -519,21 +307,14 @@ class _SiteCard extends StatefulWidget {
   });
 
   final SiteSystem site;
-  final VoidCallback onTest;
+  final VoidCallback? onTest;
   final VoidCallback onDelete;
   final VoidCallback onTeam;
 
   @override
-  State<_SiteCard> createState() => _SiteCardState();
-}
-
-class _SiteCardState extends State<_SiteCard> {
-  bool _hover = false;
-
-  @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
-    final s = widget.site;
+    final s = site;
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -552,20 +333,14 @@ class _SiteCardState extends State<_SiteCard> {
             ),
             if (s.teamRoomId.isNotEmpty)
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 1,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                 decoration: BoxDecoration(
                   color: PB.bgActive,
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(
                   strings.t('sites.teamBadge'),
-                  style: TextStyle(
-                    fontSize: 10,
-                    color: PB.textTertiary,
-                  ),
+                  style: TextStyle(fontSize: 10, color: PB.textTertiary),
                 ),
               ),
           ],
@@ -575,87 +350,97 @@ class _SiteCardState extends State<_SiteCard> {
           '${s.baseUrl}  ·  ${s.account}',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: PB.fsXs,
-            color: PB.textTertiary,
-          ),
+          style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
         ),
         if (s.lastError.isNotEmpty) ...[
           const SizedBox(height: 2),
           Text(
-            s.lastError,
+            strings.t('sites.probeFailed'),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: PB.fsXs,
-              color: PB.danger,
-            ),
+            style: TextStyle(fontSize: PB.fsXs, color: PB.danger),
           ),
         ],
       ],
     );
-    // 触屏没有悬停。窄屏下把操作移到下一行，保留整行展示网站名称。
-    final actions = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          icon: const Icon(LucideIcons.plugZap, size: 16),
-          tooltip: strings.t('sites.test'),
-          onPressed: widget.onTest,
-        ),
-        IconButton(
-          icon: const Icon(LucideIcons.users, size: 16),
-          tooltip: strings.t('sites.createTeam'),
-          onPressed: widget.onTeam,
-        ),
-        IconButton(
-          icon: const Icon(LucideIcons.trash2, size: 16),
-          tooltip: strings.t('common.remove'),
-          onPressed: widget.onDelete,
-          color: PB.danger,
-        ),
-      ],
-    );
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: AnimatedContainer(
-        duration: Motion.fast,
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-        decoration: BoxDecoration(
-          color: _hover ? PB.bgHover : PB.bgBubble,
+    // 桌面直接显示操作名，窄屏使用带提示的图标；两端都不依赖悬停。
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: PB.bgBubble,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(PB.rXl),
-          border: Border.all(color: PB.borderTertiary),
+          side: BorderSide(color: PB.borderTertiary),
         ),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 420;
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, right: 10),
-                  child: Icon(
-                    LucideIcons.circle,
-                    size: 8,
-                    color: s.connected ? PB.success : PB.textQuaternary,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final scale =
+                  MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+              final labelled = constraints.maxWidth >= 620 * scale;
+              final compact = constraints.maxWidth < 450 * scale;
+              final checkIcon = onTest == null
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(LucideIcons.plugZap, size: 16);
+              const teamIcon = Icon(LucideIcons.users, size: 16);
+              Widget action(Widget icon, String key, VoidCallback? onPressed) =>
+                  labelled
+                  ? TextButton.icon(
+                      icon: icon,
+                      label: Text(strings.t(key)),
+                      onPressed: onPressed,
+                    )
+                  : IconButton(
+                      icon: icon,
+                      tooltip: strings.t(key),
+                      onPressed: onPressed,
+                    );
+              final actions = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  action(checkIcon, 'sites.test', onTest),
+                  action(teamIcon, 'sites.createTeam', onTeam),
+                  IconButton(
+                    icon: const Icon(LucideIcons.trash2, size: 16),
+                    tooltip: strings.t('common.remove'),
+                    onPressed: onDelete,
+                    color: PB.danger,
                   ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      details,
-                      if (compact)
-                        Align(alignment: Alignment.centerRight, child: actions),
-                    ],
+                ],
+              );
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, right: 10),
+                    child: Icon(
+                      LucideIcons.circle,
+                      size: 8,
+                      color: s.connected ? PB.success : PB.textQuaternary,
+                    ),
                   ),
-                ),
-                if (!compact) actions,
-              ],
-            );
-          },
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        details,
+                        if (compact)
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: actions,
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (!compact) actions,
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

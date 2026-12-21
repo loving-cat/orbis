@@ -200,16 +200,19 @@ class _ConnectionsEditorState extends State<ConnectionsEditor> {
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
+    final text = Theme.of(context).textTheme;
     final server = widget.server;
     final savedKeys = server == null
         ? ''
         : server.credentialKeys.join(strings.t('conn.listSeparator'));
     return AlertDialog(
+      insetPadding: const EdgeInsets.all(16),
+      contentTextStyle: text.bodySmall,
       title: Text(
         server == null
             ? strings.t('conn.editorAddTitle')
             : strings.tf('conn.editorEditTitle', {'name': server.name}),
-        style: const TextStyle(fontSize: PB.fsXl),
+        style: text.titleLarge,
       ),
       content: SizedBox(
         width: 500,
@@ -229,10 +232,7 @@ class _ConnectionsEditorState extends State<ConnectionsEditor> {
                   padding: const EdgeInsets.only(top: 5),
                   child: Text(
                     strings.t('conn.nameHint'),
-                    style: TextStyle(
-                      fontSize: PB.fsXs,
-                      color: PB.textTertiary,
-                    ),
+                    style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
                   ),
                 ),
               const SizedBox(height: 14),
@@ -244,20 +244,25 @@ class _ConnectionsEditorState extends State<ConnectionsEditor> {
               const SizedBox(height: 14),
               DropdownButtonFormField<String>(
                 key: ValueKey(_type),
+                isExpanded: true,
                 initialValue: _type,
                 decoration: InputDecoration(
                   labelText: strings.t('conn.type'),
                   isDense: true,
                 ),
                 items: [
-                  DropdownMenuItem(
-                    value: 'http',
-                    child: Text(strings.t('conn.remoteService')),
-                  ),
-                  DropdownMenuItem(
-                    value: 'stdio',
-                    child: Text(strings.t('conn.localService')),
-                  ),
+                  for (final type in ['http', 'stdio'])
+                    DropdownMenuItem(
+                      value: type,
+                      child: Text(
+                        strings.t(
+                          type == 'http'
+                              ? 'conn.remoteService'
+                              : 'conn.localService',
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                 ],
                 onChanged: _busy ? null : _changeType,
               ),
@@ -283,21 +288,14 @@ class _ConnectionsEditorState extends State<ConnectionsEditor> {
               const SizedBox(height: 18),
               Text(
                 strings.t(_type == 'http' ? 'conn.headers' : 'conn.env'),
-                style: const TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: PB.fsBase,
-                ),
+                style: text.titleSmall,
               ),
               const SizedBox(height: 6),
               Text(
                 server?.hasCredentials == true
                     ? strings.tf('conn.credentialsSaved', {'keys': savedKeys})
                     : strings.t('conn.credentialsHint'),
-                style: TextStyle(
-                  fontSize: PB.fsSm,
-                  color: PB.textTertiary,
-                  height: 1.5,
-                ),
+                style: text.bodySmall?.copyWith(color: PB.textTertiary),
               ),
               if (server?.hasCredentials == true)
                 CheckboxListTile(
@@ -368,10 +366,7 @@ class _ConnectionsEditorState extends State<ConnectionsEditor> {
                 ),
                 subtitle: Text(
                   strings.t('conn.allowBotsHint'),
-                  style: TextStyle(
-                    fontSize: PB.fsSm,
-                    color: PB.textTertiary,
-                  ),
+                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
                 ),
                 value: _enabled,
                 onChanged: _busy

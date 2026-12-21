@@ -62,7 +62,7 @@ import { createRequestResultService, createTerminalPublisher } from './tasks/tas
 import { openRequest, createRequestLifecycle, resumeAdmitted } from './coordination/task-request-gate.js';
 import { createRequestReceipts } from './tasks/task-request-receipts.js';
 import { routeConnections } from './connections-http.js';
-import { probeLogin } from './site-probe.js';
+import { verifySiteConnection } from './site-probe.js';
 import { createSiteRuntime } from './site-runtime.js';
 import { planFirstRun, planFirstRunGrants, desktopStatusOf } from './onboarding.js';
 import { desktopInputPlatform, desktopInputSession } from './desktop-input-session.js';
@@ -1244,23 +1244,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         });
       }
 
-      // 添加前先探测：确认这个站的登录方式，避免存进去却连不上
+      // 仅验证设置页提交的一组登录参数，不回传站点的 token。
       if (pathname === '/api/sites/probe' && req.method === 'POST') {
         const body = await readBody(req);
-        const result = await probeLogin({
-          baseUrl: body.baseUrl,
-          account: body.account,
-          password: body.password,
-          accountField: body.accountField ?? '',
-          passwordField: body.passwordField ?? '',
-        });
-        // 不带回 token：探测只回答"能不能连、字段叫什么"
-        return send(res, 200, {
-          ok: result.ok,
-          reason: result.reason,
-          tried: result.tried,
-          auth: result.auth ?? null,
-        });
+        return send(res, 200, await verifySiteConnection(body));
       }
 
       if (pathname === '/api/sites' && req.method === 'POST') {

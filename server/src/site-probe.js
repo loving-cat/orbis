@@ -20,6 +20,7 @@
 import { assertPublicTarget, publicFetch } from './net-guard.js';
 import {
   LOGIN_PATH_CANDIDATES,
+  SITE_LIMITS,
   ACCOUNT_FIELDS,
   PASSWORD_FIELDS,
   TOKEN_PATHS,
@@ -162,7 +163,8 @@ async function tryLogin({ base, path, body, fetchImpl, timeoutMs }) {
         signal: controller.signal,
         cache: 'no-store',
       },
-      { fetchImpl: fetchImpl || undefined, scope: 'user-config' }, // 探测/登录/探活：用户填的 baseUrl
+      // 登录请求体含凭据，禁止跟随重定向重复发送。
+      { fetchImpl: fetchImpl || undefined, scope: 'user-config', maxRedirects: 0 },
     );
 
     let json = null;
@@ -204,6 +206,9 @@ async function tryLogin({ base, path, body, fetchImpl, timeoutMs }) {
     }
     return { ok: false, status: res.status, reason: '登录成功但响应里没有 token' };
   } catch (err) {
+    if (err?.message?.startsWith('重定向')) {
+      return { ok: false, status: 0, reason: '拒绝访问：登录接口不允许重定向' };
+    }
     const aborted = err?.name === 'AbortError';
     return {
       ok: false,
@@ -213,6 +218,36 @@ async function tryLogin({ base, path, body, fetchImpl, timeoutMs }) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** 设置页只验证用户指定的站点和字段。响应只包含登录配置，不带凭据或远端原文。 */
+export async function verifySiteConnection(input) {
+  const invalid = { ok: false, tried: 0, reason: '请检查网址、登录路径和账号字段' };
+  if (!input || typeof input !== 'object') return invalid;
+  const { baseUrl, account, password, loginPath = '/api/auth/login',
+    accountField = 'account', passwordField = 'password' } = input;
+  const fits = (v, limit) => typeof v === 'string' && v.trim() && v.length <= limit;
+  if (!fits(baseUrl, SITE_LIMITS.baseUrl) || !fits(account, SITE_LIMITS.account) ||
+      !fits(password, SITE_LIMITS.password) || !fits(loginPath, SITE_LIMITS.path) ||
+      !fits(accountField, SITE_LIMITS.field) || !fits(passwordField, SITE_LIMITS.field) ||
+      accountField === passwordField) return invalid;
+  const url = URL.parse(baseUrl);
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
+      /[?#\\\s]/.test(baseUrl) || !/^\/(?!\/)[^?#\\\s]*$/.test(loginPath)) return invalid;
+
+  const result = await tryLogin({
+    base: baseUrl.replace(/\/+$/, ''), path: loginPath,
+    body: { [accountField]: account.trim(), [passwordField]: password }, timeoutMs: TIMEOUT_MS,
+  });
+  if (!result.ok) {
+    const reason = result.status ? `验证未通过（HTTP ${result.status}）` : '无法连接，请检查登录地址和网络';
+    return { ok: false, tried: 1, reason };
+  }
+  return {
+    ok: true, tried: 1, reason: '登录验证通过',
+    auth: { kind: 'json', loginPath, accountField, passwordField, tokenPath: result.tokenPath,
+      header: 'Authorization', scheme: 'Bearer' },
+  };
 }
 
 /**

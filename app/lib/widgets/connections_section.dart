@@ -188,9 +188,10 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
         final connections = controller.snapshot.connections
             .where((item) => connectionMatches(item, _search.text, _filter))
             .toList();
-        final catalog = controller.snapshot.catalog
-            .where((item) => catalogMatches(item, _search.text, _filter))
-            .toList();
+        // 搜索只过滤已配置连接。搜索无结果时，仍可直接添加或导入。
+        final canImport = controller.snapshot.catalog.any(
+          (item) => item.id == 'import_local',
+        );
         return SettingsPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -200,16 +201,31 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
                 title: strings.t('settings.mcp'),
                 subtitle: strings.t('conn.subtitle'),
                 actions: [
-                  Text(
-                    strings.tf('conn.configuredCount', {
-                      'n': controller.snapshot.connections.length,
-                    }),
-                    style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
-                  ),
                   IconButton(
                     tooltip: strings.t('conn.refresh'),
                     onPressed: controller.loading ? null : controller.load,
                     icon: const Icon(LucideIcons.refreshCw, size: 17),
+                  ),
+                  if (canImport)
+                    SettingsAction(
+                      icon: LucideIcons.download,
+                      label: strings.t('conn.importTitle'),
+                      onPressed: controller.isBusy('local-import')
+                          ? null
+                          : _import,
+                    ),
+                  // ★ 一个「添加 MCP」就够，不再分远程/本地两张卡。
+                  //
+                  // 两张卡点进去都是同一个编辑器，唯一的区别是「连接方式」
+                  // 默认选哪个。这个选项就在表单第一屏，先打开再选，避免用户
+                  // 还没见到表单就必须决定怎么接入。
+                  SettingsAction(
+                    icon: LucideIcons.plus,
+                    label: strings.t('conn.addTitle'),
+                    primary: true,
+                    onPressed: controller.loaded && !controller.isBusy('new')
+                        ? () => _edit()
+                        : null,
                   ),
                 ],
               ),
@@ -253,10 +269,7 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
                       Expanded(
                         child: Text(
                           controller.error!,
-                          style: TextStyle(
-                            color: PB.danger,
-                            fontSize: PB.fsSm,
-                          ),
+                          style: TextStyle(color: PB.danger, fontSize: PB.fsSm),
                         ),
                       ),
                       TextButton(
@@ -266,73 +279,36 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
                     ],
                   ),
                 ),
-              if (catalog.isNotEmpty) ...[
-                const SizedBox(height: 18),
-                Text(
-                  strings.t('conn.addTitle'),
-                  style: const TextStyle(
-                    fontSize: PB.fsLg,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _cards(context, [
-                  // ★ 一个「添加 MCP」就够，不再分远程/本地两张卡。
-                  //
-                  //   两张卡点进去都是同一个编辑器，**唯一的区别**是
-                  //   表单里的「连接方式」下拉框默认选哪个 ——
-                  //   而那个下拉框本来就在编辑器第一屏。
-                  //   在外面先让用户选一次，等于让他为一个他还没看到的
-                  //   选项做决定：不知道区别的人只能瞎点。
-                  //
-                  //   现在进来就是表单，想改方式随时改。
-                  ConnectionsCatalogCard(
-                    item: ConnectionCatalogItem(
-                      id: 'add_mcp',
-                      name: strings.t('conn.addMcp'),
-                      description: strings.t('conn.addMcpHint'),
-                      category: 'remote',
-                      type: 'http',
-                      action: 'create',
-                    ),
-                    onTap: () => _edit(),
-                  ),
-                  for (final item in catalog)
-                    if (item.id == 'import_local')
-                      ConnectionsCatalogCard(
-                        item: item,
-                        onTap: _import,
-                      ),
-                ]),
-              ],
               if (connections.isNotEmpty) ...[
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 Text(
-                  strings.t('conn.configuredTitle'),
-                  style: const TextStyle(
-                    fontSize: PB.fsLg,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  strings.tf('conn.configuredCount', {'n': connections.length}),
+                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
                 ),
-                const SizedBox(height: 12),
-                _cards(context, [
-                  for (final item in connections)
-                    ConnectionsCard(
-                      item: item,
-                      busy: controller.isBusy(item.id),
-                      onTap: () => _detail(item.id),
-                      onVerify: () => controller.verify(item.id),
-                    ),
-                ]),
+                const SizedBox(height: 10),
+                Column(
+                  spacing: 10,
+                  children: [
+                    for (final item in connections)
+                      ConnectionsCard(
+                        key: ValueKey(item.id),
+                        item: item,
+                        busy: controller.isBusy(item.id),
+                        onTap: () => _detail(item.id),
+                        onVerify: () => controller.verify(item.id),
+                        onEdit: () => _edit(item: item),
+                        onEnabled: (value) =>
+                            controller.setEnabled(item.id, value),
+                      ),
+                  ],
+                ),
               ] else if (controller.loaded && !controller.loading)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
                   child: Text(
                     _search.text.trim().isNotEmpty
                         ? strings.t('conn.noMatch')
-                        : _filter == ConnectionFilter.configured
-                        ? strings.t('conn.emptyConfigured')
-                        : strings.t('conn.emptyFiltered'),
+                        : strings.t('conn.addMcpHint'),
                     style: TextStyle(
                       color: PB.textTertiary,
                       fontSize: PB.fsBase,
@@ -345,34 +321,4 @@ class _ConnectionsSectionState extends State<ConnectionsSection> {
       },
     );
   }
-
-  Widget _cards(BuildContext context, List<Widget> children) => LayoutBuilder(
-    builder: (context, constraints) {
-      final paired = constraints.maxWidth >= 560;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          for (int i = 0; i < children.length; i += paired ? 2 : 1)
-            if (!paired)
-              children[i]
-            else
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 12,
-                  children: [
-                    Expanded(child: children[i]),
-                    Expanded(
-                      child: i + 1 < children.length
-                          ? children[i + 1]
-                          : const SizedBox.shrink(),
-                    ),
-                  ],
-                ),
-              ),
-        ],
-      );
-    },
-  );
 }

@@ -7,6 +7,8 @@
  *   · 运行时要能在 token 过期后自动重登，而且只重登一次。
  */
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import * as siteAuth from '../src/site-probe.js';
 import {
   normalizeSite,
   pickToken,
@@ -56,6 +58,58 @@ const jsonResponse = (obj, status = 200) => ({
   status,
   text: async () => JSON.stringify(obj),
   body: null,
+});
+
+// 设置页的验证只允许访问明确配置的登录端点。用本机临时服务覆盖实际请求分支。
+await test('设置页验证一次，返回可保存的字段，不回显设备提供的令牌和错误内容', async () => {
+  let calls = 0;
+  const service = http.createServer(async (req, res) => {
+    calls++;
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text);
+    if (req.url === '/session' && body.user === 'test' && body.pass === 'fixture') {
+      res.end(JSON.stringify({ data: { token: 'fixture-value' } }));
+    } else if (req.url === '/redirect') {
+      res.writeHead(307, { location: '/session' }).end();
+    } else {
+      res.writeHead(401).end(JSON.stringify({ message: 'fixture-private' }));
+    }
+  });
+  await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
+  try {
+    const input = {
+      baseUrl: `http://127.0.0.1:${service.address().port}`,
+      account: 'test', password: 'fixture', loginPath: '/session',
+      accountField: 'user', passwordField: 'pass',
+    };
+    const ok = await siteAuth.verifySiteConnection(input);
+    assert.equal(ok.ok, true);
+    assert.equal(calls, 1);
+    assert.equal(ok.auth.tokenPath, 'data.token');
+    assert.equal(ok.auth.loginPath, '/session');
+    assert.equal(ok.auth.accountField, 'user');
+    assert.equal(ok.auth.passwordField, 'pass');
+    assert.ok(!JSON.stringify(ok).includes('fixture'));
+    for (const loginPath of ['/denied', '/redirect']) {
+      const before = calls;
+      const bad = await siteAuth.verifySiteConnection({ ...input, loginPath });
+      assert.equal(bad.ok, false);
+      assert.equal(calls, before + 1);
+      assert.ok(!JSON.stringify(bad).includes('fixture'));
+    }
+    for (const invalid of [
+      { loginPath: '//other' }, { loginPath: '/unsafe#fragment' }, { passwordField: 'user' },
+      { baseUrl: input.baseUrl + '?q=x' }, { account: [] }, { password: '' }, { loginPath: 'not-a-path' },
+    ]) {
+      const bad = await siteAuth.verifySiteConnection({ ...input, ...invalid });
+      assert.equal(bad.ok, false);
+      assert.equal(bad.tried, 0);
+    }
+    assert.equal(calls, 3);
+  } finally {
+    await new Promise(resolve => service.close(resolve));
+  }
 });
 
 // ---------------------------------------------------------------- 配置

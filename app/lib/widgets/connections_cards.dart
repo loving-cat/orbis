@@ -25,62 +25,7 @@ String _checkedAtLabel(AppStrings strings, int? value) {
   });
 }
 
-class ConnectionsCatalogCard extends StatelessWidget {
-  const ConnectionsCatalogCard({
-    super.key,
-    required this.item,
-    required this.onTap,
-  });
-  final ConnectionCatalogItem item;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final import = item.id == 'import_local';
-    final remote = item.id == 'remote_mcp' || item.type == 'http';
-    return _CardFrame(
-      onTap: onTap,
-      child: Row(
-        children: [
-          _ServiceIcon(remote: remote, importing: import),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.name,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: PB.fsBase,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  item.description,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: PB.fsSm,
-                    color: PB.textTertiary,
-                    height: 1.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Icon(
-            LucideIcons.chevronRight,
-            size: 16,
-            color: PB.textTertiary,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
+/// 常用操作直接在列表里完成。整行仍可打开工具明细和 Bot 分配。
 class ConnectionsCard extends StatelessWidget {
   const ConnectionsCard({
     super.key,
@@ -88,108 +33,148 @@ class ConnectionsCard extends StatelessWidget {
     required this.busy,
     required this.onTap,
     required this.onVerify,
+    required this.onEnabled,
+    required this.onEdit,
   });
+
   final AppConnection item;
   final bool busy;
   final VoidCallback onTap;
   final VoidCallback onVerify;
+  final ValueChanged<bool> onEnabled;
+  final VoidCallback onEdit;
 
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
+    final server = item.server;
     final state = item.verification.displayState;
     final status = state == 'ready' && item.verification.toolCount == 0
         ? strings.t('conn.status.readyNoTools')
         : strings.t(_statusKey(state));
-    final enabledLabel = strings.t(
-      item.server.enabled ? 'conn.enabled' : 'conn.disabled',
+    final detail = TextStyle(fontSize: PB.fsSm, color: PB.textTertiary);
+    final name = Row(
+      children: [
+        _ServiceIcon(remote: server.isHttp),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    server.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: PB.fsLg,
+                    ),
+                  ),
+                  // 「已下线的预设」保留用户原有的配置和凭据，不再背书。
+                  if (server.isPreset) _RetiredPresetBadge(),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                server.description.isEmpty
+                    ? strings.t(
+                        server.isHttp
+                            ? 'conn.remoteService'
+                            : 'conn.localService',
+                      )
+                    : server.description,
+                style: detail,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Semantics(
+          label: strings.t('conn.allowBots'),
+          child: Tooltip(
+            message: strings.t('conn.allowBots'),
+            child: Switch(
+              value: server.enabled,
+              onChanged: busy ? null : onEnabled,
+            ),
+          ),
+        ),
+      ],
+    );
+    final metadata = Wrap(
+      spacing: 14,
+      runSpacing: 5,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message: _checkedAtLabel(strings, item.verification.checkedAt),
+          child: Text(
+            busy ? strings.t('conn.processing') : status,
+            style: detail.copyWith(
+              color: busy
+                  ? PB.textTertiary
+                  : switch (state) {
+                      'ready' => PB.success,
+                      'error' || 'auth_required' => PB.danger,
+                      'stale' => PB.warn,
+                      _ => PB.textTertiary,
+                    },
+            ),
+          ),
+        ),
+        Text(
+          strings.tf('conn.botCount', {
+            'state': strings.t(
+              server.enabled ? 'conn.enabled' : 'conn.disabled',
+            ),
+            'n': item.assignedBotIds.length,
+          }),
+          style: detail,
+        ),
+      ],
+    );
+    final actions = Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton.icon(
+          icon: const Icon(LucideIcons.plugZap, size: 15),
+          onPressed: busy ? null : onVerify,
+          label: Text(strings.t('conn.verify')),
+        ),
+        IconButton(
+          tooltip: strings.t('conn.editConfig'),
+          icon: const Icon(LucideIcons.pencil, size: 16),
+          onPressed: busy ? null : onEdit,
+        ),
+        IconButton(
+          tooltip: strings.t('conn.assignTitle'),
+          icon: const Icon(LucideIcons.users, size: 16),
+          onPressed: busy ? null : onTap,
+        ),
+      ],
     );
     return _CardFrame(
       onTap: onTap,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              _ServiceIcon(remote: item.server.isHttp),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          item.server.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: PB.fsBase,
-                          ),
-                        ),
-                        // 「已下线的预设」标记：早期版本登记过、现在不再内置。
-                        // 条目不删（用户可能填过自己的配置），只是不再背书。
-                        if (item.server.isPreset) _RetiredPresetBadge(),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      item.server.description.isEmpty
-                          ? strings.t(
-                              item.server.isHttp
-                                  ? 'conn.remoteService'
-                                  : 'conn.localService',
-                            )
-                          : item.server.description,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: PB.fsSm,
-                        color: PB.textTertiary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(
-            busy ? strings.t('conn.processing') : status,
-            style: TextStyle(
-              fontSize: PB.fsSm,
-              color: state == 'ready' ? PB.success : PB.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _checkedAtLabel(strings, item.verification.checkedAt),
-            style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  strings.tf('conn.botCount', {
-                    'state': enabledLabel,
-                    'n': item.assignedBotIds.length,
-                  }),
-                  style: TextStyle(
-                    fontSize: PB.fsSm,
-                    color: PB.textTertiary,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: busy ? null : onVerify,
-                child: Text(strings.t('conn.verify')),
-              ),
-            ],
+          name,
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [metadata, actions],
           ),
         ],
       ),
@@ -218,43 +203,26 @@ class _CardFrame extends StatelessWidget {
 }
 
 class _ServiceIcon extends StatelessWidget {
-  const _ServiceIcon({required this.remote, this.importing = false});
+  const _ServiceIcon({required this.remote});
   final bool remote;
-  final bool importing;
 
   @override
   Widget build(BuildContext context) => Container(
     width: 38,
     height: 38,
     decoration: BoxDecoration(
-      color:
-          (importing
-                  ? PB.palette[3]
-                  : remote
-                  ? PB.colors(context).accent
-                  : PB.palette[5])
-              .withValues(alpha: .14),
+      color: (remote ? PB.colors(context).accent : PB.palette[5]).withValues(
+        alpha: .14,
+      ),
       borderRadius: BorderRadius.circular(11),
     ),
     child: Icon(
-      importing
-          ? LucideIcons.download
-          : remote
-          ? LucideIcons.globe
-          : LucideIcons.terminal,
+      remote ? LucideIcons.globe : LucideIcons.terminal,
       size: 19,
-      color: importing
-          ? PB.palette[3]
-          : remote
-          ? PB.colors(context).accentBright
-          : PB.palette[5],
+      color: remote ? PB.colors(context).accentBright : PB.palette[5],
     ),
   );
 }
-
-
-/// 「内置预设」小标记：跟随主题色，深浅模式下都清晰。
-
 
 /// 「已下线的预设」小标记。
 ///
