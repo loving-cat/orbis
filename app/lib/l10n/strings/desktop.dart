@@ -5,7 +5,7 @@ import 'area.dart';
 const areaDesktop = StringArea(
   zh: {
     'desk.title': '这台电脑上的批准与操作',
-    'desk.subtitle': '这两项都是**放宽**：打开之前请先看清代价。改一次记一条审计。',
+    'desk.subtitle': '允许本机批准或信任合成输入会放宽限制。每次更改都会记入审计。',
     'desk.allowLocal': '允许在这台电脑上批准',
     'desk.allowLocalHint':
         '默认开：这台电脑上的确认卡可以直接点批准，手机端是同一套能力的远程遥控端（出门在外也能批）。'
@@ -26,7 +26,7 @@ const areaDesktop = StringArea(
   },
   en: {
     'desk.title': 'Approvals and control on this computer',
-    'desk.subtitle': 'Both switches below are relaxations. Each change is audited.',
+    'desk.subtitle': 'Local approvals and trusted synthetic input relax restrictions. Each change is audited.',
     'desk.allowLocal': 'Allow approving on this computer',
     'desk.allowLocalHint':
         'On by default: confirmation cards on this computer can be approved right here, and the phone app '

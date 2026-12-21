@@ -100,7 +100,7 @@ class _LocalCapabilitiesSectionState extends State<LocalCapabilitiesSection> {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: PB.bgPane,
+        color: PB.bgBubble,
         borderRadius: BorderRadius.circular(PB.rXl),
         border: Border.all(color: PB.borderTertiary),
       ),
@@ -111,73 +111,80 @@ class _LocalCapabilitiesSectionState extends State<LocalCapabilitiesSection> {
             borderRadius: BorderRadius.circular(PB.rXl),
             onTap: () => setState(() => _expanded = !_expanded),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-              child: Row(
-                children: [
-                  Icon(
-                    _expanded
-                        ? LucideIcons.chevronDown
-                        : LucideIcons.chevronRight,
-                    size: 15,
-                    color: PB.textTertiary,
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    LucideIcons.hardDriveDownload,
-                    size: 14,
-                    color: PB.colors(context).accentBright,
-                  ),
-                  const SizedBox(width: 7),
-                  // 左边这段（标题 + 名单）可以缩短，右边的「全部导入」优先保位置
-                  Expanded(
-                    child: Tooltip(
-                      message: pending.isEmpty
-                          ? strings.tf('skills.localAllImported', {
-                              'n': entries.length,
-                            })
-                          : strings.tf('skills.localPendingTip', {
-                              'names': pending.join(
-                                strings.t('conn.listSeparator'),
-                              ),
-                            }),
-                      waitDuration: const Duration(milliseconds: 500),
-                      child: Row(
-                        children: [
-                          Text(
-                            strings.t('skills.localInstalled'),
-                            style: TextStyle(
-                              fontSize: PB.fsXs,
-                              fontWeight: FontWeight.w600,
-                              color: PB.textSecondary,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _expanded
+                              ? LucideIcons.chevronDown
+                              : LucideIcons.chevronRight,
+                          size: 15,
+                          color: PB.textTertiary,
+                        ),
+                        const SizedBox(width: 8),
+                        Icon(
+                          LucideIcons.hardDriveDownload,
+                          size: 15,
+                          color: PB.colors(context).accentBright,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Tooltip(
+                            message: pending.isEmpty
+                                ? summary
+                                : strings.tf('skills.localPendingTip', {
+                                    'names': pending.join(
+                                      strings.t('conn.listSeparator'),
+                                    ),
+                                  }),
+                            waitDuration: const Duration(milliseconds: 500),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  strings.t('skills.localInstalled'),
+                                  style: TextStyle(
+                                    fontSize: PB.fsSm,
+                                    fontWeight: FontWeight.w600,
+                                    color: PB.textSecondary,
+                                  ),
+                                ),
+                                Text(
+                                  summary,
+                                  style: TextStyle(
+                                    fontSize: PB.fsXs,
+                                    color: PB.textTertiary,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              summary,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: PB.fsXxs,
-                                color: PB.textQuaternary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                  ),
-                  if (pending.isNotEmpty)
-                    TextButton(
-                      onPressed: _busy ? null : () => _import(pending),
-                      child: Text(
-                        _busy
-                            ? strings.t('skills.localImporting')
-                            : strings.t('skills.localImportAll'),
-                        style: const TextStyle(fontSize: PB.fsXs),
+                    if (pending.isNotEmpty)
+                      TextButton(
+                        onPressed: _busy ? null : () => _import(pending),
+                        child: Text(
+                          _busy
+                              ? strings.t('skills.localImporting')
+                              : strings.t('skills.localImportAll'),
+                          style: const TextStyle(fontSize: PB.fsSm),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -268,10 +275,7 @@ class _LocalCapabilitiesSectionState extends State<LocalCapabilitiesSection> {
                 ],
                 if (note.isNotEmpty) ...[
                   const SizedBox(height: 2),
-                  Text(
-                    note,
-                    style: TextStyle(fontSize: 9, color: PB.warn),
-                  ),
+                  Text(note, style: TextStyle(fontSize: 9, color: PB.warn)),
                 ],
               ],
             ),
@@ -289,10 +293,7 @@ class _LocalCapabilitiesSectionState extends State<LocalCapabilitiesSection> {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Text(
                 L10n.s(context).t('skills.localImportedBadge'),
-                style: TextStyle(
-                  fontSize: PB.fsXxs,
-                  color: PB.textQuaternary,
-                ),
+                style: TextStyle(fontSize: PB.fsXxs, color: PB.textQuaternary),
               ),
             ),
         ],

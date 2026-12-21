@@ -7,6 +7,7 @@ import '../models.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'lesson_actions_dialog.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 经验库面板（设置在「技能」标签页里，技能库下面）。
@@ -57,42 +58,16 @@ class _LessonsSectionState extends State<LessonsSection> {
       },
     ];
 
-    return Container(
-      margin: const EdgeInsets.only(top: 20),
+    return SettingsPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                LucideIcons.lightbulb,
-                size: 15,
-                color: PB.colors(context).accentBright,
-              ),
-              const SizedBox(width: 7),
-              Text(
-                strings.t('lesson.title'),
-                style: TextStyle(
-                  fontSize: PB.fsSm,
-                  fontWeight: FontWeight.w600,
-                  color: PB.textSecondary,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  strings.t('lesson.intro'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: PB.fsXxs,
-                    color: PB.textQuaternary,
-                  ),
-                ),
-              ),
-            ],
+          SettingsHeading(
+            icon: LucideIcons.lightbulb,
+            title: strings.t('lesson.title'),
+            subtitle: strings.t('lesson.intro'),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 16),
           _filters(candidates, active),
           const SizedBox(height: 10),
           if (!state.lessonsLoaded)
@@ -143,38 +118,16 @@ class _LessonsSectionState extends State<LessonsSection> {
   }
 
   Widget _filters(int candidates, int active) {
-    Widget chip(_Filter f, String label) {
-      final selected = _filter == f;
-      return Padding(
-        padding: const EdgeInsets.only(right: 6),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(PB.rFull),
-          onTap: () => setState(() => _filter = f),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: selected ? PB.bgElevated : Colors.transparent,
-              borderRadius: BorderRadius.circular(PB.rFull),
-              border: Border.all(
-                color: selected
-                    ? PB.colors(context).accent.withValues(alpha: 0.5)
-                    : PB.borderTertiary,
-              ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: PB.fsXxs,
-                color: selected ? PB.textPrimary : PB.textTertiary,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
+    Widget chip(_Filter f, String label) => SettingsFilterChip(
+      label: label,
+      selected: _filter == f,
+      onTap: () => setState(() => _filter = f),
+    );
 
     final strings = L10n.s(context);
-    return Row(
+    return Wrap(
+      runSpacing: 8,
+      spacing: 8,
       children: [
         chip(
           _Filter.candidate,
@@ -199,15 +152,12 @@ class _LessonsSectionState extends State<LessonsSection> {
             : strings.t('lesson.noActive'),
       _Filter.all => strings.t('lesson.emptyAll'),
     };
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: PB.bgPane,
-        borderRadius: BorderRadius.circular(PB.rXl),
-        border: Border.all(color: PB.borderTertiary),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary, height: 1.6),
       ),
-      child: Text(text, style: TextStyle(fontSize: PB.fsXs, color: PB.textQuaternary, height: 1.6)),
     );
   }
 
@@ -313,7 +263,7 @@ class _LessonCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
       decoration: BoxDecoration(
-        color: PB.bgPane,
+        color: PB.bgBubble,
         borderRadius: BorderRadius.circular(PB.rXl),
         border: Border.all(
           color: active
@@ -343,7 +293,7 @@ class _LessonCard extends StatelessWidget {
                 child: Text(
                   lesson.cue,
                   style: TextStyle(
-                    fontSize: PB.fsXs,
+                    fontSize: PB.fsBase,
                     fontWeight: FontWeight.w600,
                     color: PB.textPrimary,
                     height: 1.5,
@@ -368,7 +318,7 @@ class _LessonCard extends StatelessWidget {
           Text(
             lesson.lesson,
             style: TextStyle(
-              fontSize: PB.fsXs,
+              fontSize: PB.fsSm,
               color: PB.textSecondary,
               height: 1.6,
             ),

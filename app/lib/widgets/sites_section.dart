@@ -7,6 +7,7 @@ import '../models.dart';
 import '../motion.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 系统接入面板（设置里的「系统接入」标签页）。
@@ -38,61 +39,53 @@ class _SitesSectionState extends State<SitesSection> {
     final state = AppScope.of(context);
     final list = state.sites;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                list.isEmpty
-                    ? strings.t('sites.hint')
-                    : strings.tf('sites.connectedCount', {'n': list.length}),
-                style: TextStyle(
-                  fontSize: PB.fsXs,
-                  color: PB.textTertiary,
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.globe,
+            color: PB.link,
+            title: strings.t('settings.sites'),
+            subtitle: list.isEmpty
+                ? strings.t('sites.hint')
+                : strings.tf('sites.connectedCount', {'n': list.length}),
+            actions: [
+              if (!state.sitesLoaded || list.isNotEmpty)
+                SettingsAction(
+                  icon: LucideIcons.plus,
+                  label: strings.t('sites.add'),
+                  onPressed: () => _addSite(context, state),
+                  primary: true,
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (!state.sitesLoaded)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 30),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               ),
-            ),
-            FilledButton.icon(
-              onPressed: () => _addSite(context, state),
-              icon: const Icon(LucideIcons.plus, size: 14),
-              label: Text(
-                strings.t('sites.add'),
-                style: const TextStyle(fontSize: PB.fsXs),
-              ),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 34),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (!state.sitesLoaded)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 30),
-            child: Center(
-              child: SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else if (list.isEmpty)
+            _EmptySites(onAdd: () => _addSite(context, state))
+          else
+            ...list.map(
+              (site) => _SiteCard(
+                key: ValueKey(site.id),
+                site: site,
+                onTest: () => _testSite(context, state, site),
+                onDelete: () => _deleteSite(context, state, site),
+                onTeam: () => _makeTeam(context, state, site),
               ),
             ),
-          )
-        else if (list.isEmpty)
-          _EmptySites(onAdd: () => _addSite(context, state))
-        else
-          ...list.map(
-            (site) => _SiteCard(
-              key: ValueKey(site.id),
-              site: site,
-              onTest: () => _testSite(context, state, site),
-              onDelete: () => _deleteSite(context, state, site),
-              onTeam: () => _makeTeam(context, state, site),
-            ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -494,31 +487,21 @@ class _EmptySites extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
-    return Container(
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 20),
-      decoration: BoxDecoration(
-        color: PB.bgPane,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: PB.borderSecondary),
-      ),
       child: Column(
         children: [
-          Icon(LucideIcons.plug, size: 26, color: PB.textQuaternary),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Text(
             strings.t('sites.empty'),
-            style: TextStyle(fontSize: PB.fsSm, color: PB.textSecondary),
+            style: TextStyle(fontSize: PB.fsBase, color: PB.textSecondary),
           ),
           const SizedBox(height: 14),
-          FilledButton.icon(
+          SettingsAction(
+            icon: LucideIcons.plus,
+            label: strings.t('sites.connectFirst'),
             onPressed: onAdd,
-            icon: const Icon(LucideIcons.plus, size: 15),
-            label: Text(
-              strings.t('sites.connectFirst'),
-              style: const TextStyle(fontSize: PB.fsXs),
-            ),
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 34)),
+            primary: true,
           ),
         ],
       ),
@@ -551,6 +534,88 @@ class _SiteCardState extends State<_SiteCard> {
   Widget build(BuildContext context) {
     final strings = L10n.s(context);
     final s = widget.site;
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              s.name,
+              style: TextStyle(
+                fontSize: PB.fsBase,
+                fontWeight: FontWeight.w500,
+                color: PB.textPrimary,
+              ),
+            ),
+            if (s.teamRoomId.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 5,
+                  vertical: 1,
+                ),
+                decoration: BoxDecoration(
+                  color: PB.bgActive,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  strings.t('sites.teamBadge'),
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: PB.textTertiary,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '${s.baseUrl}  ·  ${s.account}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: PB.fsXs,
+            color: PB.textTertiary,
+          ),
+        ),
+        if (s.lastError.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text(
+            s.lastError,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: PB.fsXs,
+              color: PB.danger,
+            ),
+          ),
+        ],
+      ],
+    );
+    // 触屏没有悬停。窄屏下把操作移到下一行，保留整行展示网站名称。
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          icon: const Icon(LucideIcons.plugZap, size: 16),
+          tooltip: strings.t('sites.test'),
+          onPressed: widget.onTest,
+        ),
+        IconButton(
+          icon: const Icon(LucideIcons.users, size: 16),
+          tooltip: strings.t('sites.createTeam'),
+          onPressed: widget.onTeam,
+        ),
+        IconButton(
+          icon: const Icon(LucideIcons.trash2, size: 16),
+          tooltip: strings.t('common.remove'),
+          onPressed: widget.onDelete,
+          color: PB.danger,
+        ),
+      ],
+    );
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -559,133 +624,38 @@ class _SiteCardState extends State<_SiteCard> {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
         decoration: BoxDecoration(
-          color: _hover ? PB.bgHover : PB.bgPane,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: PB.borderSecondary),
+          color: _hover ? PB.bgHover : PB.bgBubble,
+          borderRadius: BorderRadius.circular(PB.rXl),
+          border: Border.all(color: PB.borderTertiary),
         ),
-        child: Row(
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: s.connected ? PB.success : PB.textQuaternary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 420;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 10),
+                  child: Icon(
+                    LucideIcons.circle,
+                    size: 8,
+                    color: s.connected ? PB.success : PB.textQuaternary,
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        s.name,
-                        style: TextStyle(
-                          fontSize: PB.fsSm,
-                          color: PB.textPrimary,
-                        ),
-                      ),
-                      if (s.teamRoomId.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: PB.bgActive,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            strings.t('sites.teamBadge'),
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: PB.textTertiary,
-                            ),
-                          ),
-                        ),
-                      ],
+                      details,
+                      if (compact)
+                        Align(alignment: Alignment.centerRight, child: actions),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${s.baseUrl}  ·  ${s.account}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: PB.fsXxs,
-                      color: PB.textTertiary,
-                    ),
-                  ),
-                  if (s.lastError.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      s.lastError,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: PB.fsXxs,
-                        color: PB.danger,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (_hover) ...[
-              _SiteAction(
-                icon: LucideIcons.plugZap,
-                tooltip: strings.t('sites.test'),
-                onTap: widget.onTest,
-              ),
-              _SiteAction(
-                icon: LucideIcons.users,
-                tooltip: strings.t('sites.createTeam'),
-                onTap: widget.onTeam,
-              ),
-              _SiteAction(
-                icon: LucideIcons.trash2,
-                tooltip: strings.t('common.remove'),
-                onTap: widget.onDelete,
-                danger: true,
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SiteAction extends StatelessWidget {
-  const _SiteAction({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.danger = false,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-  final bool danger;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Icon(
-            icon,
-            size: 14,
-            color: danger ? PB.danger : PB.textTertiary,
-          ),
+                ),
+                if (!compact) actions,
+              ],
+            );
+          },
         ),
       ),
     );

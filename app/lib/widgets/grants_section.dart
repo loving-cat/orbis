@@ -5,6 +5,7 @@ import '../grant_view.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 授权面板（设置在「系统」标签页里）。
@@ -88,39 +89,21 @@ class _GrantsSectionState extends State<GrantsSection> {
       return id;
     }
 
-    return Container(
-      margin: const EdgeInsets.only(top: 20),
+    return SettingsPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(LucideIcons.keyRound, size: 16, color: PB.textSecondary),
-              const SizedBox(width: 8),
-              Text(
-                s.t('settings.grants.title'),
-                style: TextStyle(
-                  fontSize: PB.fsSm,
-                  fontWeight: FontWeight.w600,
-                  color: PB.textPrimary,
-                ),
-              ),
-              const Spacer(),
-              TextButton.icon(
-                onPressed: () => state.loadGrants(),
-                icon: const Icon(LucideIcons.refreshCw, size: 14),
-                label: Text(s.t('common.refresh')),
+          SettingsHeading(
+            icon: LucideIcons.keyRound,
+            title: s.t('settings.grants.title'),
+            subtitle: s.t('settings.grants.hint'),
+            actions: [
+              SettingsAction(
+                icon: LucideIcons.refreshCw,
+                label: s.t('common.refresh'),
+                onPressed: state.loadGrants,
               ),
             ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            s.t('settings.grants.hint'),
-            style: TextStyle(
-              fontSize: PB.fsXxs,
-              height: 1.5,
-              color: PB.textQuaternary,
-            ),
           ),
           const SizedBox(height: 12),
           if (!state.grantsLoaded)
@@ -282,55 +265,34 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
       return id;
     }
 
-    return Container(
-      margin: const EdgeInsets.only(top: 20),
+    return SettingsPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(LucideIcons.scrollText, size: 16, color: PB.textSecondary),
-              const SizedBox(width: 8),
-              Text(
-                s.t('settings.audit.title'),
-                style: TextStyle(
-                  fontSize: PB.fsSm,
-                  fontWeight: FontWeight.w600,
-                  color: PB.textPrimary,
-                ),
-              ),
-              const Spacer(),
+          SettingsHeading(
+            icon: LucideIcons.scrollText,
+            color: PB.link,
+            title: s.t('settings.audit.title'),
+            subtitle: s.t('settings.audit.hint'),
+            actions: [
               if (state.grantAuditLoading)
-                Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.6,
-                      color: PB.textQuaternary,
-                    ),
+                SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.6,
+                    color: PB.textQuaternary,
                   ),
                 ),
-              TextButton.icon(
+              SettingsAction(
+                icon: LucideIcons.refreshCw,
+                label: s.t('common.refresh'),
                 onPressed: state.grantAuditLoading
                     ? null
                     : () => state.loadGrantAudit(),
-                icon: const Icon(LucideIcons.refreshCw, size: 14),
-                label: Text(s.t('common.refresh')),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            s.t('settings.audit.hint'),
-            style: TextStyle(
-              fontSize: PB.fsXxs,
-              height: 1.5,
-              color: PB.textQuaternary,
-            ),
-          ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 16),
           // 结果 + 时间窗
           Wrap(
             spacing: 8,
@@ -342,7 +304,6 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
               _chip(s.t('settings.audit.deniedOnly'), filter.deniedOnly, () {
                 _apply(filter.withDeniedOnly(true));
               }),
-              const SizedBox(width: 4),
               _chip(s.t('settings.audit.window24h'), filter.windowMs == _day, () {
                 _apply(filter.withWindow(filter.windowMs == _day ? null : _day));
               }),
@@ -535,29 +496,8 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
     ),
   );
 
-  Widget _chip(String label, bool selected, VoidCallback onTap) => InkWell(
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(999),
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
-        color: selected
-            ? PB.accent.withValues(alpha: 0.14)
-            : Colors.transparent,
-        border: Border.all(
-          color: selected ? PB.accent.withValues(alpha: 0.45) : PB.borderSecondary,
-        ),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: PB.fsXxs,
-          color: selected ? PB.accent : PB.textSecondary,
-        ),
-      ),
-    ),
-  );
+  Widget _chip(String label, bool selected, VoidCallback onTap) =>
+      SettingsFilterChip(label: label, selected: selected, onTap: onTap);
 
   /// 下拉式筛选。用 PopupMenuButton 而不是 DropdownButton：
   /// 前者能复用上面的 chip 外观，也不会在窄窗口里被 Material 的默认内边距挤爆。
@@ -579,35 +519,6 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
       for (final (value, text) in items)
         PopupMenuItem<T>(value: value, child: Text(text, style: const TextStyle(fontSize: PB.fsXs))),
     ],
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
-        color: active
-            ? PB.accent.withValues(alpha: 0.14)
-            : Colors.transparent,
-        border: Border.all(
-          color: active ? PB.accent.withValues(alpha: 0.45) : PB.borderSecondary,
-        ),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: PB.fsXxs,
-              color: active ? PB.accent : PB.textSecondary,
-            ),
-          ),
-          const SizedBox(width: 4),
-          Icon(
-            LucideIcons.chevronDown,
-            size: 12,
-            color: active ? PB.accent : PB.textQuaternary,
-          ),
-        ],
-      ),
-    ),
+    child: SettingsFilterChip.menu(label: label, selected: active),
   );
 }

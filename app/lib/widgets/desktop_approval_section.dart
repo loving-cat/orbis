@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
+import 'settings_panel.dart';
 import 'toast.dart';
 
 /// 设置里「这台电脑上的批准与操作」面板（系统标签页，和授权面板同页）。
@@ -58,82 +59,99 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
     final settings = state.desktopSettings;
     final allowLocal = settings['allowLocalApproval'] == true;
     final trustPhantom = settings['trustPhantomInput'] == true;
-    final awayMinutes = ((settings['awayAfterMs'] as num?)?.toInt() ?? 0) ~/ 60000;
+    final awayMinutes =
+        ((settings['awayAfterMs'] as num?)?.toInt() ?? 0) ~/ 60000;
     final synthetic = state.desktopEnvironment?['syntheticSource'] == true;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(LucideIcons.shieldAlert, size: 16, color: PB.warn),
-            const SizedBox(width: 8),
-            Text(s.t('desk.title'), style: const TextStyle(fontSize: PB.fsLg, fontWeight: FontWeight.w600)),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(s.t('desk.subtitle'), style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary)),
-        const SizedBox(height: 10),
-        Container(
-          decoration: BoxDecoration(
-            color: PB.bgPane,
-            borderRadius: BorderRadius.circular(PB.rLg),
-            border: Border.all(color: PB.borderSecondary),
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.shieldAlert,
+            color: PB.warn,
+            title: s.t('desk.title'),
+            subtitle: s.t('desk.subtitle'),
           ),
-          child: Column(
+          const SizedBox(height: 10),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: allowLocal,
+            onChanged: _busy ? null : (v) => _patch({'allowLocalApproval': v}),
+            title: Text(
+              s.t('desk.allowLocal'),
+              style: const TextStyle(fontSize: PB.fsBase),
+            ),
+            subtitle: Text(
+              s.t('desk.allowLocalHint'),
+              style: TextStyle(
+                fontSize: PB.fsSm,
+                color: PB.textTertiary,
+                height: 1.5,
+              ),
+            ),
+            dense: true,
+          ),
+          Divider(height: 12, color: PB.borderTertiary),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: trustPhantom,
+            onChanged: _busy ? null : (v) => _patch({'trustPhantomInput': v}),
+            title: Text(
+              s.t('desk.trustPhantom'),
+              style: const TextStyle(fontSize: PB.fsBase),
+            ),
+            subtitle: Text(
+              s.t('desk.trustPhantomHint'),
+              style: TextStyle(
+                fontSize: PB.fsSm,
+                color: PB.textTertiary,
+                height: 1.5,
+              ),
+            ),
+            dense: true,
+          ),
+          Divider(height: 12, color: PB.borderTertiary),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: awayMinutes > 0,
+            onChanged: _busy
+                ? null
+                : (v) => _patch({'awayAfterMs': v ? 90 * 60 * 1000 : 0}),
+            title: Text(
+              s.t('desk.awayAfter'),
+              style: const TextStyle(fontSize: PB.fsBase),
+            ),
+            subtitle: Text(
+              '${s.t('desk.awayAfterHint')}'
+              '${awayMinutes > 0 ? '\n${s.t('desk.minutes')}: $awayMinutes' : ''}',
+              style: TextStyle(
+                fontSize: PB.fsSm,
+                color: PB.textTertiary,
+                height: 1.5,
+              ),
+            ),
+            dense: true,
+          ),
+          Divider(height: 24, color: PB.borderTertiary),
+          Row(
             children: [
-              SwitchListTile(
-                value: allowLocal,
-                onChanged: _busy ? null : (v) => _patch({'allowLocalApproval': v}),
-                title: Text(s.t('desk.allowLocal'), style: const TextStyle(fontSize: PB.fsSm)),
-                subtitle: Text(s.t('desk.allowLocalHint'),
-                    style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary, height: 1.5)),
-                dense: true,
+              Icon(
+                synthetic ? LucideIcons.activity : LucideIcons.checkCircle2,
+                size: 13,
+                color: synthetic ? PB.warn : PB.success,
               ),
-              const Divider(height: 1),
-              SwitchListTile(
-                value: trustPhantom,
-                onChanged: _busy ? null : (v) => _patch({'trustPhantomInput': v}),
-                title: Text(s.t('desk.trustPhantom'), style: const TextStyle(fontSize: PB.fsSm)),
-                subtitle: Text(s.t('desk.trustPhantomHint'),
-                    style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary, height: 1.5)),
-                dense: true,
-              ),
-              const Divider(height: 1),
-              SwitchListTile(
-                value: awayMinutes > 0,
-                onChanged: _busy
-                    ? null
-                    : (v) => _patch({'awayAfterMs': v ? 90 * 60 * 1000 : 0}),
-                title: Text(s.t('desk.awayAfter'), style: const TextStyle(fontSize: PB.fsSm)),
-                subtitle: Text(
-                  '${s.t('desk.awayAfterHint')}'
-                  '${awayMinutes > 0 ? '\n${s.t('desk.minutes')}: $awayMinutes' : ''}',
-                  style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary, height: 1.5),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${s.t('desk.diagnose')}：${synthetic ? s.t('desk.synthetic') : s.t('desk.clean')}',
+                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
                 ),
-                dense: true,
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Icon(
-              synthetic ? LucideIcons.activity : LucideIcons.checkCircle2,
-              size: 13,
-              color: synthetic ? PB.warn : PB.success,
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '${s.t('desk.diagnose')}：${synthetic ? s.t('desk.synthetic') : s.t('desk.clean')}',
-                style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-              ),
-            ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

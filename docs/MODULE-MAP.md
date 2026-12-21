@@ -323,7 +323,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（231 个文件）
+### 客户端 `app/lib`（232 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -529,6 +529,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/room_pending_banner.dart` | 检测单个会话是否存在待用户确认 / 审批 / 回复的阻塞项 |
 | `app/lib/widgets/room_task_panel.dart` | 右侧面板里的任务区：这个会话当前的根任务与跟进情况 |
 | `app/lib/widgets/server_config_section.dart` | 设置里的「本机服务端」：查看并修改启动配置 |
+| `app/lib/widgets/settings_panel.dart` | 设置区块的公共表面 |
 | `app/lib/widgets/sites_section.dart` | 系统接入面板（设置里的「系统接入」标签页） |
 | `app/lib/widgets/skeleton.dart` | 骨架屏：加载时给形状，不要留白 |
 | `app/lib/widgets/skills_library.dart` | 技能库面板（设置在「技能」标签页里） |

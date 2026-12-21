@@ -117,25 +117,23 @@ class ConnectionsCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Flexible(
-                          child: Text(
-                            item.server.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: PB.fsBase,
-                            ),
+                        Text(
+                          item.server.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: PB.fsBase,
                           ),
                         ),
                         // 「已下线的预设」标记：早期版本登记过、现在不再内置。
                         // 条目不删（用户可能填过自己的配置），只是不再背书。
-                        if (item.server.isPreset) ...[
-                          const SizedBox(width: 6),
-                          _RetiredPresetBadge(),
-                        ],
+                        if (item.server.isPreset) _RetiredPresetBadge(),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -206,10 +204,10 @@ class _CardFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: PB.bgElevated,
+    color: PB.bgBubble,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(PB.rXl),
-      side: BorderSide(color: PB.borderSecondary),
+      side: BorderSide(color: PB.borderTertiary),
     ),
     clipBehavior: Clip.antiAlias,
     child: InkWell(
