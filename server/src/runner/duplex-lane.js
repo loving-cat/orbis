@@ -7,6 +7,8 @@
  *   3. 统一发信分流入口（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答 / 连发合并 `deliverMerged` / `abortTalkFor` / `abortTalkInRoom`）。
  */
 import { log } from '../util.js';
+import { privateUserInput } from '../privacy-history.js';
+import { issuePrivateLogin } from '../private-login.js';
 import { shells } from '../shells.js';
 import { readForModel } from '../attachments.js';
 import { withTimeout } from '../session-refresh.js';
@@ -647,9 +649,7 @@ export async function deliverMerged(runner, roomId, merged) {
   }
 }
 
-/**
- * 用户发消息总入口（私聊 / 群聊、全双工三路分流、插话 / 合并）。
- */
+/** 用户发消息总入口（私聊 / 群聊、全双工三路分流、插话 / 合并）。 */
 export async function sendUserMessage(
   runner,
   roomId,
@@ -658,20 +658,19 @@ export async function sendUserMessage(
 ) {
   const room = runner.store.getRoom(roomId);
   if (!room) throw Object.assign(new Error('会话不存在'), { code: 'NO_ROOM' });
-  const clean = String(text ?? '').trim();
   const files = (attachments ?? []).filter(Boolean);
-  if (!clean && !files.length) throw Object.assign(new Error('消息为空'), { code: 'EMPTY' });
-
+  if (!String(text ?? '').trim() && !files.length) throw Object.assign(new Error('消息为空'), { code: 'EMPTY' });
   const botId = runner.targetBotFor(room);
   if (!botId) throw Object.assign(new Error('这个会话里没有 bot'), { code: 'NO_BOT' });
   const bot = runner.store.getBot(botId);
   if (request) {
     runner.assertRequestEnvelope(request);
-    if (room.kind === 'group') {
-      throw Object.assign(new Error('群聊暂不支持首次接单请求'), { code: 'REQUEST_GROUP_UNSUPPORTED' });
-    }
+    if (room.kind === 'group') throw Object.assign(new Error('群聊暂不支持首次接单请求'), { code: 'REQUEST_GROUP_UNSUPPORTED' });
   }
-
+  ({ text, request, groupScope } = privateUserInput({
+    runner, room, roomId, botId, text, files, flushMerge, request, groupScope, issue: issuePrivateLogin,
+  }));
+  const clean = text.trim();
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
   if (room.kind !== 'group' && runner.isBusy(roomId, botId) && !yieldDmCompactionIfActive(runner, roomId, botId)) {
     const snapshot = runner.fullDuplexEnabled ? collectLiveSnapshot(runner, roomId, botId) : null;
@@ -911,7 +910,7 @@ export async function sendUserMessage(
     });
     if (isGroupAmend(decision, clean)) {
       return deliverGroupAmend(runner, {
-        room, bot, target, text: String(text ?? ''), files, mode, groupScope, decision, settleLiveAfterInsert,
+        room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
       });
     }
     if (decision.kind === DUPLEX_KIND.sideReply) {

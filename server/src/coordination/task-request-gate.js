@@ -12,6 +12,7 @@
  */
 import { admissionFingerprint, createRequestScope, resumeAdmission, findAdmittedTask } from './task-admission.js';
 import { newId } from '../util.js';
+import { maskedGroupFingerprint } from '../privacy-history.js';
 
 /**
  * @returns {{status:'new',scope:object}
@@ -128,6 +129,9 @@ export function acceptedSummary(receipt) {
 
 // 群消息 ID 在预约之后才生成，不能改变原始请求内容的指纹。
 const amendFingerprint = ({ roomId, text, attachments, mode }) => admissionFingerprint({ roomId, text, attachments, mode });
+// 原指纹仍用于去重。待重放的脱敏正文与原指纹绑定，防止把另一条回执的正文搬过来。
+const maskedFingerprint = (original, { roomId, text, attachments, mode }) =>
+  admissionFingerprint({ roomId, messageId: original, text, attachments, mode });
 
 /**
  * 请求生命周期：理解轮真正取得执行权时激活，该轮真正结束时收尾。
@@ -147,16 +151,23 @@ export function createRequestLifecycle({ receipts, taskRuns = null, onTerminal =
       return openRequest({ receipts, ...input, requesterId: 'group_local', requestId: newId('amend_') });
     },
     beginAmend(scope, binding) {
-      if (!scope || scope.roomId !== binding.roomId || scope.fingerprint !== amendFingerprint(binding) ||
+      const masked = maskedGroupFingerprint(scope);
+      if (!scope || scope.roomId !== binding.roomId || Object.hasOwn(binding, 'maskedFingerprint') ||
+          (masked ?? scope.fingerprint) !== amendFingerprint(binding) ||
           binding.method !== (scope.mode === 'followUp' ? 'followUp' : 'steer')) {
         return { ok: false, code: 'request_conflict' };
       }
-      return receipts.moveAmend(scope, 'prepared', binding);
+      return receipts.moveAmend(scope, 'prepared', masked
+        ? { ...binding, maskedFingerprint: maskedFingerprint(scope.fingerprint, binding) }
+        : binding);
     },
     pendingAmends(target) {
       const pending = receipts.pendingAmends(target);
       for (const item of pending) {
-        if (item.fingerprint !== amendFingerprint(item.amend)) throw new Error('补充要求指纹不匹配');
+        const valid = Object.hasOwn(item.amend, 'maskedFingerprint')
+          ? item.amend.maskedFingerprint === maskedFingerprint(item.fingerprint, item.amend)
+          : item.fingerprint === amendFingerprint(item.amend);
+        if (!valid) throw new Error('补充要求指纹不匹配');
       }
       return pending;
     },
