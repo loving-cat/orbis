@@ -29,6 +29,14 @@ void main() {
         await req.response.close();
         return;
       }
+      if (path == '/api/mcp/test' || path == '/api/model-groups/test') {
+        await req.drain<void>();
+        seenNonces.add(req.headers.value('x-orbis-nonce') ?? '');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write('{}');
+        await req.response.close();
+        return;
+      }
       if (path == '/api/policy' && req.method == 'PATCH') {
         seenNonces.add(req.headers.value('x-orbis-nonce') ?? '');
         req.response.headers.contentType = ContentType.json;
@@ -48,6 +56,18 @@ void main() {
   setUp(() {
     seenNonces.clear();
     issued.clear();
+  });
+
+  test('只有 POST 试连可以省略 nonce，名为 test 的实体仍要鉴权', () async {
+    final api = Api('http://127.0.0.1:$port', 'fixture');
+    await api.post('/api/mcp/test', {});
+    await api.post('/api/model-groups/test', {});
+    expect(issued, isEmpty);
+    await api.patch('/api/model-groups/test', {});
+    await api.delete('/api/model-groups/test');
+    await api.patch('/api/mcp/test', {});
+    expect(issued, ['nonce-for-policy-0', 'nonce-for-policy-1', 'nonce-for-mcp-2']);
+    expect(seenNonces, ['', '', ...issued]);
   });
 
   test('改策略会先申请 nonce 再带上', () async {

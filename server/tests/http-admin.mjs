@@ -166,6 +166,27 @@ function request(pathname, { method = 'GET', body = null, nonce = null } = {}) {
   });
 }
 
+await test('Bot 挂载变更真实请求需 policy nonce，普通修改保留一次读取的请求体', async () => {
+  const bot = store.createBot({ name:'old' });
+  const update = (body,nonce) => request('/api/bots/'+bot.id,{method:'PATCH', body, nonce});
+  assert.equal((await update({name:'new'})).json.bot.name,'new');
+  const payload = {mcpServers:[], name:'after'};
+  assert.equal((await update(payload)).status,403);
+  assert.equal(store.getBot(bot.id).name,'new');
+  const {nonce}=issueNonce('policy');
+  const accepted=await update(payload,nonce);
+  assert.equal(accepted.status,200);
+  assert.equal(accepted.json.bot.name,'after');
+  assert.equal((await update(payload,nonce)).status,403);
+});
+
+await test('删除模型组需要策略 nonce，即使 ID 恰好为 test',async()=>{
+  const remove = nonce => request('/api/model-groups/test',{ method:'DELETE',nonce });
+  assert.equal((await remove()).status,403);
+  assert.equal((await remove(issueNonce('mcp').nonce)).status,403);
+  assert.equal((await remove(issueNonce('policy').nonce)).status,404);
+});
+
 await test('改策略不带 nonce → 403 nonce_required', async () => {
   const r = await request('/api/policy', { method: 'PATCH', body: { dangerous: 'allow' } });
   assert.equal(r.status, 403);

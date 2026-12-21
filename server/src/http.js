@@ -36,7 +36,7 @@ import { readLocalToken } from './local-token.js';
 import { currentMemory, memoryInput, MEMORY_WINDOW, reloadMemorySessions } from './memory-persistence.js';
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
-import { planAdminRoute } from './http-admin.js';
+import { adminRouteNeedsBody, planAdminRoute } from './http-admin.js';
 import { checkLoginRequest, handlePrivateLogin, loginTransportAllowed } from './http-private-login.js';
 import { createPairRequests } from './pair-requests.js';
 import { activeTls } from './tls.js';
@@ -612,9 +612,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       //   拿它直接调 PATCH /api/policy 就能把防线改了。
       //   一次性 nonce 只由界面在真实点击时申请，堵的就是这条路。
       //
-      //   nonce 的**校验**仍然在各路由自己手里（那里知道自己的 purpose），
-      //   这里只做两件事：记账 + 拒绝"该带 nonce 却完全没带"的请求。
-      const adminPlan = planAdminRoute({ method: req.method, pathname });
+      // 只有条件授权要看内容。预读一次，后面 Bot 更新必须复用同一份正文。
+      const route = { method: req.method, pathname };
+      const adminBody = adminRouteNeedsBody(route) ? await readBody(req) : undefined;
+      const adminPlan = planAdminRoute({ ...route, body: adminBody });
       if (adminPlan) {
         if (adminPlan.nonce) {
           // ★ 这里**真正消费** nonce，不是只看有没有这个头。
@@ -1690,8 +1691,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
 
       const botMatch = pathname.match(/^\/api\/bots\/([^/]+)$/);
       if (botMatch && req.method === 'PATCH') {
-        const body = await readBody(req);
-        const r = services.bots.update(botMatch[1], body, { checkModel: 'resolve', checkCapacity: true });
+        const r = services.bots.update(botMatch[1], adminBody, { checkModel: 'resolve', checkCapacity: true });
         if (!r.ok) {
           return r.code === 'BOT_NOT_FOUND'
             ? fail(res, 404, r.code, r.error)

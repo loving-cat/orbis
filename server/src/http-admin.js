@@ -59,6 +59,7 @@ export const ADMIN_ROUTE_TABLE = Object.freeze([
   { method: 'PUT', path: '/api/connections/:id/bots', level: 'defense', action: 'policy.change', nonce: 'policy', label: '分配应用连接给 Bot' },
   // 模型组里存 baseUrl + key：改了等于把请求发到别的地方
   { method: 'POST', path: '/api/model-groups', level: 'defense', action: 'secret.use', nonce: 'policy', label: '改模型组' },
+  { method: 'DELETE', path: '/api/model-groups/:id', level: 'defense', action: 'secret.use', nonce: 'policy', label: '删除模型组' },
   { method: 'PATCH', path: '/api/model-groups/:id', level: 'defense', action: 'secret.use', nonce: 'policy', label: '改模型组' },
   { method: 'PATCH', path: '/api/decision', level: 'defense', action: 'policy.change', nonce: 'policy', label: '改决策路由配置' },
   { method: 'PUT', path: '/api/decision', level: 'defense', action: 'policy.change', nonce: 'policy', label: '改决策路由配置' },

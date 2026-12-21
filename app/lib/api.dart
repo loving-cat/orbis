@@ -148,13 +148,13 @@ class Api {
     // 所以和改规矩同一档：要 nonce，也要进审计。
     if (m == 'PATCH' && path == '/api/desktop-settings') return 'policy';
     if (m == 'PUT' && path == '/api/hooks') return 'hooks';
+    if (m == 'POST' && path == '/api/mcp/test') return null;
     if (isPath('/api/mcp') && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) return 'mcp';
     if (m == 'POST' && path == '/api/local-capabilities/import') return 'import';
     if (m == 'POST' && path == '/api/files/delete') return 'files';
     if (m == 'DELETE' && isPath('/api/files')) return 'files';
     if (isPath('/api/model-groups') && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) {
-      // 试连（/test）不需要 nonce
-      if (!path.endsWith('/test')) return 'policy';
+      return m == 'POST' && path == '/api/model-groups/test' ? null : 'policy';
     }
     if (isPath('/api/decision') && (m == 'PATCH' || m == 'PUT')) return 'policy';
     if (isPath('/api/skills') && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) return 'policy';
