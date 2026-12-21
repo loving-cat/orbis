@@ -68,7 +68,7 @@ export function idleCompactionBlocked(runner, roomId, key, entry) {
 /** 若该私聊会话正在做后台空闲压缩，立即请它让路并返回 true（避免被误路由进忙碌全双工分支）。 */
 export function yieldDmCompactionIfActive(runner, roomId, botId) {
   const entry = runner?.sessions?.get?.(sessionKey(roomId, botId));
-  if (!entry?.compactingOnly) return false;
+  if (!entry?.compactingOnly || typeof entry.yieldCompaction !== 'function') return false;
   entry.yieldCompaction?.();
   return true;
 }
@@ -150,7 +150,7 @@ export async function compactWhenIdle(runner, roomId, botId) {
         targetRecentTokens: budget * 0.4,
       });
       if (res?.compacted) log(`【${bot.name}】后台压缩完成（预算 ${budget}）`);
-      return { started: true, yielded: controller.signal.aborted, ...res };
+      return { started: true, ...res, yielded: Boolean(res?.yielded || controller.signal.aborted) };
     } finally {
       runner.bus?.off?.('event', onEvent);
       entry.yieldCompaction = null;

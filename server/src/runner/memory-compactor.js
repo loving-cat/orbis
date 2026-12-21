@@ -405,7 +405,6 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
     }
   } finally {
     clearInterval(beat);
-    entry.compactingOnly = false;
     try {
       if (slotHeld) {
         if (session.isCompacting || signal?.aborted) await session.abortCompaction?.();
@@ -413,6 +412,7 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
         await session.abort?.();
       }
     } catch {} finally {
+      if (!slotHeld) entry.compactingOnly = false;
       bgTicket?.release?.();
     }
   }

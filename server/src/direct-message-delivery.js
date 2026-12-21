@@ -10,7 +10,7 @@ export async function deliverDirectInput({ prepare, run, getEntry, queue, accept
   while (result?.code === 'SESSION_BUSY') {
     checkCancelled();
     const entry = getEntry();
-    if (entry?.compactingOnly) {
+    if (entry?.compactingOnly && typeof entry.yieldCompaction === 'function') {
       entry.yieldCompaction?.();
       const deadline = Date.now() + 5000;
       while (getEntry()?.compactingOnly && Date.now() < deadline) {
