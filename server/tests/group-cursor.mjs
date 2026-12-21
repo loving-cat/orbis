@@ -445,14 +445,6 @@ await test('★ 受管群提示词禁用 [PASS]；mainbot 给团队成员派活�
   }
 });
 
-let failed = 0;
-for (const r of results) {
-  if (r.ok) console.log(`  ✓ ${r.name}`);
-  else {
-    failed++;
-    console.log(`  ✗ ${r.name}\n      ${r.err}`);
-  }
-}
 // ---------------------------------------------------------------------------
 // ⑤ 用户直接点名时，提示词不许诱导 [PASS]（Mac 实机 UX-3 根因 3）
 // ---------------------------------------------------------------------------
@@ -477,6 +469,94 @@ await test('⑤ 用户直接点名 → 成员提示词要求给出可见回应�
   assert.match(delegated, /不需要你出手就只输出 \[PASS\]/);
 });
 
+// ---------------------------------------------------------------------------
+// ⑥ 受管轮的游标：只推进到「送进提示的水位」，执行期间的新消息下一轮还读得到
+// ---------------------------------------------------------------------------
+const { runManagedOnce } = await import('../src/runner/managed-once.js');
+const { createAttemptBuilder } = await import('../src/runner/turn-attempt.js');
+
+/** runManagedOnce 只用这几样：store / dispatching / sessions / managedInflight / run */
+function managedRunner(run) {
+  return { store, dispatching: new Set(), sessions: new Map(), managedInflight: new Map(), run };
+}
+
+function managedDept(tag) {
+  const lead = store.createBot({ name: `受管组长${tag}`, persona: '统筹' });
+  const dev = store.createBot({ name: `受管开发${tag}`, persona: '写代码' });
+  const room = store.createGroup({ name: `受管部门${tag}`, botIds: [lead.id, dev.id], leadBotId: lead.id });
+  const say = (text, authorType = 'user') => store.appendMessage({
+    roomId: room.id, authorType, ...(authorType === 'bot' ? { authorId: dev.id, authorName: dev.name } : {}), text, status: 'done',
+  });
+  return { lead, dev, room, say };
+}
+
+const ctxOf = (botId) => ({ taskRunId: 'tr_cursor', revision: 1, attemptId: 'a_cursor', botId });
+
+await test('★ ⑥ 受管轮跑完只推进到水位：执行期间用户/队友新发的消息，下一轮还读得到', async () => {
+  const { lead, room, say } = managedDept('W');
+  const before = say('开工前的要求：做导出');
+  const runner = managedRunner(async () => {
+    // 受管轮可能跑十几分钟：执行期间群里又来了新消息
+    say('执行期间用户补充：导出要带表头');
+    say('开发：我先把接口定了', 'bot');
+    return { ok: true, text: '收到', messageId: 'm_x', delivered: true };
+  });
+  const res = await runManagedOnce(runner, { room, botId: lead.id, managedContext: ctxOf(lead.id), openerText: '任务目标：做导出' });
+  assert.equal(res.delivered, true);
+  assert.equal(store.seenCursor(room.id, lead.id), before.id, '游标只该推到送进提示的最后一条');
+  const fresh = transcriptFor(room.id, lead.id);
+  assert.ok(fresh.some((m) => /导出要带表头/.test(m.text)), '执行期间用户的补充下一轮必须还在');
+  assert.ok(fresh.some((m) => /先把接口定了/.test(m.text)), '执行期间队友的消息下一轮必须还在');
+  assert.ok(!fresh.some((m) => m.id === before.id), '已经送过的那条不再重发');
+});
+
+await test('⑥ 分身 / 备用模型 / worktree 泳道、没送达的：游标都不动', async () => {
+  for (const extra of [{ cloneId: 'c1' }, { modelOverride: 'x/y' }, { workDir: 'D:/wt' }, { notDelivered: true }]) {
+    const { lead, room, say } = managedDept(`L${Object.keys(extra)[0]}`);
+    say('一条要求');
+    const runner = managedRunner(async () => (extra.notDelivered
+      ? { ok: false, code: 'SESSION_BUSY', error: '会话正在忙' }
+      : { ok: true, text: 'ok', delivered: true }));
+    const { notDelivered, ...opts } = extra;
+    await runManagedOnce(runner, { room, botId: lead.id, managedContext: ctxOf(lead.id), openerText: '目标', ...opts });
+    assert.equal(store.seenCursor(room.id, lead.id), null, `${JSON.stringify(extra)}：主会话没见过这些记录，游标不能推`);
+    void notDelivered;
+  }
+});
+
+await test('⑥ 只进不退：执行期间游标被旁观推进得更远，跑完不回拉', async () => {
+  const { lead, room, say } = managedDept('M');
+  say('第一条');
+  const runner = managedRunner(async () => {
+    const later = say('执行期间的新消息');
+    store.setCursor(room.id, lead.id, later.id); // 例如一轮普通群聊结束时把旁观者推到了最后
+    return { ok: true, text: 'ok', delivered: true };
+  });
+  await runManagedOnce(runner, { room, botId: lead.id, managedContext: ctxOf(lead.id), openerText: '目标' });
+  const last = store.listMessages(room.id).at(-1);
+  assert.equal(store.seenCursor(room.id, lead.id), last.id);
+});
+
+await test('⑥ delivered 只出现在受管结果里：非受管原样返回、受管未送达不带', () => {
+  const managed = { kind: 'managed', context: { taskRunId: 't', revision: 1, attemptId: 'a', botId: 'b' } };
+  const fakeRunner = { store: { state: { approvals: [] } } };
+  let delivered = false;
+  const plain = createAttemptBuilder({ runner: fakeRunner, managed: { kind: 'legacy' }, reports: null, roomId: 'r', botId: 'b', approvalsAtStart: new Set(), isDelivered: () => true });
+  assert.deepEqual(plain({ ok: true, text: 'x' }), { ok: true, text: 'x' }, '非受管轮次不能多出键');
+  const build = createAttemptBuilder({ runner: fakeRunner, managed, reports: null, roomId: 'r', botId: 'b', approvalsAtStart: new Set(), isDelivered: () => delivered });
+  assert.equal(build({ ok: false }).delivered, undefined, '没送达不带 delivered');
+  delivered = true;
+  assert.equal(build({ ok: true }).delivered, true);
+});
+
+let failed = 0;
+for (const r of results) {
+  if (r.ok) console.log(`  ✓ ${r.name}`);
+  else {
+    failed++;
+    console.log(`  ✗ ${r.name}\n      ${r.err}`);
+  }
+}
 console.log(`\n群聊游标与私信边界：${results.length - failed}/${results.length} 通过`);
 fs.rmSync(process.env.ORBIS_HOME, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

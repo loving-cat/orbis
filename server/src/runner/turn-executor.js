@@ -124,7 +124,7 @@ async function runWithLease(
   // 只有「真的跑完并落出回复」才值得评估注入的经验。
   // 429 / 超时 / 用户终止进的是 catch → finally，那时评估等于拿没跑通的对话给经验打分。
   let turnSucceeded = false;
-  let turnGroupInternal = false;
+  let turnGroupInternal = false, delivered = false; // delivered：提示已交给会话（受管群轮推进游标用）
   const approvalsAtStart = new Set(
     (runner.store.state.approvals ?? []).filter((a) => a.status === 'pending').map((a) => a.id),
   );
@@ -153,7 +153,7 @@ async function runWithLease(
   const newApproval = () => firstNewApproval({ runner, roomId, botId, approvalsAtStart });
   const reportWaiting = (kind) => reportWaitingOf(reports, kind);
   const withAttempt = createAttemptBuilder({
-    runner, managed, reports, roomId, botId, approvalsAtStart,
+    runner, managed, reports, roomId, botId, approvalsAtStart, isDelivered: () => delivered,
   });
 
   const capMs = runner.store.groupLimits().turnMaxMs;
@@ -734,7 +734,7 @@ async function runWithLease(
       checkCancelled();
       if (room.kind === 'group') entry.amendPhase = 'running';
       // 从这里开始算「等模型」：到第一个 message_update 为止（附件提取不算）
-      timing.beginWait(); idle.arm();
+      timing.beginWait(); idle.arm(); delivered = true;
       try {
         return images.length
           ? await entry.session.prompt(finalPrompt, { images })
@@ -751,7 +751,7 @@ async function runWithLease(
           if (entry.skillsInjected && skillsAdded.fps.length) {
             for (const fp of skillsAdded.fps) entry.skillsInjected.delete(fp);
           }
-          skillsAdded.fps = [];
+          skillsAdded.fps = []; delivered = false; // 排队投递也没成：提示没送达
           runner.restoreSideContext(roomId, botId, consumedSide.items);
           throw followErr;
         }

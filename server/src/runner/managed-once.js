@@ -9,7 +9,7 @@
  */
 import { log, newId } from '../util.js';
 import { STOP } from '../tasks/task-contract.js';
-import { composeGroupPrompt, departmentOf, transcriptFor } from '../group-prompt.js';
+import { composeGroupPrompt, departmentOf, isStrictlyAfter, transcriptFor } from '../group-prompt.js';
 import { sessionLaneKey } from './session-lanes.js';
 
 export async function runManagedOnce(runner, {
@@ -35,6 +35,9 @@ export async function runManagedOnce(runner, {
 
   const dept = departmentOf(room, runner.store);
   const fresh = transcriptFor(roomId, botId, undefined, { store: runner.store });
+  // ★ 水位：这次真正送进提示的最后一条记录。跑完只推进到这里 —— 受管轮可能跑十几分钟，
+  //   执行期间用户 / 队友新发进群的消息，下一轮还得读到（不能取跑完时的全群最新）。
+  const seenAtStart = fresh.at(-1)?.id ?? null;
   const prompt = composeGroupPrompt(room, bot, fresh, {
     isLead: botId === (dept.leadId ?? null),
     managed: true,
@@ -72,6 +75,12 @@ export async function runManagedOnce(runner, {
       modelOverride,
       workDir,
     });
+    // ★ 只有主泳道、且提示真的送达会话才推进：分身 / 备用模型 / worktree 跑的是内存会话，
+    //   主会话没见过这些记录；没送达（会话忙、配置切换中）更不能推。以前这里从不推进，
+    //   同一段记录每次受管尝试都整段重发（实测一个负责人会话里同一段 8k 记录重发了 48 次）。
+    if (res?.delivered === true && !cloneId && !modelOverride && !workDir) {
+      advanceCursorTo(runner.store, roomId, botId, seenAtStart);
+    }
     return res;
   } catch (err) {
     log('【' + room.name + '】受管单次执行异常：', err?.message || err);
@@ -86,4 +95,17 @@ export async function runManagedOnce(runner, {
     runner.dispatching.delete(key);
     if (managedTaskRun) runner.managedInflight.delete(managedTaskRun);
   }
+}
+
+/**
+ * 把游标推进到 messageId —— 只进不退：游标已经在它或它之后（例如执行期间一轮普通群聊
+ * 结束时把旁观者推到了最后），就不回拉，否则会把已读的消息再读一遍。
+ */
+export function advanceCursorTo(store, roomId, botId, messageId) {
+  if (!messageId) return false;
+  const current = store.seenCursor(roomId, botId);
+  if (current === messageId) return false;
+  if (current && !isStrictlyAfter(roomId, current, messageId, store)) return false;
+  store.setCursor(roomId, botId, messageId);
+  return true;
 }

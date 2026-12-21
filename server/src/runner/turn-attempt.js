@@ -66,9 +66,10 @@ export function reportWaiting(reports, kind) {
  * @param {string} p.botId
  * @param {Set<string>} p.approvalsAtStart
  * @param {() => number} p.now 时间戳（注入时钟，便于单测）
+ * @param {() => boolean} [p.isDelivered] 这一轮的提示是否已交给会话（受管群轮据此推进群聊游标）
  * @returns {(payload:object, facts?:object)=>object}
  */
-export function createAttemptBuilder({ runner, managed, reports, roomId, botId, approvalsAtStart, now = Date.now }) {
+export function createAttemptBuilder({ runner, managed, reports, roomId, botId, approvalsAtStart, now = Date.now, isDelivered = null }) {
   const isManaged = managed.kind === MANAGED.managed;
   const waitingOf = (kind) => reportWaiting(reports, kind);
   const newApproval = () => firstNewApproval({ runner, roomId, botId, approvalsAtStart });
@@ -111,6 +112,7 @@ export function createAttemptBuilder({ runner, managed, reports, roomId, botId, 
       ...(plan.emit ? { attemptEvent: plan.event } : {}),
       ...(plan.emit ? {} : { attemptEventSkipped: plan.reason }),
       ...(plan.waiting ? { waiting: plan.waiting } : {}),
+      ...(isDelivered?.() === true ? { delivered: true } : {}),
     };
   };
 }

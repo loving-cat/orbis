@@ -1171,6 +1171,54 @@ await test('★ 硬中断·零产出（没调工具也没正文）→ 文案说�
   assert.match(res.error, /未能收口/);
 });
 
+await test('★ 受管群轮端到端：执行器标 delivered，游标只推进到送进提示的水位', async () => {
+  const { runner, room, lead } = setupGroup([
+    async ({ emit }) => {
+      begin(emit);
+      // 执行期间用户又补了一句：下一轮必须还读得到
+      store.appendMessage({ roomId: room.id, authorType: 'user', text: '执行期间补充：要带表头', status: 'done' });
+      reply(emit, '收到，按计划推进');
+    },
+  ]);
+  const before = store.appendMessage({ roomId: room.id, authorType: 'user', text: '开工前的要求', status: 'done' });
+  seq += 1;
+  const id = `tr_wm_${seq}`;
+  const built = createTaskRun({
+    id, requestId: `rq_wm_${seq}`, requesterId: 'local', at: Date.now(),
+    origin: { roomId: room.id },
+    owner: { leadBotId: lead.id, roomKind: 'group', departmentId: room.id },
+    budget: { maxRuns: null },
+    goal: { requirement: '做导出', verification: [{ id: 'c1', kind: 'expert', description: '已交付' }] },
+  });
+  assert.equal(built.ok, true, built.text);
+  await store.taskRuns.acceptRequest({ requesterId: 'local', requestId: `rq_wm_${seq}`, fingerprint: `fp_wm_${seq}`, build: () => built.taskRun, at: Date.now() });
+  const attemptId = `a_${id}_1`;
+  let raw = null;
+  await runManagedAttempt({
+    taskRuns: store.taskRuns, taskRun: store.taskRuns.read(id).taskRun, taskRunId: id, attemptId, botId: lead.id, revision: 1,
+    settleEvent: async (event) => {
+      const out = await store.taskRuns.mutate(id, {
+        mutate: (cur) => {
+          const reduced = reduceTaskRun(cur, { ...event, sequence: cur.sequence + 1 });
+          return reduced.ok ? reduced.taskRun : { __reject: reduced };
+        },
+      });
+      return out.ok ? { ok: true, taskRun: out.taskRun } : { ok: false, code: out.code, text: out.text };
+    },
+    execute: async () => {
+      raw = await runner.runRound(room.id, {
+        openerText: '任务目标：做导出', kickoff: true,
+        managedContext: { taskRunId: id, revision: 1, attemptId, botId: lead.id },
+      });
+      return raw;
+    },
+  });
+  assert.equal(raw?.delivered, true, `执行器要标 delivered，实际 ${JSON.stringify(raw && { ok: raw.ok, code: raw.code })}`);
+  assert.equal(store.seenCursor(room.id, lead.id), before.id, '游标只推进到开跑时送进提示的那一条');
+  const { transcriptFor } = await import(src('group-prompt.js'));
+  assert.ok(transcriptFor(room.id, lead.id).some((m) => /执行期间补充/.test(m.text)), '执行期间的新消息下一轮还要在');
+});
+
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
 }
