@@ -213,6 +213,9 @@ void main() {
       matching: find.text('保存'),
     );
     await tester.ensureVisible(save);
+    // 数据目录较长会让标题换行，等待滚动后的布局完成再核对点击位置。
+    await tester.pumpAndSettle();
+    expect(save.hitTestable(), findsOneWidget);
     await tester.tap(save);
     await tester.pump();
     expect(state.userName, 'Nova');
