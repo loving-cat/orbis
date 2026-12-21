@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/api.dart';
 import 'package:pi_bot/discovery.dart';
 import 'package:pi_bot/pinned_http.dart';
 import 'package:pi_bot/scope.dart';
@@ -27,6 +28,8 @@ class _State extends AppState {
 
   @override
   Future<void> refresh() async {}
+  @override
+  Future<void> loadOnboarding() async {}
   @override
   void connect() {
     connections++;
@@ -150,11 +153,26 @@ void main() {
       () => MockClient((request) async {
         calls.add(request);
         expect((HttpOverrides.current as FingerprintPin).fingerprint, pin);
+        if (request.url.path == '/api/state') {
+          expect(request.headers['authorization'], 'Bearer fixture-device');
+          return http.Response(
+            jsonEncode({
+              'server': {},
+              'bots': [],
+              'rooms': [],
+              'pendingConfirmationIds': [],
+            }),
+            200,
+          );
+        }
         return http.Response(jsonEncode({'token': 'fixture-device'}), 200);
       }),
     );
-    expect(calls.single.url.toString(), '$url/api/pair');
-    expect(jsonDecode(calls.single.body)['code'], '012345');
+    expect(calls.map((r) => r.url.toString()), [
+      '$url/api/pair',
+      '$url/api/state',
+    ]);
+    expect(jsonDecode(calls.first.body)['code'], '012345');
     expect(state.serverFingerprint, pin);
     expect(state.connections, 1);
     final prefs = await SharedPreferences.getInstance();
@@ -228,6 +246,75 @@ void main() {
       () => MockClient((req) async {
         if (req.method == 'POST')
           return http.Response(jsonEncode({'id': 'a' * 32}), 200);
+        return approval.future;
+      }),
+    );
+  });
+
+  testWidgets('等待审批期间切换连接，旧主机批准不会触发凭据验证', (tester) async {
+    final approval = Completer<http.Response>();
+    final old = HttpOverrides.current;
+    var reads = 0;
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          AppScope(
+            state: state,
+            child: MaterialApp(
+              theme: PB.theme(),
+              home: PairScreen(
+                discovery: () async => [
+                  DiscoveredHost(
+                    name: 'desk',
+                    hostname: 'desk',
+                    version: '2.1.4',
+                    port: 8787,
+                    urls: const [url],
+                    pairing: true,
+                    approve: true,
+                    fingerprint: pin,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('desk'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('请求连接'));
+        await tester.tap(find.text('请求连接'));
+        await tester.pump();
+        await tester.pump();
+        final current = Api('https://new.example.invalid', 'new');
+        state.api = current;
+        approval.complete(
+          http.Response(
+            jsonEncode({'status': 'approved', 'token': 'fixture-late'}),
+            200,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(state.connections, 0);
+        expect(reads, 0);
+        expect(state.api, same(current));
+        expect(HttpOverrides.current, same(old));
+      },
+      () => MockClient((req) async {
+        if (req.method == 'POST')
+          return http.Response(jsonEncode({'id': 'a' * 32}), 200);
+        if (req.url.path == '/api/state') {
+          reads++;
+          return http.Response(
+            jsonEncode({
+              'server': {},
+              'bots': [],
+              'rooms': [],
+              'pendingConfirmationIds': [],
+            }),
+            200,
+          );
+        }
         return approval.future;
       }),
     );

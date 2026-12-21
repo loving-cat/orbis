@@ -36,7 +36,6 @@ class _PairScreenState extends State<PairScreen> {
   bool _busy = false;
   String? _error;
 
-  /// 手机端：广播发现的附近主机
   List<DiscoveredHost> _hosts = const [];
   bool _scanning = false;
   DiscoveredHost? _picked;
@@ -108,8 +107,9 @@ class _PairScreenState extends State<PairScreen> {
     final host = _picked;
     if (host == null || _busy) return;
     final state = AppScope.read(context);
-    final generation = ++_approvalGeneration;
-    bool current() => mounted && generation == _approvalGeneration;
+    final client = state.api, generation = ++_approvalGeneration;
+    bool active() => mounted && generation == _approvalGeneration;
+    bool current() => active() && identical(state.api, client) && ModalRoute.of(context)?.isCurrent == true;
     setState(() {
       _busy = true;
       _phase = _PairPhase.sending;
@@ -138,9 +138,9 @@ class _PairScreenState extends State<PairScreen> {
           host.url,
           result.token!,
           device: _deviceController.text.trim(),
-          fingerprint: host.fingerprint,
+          fingerprint: host.fingerprint, stillCurrent: current,
         );
-        if (mounted) Navigator.of(context).maybePop();
+        if (mounted && active() && state.serverUrl == normalizeBaseUrl(host.url) && state.token == result.token) Navigator.of(context).maybePop();
         return;
       }
       setState(() {
@@ -154,7 +154,7 @@ class _PairScreenState extends State<PairScreen> {
         _error = err is ApiException ? err.message : '$err';
       });
     } finally {
-      if (current()) setState(() => _busy = false);
+      if (active()) setState(() { _busy = false; _phase = _PairPhase.idle; });
     }
   }
 
@@ -209,7 +209,7 @@ class _PairScreenState extends State<PairScreen> {
           _urlController.text,
           _secretController.text,
           device: _deviceController.text,
-          fingerprint: fingerprint,
+          fingerprint: fingerprint, stillCurrent: () => mounted && ModalRoute.of(context)?.isCurrent == true,
         );
       } else {
         await state.pairWithCode(

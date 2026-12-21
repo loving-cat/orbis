@@ -244,7 +244,7 @@ class _OrbisAppState extends State<OrbisApp>
       // ★ 自动登录只给 debug 构建：`--dart-define` 打进去的 token 会留在发行包里，
       //   万一有人照着开发文档给正式包传了参数，就等于把凭据写进了安装包。
       if (kDebugMode && _devUrl.isNotEmpty && _devToken.isNotEmpty && !_state.paired) {
-        _state.useToken(_devUrl, _devToken, device: 'dev-shell');
+        unawaited(_state.useToken(_devUrl, _devToken, device: 'dev-shell').catchError((Object _) {}));
       }
       // 启动完成后延后检查一次更新，并开启 6h 静默复查（点亮前台提示条不弹窗）。
       _updatePoller.start();
@@ -838,7 +838,7 @@ class _Root extends StatelessWidget {
       );
       if (match.isNotEmpty) return HomeShell(initialRoomId: match.first.id);
     }
-    return const HomeShell();
+    return HomeShell(key: ValueKey(state.connectionEpoch));
   }
 }
 

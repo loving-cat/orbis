@@ -336,6 +336,21 @@ class BrowserPaneState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 换机时旧附件链接和导航历史可能含原主机的访问凭据。
+  void resetForServer() {
+    _open = false;
+    _url = _title = _fileName = '';
+    _fileRequest = null;
+    _lastFile = null;
+    _kind = PaneContentKind.web;
+    _nativeViewer = false;
+    _history.clear();
+    _historyIndex = -1;
+    _navigationRevision++;
+    activity.clear();
+    notifyListeners();
+  }
+
   void close() {
     if (!_open) return;
     _open = false;

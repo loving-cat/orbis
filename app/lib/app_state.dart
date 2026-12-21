@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show HttpOverrides, Platform;
+
+import 'package:http/http.dart' as http;
 
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -40,6 +42,7 @@ import 'update_info.dart';
 import 'typing_restore.dart';
 
 part 'room_activity.dart';
+part 'server_connection.dart';
 part 'bot_roster.dart';
 part 'settings_writer.dart';
 
@@ -312,6 +315,7 @@ class AppState extends ChangeNotifier {
     if (client == null) return;
     try {
       final json = await client.get('/api/confirmations');
+      if (!_settingsCurrent(client)) return;
       final list = (json['confirmations'] as List?) ?? const [];
       final now = DateTime.now().millisecondsSinceEpoch;
       _pendingConfirmationIds = collectPendingConfirmationIds(list, now);
@@ -384,8 +388,10 @@ class AppState extends ChangeNotifier {
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
+      final base = prefs.getString(_kUrl), credential = prefs.getString(_kToken);
       for (final entry in decoded.entries) {
-        final key = entry.key?.toString() ?? '';
+        final raw = entry.key?.toString() ?? '';
+        final key = raw.startsWith('remote:') ? raw : _draftAddress(base, credential, raw);
         final value = entry.value?.toString() ?? '';
         if (key.isNotEmpty && value.isNotEmpty) _drafts[key] = value;
       }
@@ -409,19 +415,20 @@ class AppState extends ChangeNotifier {
   }
 
   /// 读取某会话的草稿；没有返回空串。
+  String _draftKey(String id) => localMode ? id : _draftAddress(serverUrl, token, id);
   String draftFor(String roomId) =>
-      _privateDrafts[(_serviceIdentity, roomId)] ?? _drafts[roomId] ?? '';
+      _privateDrafts[(_serviceIdentity, roomId)] ?? _drafts[_draftKey(roomId)] ?? '';
 
   /// 保存某会话草稿；空内容即删除，避免留一堆空串。
   void setDraft(String roomId, String text) {
     if (draftFor(roomId) == text) return;
     final key = (_serviceIdentity, roomId);
-    _drafts.remove(roomId);
+    _drafts.remove(_draftKey(roomId));
     _privateDrafts.remove(key);
     if (keepCredentialInMemory(text, desktopSettings['privacyMasking'])) {
       _privateDrafts[key] = text;
     } else if (text.isNotEmpty) {
-      _drafts[roomId] = text;
+      _drafts[_draftKey(roomId)] = text;
     }
     // 防抖：输入每个字符都写盘既费电又没必要。
     //
@@ -502,7 +509,8 @@ class AppState extends ChangeNotifier {
 
   /// 部门规矩（危险动作 / 交付要附证据）。
   /// 服务端一直在收，这里提供界面入口，否则 bot 跑命令无从约束。
-  Map<String, dynamic> policy = const {
+  Map<String, dynamic> policy = _initialPolicy;
+  static const _initialPolicy = <String, dynamic>{
     'dangerous': 'allow',
     'requireProof': false,
   };
@@ -512,7 +520,8 @@ class AppState extends ChangeNotifier {
   /// 默认关闭。开着的时候一部分"小判断"会走决策模型而不是完整推理，
   /// 关着就一切照旧 —— 所以这个开关**不是必须配的**，
   /// 界面不能因为它没配就拦着用户干活。
-  Map<String, dynamic> decision = const {
+  Map<String, dynamic> decision = _initialDecision;
+  static const _initialDecision = <String, dynamic>{
     'enabled': false,
     // 默认走 TypeSafe 官方：地址和模型名固定，用户只填 key
     'mode': 'typesafe',
@@ -769,6 +778,7 @@ class AppState extends ChangeNotifier {
       onboardingLoaded = true;
       _notify();
     } catch (err) {
+      if (!_settingsCurrent(client)) return;
       // 首启页拉失败不该拦住用户用 App：界面上少一页引导，不是“坏了”。
       lastError = '首次授权页加载失败：$err';
       onboardingLoaded = true;
@@ -1369,34 +1379,17 @@ class AppState extends ChangeNotifier {
     final base = normalizeBaseUrl(url);
     final credential = await redeemPairingCode(base, code, device ?? deviceName, fingerprint);
     if (_disposed || !identical(api, previous) || stillCurrent?.call() == false) return;
-    await useToken(base, credential, device: device, fingerprint: fingerprint);
+    await useToken(base, credential, device: device, fingerprint: fingerprint, stillCurrent: stillCurrent);
   }
 
-  Future<void> useToken(
-    String url,
-    String rawToken, {
-    String? device,
-    String? fingerprint,
-  }) async {
-    serverUrl = normalizeBaseUrl(url);
-    token = rawToken.trim();
-    localMode = token!.isEmpty;
-    if (device != null && device.isNotEmpty) deviceName = device;
-    // 指纹先装上再发请求：握手就发生在下一行 Api 调用里
-    if (fingerprint != null) {
-      serverFingerprint = fingerprint;
-      installPinnedFingerprint(fingerprint);
-    }
-    api = Api(serverUrl!, token);
-      taskRuns.bindApi(api);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kUrl, serverUrl!);
-    await prefs.setString(_kToken, token!);
-    await prefs.setString(_kFingerprint, serverFingerprint);
-    await prefs.setString(_kDevice, deviceName);
-    await refresh();
-    connect();
-  }
+  int _switchRequest = 0;
+  int _connectionEpoch = 0;
+  int get connectionEpoch => _connectionEpoch;
+  Future<void>? _connectionSave;
+
+  Future<void> useToken(String url, String rawToken, {
+    String? device, String? fingerprint, bool Function()? stillCurrent,
+  }) => _switchRemote(url, rawToken, device: device, fingerprint: fingerprint, stillCurrent: stillCurrent);
 
   /// 某个房间的任务（未完成在前、置顶优先）
   List<TaskItem> tasksFor(String roomId) {
@@ -1417,6 +1410,7 @@ class AppState extends ChangeNotifier {
     if (client == null) return;
     try {
       final res = await client.get('/api/tasks');
+      if (!_settingsCurrent(client)) return;
       tasks = ((res['tasks'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(TaskItem.fromJson)
@@ -1432,26 +1426,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> updateTask(String id, Map<String, dynamic> patch) async {
-    try {
-      final res = await api?.patch('/api/tasks/$id', patch);
-      final task = res?['task'];
-      if (task is Map) {
-        final parsed = TaskItem.fromJson(task.cast<String, dynamic>());
-        final idx = tasks.indexWhere((t) => t.id == parsed.id);
-        tasks = [...tasks];
-        if (idx >= 0) {
-          tasks[idx] = parsed;
-        } else {
-          tasks.add(parsed);
-        }
-        _notify();
-      }
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> updateTask(String id, Map<String, dynamic> patch) => _commitCurrent(
+    (client) => client.patch('/api/tasks/$id', patch), (res) {
+      final task = res['task'];
+      if (task is! Map<String, dynamic> || task['id'] != id) return;
+      final parsed = TaskItem.fromJson(task);
+      final idx = tasks.indexWhere((t) => t.id == parsed.id);
+      tasks = idx < 0 ? [...tasks, parsed] : ([...tasks]..[idx] = parsed);
+    },
+  );
 
   /// 从资料库删掉附件（一个或一批）。
   ///
@@ -1496,16 +1479,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteTask(String id) async {
-    try {
-      await api?.delete('/api/tasks/$id');
+  Future<void> deleteTask(String id) => _commitCurrent(
+    (client) => client.delete('/api/tasks/$id'), (_) {
       tasks = tasks.where((t) => t.id != id).toList();
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+    },
+  );
 
   /// 批准 / 拒绝一次危险动作（服务端会顺手让那个 bot 继续或记一条拒绝）
   Future<void> decideApproval(
@@ -1530,24 +1508,15 @@ class AppState extends ChangeNotifier {
   Future<void> decideConfirmation(
     String confirmationId, {
     required bool approve,
-  }) async {
-    final channel = isMobilePlatform ? 'device' : 'local';
-    try {
-      await api?.post(
-        '/api/confirmations/$confirmationId',
-        {'approve': approve},
-        channel,
-      );
+  }) => _commitCurrent(
+    (client) => client.post('/api/confirmations/$confirmationId',
+        {'approve': approve}, isMobilePlatform ? 'device' : 'local'),
+    (_) {
       lastError = null;
-      // ★ 乐观更新：先把本地这张卡和权威清单改掉，别等 WS 回包 ——
-      //   否则用户点完要盯着「待确认」角标再亮一两百毫秒，很像没点动。
+      // ★ 乐观更新：先把本地这张卡和权威清单改掉，别等 WS 回包。
       _applyConfirmationDecision(confirmationId, approve ? 'approved' : 'denied');
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+    },
+  );
 
   /// 把「这条确认已结论」落到本地：权威清单 + 所有房间里的卡片 meta。
   void _applyConfirmationDecision(String confirmationId, String decision) {
@@ -1575,8 +1544,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshAutomations() async {
     try {
-      final res = await api?.get('/api/automations');
-      automations = ((res?['automations'] as List?) ?? const [])
+      final client = api;
+      if (client == null) return;
+      final res = await client.get('/api/automations');
+      if (!_settingsCurrent(client)) return;
+      automations = ((res['automations'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(Automation.fromJson)
           .toList();
@@ -1619,16 +1591,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteAutomation(String id) async {
-    try {
-      await api?.delete('/api/automations/$id');
+  Future<void> deleteAutomation(String id) => _commitCurrent(
+    (client) => client.delete('/api/automations/$id'), (_) {
       automations = automations.where((a) => a.id != id).toList();
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+    },
+  );
 
   Future<void> runAutomationNow(String id) async {
     try {
@@ -1640,9 +1607,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
-    summaries = const []; // 切服/登出不能残留上一台服务器的浮窗
+    _switchRequest++;
+    await _connectionSave;
     disconnect();
     await Native.stopService();
+    if (_draftsLoaded) await _persistDrafts();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kUrl);
     await prefs.remove(_kToken);
@@ -1656,16 +1625,9 @@ class AppState extends ChangeNotifier {
     // 而且 `_fileLocalToken` 还会声称“手里这串是文件给的”，把新 token 挡在外面。
     localToken = '';
     _fileLocalToken = null;
-    devices = const [];
-    pairing = null;
+    _clearServerData();
     api = null;
     taskRuns.bindApi(null);
-    rooms = const [];
-    bots = const [];
-    messages.clear();
-    _attachmentDeletions.bind(null);
-    serverInfo = null;
-    _summariesLoaded = false;
     _notify();
   }
 
@@ -1802,9 +1764,11 @@ class AppState extends ChangeNotifier {
 
   /// 拉 MCP 服务库
   Future<void> loadMcpServers() async {
-    if (api == null) return;
+    final client = api;
+    if (client == null) return;
     try {
-      final json = await api!.get('/api/mcp');
+      final json = await client.get('/api/mcp');
+      if (!_settingsCurrent(client)) return;
       mcpServers = ((json['servers'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => McpServer.fromJson(e.cast<String, dynamic>()))
@@ -1812,6 +1776,7 @@ class AppState extends ChangeNotifier {
       mcpLoaded = true;
       _notify();
     } catch (err) {
+      if (!_settingsCurrent(client)) return;
       lastError = 'MCP 库加载失败：$err';
       _notify();
     }
@@ -1958,21 +1923,23 @@ class AppState extends ChangeNotifier {
     if (!force && _summariesLoaded) return;
     final inFlight = _summariesInFlight;
     if (inFlight != null) return inFlight;
-    final future = _loadSummaries();
+    final future = _loadSummaries(api!);
     _summariesInFlight = future;
     try {
       await future;
     } finally {
-      _summariesInFlight = null;
+      if (identical(_summariesInFlight, future)) _summariesInFlight = null;
     }
   }
 
-  Future<void> _loadSummaries() async {
+  Future<void> _loadSummaries(Api client) async {
     try {
-      final json = await api!.get('/api/summaries');
+      final json = await client.get('/api/summaries');
+      if (!_settingsCurrent(client)) return;
       applySummaries((json['items'] as List?) ?? const []);
       _summariesLoaded = true;
     } catch (err) {
+      if (!_settingsCurrent(client)) return;
       lastError = '汇总加载失败：$err';
       _notify();
     }
@@ -2044,12 +2011,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadLessons() async {
-    if (api == null) return;
+    final client = api;
+    if (client == null) return;
     try {
-      final json = await api!.get('/api/lessons');
+      final json = await client.get('/api/lessons');
+      if (!_settingsCurrent(client)) return;
       applyLessons((json['lessons'] as List?) ?? const []);
       applyLessonEdges(json['edges'] as List?);
     } catch (err) {
+      if (!_settingsCurrent(client)) return;
       lastError = '经验库加载失败：$err';
       _notify();
     }
@@ -2246,7 +2216,8 @@ class AppState extends ChangeNotifier {
   final _settingVersions = <String, int>{};
   final _settingWrites = <String, int>{};
 
-  Future<void> refresh() async {
+  Future<void> refresh() => _loadState();
+  Future<void> _loadState({_ServerSnapshot? verified}) async {
     final client = api;
     if (client == null) return;
     final deletionVersion = _attachmentDeletions.version;
@@ -2254,49 +2225,37 @@ class AppState extends ChangeNotifier {
     final read = ++_settingSequence;
     bool current(String field) => !_settingWrites.containsKey(field) && (_settingVersions[field] ?? 0) < read;
     try {
-      final res = await client.get('/api/state');
-      if (_disposed || !identical(api, client)) return;
-      serverInfo = ServerInfo.fromJson(
-        (res['server'] as Map?)?.cast<String, dynamic>() ?? const {},
-      );
-      rooms = ((res['rooms'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(Room.fromJson)
-          .toList();
-      if (current('bots')) _applyRoster(res, read);
-      rooms.sort(_roomOrder);
+      final snapshot = verified ?? _ServerSnapshot(await client.get('/api/state'));
+      if (!_settingsCurrent(client)) return;
+      final res = snapshot.raw;
+      serverInfo = snapshot.info;
+      rooms = snapshot.rooms..sort(_roomOrder);
+      if (current('bots')) {
+        bots = snapshot.bots;
+        _settingVersions['bots'] = read;
+      }
       if (current('group')) {
-        modelGroups = ((res['modelGroups'] as List?) ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(ModelGroup.fromJson)
-            .toList();
+        modelGroups = snapshot.groups;
         modelGroupsLoaded = true;
         _settingVersions['group'] = read;
       }
-      // 用户自己叫什么（bot 用它称呼你）。漏了这句左上角就会退回显示服务端地址。
       if (current('user')) {
-        userName = ((res['user'] as Map?)?['name'] as String?)?.trim() ?? '';
+        userName = snapshot.userName;
         _settingVersions['user'] = read;
       }
       if (current('policy')) {
-        policy = ((res['policy'] as Map?) ?? const {'dangerous': 'allow', 'requireProof': false})
-            .cast<String, dynamic>();
+        policy = snapshot.policy;
         _settingVersions['policy'] = read;
       }
       if (current('limits')) {
-        groupLimits = ((res['groupLimits'] as Map?) ?? const {}).map(
-          (k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0),
-        );
+        groupLimits = snapshot.limits;
         _settingVersions['limits'] = read;
       }
       if (current('decision')) {
-        decision = ((res['decision'] as Map?) ?? decision).cast<String, dynamic>();
+        decision = snapshot.decision ?? decision;
         _settingVersions['decision'] = read;
       }
-      tasks = ((res['tasks'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(TaskItem.fromJson)
-          .toList();
+      tasks = snapshot.tasks;
       // 服务端发的权威待审批清单（老服务端没这个字段 → 保持 null 走回退）
       final approvalIds = res['pendingApprovalIds'];
       if (approvalIds is List) {
@@ -2310,17 +2269,7 @@ class AppState extends ChangeNotifier {
         // 老服务端：异步补一次（不阻塞首屏）
         unawaited(loadPendingConfirmations());
       }
-      final ctx = (res['context'] as Map?)?.cast<String, dynamic>() ?? const {};
-      contexts
-        ..clear()
-        ..addAll(
-          ctx.map(
-            (k, v) => MapEntry(
-              k,
-              ContextInfo.fromJson((v as Map).cast<String, dynamic>()),
-            ),
-          ),
-        );
+      contexts..clear()..addAll(snapshot.context);
       if (deletionVersion == _attachmentDeletions.version &&
           _invalidateAttachmentCache(res['attachmentDeletionRevision'])) {
         final open = _openRoomId;
@@ -2370,6 +2319,7 @@ class AppState extends ChangeNotifier {
     if (client == null) return;
     try {
       final res = await client.pendingPairRequests();
+      if (!_settingsCurrent(client)) return;
       pairRequests = ((res['requests'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(PairRequestHost.fromJson)
@@ -2752,19 +2702,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> resetSession(String roomId) async {
-    try {
-      await api?.post('/api/rooms/$roomId/reset');
+  Future<void> resetSession(String roomId) => _commitCurrent(
+    (client) => client.post('/api/rooms/$roomId/reset'), (_) {
       for (final m in messages[roomId] ?? const <Msg>[]) {
         _retireStreamTick(m.id);
       }
       messages[roomId] = [];
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+    },
+  );
 
   Future<Room?> createRoom(String name) async {
     return createGroup(name);
@@ -2777,51 +2722,16 @@ class AppState extends ChangeNotifier {
     String? leadBotId,
     /// 'open' = 全员群聊（新建群默认）；'lead' = 负责人统筹
     String? chatMode,
-  }) async {
-    try {
-      final res = await api?.post('/api/rooms', {
-        'name': name,
-        if (topic != null) 'topic': topic,
-        if (botIds != null) 'botIds': botIds,
-        if (leadBotId != null) 'leadBotId': leadBotId,
-        if (chatMode != null) 'chatMode': chatMode,
-      });
-      final room = Room.fromJson((res?['room'] as Map).cast<String, dynamic>());
-      final idx = rooms.indexWhere((r) => r.id == room.id);
-      if (idx >= 0) {
-        rooms = [...rooms]..[idx] = room;
-      } else {
-        rooms = [...rooms, room];
-      }
-      messages[room.id] = [];
-      _notify();
-      return room;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
-  }
+  }) => _openServerRoom('/api/rooms', {
+    'name': name,
+    if (topic != null) 'topic': topic,
+    if (botIds != null) 'botIds': botIds,
+    if (leadBotId != null) 'leadBotId': leadBotId,
+    if (chatMode != null) 'chatMode': chatMode,
+  });
 
   /// 拿到（或新建）和某个 bot 的私聊
-  Future<Room?> ensureDm(String botId) async {
-    try {
-      final res = await api?.post('/api/rooms/dm', {'botId': botId});
-      final room = Room.fromJson((res?['room'] as Map).cast<String, dynamic>());
-      final idx = rooms.indexWhere((r) => r.id == room.id);
-      if (idx >= 0) {
-        rooms = [...rooms]..[idx] = room;
-      } else {
-        rooms = [...rooms, room];
-      }
-      _notify();
-      return room;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
-  }
+  Future<Room?> ensureDm(String botId) => _openServerRoom('/api/rooms/dm', {'botId': botId});
 
   /// 改会话属性（置顶 / 隐藏 / 标为未读 / 改名）。
   /// 改完拉一次全量 —— 置顶会改变排序，只打补丁的话列表顺序会不对。
@@ -2963,17 +2873,12 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteRoom(String roomId) async {
-    try {
-      await api?.delete('/api/rooms/$roomId');
+  Future<void> deleteRoom(String roomId) => _commitCurrent(
+    (client) => client.delete('/api/rooms/$roomId'), (_) {
       rooms = rooms.where((r) => r.id != roomId).toList();
       messages.remove(roomId);
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+    },
+  );
 
   Future<Bot?> createBot({
     required String name,
@@ -3113,10 +3018,10 @@ class AppState extends ChangeNotifier {
       _presence = PresenceReporter(send: (p) { if (identical(_channel, channel)) channel.sink.add(jsonEncode(p)); }, onActivate: refreshVisibleRoom, initialVisible: _visible, initialRoomId: _openRoomId, initialSupported: false);
       _sub = channel.stream.listen(
         (raw) {
-          if (identical(api, client)) _onFrame(raw);
+          if (identical(api, client) && identical(_channel, channel)) _onFrame(raw);
         },
-        onError: (Object err) => _onClosed('$err'),
-        onDone: () => _onClosed('连接已断开'),
+        onError: (Object err) { if (identical(_channel, channel)) _onClosed('$err'); },
+        onDone: () { if (identical(_channel, channel)) _onClosed('连接已断开'); },
         cancelOnError: true,
       );
     } catch (err) {

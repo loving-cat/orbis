@@ -199,6 +199,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _input = TextEditingController();
   final _focus = FocusNode();
   AppState? _state;
+  late final int _connectionEpoch;
   late final ChatScrollFollow _scrollFollow;
   bool get _stick => _scrollFollow.following;
 
@@ -311,6 +312,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.didChangeDependencies();
     if (_state == null) {
       _state = AppScope.read(context);
+      _connectionEpoch = _state!.connectionEpoch;
       _state!.openRoom(widget.room.id);
       unawaited(_state!.loadMessages(widget.room.id));
       // 切换会话会销毁当前 ChatScreen；这里先接草稿监听，再恢复上次输入。
@@ -332,9 +334,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _saveDraft() {
-    _state?.setDraft(widget.room.id, _input.text);
+    if (_state?.connectionEpoch == _connectionEpoch) _state?.setDraft(widget.room.id, _input.text);
   }
-
   /// 保活栈里的「隐藏 ↔ 显示」切换。
   ///
   /// 隐藏：把挂在根 Overlay 上的任务浮层收掉（不收会留在别的房间上面）、
@@ -419,14 +420,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _state?.removeListener(_countIfScrolledUp);
     FocusManager.instance.removeListener(_onFocusChanged);
     // ★ 保活栈淘汰旧房间时，不能把**当前活跃房间**的 activeRoomId 清掉
-    if (_state?.activeRoomId == widget.room.id) _state?.openRoom(null);
+    if (_state?.connectionEpoch == _connectionEpoch && _state?.activeRoomId == widget.room.id) _state?.openRoom(null);
     _scrollFollow.dispose();
     _scroll.dispose();
     _input.removeListener(_absorbPastedPaths);
     _input.removeListener(_onInputTriggerChanged);
     _input.removeListener(_onInputTypingChanged);
     _input.removeListener(_saveDraft);
-    _state?.setDraft(widget.room.id, _input.text);
     _input.dispose();
     _focus.dispose();
     super.dispose();
