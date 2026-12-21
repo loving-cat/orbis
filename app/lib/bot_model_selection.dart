@@ -29,3 +29,26 @@ ModelSelectionSave botModelSelection(AppState state, Bot bot) {
     },
   );
 }
+
+final _thinkingSelections = ModelSelectionSaves();
+
+/// 每个 Bot 的思考档位独立排队。等待 updateBot 内的刷新完成，旧快照不能晚于下一笔写入。
+ModelSelectionSave botThinkingSelection(AppState state, Bot bot) {
+  final api = state.api;
+  final id = bot.id;
+  return _thinkingSelections.forBot(
+    scope: api ?? state,
+    botId: id,
+    initialValue: bot.thinking ?? '',
+    save: (level) async {
+      // 这笔可能在面板关闭或换服后才出队，不能把旧选择发给新服务。
+      if (!identical(state.api, api)) throw StateError('服务端已切换');
+      await state.updateBot(id, {'thinking': level});
+      // updateBot 内部处理请求失败，最终以花名册中已确认的档位为准。
+      if (!identical(state.api, api) || state.botById(id)?.thinking != level) {
+        throw StateError('思考等级保存未确认');
+      }
+      return level;
+    },
+  );
+}
