@@ -132,6 +132,7 @@ class AppState extends ChangeNotifier {
   set api(Api? next) {
     if (identical(_api, next)) return;
     _api = next;
+    _settingWrites.clear();
     _desktopRead++;
     _desktopChange++;
     desktopSettings = _initialDesktopSettings;
@@ -1667,8 +1668,6 @@ class AppState extends ChangeNotifier {
     _notify();
   }
 
-  // ---------------------------------------------------------------- HTTP
-
   // ---------------------------------------------------------------- 本机已装能力
 
   /// 扫描本机 pi 上已装的 skill / MCP（只读，不会改用户配置）
@@ -2244,6 +2243,7 @@ class AppState extends ChangeNotifier {
 
   int _settingSequence = 0;
   final _settingVersions = <String, int>{};
+  final _settingWrites = <String, int>{};
 
   Future<void> refresh() async {
     final client = api;
@@ -2251,7 +2251,7 @@ class AppState extends ChangeNotifier {
     final deletionVersion = _attachmentDeletions.version;
     // 读取期间有新的写入确认或推送时，旧快照不再覆盖对应设置。
     final read = ++_settingSequence;
-    bool current(String field) => (_settingVersions[field] ?? 0) < read;
+    bool current(String field) => !_settingWrites.containsKey(field) && (_settingVersions[field] ?? 0) < read;
     try {
       final res = await client.get('/api/state');
       if (_disposed || !identical(api, client)) return;
@@ -2346,7 +2346,6 @@ class AppState extends ChangeNotifier {
 
   /// 最近一次 /api/state 的结果（只用来判断「本机 token 填错了」）
   int? _lastRefreshStatus;
-
   /// 设置页用：当前配对码 / 二维码信息 / 已配对设备
   Future<void> loadPairingInfo() async {
     final client = api;

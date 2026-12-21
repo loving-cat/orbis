@@ -179,10 +179,15 @@ extension _SettingsWriter on AppState {
   Future<T?> _saveSetting<T extends Object>(
     String field,
     Future<_SettingsJson> Function(Api) send,
-    T? Function(_SettingsJson) apply,
+    T? Function(_SettingsJson, bool) apply,
   ) async {
     final client = api;
     if (client == null || _disposed) return null;
+    // 先占序号，既拦截保存前的 GET，也能识别期间收到的新推送。
+    final write = ++_settingSequence;
+    _settingVersions[field] = write;
+    _settingWrites[field] = write;
+    bool current() => _settingVersions[field] == write;
     try {
       final response = await send(client);
       if (!_settingsCurrent(client)) return null;
@@ -192,19 +197,22 @@ extension _SettingsWriter on AppState {
           payload is! _SettingsJson ||
           payload.isEmpty)
         return null;
-      final confirmed = apply(payload);
-      if (confirmed != null) {
+      final latest = current();
+      final confirmed = apply(payload, latest);
+      if (latest && confirmed != null) {
         _settingVersions[field] = ++_settingSequence;
         _notify();
       }
       return confirmed;
     } catch (_) {
-      if (_settingsCurrent(client)) {
+      if (_settingsCurrent(client) && current()) {
         // 不将可能含地址和凭据的网络异常写进状态。
         lastError = '无法保存设置，请检查连接后重试';
         _notify();
       }
       return null;
+    } finally {
+      if (_settingWrites[field] == write) _settingWrites.remove(field);
     }
   }
 
@@ -212,9 +220,10 @@ extension _SettingsWriter on AppState {
     final result = await _saveSetting(
       'user',
       (client) => client.patch('/api/user', {'name': name}),
-      (saved) {
+      (saved, current) {
         final value = saved['name'];
         if (value is! String || value.length > 40) return null;
+        if (!current) return userName == value.trim();
         userName = value.trim();
         return true;
       },
@@ -227,7 +236,7 @@ extension _SettingsWriter on AppState {
     final result = await _saveSetting(
       'policy',
       (client) => client.patchPolicy(patch),
-      (saved) {
+      (saved, current) {
         final clean = <String, dynamic>{};
         for (final key in [
           'dangerous',
@@ -246,6 +255,9 @@ extension _SettingsWriter on AppState {
           clean[key] = value;
         }
         if (patch.isEmpty || !patch.keys.every(clean.containsKey)) return null;
+        if (!current) {
+          return patch.keys.every((k) => jsonEncode(policy[k]) == jsonEncode(clean[k]));
+        }
         policy = {...policy, ...clean};
         return true;
       },
@@ -264,7 +276,7 @@ extension _SettingsWriter on AppState {
     final result = await _saveSetting(
       'limits',
       (client) => client.patch('/api/group-limits', patch),
-      (saved) {
+      (saved, current) {
         final clean = <String, int>{};
         for (final entry in bounds.entries) {
           if (!saved.containsKey(entry.key)) continue;
@@ -274,6 +286,7 @@ extension _SettingsWriter on AppState {
           clean[entry.key] = value;
         }
         if (patch.isEmpty || !patch.keys.every(clean.containsKey)) return null;
+        if (!current) return patch.keys.every((k) => groupLimits[k] == clean[k]);
         groupLimits = {...groupLimits, ...clean};
         return true;
       },
@@ -284,8 +297,8 @@ extension _SettingsWriter on AppState {
   Future<_SettingsJson?> _saveDecision(_SettingsJson patch) => _saveSetting(
     'decision',
     (client) => client.patch('/api/decision', patch),
-    (saved) {
-      if (saved.containsKey('apiKey') || patch.isEmpty) return null;
+    (saved, current) {
+      if (!current || saved.containsKey('apiKey') || patch.isEmpty) return null;
       final clean = <String, dynamic>{};
       for (final entry in saved.entries) {
         final value = entry.value;
@@ -337,7 +350,7 @@ extension _SettingsWriter on AppState {
       (client) => create
           ? client.post('/api/model-groups', patch)
           : client.patch('/api/model-groups/$id', patch),
-      (saved) {
+      (saved, current) {
         final rows = saved['models'];
         if (saved.containsKey('apiKey') ||
             rows is! List ||
@@ -367,6 +380,7 @@ extension _SettingsWriter on AppState {
         if (patch['apiKey'] case final String key
             when key.trim().isNotEmpty && !group.hasKey)
           return null;
+        if (!current) return null;
         final updated = [...modelGroups];
         final index = updated.indexWhere((entry) => entry.id == group.id);
         if (index < 0) {

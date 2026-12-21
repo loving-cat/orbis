@@ -297,6 +297,71 @@ void main() {
     expect(state.userName, 'Alex');
   });
 
+  test('保存发出后新的 WS 用户、策略和预算不能被迟到的确认覆盖', () async {
+    api.pending = Completer<void>();
+    api.responses.addAll({
+      '/api/user': {
+        'user': {'name': 'Old'},
+      },
+      '/api/policy': {
+        'policy': {'dangerous': 'ask'},
+      },
+      '/api/group-limits': {
+        'limits': {'maxRuns': 5},
+      },
+    });
+    final saves = [
+      state.saveUserName('Old'),
+      state.savePolicy({'dangerous': 'ask'}),
+      state.saveGroupLimits({'maxRuns': 5}),
+    ];
+    state.applyServerEvent({
+      't': 'user.updated',
+      'user': {'name': 'New'},
+    });
+    state.applyServerEvent({
+      't': 'policy.updated',
+      'policy': {'dangerous': 'deny'},
+    });
+    state.applyServerEvent({
+      't': 'groupLimits.updated',
+      'limits': {'maxRuns': 9},
+    });
+    api.pending!.complete();
+    final results = await Future.wait(saves);
+    expect(state.userName, 'New');
+    expect(state.policy['dangerous'], 'deny');
+    expect(state.groupLimits['maxRuns'], 9);
+    expect(results, [false, false, false]);
+  });
+
+  test('相同的推送先于 PATCH 到达可确认成功，保留推送中的其他字段', () async {
+    api.pending = Completer<void>();
+    api.responses['/api/group-limits'] = {
+      'limits': {'maxRuns': 5, 'maxSteps': 40},
+    };
+    final save = state.saveGroupLimits({'maxRuns': 5});
+    state.applyServerEvent({
+      't': 'groupLimits.updated',
+      'limits': {'maxRuns': 5, 'maxSteps': 80},
+    });
+    api.pending!.complete();
+    expect(await save, isTrue);
+    expect(state.groupLimits, {'maxRuns': 5, 'maxSteps': 80});
+  });
+
+  test('迟到的错误不能覆盖推送后的状态', () async {
+    api.pending = Completer<void>();
+    final save = state.saveUserName('Old');
+    state.applyServerEvent({
+      't': 'user.updated',
+      'user': {'name': 'New'},
+    });
+    api.pending!.complete();
+    expect(await save, isFalse);
+    expect(state.lastError, isNull);
+  });
+
   test('同时发起两次刷新，先完成的读取不阻止后一次采用更新的结果', () async {
     final first = Completer<void>();
     final second = Completer<void>();
