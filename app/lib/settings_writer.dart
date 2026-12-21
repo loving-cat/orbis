@@ -217,8 +217,6 @@ extension _SettingsWriter on AppState {
         if (patch['apiKey'] case final String key
             when key.trim().isNotEmpty && !group.hasKey)
           return null;
-        if (group.keyMasked.isNotEmpty && !group.keyMasked.contains('…'))
-          group.keyMasked = '';
         final updated = [...modelGroups];
         final index = updated.indexWhere((entry) => entry.id == group.id);
         if (index < 0) {

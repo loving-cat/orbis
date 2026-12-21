@@ -67,6 +67,29 @@ void main() {
     'keyMasked': 'a…b',
   };
 
+  test('读取和保存模型组时只显示服务端约定的密钥掩码', () async {
+    for (final mask in ['xy…', 'abcdef…1234']) {
+      expect(
+        ModelGroup.fromJson({...group('demo'), 'keyMasked': mask}).keyMasked,
+        mask,
+      );
+    }
+    for (final bad in [
+      'plaintext',
+      'prefix-too-long…1234',
+      'ab…cd…',
+      2,
+      null,
+    ]) {
+      final response = {...group('demo'), 'keyMasked': bad};
+      expect(ModelGroup.fromJson(response).keyMasked, '••••');
+      api.responses['/api/model-groups/demo'] = {'group': response};
+      expect(await state.saveModelGroup({...patch, 'id': 'demo'}), isNull);
+      expect(state.modelGroups.single.keyMasked, '••••');
+    }
+    expect(ModelGroup.fromJson({'id': 'none'}).keyMasked, isEmpty);
+  });
+
   test('PATCH 以已确认的规范化结果更新四类设置，不依赖第二次全量读取', () async {
     api.responses.addAll({
       '/api/user': {

@@ -851,11 +851,10 @@ class AskOption {
   );
 }
 
-/// 用户自己加的一个「模型组」—— 一套 baseUrl + key + 一组 modelId。
-///
-/// 服务端那份是真 key（不出服务端），这里拿到的 key 是**打码后的**，
-/// 只用来显示"有没有配"和"配的是哪个"。
+/// 模型组只接收服务端 maskKey 的两种掩码，其他值一律隐藏。
 class ModelGroup {
+  static final _mask = RegExp(r'^(?:[^…\s]{1,2}…|[^…\s]{6}…[^…\s]{4})$');
+
   ModelGroup({
     required this.id,
     required this.name,
@@ -874,15 +873,12 @@ class ModelGroup {
   String api;
   bool hasKey;
 
-  /// 形如 `sk-abc…xyzw`
-  String keyMasked;
+  final String keyMasked;
   List<ModelSpec> models;
   bool enabled;
 
-  /// 从本机已有配置带出来的内置组 —— 不给删
+  /// 本机内置组不能删除。
   final bool builtin;
-
-  /// 给模型选择器用：`<组id>/<模型id>` —— 和 pi 的 slug 格式一致
   String slugFor(String modelId) => '$id/$modelId';
 
   factory ModelGroup.fromJson(Map<String, dynamic> json) => ModelGroup(
@@ -891,7 +887,10 @@ class ModelGroup {
     baseUrl: json['baseUrl'] as String? ?? '',
     api: json['api'] as String? ?? 'openai-completions',
     hasKey: json['hasKey'] as bool? ?? false,
-    keyMasked: json['keyMasked'] as String? ?? '',
+    keyMasked: switch (json['keyMasked']) {
+      String mask when _mask.hasMatch(mask) => mask,
+      _ => json['hasKey'] == true ? '••••' : '',
+    },
     enabled: json['enabled'] as bool? ?? true,
     builtin: json['builtin'] as bool? ?? false,
     models: ((json['models'] as List?) ?? const [])
