@@ -14,9 +14,11 @@
  *    否则前面三条都是空中楼阁。
  */
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 
 import { queryAudit, summarizeAudit, filterAudit, toMillis, AUDIT_QUERY_MAX_LIMIT } from '../src/audit-query.js';
 import { createGrantGate } from '../src/grant-gate.js';
+import { createCapabilityService } from '../src/services/capability-service.js';
 
 let pass = 0;
 let fail = 0;
@@ -150,6 +152,154 @@ test('网关真的把 roomId 记进审计（按房间查得到）', () => {
   assert.equal(found.total, 1);
   assert.equal(found.items[0].result, 'deny');
   assert.equal(queryAudit(state.grantAudit, { roomId: '别的房间' }).total, 0);
+});
+
+const week = 7 * 24 * 60 * 60 * 1000;
+function withHistory(records, verify) {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: T0 });
+  const state = { grants: [{ id: 'preserve' }], grantAudit: records };
+  let saves = 0;
+  const store = { state, scheduleSave() { saves++; } };
+  const gate = createGrantGate({ store, currentPolicyRevision: () => 1 });
+  const api = createCapabilityService({ store });
+  try {
+    verify({ state, gate, api, saves: () => saves });
+    assert.deepEqual(state.grants, [{ id: 'preserve' }]);
+  } finally {
+    gate.stop();
+    mock.timers.reset();
+  }
+}
+
+test('满七天的授权判定在启动时清理，先后顺序和放行/拒绝不影响到期判断', () => {
+  withHistory([
+    { at: T0 - week + 1, id: 'recent', result: 'allow' },
+    { at: T0 - week - 1, id: 'old', result: 'deny' },
+    { at: T0 - week, id: 'exact', result: 'allow' },
+    { at: T0, id: 'latest', result: 'deny' },
+  ], ({ state, gate, saves }) => {
+    gate.start();
+    gate.start();
+    assert.deepEqual(state.grantAudit.map(row => row.id), ['recent', 'latest']);
+    assert.equal(state.grantAuditPrunedThrough, T0 - week);
+    assert.equal(saves(), 1);
+  });
+});
+
+test('空闲时也清理，查询、分页、统计和旧接口在定时器触发前就排除过期项', () => {
+  withHistory([
+    { at: T0 - week + 100, id: 'expired', result: 'deny' },
+    { at: T0, id: 'keep', result: 'allow' },
+  ], ({ state, gate, api, saves }) => {
+    gate.start();
+    mock.timers.tick(101);
+    assert.equal(api.queryAudit({ from: 1, limit: 1 }).total, 1);
+    assert.equal(api.queryAudit({ limit: 1 }).nextOffset, null);
+    assert.equal(api.auditSummary({}).total, 1);
+    assert.equal(api.auditSummary({ result: 'deny' }).total, 0);
+    assert.deepEqual(gate.recentAudit().map(x => x.id), ['keep']);
+    assert.equal(saves(), 0, '只读查询不写入');
+    mock.timers.tick(60000);
+    assert.equal(state.grantAudit.length, 1);
+    assert.equal(saves(), 1);
+    mock.timers.tick(60000);
+    assert.equal(saves(), 1, '没有记录到期则不落盘');
+    gate.stop();
+    mock.timers.tick(week);
+    assert.equal(state.grantAudit.length, 1, '停机释放定时器');
+    gate.start();
+    assert.equal(state.grantAudit.length, 0);
+    assert.equal(state.grantAuditPrunedThrough, T0);
+  });
+});
+
+test('写入判定也清理旧项，超过 500 条仍淘汰最早一条并记录边界', () => {
+  withHistory([{ at: T0 - week - 5, result: 'deny' }], ({ state, gate }) => {
+    const record = n => gate.check({
+      roomId: 'r' + n, subject: { botId: 'example' }, action: 'write_file',
+      targets: [{kind:'file',ref:'example.txt'}],
+    });
+    record(0);
+    assert.equal(state.grantAudit.length, 1);
+    assert.equal(state.grantAuditPrunedThrough, T0 - week - 5);
+    for (let i = 1; i <= 500; i++) {
+      mock.timers.tick(1);
+      record(i);
+    }
+    assert.equal(state.grantAudit.length, 500);
+    assert.equal(state.grantAudit[0].roomId, 'r1');
+    assert.equal(state.grantAudit.at(-1).roomId, 'r500');
+    assert.equal(state.grantAuditPrunedThrough, T0);
+  });
+});
+
+test('新库第 500 条没有触发裁剪，重启后不会误判成旧版满表', () => {
+  withHistory(Array.from({ length: 499 }, () => ({ at: T0 - 1 })), ({ gate, state, saves }) => {
+    gate.start();
+    gate.check({ subject: { botId: 'test' }, action: 'write_file', targets: [] });
+    assert.equal(state.grantAudit.length, 500);
+    assert.equal(state.grantAuditPrunedThrough, 0);
+    gate.stop();
+    gate.start();
+    assert.equal(saves(), 1);
+    assert.equal(state.grantAuditPrunedThrough, 0);
+  });
+});
+
+test('不合法的时间不能破坏清理或被当成可安全续跑的证据', () => {
+  withHistory([null, { at: 'not-a-date' }, { at: {} }, { at: T0 }], ({ gate, state }) => {
+    gate.start();
+    assert.deepEqual(state.grantAudit, [{ at: T0 }]);
+    assert.equal(state.grantAuditPrunedThrough, T0);
+  });
+});
+
+test('旧版日期和数字字符串在查询与恢复前统一为毫秒，不返回失真的时间', () => {
+  withHistory([{ at: new Date(T0).toISOString() }, { at: String(T0 - 1) }, { at: 1e40 }], ({ state, gate, api }) => {
+    assert.deepEqual(api.queryAudit().items.map(row => row.at), [T0, T0 - 1]);
+    gate.start();
+    assert.deepEqual(state.grantAudit.map(row => row.at), [T0, T0 - 1]);
+    assert.equal(state.grantAuditPrunedThrough, T0);
+  });
+  withHistory([{ at: String(T0) }], ({ state, gate, saves }) => {
+    gate.start();
+    assert.equal(state.grantAudit[0].at, T0);
+    assert.equal(saves(), 1);
+    assert.equal(state.grantAuditPrunedThrough, undefined);
+  });
+});
+
+test('损坏的记录集合必须留下不完整标记，旧库缺省则正常初始化', () => {
+  for (const invalid of [null, 'bad', {}]) {
+    withHistory(invalid, ({ state, gate, saves }) => {
+      gate.start();
+      assert.deepEqual(state.grantAudit, []);
+      assert.equal(state.grantAuditPrunedThrough, T0);
+      assert.equal(saves(), 1);
+    });
+    withHistory(invalid, ({ state, gate }) => {
+      gate.check({ subject: { botId: 'test' }, action: 'write_file', targets: [] });
+      assert.equal(state.grantAudit.length, 1);
+      assert.equal(state.grantAuditPrunedThrough, T0);
+    });
+  }
+  withHistory(undefined, ({ state, gate, saves }) => {
+    gate.start();
+    assert.equal(saves(), 0);
+    assert.equal(state.grantAuditPrunedThrough, undefined);
+  });
+});
+
+test('旧版满表迁移不假设此前记录完整，已知清理边界不能倒退', () => {
+  const rows = Array.from({ length: 500 }, (_, i) => ({ at: T0 - 500 + i }));
+  withHistory(rows, ({ gate, state }) => {
+    gate.start();
+    assert.equal(state.grantAudit.length, 500);
+    assert.equal(state.grantAuditPrunedThrough, T0 - 500);
+    state.grantAudit.push({ at: T0 - week - 1 });
+    mock.timers.tick(60000);
+    assert.equal(state.grantAuditPrunedThrough, T0 - 500);
+  });
 });
 
 console.log(`\naudit-query: ${pass} 通过 / ${fail} 失败`);

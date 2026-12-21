@@ -456,9 +456,8 @@ async function main() {
     log(`${signal} → 收工`);
     pairing.stop();
     discovery?.close?.();
-    try {
-      tlsServer?.close();
-    } catch {}
+    try { tlsServer?.close(); } catch {}
+    runner.grantGate.stop();
     scheduler.stop();
     clearInterval(housekeeping);
     runner.health?.stop();

@@ -25,6 +25,8 @@
  * 隔离失败不得静默转成宿主执行）。
  */
 import { randomUUID } from 'node:crypto';
+import { MAX_AUDIT } from './audit-query.js';
+import { createGrantAuditHistory } from './grant-audit.js';
 import { log } from './util.js';
 import {
   DENY,
@@ -34,9 +36,6 @@ import {
   TOOLS, actionForTool as catalogActionForTool, riskOf, needsTarget,
   targetsForTool as catalogTargetsForTool,
 } from './action-catalog.js';
-
-/** 审计里保留的最近条数（超出后落盘裁剪）。 */
-const MAX_AUDIT = 500;
 
 /** 授权记录保留上限。 */
 const MAX_GRANTS = 500;
@@ -89,10 +88,7 @@ export function createGrantGate({
     if (!Array.isArray(store.state.grants)) store.state.grants = [];
     return store.state.grants;
   };
-  const audits = () => {
-    if (!Array.isArray(store.state.grantAudit)) store.state.grantAudit = [];
-    return store.state.grantAudit;
-  };
+  const history = createGrantAuditHistory(store);
 
   /**
    * 按 id 取一条授权。
@@ -121,8 +117,7 @@ export function createGrantGate({
    * 这里**只记摘要**，不记原始参数 —— 参数可能是密码或私钥。
    */
   function audit({ grantId = null, subject = null, action, targets = [], result, code = '', detail = '', risk = null, roomId = null }) {
-    const list = audits();
-    list.push({
+    return history.append({
       id: randomUUID(),
       at: Date.now(),
       // ★ 记房间（T2.10 审计检索）：没有它就只能按 bot 查，而"哪个群里的谁做了什么"
@@ -138,11 +133,6 @@ export function createGrantGate({
       code,
       detail: String(detail ?? '').slice(0, 300),
     });
-    if (list.length > MAX_AUDIT) list.splice(0, list.length - MAX_AUDIT);
-    try {
-      store.scheduleSave?.();
-    } catch { /* 审计写不进去不该挡住主流程，但下面会返回结果 */ }
-    return list[list.length - 1];
   }
 
   /**
@@ -443,6 +433,7 @@ export function createGrantGate({
   let startedListener = null;
 
   function start() {
+    history.start();
     if (startedListener || !busSource || typeof busSource.on !== 'function' || !syncGrantsFn) return;
     startedListener = (ev) => {
       if (ev?.t !== 'bot.updated') return;
@@ -453,6 +444,7 @@ export function createGrantGate({
   }
 
   function stop() {
+    history.stop();
     if (!startedListener || !busSource?.off) return;
     busSource.off('event', startedListener);
     startedListener = null;
@@ -483,7 +475,7 @@ export function createGrantGate({
 
   /** 最近审计（界面/排查用）。 */
   function recentAudit({ limit = 100, botId = null, onlyDenied = false } = {}) {
-    return audits()
+    return history.visible()
       .filter((a) => (!botId || a.botId === botId))
       .filter((a) => !onlyDenied || a.result === 'deny')
       .slice(-Math.max(1, Math.min(Number(limit) || 100, MAX_AUDIT)))

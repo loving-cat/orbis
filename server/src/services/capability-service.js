@@ -4,7 +4,7 @@
 import { parseSkillMarkdown } from '../skills.js';
 import { scanLocalCapabilities, localSkillToLibrary, localMcpToLibrary } from '../local-capabilities.js';
 import { publicMcpCredentials } from '../mcp-credentials.js';
-import { filterAudit, queryAudit, summarizeAudit } from '../audit-query.js';
+import { auditWindow, filterAudit, queryAudit, summarizeAudit } from '../audit-query.js';
 import { staleCandidateIds } from '../lesson-signals.js';
 
 export function createCapabilityService({ store, runner = null }) {
@@ -18,7 +18,7 @@ export function createCapabilityService({ store, runner = null }) {
   }
 
   /** 审计数组：`grant-gate` 记在 `state.grantAudit` 里，这里只读 */
-  const auditList = () => (Array.isArray(store.state.grantAudit) ? store.state.grantAudit : []);
+  const auditList = () => auditWindow(store.state.grantAudit, Date.now()).rows;
 
   return {
     // ---- 审计（T2.10） ----

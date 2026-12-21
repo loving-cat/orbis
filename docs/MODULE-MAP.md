@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（307 个文件）
+### 服务端 `server/src`（308 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -82,6 +82,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/extract.js` | 文件正文提取：把 PDF / Excel / Word / HTML / CSV / MD ... 变成模型能读的文本 |
 | `server/src/git-ops.js` | Git 适配器：调用**用户已安装的 Git**（不随包分发），只暴露分级操作 |
 | `server/src/git-tools.js` | Git 工具：让负责人/主 Bot 在**授权项目内**做普通 Git 操作 |
+| `server/src/grant-audit.js` | 授权判定历史的写入、过期清理和落盘调度 |
 | `server/src/grant-context.js` | "这次动作是凭哪一条授权放行的" —— 一个极小的传递层 |
 | `server/src/grant-gate.js` | 授权网关：把「这次动作允不允许」收敛到一个入口（有 IO、有状态） |
 | `server/src/grant-generation.js` | 实例世代的**续期**（规格 §6.3） |

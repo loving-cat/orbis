@@ -20,6 +20,34 @@
 export const AUDIT_QUERY_MAX_LIMIT = 200;
 /** 默认每页条数 */
 export const AUDIT_QUERY_DEFAULT_LIMIT = 50;
+export const MAX_AUDIT = 500;
+export const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 授权网关和查询端共用滚动七天窗口。保留顺序按写入先后，与旧版一致。 */
+export function auditWindow(list, now) {
+  const rows = [];
+  let prunedThrough = 0;
+  let nextExpiry = Infinity;
+  const cutoff = now - AUDIT_RETENTION_MS;
+  for (const entry of Array.isArray(list) ? list : []) {
+    const raw = entry?.at;
+    const at = typeof raw === 'number' || typeof raw === 'string' ? toMillis(raw) : null;
+    // 旧记录可能没有合法时间。无法还原覆盖范围时按本次清理时间保守处理。
+    const valid = Number.isSafeInteger(at) && at > 0 && at <= 8_640_000_000_000_000;
+    if (!valid || at <= cutoff) {
+      prunedThrough = Math.max(prunedThrough, valid ? at : now);
+      continue;
+    }
+    rows.push(raw === at ? entry : { ...entry, at });
+    nextExpiry = Math.min(nextExpiry, at + AUDIT_RETENTION_MS);
+  }
+  if (rows.length > MAX_AUDIT) {
+    for (const removed of rows.splice(0, rows.length - MAX_AUDIT)) {
+      prunedThrough = Math.max(prunedThrough, toMillis(removed.at));
+    }
+  }
+  return { rows, prunedThrough, nextExpiry };
+}
 
 /** 把毫秒时间戳 / ISO 字符串 / Date 统一成毫秒；不认识就返回 null */
 export function toMillis(value) {
