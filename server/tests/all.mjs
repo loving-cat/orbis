@@ -200,6 +200,7 @@ const TESTS = [
   'sdk-injection',
   'sdk-examples',
   'sdk-session-format',
+  'sdk-session-isolation',
   'audit-query',
   'department-preview',
   'migrate-home',
