@@ -62,7 +62,7 @@ export function redactChatSecrets(text, extraSecrets = [], { minExtraLength = 8 
 }
 
 // 旧对话和工具历史也可能带有脱敏占位符，判定与当前开关、当前映射表无关。
-const PRIVACY_PLACEHOLDER = /\[(?:EMAIL|PHONE|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY)_[0-9a-f]{8}_[1-9][0-9]*\]/;
+const PRIVACY_PLACEHOLDER = /login_[a-f0-9]{32}|\[(?:EMAIL|PHONE|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY)_[0-9a-f]{8}_[1-9][0-9]*\]/;
 
 /** 检查原始工具参数的键和值。连续的字符串分片合并检查，各字段之间不拼接。 */
 export function containsPrivacyPlaceholder(input) {

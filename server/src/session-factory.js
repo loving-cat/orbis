@@ -43,6 +43,7 @@ import { buildTaskInsightTools } from './coordination/task-insight-tool.js';
 import { buildLoaderDefaults } from './session-loader.js';
 import { wrapModelRuntimeForDsml } from './dsml-stream-rescue.js';
 import { withRequestPrivacy } from './privacy-runtime.js';
+import { buildPrivateLoginTool } from './private-login-tool.js';
 // 会话历史净化扩展搬到 session-loader.js；这里原样转出（既有测试从工厂导入它）
 export { DSML_CONTEXT_EXTENSION } from './session-loader.js';
 import { mcpSectionForPrompt } from './mcp-hook.js';
@@ -346,16 +347,10 @@ export function createSessionBuilder({
           ...extraCustomTools,
         ], { room, bot, policy });
     const customTools = roleCustomTools;
-
-
     // 角色能力与行为策略共同决定内置工具；旁路 Talk 仅保留只读查阅能力。
     const rawBaseTools = toolsForRole({
-      isChief,
-      isDeptLead,
-      chiefTools: config.chiefTools,
-      leadTools: config.leadTools,
-      memberTools: config.tools,
-      policy: effectivePolicy,
+      isChief, isDeptLead, chiefTools: config.chiefTools, leadTools: config.leadTools,
+      memberTools: config.tools, policy: effectivePolicy,
     });
     // ★ 宿主追加的启用名也要过 policy：只读会话里凭空多出 bash 就是绕过策略。
     //   角色白名单不管（那是“默认给什么”，宿主显式点名就是“我确实要这个”）。
@@ -383,6 +378,10 @@ export function createSessionBuilder({
     //   命令工具到底换没换成沙箱版。算晚了（或者干脆不传）就变成
     //   “授权上写了 mode、运行时根本不看”，§8 整节形同虚设。
     const execMode = executionModeOf({ bot, sandboxedToolNames: shellTools.map((t) => t.name) });
+    const directRoom = !isolatedLane && !opts.cloneId && !opts.modelOverride && room?.kind === 'dm' ? roomId : null;
+    if (directRoom && persistSession && !opts.workDir && !isReadonlyPolicy(policy)) {
+      customTools.push(buildPrivateLoginTool({ runner, store, roomId, botId, sessionManager, mode:execMode }));
+    }
 
     // ★ 这个会话建的时候 Bot 有没有挂外部 MCP。与「现在」不一致 = 会话过期，
     //   必须重建一版（见 configurationCurrent）。
@@ -535,7 +534,7 @@ export function createSessionBuilder({
             log(`[${bot.name}] 无法挽救的原始工具标记已剥离：${names.join('、')}`);
           }
         },
-      }), store, { sessionManager, directRoom: !isolatedLane && !opts.cloneId && !opts.modelOverride && room?.kind === 'dm' ? roomId : null }),
+      }), store, { sessionManager, directRoom, botId }),
     };
     // 容量覆盖：bot 上设过的 contextWindow / maxTokens 盖在模型自带值之上
     if (picked.model) options.model = withCapacity(picked.model, bot);

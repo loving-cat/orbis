@@ -291,6 +291,7 @@ await test('RS-7 ★ 普通群聊经 setActiveToolsByName 真实摘掉 6 个受�
     check(!plainTools.includes(name), `普通群聊请求里不应暴露受管工具 ${name}：${plainTools.join(',')}`);
   }
   const managedTools = toolsOf(reqs[1]);
+  for (const names of [plainTools, managedTools]) assert.ok(!names.includes('browser_login'), '群聊不能持有登录工具');
   for (const name of MANAGED_ONLY_TOOLS) {
     check(managedTools.includes(name), `切回受管后应恢复工具 ${name}：${managedTools.join(',')}`);
   }
@@ -449,6 +450,7 @@ await test('RS-13 同一会话即时切换脱敏，历史重发也受保护，�
     store.setDesktopSettings({ privacyMasking: true });
     const second = await ask(`本轮联系地址 ${email}，密码=${secret}`);
     assert.equal(current(), session);
+    assert.ok(second.tools.some(t => t.function?.name === 'browser_login'), '常规私聊必须注册专用登录工具');
     const raw = JSON.stringify(second);
     for (const text of [old, email, secret]) assert.ok(!raw.includes(text), '开启后请求泄露了原文');
     const users = second.messages.filter((m) => m.role === 'user');

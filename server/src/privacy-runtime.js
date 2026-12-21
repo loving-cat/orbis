@@ -3,13 +3,14 @@
  * 投影发给模型的副本，保留 Bot 共享的本地消息、工具参数和会话文件。
  */
 import { randomBytes } from 'node:crypto';
+import { bindPrivateLogin } from './private-login.js';
 import { isPhoneField, maskPrivacyText, privacyFieldKind } from './privacy-text.js';
 
 const contactCode = /\[(?:EMAIL|PHONE)_[0-9a-f]{8}_[1-9]\d*\]/g;
 const fieldCode = /^\[(?:EMAIL|PHONE|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY)_[0-9a-f]{8}_[1-9]\d*\]$/;
 const unsafeReply = /(?:https?:|www\.|mailto:|tel:|!\[|\]\s*\(|\]\[|[<>\x60]|DSML)/i;
 
-function requestView(context, personal, contacts) {
+function requestView(context, personal, contacts, activeLogin) {
   const suffix = randomBytes(4).toString('hex');
   const codes = new Map();
   const restore = new Map();
@@ -44,7 +45,9 @@ function requestView(context, personal, contacts) {
         if (JSON.stringify(obj) !== cleaned) return cleaned;
       }
     }
-    return repeats(maskPrivacyText(text, { personal, replace }));
+    // 凭据已失效或进入摘要、同事、旁路时，随机引用本身也不必再交给模型。
+    const clean = text.replace(/login_[a-f0-9]{32}/g, ref => ref === activeLogin ? ref : '[LOGIN_EXPIRED]');
+    return repeats(maskPrivacyText(clean, { personal, replace }));
   };
 
   function mapValues(value, visit) {
@@ -232,7 +235,7 @@ function localReplyStream(stream, restore) {
 }
 
 /** 只包装模型请求，不更换原有 SDK 实例或凭据。缓存会话也按每次调用时的开关处理。 */
-export function withRequestPrivacy(runtime, store, { directRoom, sessionManager } = {}) {
+export function withRequestPrivacy(runtime, store, { directRoom, sessionManager, botId } = {}) {
   if (!runtime || typeof store?.desktopSettings !== 'function') return runtime;
   const wrapped = Object.create(runtime);
   for (const method of ['streamSimple', 'completeSimple', 'stream', 'complete']) {
@@ -243,7 +246,11 @@ export function withRequestPrivacy(runtime, store, { directRoom, sessionManager 
         const policy = store.desktopSettings();
         if (policy?.privacyMasking === true) {
           // Talk、群聊和压缩会把历史拼成 user 消息。只接受真实私聊本轮输入作为还原来源。
-          let contacts;
+          let contacts, activeLogin;
+          if (directRoom && botId && method.startsWith('stream')) {
+            activeLogin = bindPrivateLogin({ store, roomId:directRoom, botId, sessionManager, sessionId:options?.sessionId,
+              content:context.messages.findLast(m => m.role === 'user')?.content });
+          }
           if (directRoom && policy.privacyPersonal !== false && options?.sessionId &&
               options.sessionId === sessionManager?.getSessionId?.()) {
             const latest = store.listMessages(directRoom, { limit: 8 }).findLast((m) => m.authorType === 'user');
@@ -253,7 +260,7 @@ export function withRequestPrivacy(runtime, store, { directRoom, sessionManager 
               return '';
             } });
           }
-          view = requestView(context, policy.privacyPersonal !== false, contacts);
+          view = requestView(context, policy.privacyPersonal !== false, contacts, activeLogin);
         }
       } catch {
         // 错误信息不能回显未成功脱敏的原文。

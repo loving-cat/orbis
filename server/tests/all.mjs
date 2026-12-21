@@ -105,6 +105,7 @@ const TESTS = [
   'privacy-runtime',
   'private-login',
   'login-ego',
+  'private-login-tool',
   // DSML 三条隐性缺陷回归：扩展注册形状 / 流式闭合反吐 / 跨 invoke 参数边界
   'dsml-rescue-regression',
   'reactions',

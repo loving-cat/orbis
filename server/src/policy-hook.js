@@ -8,6 +8,7 @@
  */
 import { noteGrant } from './grant-context.js';
 import { containsPrivacyPlaceholder } from './chat-redact.js';
+import { loginTarget } from './private-login.js';
 import crypto from 'node:crypto';
 import { config as defaultConfig } from './config.js';
 import { ACTION } from './grants.js';
@@ -270,7 +271,10 @@ export function createPolicyExtension({
       pi.on('tool_call', (event) => {
         const tool = event?.toolName;
         const stdin = tool === 'write_stdin' ? previewStdin(event?.input?.shell_id, event?.input?.chars) : null;
-        if (containsPrivacyPlaceholder(event?.input) || (stdin && containsPrivacyPlaceholder(stdin))) return PRIVACY_BLOCK;
+        const login = tool === 'browser_login';
+        const targetLogin = login && loginTarget({ store, roomId, botId:bot?.id, input:event?.input });
+        if (login && (!targetLogin || talkLane || !grantGate || managedContextOf?.())) return PRIVACY_BLOCK;
+        if (!login && (containsPrivacyPlaceholder(event?.input) || (stdin && containsPrivacyPlaceholder(stdin)))) return PRIVACY_BLOCK;
         const policy = store.policy();
 
         // 执行前读取当前角色：审批授权和缓存中的旧工具不能绕过只读模式。
@@ -348,7 +352,7 @@ export function createPolicyExtension({
               });
             }
             if (!verdict.ok) {
-              if (isJarvisHost && mapped.action !== ACTION.gitDestructive && verdict.code !== 'revoked') {
+              if (!login && isJarvisHost && mapped.action !== ACTION.gitDestructive && verdict.code !== 'revoked') {
                 noteGrant({
                   botId: subject.botId,
                   grantId: 'jarvis-host',
@@ -506,7 +510,7 @@ export function createPolicyExtension({
           //   只有用户显式开了「仅限手机确认」才说“桌面批准不算”。
           const localApprovalAllowed = store.desktopSettings().allowLocalApproval === true;
           const channelNotice = confirmChannelNotice({ allowLocal: localApprovalAllowed });
-          const target = secondFactorTargetOf(tool, event?.input);
+          const target = targetLogin || secondFactorTargetOf(tool, event?.input);
           const digest = digestOf(target);
           const nowMs = Date.now();
           const live = (store.state.confirmations ?? []).find(
@@ -523,12 +527,12 @@ export function createPolicyExtension({
               allowLocal: localApprovalAllowed,
             });
             if (chk.ok) {
-              store.consumeConfirmation(live.id);
+              if (!login) store.consumeConfirmation(live.id); // 登录在固定执行器取用凭据时再消费
               log(`✅ 手机已确认过，放行一次：${tool}`);
               return undefined;
             }
           }
-          const summary = summarizeToolCall(tool, event?.input);
+          const summary = login ? '仅此一次，在本机浏览器向此站点提交账号与密码 ' + target.url : summarizeToolCall(tool, event?.input);
           // ★ 过期卡片不能让同一目标死锁：它既不会被批准（checkConfirmation 会判
           //   expired），也不该继续挡住新卡片 —— 所以这里必须带过期判断。
           const pending = (store.state.confirmations ?? []).find(
@@ -539,12 +543,7 @@ export function createPolicyExtension({
             // buildConfirmation 不会自己生成 id（它只是把字段冻结成一条记录），
             // 不给 id 的话 requestConfirmation 会直接返回 null —— 这里别省。
             id: `cf_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
-            action: tool,
-            target,
-            summary,
-            minChannel: 'device',
-            roomId,
-            requestedBy: bot?.id ?? null,
+            action: tool, target, summary, minChannel: 'device', roomId, requestedBy: bot?.id ?? null,
             policyRevision: store.policyVersion(),
           }));
           if (pending) {

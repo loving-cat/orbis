@@ -278,13 +278,11 @@ export const TOOL_SPECS = Object.freeze({
   // 标 readonly：只读模式下也留着它 —— 那是从只读里走出来的唯一一条路。
   request_permission: { action: null, readonly: true },
 
-  // ---------------- net.fetch
-  // ★ 这三个必须分开标：
   //   ego_browser 会动手（点按钮、填表、提交），web_fetch/search 只读。
   //   把它们混成一个标志，只读档就会要么放行浏览器脚本、要么禁掉查资料。
   ego_browser: { action: ACTION.netFetch, mutating: true },
+  browser_login: { action: ACTION.netFetch, mutating: true, target: { kind: 'host', fields: ['url'] } },
   // ★ 后台浏览器（调研）：同样是"访问网络"，同在 mutating 一档。
-  //   区别只在**用户看不看得见**：ego 在用户屏幕上，这个在另一张桌面上。
   //   它挂的是用户浏览器配置的副本，所以"能读登录页"这件事和 ego 同级。
   browser_research: { action: ACTION.netFetch, mutating: true },
   web_fetch: { action: ACTION.netFetch, readonly: true, target: { kind: 'host', fields: ['url'] } },
@@ -488,6 +486,7 @@ export function needsTarget(action) {
  * **不可撤销的高危动作必须在已配对的独立设备上确认**。这两档不能混。
  */
 export const SECOND_FACTOR_TOOLS = Object.freeze([
+  'browser_login',
   'git_destructive',
   'delete_bot',
   'manage_department',
@@ -510,6 +509,7 @@ export const SECOND_FACTOR_TOOLS = Object.freeze([
  */
 export function needsSecondFactor(tool, input = null, { isMcpAlreadyEnabled = null } = {}) {
   switch (tool) {
+    case 'browser_login':
     case 'git_destructive':
       return true;
     case 'delete_bot':
