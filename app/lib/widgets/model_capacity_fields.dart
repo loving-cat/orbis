@@ -5,6 +5,8 @@ import '../l10n/l10n.dart';
 import '../model_group_capacity.dart';
 import '../models.dart';
 import '../theme.dart';
+import 'model_editor_fields.dart';
+import 'settings_style.dart';
 
 /// 模型卡片只展示和回传输入；草稿身份、添加移除与保存由调用方处理。
 class ModelCardsEditor extends StatelessWidget {
@@ -122,7 +124,6 @@ class ModelCardsEditor extends StatelessWidget {
                     capacity: current.capacity.copyWith(contextWindow: value),
                   ),
                 ),
-                numeric: true,
                 hint: strings.t(
                   row.retainedCapacity.contextWindow.isEmpty
                       ? 'model.serverDefault'
@@ -139,7 +140,6 @@ class ModelCardsEditor extends StatelessWidget {
                     capacity: current.capacity.copyWith(maxTokens: value),
                   ),
                 ),
-                numeric: true,
                 hint: strings.t(
                   row.retainedCapacity.maxTokens.isEmpty
                       ? 'model.serverDefault'
@@ -148,7 +148,7 @@ class ModelCardsEditor extends StatelessWidget {
               ),
             ];
             return Wrap(
-              runSpacing: 18,
+              runSpacing: 14,
               spacing: 14,
               children: [
                 for (final field in fields)
@@ -203,68 +203,73 @@ class ModelCardsEditor extends StatelessWidget {
       color: PB.textTertiary,
       height: 1.5,
     );
+    void toggle(bool active) => change(
+      (input) => input.copyWith(
+        reasoning: active,
+        // 关闭时 toJson 只提交 reasoning:false，编辑期间保留尚未保存的映射。
+        levels: !active || input.levels.isNotEmpty
+            ? input.levels
+            : defaultThinkingLevelMap(levels: levels, upstreamValues: upstream),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SwitchListTile(
-          key: ValueKey('model-reasoning-toggle-${row.rowId}'),
-          contentPadding: EdgeInsets.zero,
-          value: isOn,
-          title: Text(
-            strings.t(isOn ? 'model.thinkingOn' : 'model.thinkingOff'),
-            style: Theme.of(context).textTheme.titleSmall,
+        MergeSemantics(
+          child: ListTile(
+            key: ValueKey('model-reasoning-toggle-${row.rowId}'),
+            contentPadding: EdgeInsets.zero,
+            onTap: enabled ? () => toggle(!isOn) : null,
+            trailing: SettingsToggle(
+              value: isOn,
+              onChanged: enabled ? toggle : null,
+            ),
+            title: Text(
+              strings.t(isOn ? 'model.thinkingOn' : 'model.thinkingOff'),
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            subtitle: Text(
+              strings.t(
+                isOn ? 'model.thinkingOnHint' : 'model.thinkingOffHint',
+              ),
+              style: hint,
+            ),
           ),
-          subtitle: Text(
-            strings.t(isOn ? 'model.thinkingOnHint' : 'model.thinkingOffHint'),
-            style: hint,
-          ),
-          onChanged: !enabled
-              ? null
-              : (active) => change(
-                  (input) => input.copyWith(
-                    reasoning: active,
-                    // 关闭时 toJson 只提交 reasoning:false，编辑期间保留尚未保存的映射。
-                    levels: !active || input.levels.isNotEmpty
-                        ? input.levels
-                        : defaultThinkingLevelMap(
-                            levels: levels,
-                            upstreamValues: upstream,
-                          ),
-                  ),
-                ),
         ),
         if (isOn) ...[
           const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            key: ValueKey('model-thinking-format-${row.rowId}'),
-            initialValue: current.format,
-            decoration: InputDecoration(
-              labelText: strings.t('model.upstreamFormat'),
-            ),
-            isExpanded: true,
-            style: Theme.of(context).textTheme.bodyMedium,
-            items: [
-              DropdownMenuItem(
-                value: '',
-                child: Text(
-                  strings.t('model.formatDefault'),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              // 已存的值即使不在当前选项里也要能显示，否则旧配置会静默丢失。
-              for (final format in {
-                ...thinkingFormats,
-                if (current.format.isNotEmpty) current.format,
-              })
+          ModelEditorField(
+            strings.t('model.upstreamFormat'),
+            child: DropdownButtonFormField<String>(
+              key: ValueKey('model-thinking-format-${row.rowId}'),
+              initialValue: current.format,
+              decoration: modelInput(dropdown: true),
+              isExpanded: true,
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(height: 1.4),
+              items: [
                 DropdownMenuItem(
-                  value: format,
-                  child: Text(format, overflow: TextOverflow.ellipsis),
+                  value: '',
+                  child: Text(
+                    strings.t('model.formatDefault'),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-            ],
-            onChanged: !enabled
-                ? null
-                : (value) =>
-                      change((input) => input.copyWith(format: value ?? '')),
+                // 已存的值即使不在当前选项里也要能显示，否则旧配置会静默丢失。
+                for (final format in {
+                  ...thinkingFormats,
+                  if (current.format.isNotEmpty) current.format,
+                })
+                  DropdownMenuItem(
+                    value: format,
+                    child: Text(format, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: !enabled
+                  ? null
+                  : (value) =>
+                        change((input) => input.copyWith(format: value ?? '')),
+            ),
           ),
           const SizedBox(height: 18),
           Wrap(
@@ -306,7 +311,7 @@ class ModelCardsEditor extends StatelessWidget {
             runSpacing: 8,
             children: [
               for (final level in levels)
-                _LevelChip(
+                ModelLevelField(
                   key: ValueKey('model-thinking-chip-${row.rowId}-$level'),
                   rowId: row.rowId,
                   level: level,
@@ -330,98 +335,20 @@ class ModelCardsEditor extends StatelessWidget {
     String label,
     String value,
     ValueChanged<String> change, {
-    bool numeric = false,
     bool autofocus = false,
     String? hint,
-  }) => TextFormField(
-    key: ValueKey(key),
-    initialValue: value,
-    enabled: enabled,
-    autofocus: autofocus,
-    style: const TextStyle(fontSize: PB.fsBase),
-    keyboardType: numeric ? TextInputType.number : TextInputType.text,
-    decoration: InputDecoration(
-      isDense: true,
-      floatingLabelBehavior: FloatingLabelBehavior.always,
-      labelText: label,
-      hintText: hint,
-    ),
-    onChanged: change,
-  );
-}
-
-/// 同一枚按钮展示当前映射，也能用键盘或触摸直接修改这一档。
-class _LevelChip extends StatelessWidget {
-  const _LevelChip({
-    super.key,
-    required this.rowId,
-    required this.level,
-    required this.value,
-    required this.upstream,
-    required this.enabled,
-    required this.onChanged,
-  });
-  final int rowId;
-  final String level;
-  final String value;
-  final List<String> upstream;
-  final bool enabled;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final on = value.isNotEmpty;
-    final s = L10n.s(context);
-    final colors = PB.colors(context);
-    final label = on && value == level ? level : '$level → ${on ? value : '—'}';
-    return PopupMenuButton<String>(
-      tooltip: '$level → ${on ? value : s.t('model.levelSkip')}',
-      enabled: enabled,
+  }) => ModelEditorField(
+    label,
+    child: TextFormField(
+      key: ValueKey(key),
       initialValue: value,
-      onSelected: onChanged,
-      itemBuilder: (context) => [
-        for (final candidate in {'', ...upstream, value})
-          CheckedPopupMenuItem<String>(
-            key: ValueKey('model-thinking-$rowId-$level-$candidate'),
-            value: candidate,
-            checked: value == candidate,
-            child: Text(candidate.isEmpty ? s.t('model.levelSkip') : candidate),
-          ),
-      ],
-      child: Ink(
-        decoration: BoxDecoration(
-          color: on ? colors.accentSoft : PB.bgInput,
-          borderRadius: BorderRadius.circular(PB.rLg),
-          border: Border.all(
-            color: on
-                ? colors.accentBright.withValues(alpha: .25)
-                : PB.borderSecondary,
-          ),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: PB.fsSm,
-                  color: on ? colors.accentBright : PB.textTertiary,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Icon(
-              LucideIcons.chevronDown,
-              size: 13,
-              color: on ? colors.accentBright : PB.textTertiary,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+      enabled: enabled,
+      autofocus: autofocus,
+      style: const TextStyle(fontSize: PB.fsBase, height: 1.4),
+      decoration: modelInput(hint: hint),
+      onChanged: change,
+    ),
+  );
 }
 
 /// 设置页逐模型展示容量，点击该模型进入对应编辑卡片。
@@ -454,38 +381,24 @@ class ModelGroupModelSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final strings = L10n.s(context);
+    final s = L10n.s(context);
     return LayoutBuilder(
       builder: (context, box) {
-        final line =
+        final desktop =
             box.maxWidth >=
             610 * MediaQuery.textScalerOf(context).scale(13) / 13;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (desktop) _columns(s, null),
             for (final model in models ?? group.models) ...[
               Divider(height: 1, color: PB.borderTertiary),
-              TextButton(
+              InkWell(
                 key: ValueKey('model-summary-${group.id}-${model.id}'),
-                onPressed: () => onEdit(model),
-                style: TextButton.styleFrom(
-                  alignment: Alignment.centerLeft,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 10,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(child: _summary(context, model, strings, line)),
-                    const SizedBox(width: 8),
-                    Icon(
-                      LucideIcons.chevronRight,
-                      size: 15,
-                      color: PB.textTertiary,
-                    ),
-                  ],
-                ),
+                onTap: () => onEdit(model),
+                child: desktop
+                    ? _columns(s, model)
+                    : _mobile(context, s, model),
               ),
             ],
           ],
@@ -494,41 +407,96 @@ class ModelGroupModelSummary extends StatelessWidget {
     );
   }
 
-  Widget _summary(
-    BuildContext context,
-    ModelSpec model,
-    AppStrings strings,
-    bool line,
-  ) {
-    final title = Text(
-      model.name.isEmpty || model.name == model.id
-          ? model.id
-          : strings.tf('model.nameWithId', {
-              'name': model.name,
-              'id': model.id,
-            }),
-      style: Theme.of(context).textTheme.titleSmall,
-    );
-    final details = Text(
-      strings.tf('model.summary', {
-        'context': _tokens(strings, model.contextWindow),
-        'output': _tokens(strings, model.maxTokens),
-        'thinking': _thinking(strings, model),
-      }),
-      style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary, height: 1.6),
-    );
-    if (line) {
-      return Row(
-        spacing: 16,
+  String _label(AppStrings s, ModelSpec m) => m.name.isEmpty || m.name == m.id
+      ? m.id
+      : s.tf('model.nameWithId', {'name': m.name, 'id': m.id});
+
+  Widget _columns(AppStrings s, ModelSpec? model) {
+    final header = model == null;
+    final values = header
+        ? [
+            s.t('model.idOrName'),
+            s.t('model.contextWindow'),
+            s.t('model.maxTokens'),
+            s.t('think.level'),
+          ]
+        : [
+            _label(s, model),
+            _tokens(s, model.contextWindow),
+            _tokens(s, model.maxTokens),
+            _thinking(s, model),
+          ];
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: header ? 7 : 11),
+      child: Row(
+        spacing: 12,
         children: [
-          Expanded(flex: 2, child: title),
-          Expanded(flex: 4, child: details),
+          for (final (i, text) in values.indexed)
+            Expanded(
+              flex: const [42, 18, 18, 22][i],
+              child: Tooltip(
+                message: text,
+                child: Text(
+                  text,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: TextStyle(
+                    height: 1.4,
+                    color: header
+                        ? PB.textQuaternary
+                        : i == 0
+                        ? PB.textPrimary
+                        : PB.textSecondary,
+                    fontWeight: header || i == 0
+                        ? FontWeight.w500
+                        : FontWeight.normal,
+                    fontSize: header ? PB.fsSm : PB.fsBase,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          SizedBox(
+            width: 15,
+            child: header
+                ? null
+                : Icon(
+                    LucideIcons.chevronRight,
+                    size: 15,
+                    color: PB.textTertiary,
+                  ),
+          ),
         ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [title, details],
+      ),
     );
   }
+
+  Widget _mobile(BuildContext context, AppStrings s, ModelSpec m) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_label(s, m), style: Theme.of(context).textTheme.titleSmall),
+              Text(
+                s.tf('model.summary', {
+                  'context': _tokens(s, m.contextWindow),
+                  'output': _tokens(s, m.maxTokens),
+                  'thinking': _thinking(s, m),
+                }),
+                style: TextStyle(
+                  fontSize: PB.fsSm,
+                  color: PB.textTertiary,
+                  height: 1.6,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Icon(LucideIcons.chevronRight, size: 15, color: PB.textTertiary),
+      ],
+    ),
+  );
 }

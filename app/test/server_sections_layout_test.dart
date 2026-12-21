@@ -66,7 +66,7 @@ void main() {
     state.modelGroups = [
       ModelGroup(
         id: 'default',
-        name: 'Built-in',
+        name: 'Main provider',
         baseUrl: 'https://example.com/v1',
         builtin: true,
         hasKey: true,
@@ -84,14 +84,15 @@ void main() {
       const ValueKey('model-summary-custom-reasoning'),
     );
     expect(tester.getSize(summary).width, greaterThan(230));
-    expect(find.text('In use'), findsOneWidget);
+    expect(find.text('Built-in'), findsOneWidget);
+    expect(find.text('In use'), findsNothing, reason: '内置组不一定正在使用');
     expect(find.textContaining('ab…cd'), findsOneWidget);
     expect(find.text('Edit'), findsNWidgets(2));
     final delete = find.byTooltip('Delete');
     expect(delete, findsOneWidget);
     await tester.tap(delete);
     await tester.pumpAndSettle();
-    expect(find.text('Delete "Second"?'), findsOneWidget);
+    expect(find.text('Delete “Second”?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('Second'), findsOneWidget);

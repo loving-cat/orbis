@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _EditorState extends AppState {
   Map<String, dynamic>? saved;
+  Completer<String?>? pending;
   String? deleted;
   @override
   Future<void> deleteModelGroup(String id) async {
@@ -34,6 +37,7 @@ class _EditorState extends AppState {
   @override
   Future<String?> saveModelGroup(Map<String, dynamic> patch) async {
     saved = patch;
+    if (pending != null) return pending!.future;
     modelGroups = [
       ModelGroup(
         id: patch['id'] as String? ?? 'group-test',
@@ -113,16 +117,47 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('设置组列表逐模型显示不同容量，点击模型进入对应卡片', (tester) async {
+  testWidgets('窄屏保留逐模型的完整容量、思考信息', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(360, 800));
     await showGroups(tester, group: mixedGroup());
     expect(
-      find.text('上下文：12000 tokens · 最大输出：2000 tokens · 思考：不思考'),
+      find.text('上下文：12000 tokens · 最大输出：2000 tokens · 思考：未开启'),
       findsOneWidget,
     );
     expect(
-      find.text('上下文：64000 tokens · 最大输出：4000 tokens · 思考：不思考'),
+      find.text('上下文：64000 tokens · 最大输出：4000 tokens · 思考：未开启'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('宽屏逐模型对齐四列表头，点击任一行进入该模型编辑器', (tester) async {
+    await showGroups(tester, group: mixedGroup());
+    final x = <String, double>{};
+    for (final (header, a, b) in [
+      ('模型名称', 'model-a', 'model-b'),
+      ('上下文窗口', '12000 tokens', '64000 tokens'),
+      ('最大输出', '2000 tokens', '4000 tokens'),
+      ('思考等级', '未开启', '未开启'),
+    ]) {
+      final column = find.text(header);
+      expect(column, findsOneWidget);
+      x[header] = tester.getTopLeft(column).dx;
+      for (final (id, text) in [('model-a', a), ('model-b', b)]) {
+        final cell = find.descendant(
+          of: find.byKey(ValueKey('model-summary-group-test-$id')),
+          matching: find.text(text),
+        );
+        expect(cell, findsOneWidget);
+        expect(tester.getTopLeft(cell).dx, closeTo(x[header]!, 1));
+        expect(
+          tester.getTopLeft(cell).dy,
+          greaterThan(tester.getBottomLeft(column).dy),
+        );
+      }
+    }
+    expect(x.values.toSet(), hasLength(4));
+    expect(x.values, orderedEquals(x.values.toList()..sort()));
     await press(tester, 'model-summary-group-test-model-b');
     expect(find.text('编辑模型组'), findsOneWidget);
     expect(
@@ -137,6 +172,106 @@ void main() {
       isTrue,
     );
     expect(find.text('模型名（一行一个）'), findsNothing);
+  });
+
+  testWidgets('长名称和长地址可以查看完整内容，不挤占数值列和管理入口', (tester) async {
+    final group = mixedGroup()
+      ..name = 'Group ' * 20
+      ..baseUrl = 'https://example.org/${'path/' * 40}';
+    group.models[0].name = 'DisplayName' * 15;
+    await showGroups(tester, group: group);
+    expect(find.byTooltip(group.baseUrl), findsOneWidget);
+    expect(find.byTooltip(group.name), findsOneWidget);
+    expect(find.byTooltip('${group.models[0].name}（model-a）'), findsOneWidget);
+    expect(find.text('编辑').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('宽屏模型组名称、地址、状态与管理按钮逐行对齐', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1160, 820));
+    state.modelGroups = [
+      ModelGroup(
+        id: 'first',
+        name: 'First',
+        builtin: true,
+        baseUrl: 'https://example.org',
+        models: [ModelSpec(id: 'model-a')],
+      ),
+      ModelGroup(
+        id: 'second',
+        name: 'Second',
+        baseUrl: 'https://another.example.org',
+        models: [ModelSpec(id: 'model-b')],
+      ),
+    ];
+    await showGroups(tester);
+    final headers = [
+      tester.getCenter(find.text('First')),
+      tester.getCenter(find.text('Second')),
+    ];
+    final links = [
+      tester.getCenter(find.text('https://example.org')),
+      tester.getCenter(find.text('https://another.example.org')),
+    ];
+    for (final i in [0, 1]) {
+      expect(links[i].dy, closeTo(headers[i].dy, 1));
+      expect(
+        tester.getCenter(find.text('编辑').at(i)).dy,
+        closeTo(headers[i].dy, 1),
+      );
+    }
+    expect(
+      tester.getCenter(find.text('编辑').first).dx,
+      closeTo(tester.getCenter(find.text('编辑').last).dx, 1),
+    );
+    expect(find.byTooltip('删除'), findsOneWidget);
+  });
+
+  testWidgets('桌面编辑器预设等宽分组，外置标签和输入区域不重叠', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 820));
+    await showGroups(tester);
+    await tester.tap(find.text('添加'));
+    await tester.pumpAndSettle();
+    final presets = [
+      for (final id in [
+        'opendesign',
+        'opencode-go',
+        'deepseek',
+        'openai',
+        'anthropic',
+        'openrouter',
+        'custom',
+        'ollama',
+      ])
+        tester.getRect(find.byKey(ValueKey('preset-$id'))),
+    ];
+    expect(presets.map((rect) => rect.top).toSet(), hasLength(2));
+    expect(presets.map((rect) => rect.left).toSet(), hasLength(4));
+    expect(presets.map((rect) => rect.width).toSet(), hasLength(1));
+    void checkField(String key, String label) {
+      final field = find.byKey(ValueKey(key));
+      expect(
+        tester.getBottomLeft(find.text(label)).dy,
+        lessThan(tester.getTopLeft(field).dy),
+      );
+      expect(tester.getSize(field).height, inInclusiveRange(32, 36.5));
+    }
+
+    checkField('model-group-name', '名称');
+    final dropdown = find.byType(DropdownButtonFormField<String>);
+    final name = find.byKey(const ValueKey('model-group-name'));
+    expect(
+      tester.getSize(dropdown).height,
+      closeTo(tester.getSize(name).height, 1),
+    );
+    checkField('model-group-url', '接口地址');
+    checkField('model-group-key', 'API Key');
+    await press(tester, 'add-model');
+    checkField('model-id-0', '模型 ID');
+    checkField('model-context-0', '上下文窗口（tokens）');
+    checkField('model-output-0', '最大输出（tokens）');
   });
 
   testWidgets('两个模型分别编辑保存，重新打开仍回显各自容量', (tester) async {
@@ -318,6 +453,25 @@ void main() {
     expect(
       find.byKey(const ValueKey('model-summary-group-test-model-b')),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('模型列表切换桌面/窄屏布局时保留搜索焦点和关键字', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await showGroups(tester, group: mixedGroup());
+    await enter(tester, 'model-groups-search', 'model-b');
+    await tester.binding.setSurfaceSize(const Size(340, 700));
+    await tester.pumpAndSettle();
+    final search = tester.widget<EditableText>(find.byType(EditableText));
+    expect(search.focusNode.hasFocus, isTrue);
+    expect(search.controller.text, 'model-b');
+    expect(
+      find.byKey(const ValueKey('model-summary-group-test-model-b')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('model-summary-group-test-model-a')),
+      findsNothing,
     );
   });
 
@@ -520,6 +674,79 @@ void main() {
     await press(tester, 'add-model');
     expect(query(), isEmpty);
     expect(find.byKey(const ValueKey('model-id-2')), findsOneWidget);
+  });
+
+  testWidgets('目录回车按输入法刚提交的文本定位模型', (tester) async {
+    await open(tester, group: mixedGroup());
+    await tester.showKeyboard(
+      find.byKey(const ValueKey('model-directory-search')),
+    );
+    tester.testTextInput.enterText('model-b');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('model-id-1')), findsOneWidget);
+  });
+
+  testWidgets('目录中重复保存同一错误会重新展示待修改的模型', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    await showGroups(tester, group: mixedGroup());
+    await press(tester, 'model-summary-group-test-model-a');
+    await enter(tester, 'model-context-0', 'bad');
+    await save(tester);
+    await press(tester, 'model-directory-open');
+    await save(tester);
+    expect(find.text('bad'), findsOneWidget);
+    expect(state.saved, isNull);
+  });
+
+  testWidgets('目录与预设在保存期间不接受键盘焦点', (tester) async {
+    await open(tester);
+    await enter(tester, 'model-id-0', 'test-model');
+    await press(tester, 'model-connection');
+    List<bool> focusable() => [
+      for (final key in ['add-model', 'preset-opendesign'])
+        Focus.of(
+          tester.element(
+            find.descendant(
+              of: find.byKey(ValueKey(key)),
+              matching: find.byType(Text),
+            ),
+          ),
+        ).canRequestFocus,
+    ];
+    expect(focusable(), [true, true]);
+    state.pending = Completer<String?>();
+    await save(tester);
+    final duringSave = focusable();
+    state.pending!.complete('test error');
+    await tester.pumpAndSettle();
+    expect(duringSave, [false, false]);
+    expect(focusable(), [true, true]);
+  });
+
+  testWidgets('目录切入的手机容量字段允许输入 K 和 M', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    await showGroups(tester, group: mixedGroup());
+    await press(tester, 'model-summary-group-test-model-a');
+    for (final (key, value) in [
+      ('model-context-0', '1M'),
+      ('model-output-0', '256K'),
+    ]) {
+      final input = tester.widget<EditableText>(
+        find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(input.keyboardType, TextInputType.text);
+      await enter(tester, key, value);
+    }
+    await save(tester);
+    final first = (state.saved!['models'] as List).first;
+    expect(first['contextWindow'], 1000000);
+    expect(first['maxTokens'], 256000);
   });
 
   for (final size in [const Size(760, 320), const Size(390, 300)]) {

@@ -13,6 +13,7 @@ class ModelPresetStrip extends StatelessWidget {
     required this.onSelectPreset,
     this.onSelectVariant,
     this.presets = kModelPresets,
+    this.grid = false,
   });
 
   final String? selectedPresetId;
@@ -21,6 +22,7 @@ class ModelPresetStrip extends StatelessWidget {
   final void Function(ModelPreset preset, ModelPresetVariant variant)?
   onSelectVariant;
   final List<ModelPreset> presets;
+  final bool grid;
 
   @override
   Widget build(BuildContext context) {
@@ -33,21 +35,24 @@ class ModelPresetStrip extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final preset in presets)
-              _chip(
-                context,
-                key: ValueKey('preset-${preset.id}'),
-                label: preset.name,
-                selected: preset.id == selectedPresetId,
-                accent: colors.accentBright,
-                onTap: () => onSelectPreset(preset),
-              ),
-          ],
-        ),
+        if (grid)
+          _grid(context)
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in presets)
+                _chip(
+                  context,
+                  key: ValueKey('preset-${preset.id}'),
+                  label: preset.name,
+                  selected: preset.id == selectedPresetId,
+                  accent: colors.accentBright,
+                  onTap: () => onSelectPreset(preset),
+                ),
+            ],
+          ),
         if (active != null && active.variants.isNotEmpty) ...[
           const SizedBox(height: 10),
           Row(
@@ -77,6 +82,72 @@ class ModelPresetStrip extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+
+  // 首次引导保留原来的自由换行。编辑器中按可用宽度分 4 / 2 / 1 列，8 项完整对齐。
+  Widget _grid(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final scale = MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+      final count = box.maxWidth >= 454 * scale
+          ? 4
+          : box.maxWidth >= 220 * scale
+          ? 2
+          : 1;
+      final width = (box.maxWidth - 6 * (count - 1)) / count;
+      return Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final preset in presets)
+            SizedBox(width: width, child: _preset(context, preset)),
+        ],
+      );
+    },
+  );
+
+  Widget _preset(BuildContext context, ModelPreset p) {
+    final active = p.id == selectedPresetId;
+    final radius = BorderRadius.circular(7);
+    final colors = PB.colors(context);
+    return Semantics(
+      selected: active,
+      button: true,
+      child: Material(
+        color: active ? colors.accentSoft : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(
+            color: active
+                ? colors.accentBright.withValues(alpha: .48)
+                : PB.borderSecondary,
+          ),
+          borderRadius: radius,
+        ),
+        child: InkWell(
+          key: ValueKey('preset-${p.id}'),
+          onTap: () => onSelectPreset(p),
+          borderRadius: radius,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+            constraints: const BoxConstraints(minHeight: 34),
+            alignment: Alignment.center,
+            child: Tooltip(
+              message: p.name,
+              child: Text(
+                p.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: PB.fsSm,
+                  height: 1.4,
+                  color: active ? colors.accentBright : PB.textSecondary,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

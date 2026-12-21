@@ -5,6 +5,8 @@ import '../l10n/l10n.dart';
 import '../model_group_capacity.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
+import 'model_editor_fields.dart';
+import 'settings_style.dart';
 
 /// 模型组编辑器的目录和工作区。窄屏在原对话框中选模型，桌面并列显示。
 class ModelEditorDirectory extends StatefulWidget {
@@ -62,7 +64,7 @@ class _ModelEditorDirectoryState extends State<ModelEditorDirectory> {
   @override
   void didUpdateWidget(ModelEditorDirectory oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final invalid = widget.error != null && oldWidget.error != widget.error;
+    final invalid = widget.error != null;
     if (invalid || oldWidget.selected != widget.selected) _choosing = false;
     if (invalid || oldWidget.rows != widget.rows) _filter.clear();
   }
@@ -75,11 +77,11 @@ class _ModelEditorDirectoryState extends State<ModelEditorDirectory> {
     final top = chrome > margin ? chrome : margin;
     return Dialog(
       insetPadding: EdgeInsets.fromLTRB(margin, top, margin, margin),
-      elevation: 8,
-      backgroundColor: PB.bgPane,
+      elevation: 3,
+      backgroundColor: SettingsStyle.background,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(PB.r3xl),
+        borderRadius: BorderRadius.circular(PB.rXl),
         side: BorderSide(color: PB.borderSecondary),
       ),
       child: ConstrainedBox(
@@ -113,11 +115,6 @@ class _ModelEditorDirectoryState extends State<ModelEditorDirectory> {
                 if (!compact) ...[
                   ListTile(
                     contentPadding: const EdgeInsets.only(left: 18, right: 8),
-                    leading: Icon(
-                      LucideIcons.boxes,
-                      size: 19,
-                      color: PB.colors(context).accentBright,
-                    ),
                     title: Text(
                       widget.title,
                       maxLines: 1,
@@ -137,24 +134,27 @@ class _ModelEditorDirectoryState extends State<ModelEditorDirectory> {
                 Expanded(
                   child: AbsorbPointer(
                     absorbing: widget.saving,
-                    child: wide
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              SizedBox(
-                                width: (box.maxWidth * .28).clamp(192, 248),
-                                child: directory,
-                              ),
-                              VerticalDivider(
-                                width: 1,
-                                color: PB.borderTertiary,
-                              ),
-                              Expanded(child: detail),
-                            ],
-                          )
-                        : picker
-                        ? directory
-                        : detail,
+                    child: ExcludeFocus(
+                      excluding: widget.saving,
+                      child: wide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SizedBox(
+                                  width: (box.maxWidth * .28).clamp(192, 248),
+                                  child: directory,
+                                ),
+                                VerticalDivider(
+                                  width: 1,
+                                  color: PB.borderTertiary,
+                                ),
+                                Expanded(child: detail),
+                              ],
+                            )
+                          : picker
+                          ? directory
+                          : detail,
+                    ),
                   ),
                 ),
                 Divider(height: 1, color: PB.borderTertiary),
@@ -289,7 +289,7 @@ class _Directory extends StatefulWidget {
 class _DirectoryState extends State<_Directory> {
   TextEditingController get _filter => widget.filter;
   final _list = ScrollController();
-  static const _rowHeight = 44.0;
+  static const _rowHeight = 38.0;
 
   @override
   void initState() {
@@ -354,16 +354,16 @@ class _DirectoryState extends State<_Directory> {
       controller: _filter,
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) {
-        if (rows.isNotEmpty) widget.onSelect(rows.first.$2.rowId);
+        final first = _matches.firstOrNull;
+        if (first != null) widget.onSelect(first.$2.rowId);
       },
       style: const TextStyle(fontSize: PB.fsSm),
-      decoration: InputDecoration(
-        hintText: s.t('model.searchModels'),
-        hintStyle: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
-        prefixIcon: widget.compact
+      decoration: modelInput(
+        hint: s.t('model.searchModels'),
+        leading: widget.compact
             ? null
             : const Icon(LucideIcons.search, size: 15),
-        suffixIcon: _filter.text.isEmpty
+        trailing: _filter.text.isEmpty
             ? null
             : IconButton(
                 tooltip: s.t('common.reset'),
@@ -373,8 +373,6 @@ class _DirectoryState extends State<_Directory> {
                 },
                 icon: const Icon(LucideIcons.x, size: 14),
               ),
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       ),
     );
     final add = TextButton.icon(
@@ -382,7 +380,7 @@ class _DirectoryState extends State<_Directory> {
       onPressed: widget.onAdd,
       style: TextButton.styleFrom(
         alignment: Alignment.centerLeft,
-        foregroundColor: PB.colors(context).accentBright,
+        foregroundColor: PB.textSecondary,
       ),
       icon: const Icon(LucideIcons.plus, size: 16),
       label: Text(s.t('model.addModel')),
@@ -409,7 +407,7 @@ class _DirectoryState extends State<_Directory> {
       },
     );
     return Material(
-      color: PB.bgApp,
+      color: SettingsStyle.rail,
       child: Padding(
         padding: EdgeInsets.all(widget.compact ? 4 : 10),
         child: Column(
@@ -467,8 +465,7 @@ class _DirectoryState extends State<_Directory> {
     ModelCardDraft? row,
   }) {
     final selected = widget.selected == row?.rowId;
-    final colors = PB.colors(context);
-    final fg = selected ? colors.accentBright : PB.textSecondary;
+    final fg = selected ? PB.textPrimary : PB.textSecondary;
     final name = row?.name.trim() ?? '';
     return Tooltip(
       message: name.isEmpty ? label : '$label · $name',
@@ -481,12 +478,17 @@ class _DirectoryState extends State<_Directory> {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontFamilyFallback: PB.fontFallback),
+            style: const TextStyle(
+              fontFamilyFallback: PB.fontFallback,
+              fontSize: PB.fsBase,
+            ),
           ),
           onPressed: () => widget.onSelect(row?.rowId),
           style: TextButton.styleFrom(
             foregroundColor: fg,
-            backgroundColor: selected ? colors.accentSoft : Colors.transparent,
+            backgroundColor: selected
+                ? SettingsStyle.selected
+                : Colors.transparent,
             alignment: Alignment.centerLeft,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           ),

@@ -11,8 +11,10 @@ import '../scope.dart';
 import '../theme.dart';
 import 'model_capacity_fields.dart';
 import 'model_editor_directory.dart';
+import 'model_editor_fields.dart';
 import 'model_preset_strip.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 import 'toast.dart';
 
 /// 设置里的「模型组」区块。
@@ -30,6 +32,7 @@ class ModelGroupsSection extends StatefulWidget {
 
 class _ModelGroupsSectionState extends State<ModelGroupsSection> {
   final _search = TextEditingController();
+  final _searchKey = GlobalKey();
 
   @override
   void dispose() {
@@ -58,44 +61,35 @@ class _ModelGroupsSectionState extends State<ModelGroupsSection> {
       }
     }
 
+    final search = TextField(
+      key: const ValueKey('model-groups-search'),
+      controller: _search,
+      onChanged: (_) => setState(() {}),
+      style: const TextStyle(fontSize: PB.fsBase, height: 1.4),
+      decoration: modelInput(
+        hint: strings.t('model.searchGroups'),
+        leading: const Icon(LucideIcons.search, size: 16),
+        trailing: _search.text.isEmpty
+            ? null
+            : IconButton(
+                key: const ValueKey('model-groups-clear'),
+                tooltip: strings.t('common.reset'),
+                onPressed: () => setState(_search.clear),
+                icon: const Icon(LucideIcons.x, size: 15),
+              ),
+      ),
+    );
     return SettingsPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SettingsHeading(
-            icon: LucideIcons.boxes,
-            title: strings.t('model.groupTitle'),
-            actions: [
-              SettingsAction(
-                icon: LucideIcons.plus,
-                label: strings.t('common.add'),
-                onPressed: () => _openEditor(context),
-                primary: true,
-              ),
-            ],
+          ModelGroupToolbar(
+            search: state.modelGroups.isEmpty
+                ? null
+                : KeyedSubtree(key: _searchKey, child: search),
+            onAdd: () => _openEditor(context),
           ),
-          const SizedBox(height: 12),
-          if (state.modelGroups.isNotEmpty) ...[
-            TextField(
-              key: const ValueKey('model-groups-search'),
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: PB.fsBase),
-              decoration: InputDecoration(
-                prefixIcon: const Icon(LucideIcons.search, size: 16),
-                hintText: strings.t('model.searchGroups'),
-                suffixIcon: _search.text.isEmpty
-                    ? null
-                    : IconButton(
-                        key: const ValueKey('model-groups-clear'),
-                        tooltip: strings.t('common.reset'),
-                        onPressed: () => setState(_search.clear),
-                        icon: const Icon(LucideIcons.x, size: 15),
-                      ),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
+          const SizedBox(height: 24),
           if (visible.isEmpty)
             Text(
               strings.t(
@@ -110,8 +104,7 @@ class _ModelGroupsSectionState extends State<ModelGroupsSection> {
               ),
             ),
           for (final entry in visible.entries) ...[
-            if (entry.key != visible.keys.first)
-              Divider(height: 24, color: PB.borderTertiary),
+            if (entry.key != visible.keys.first) const SizedBox(height: 28),
             _row(context, entry.key, entry.value),
           ],
         ],
@@ -122,118 +115,123 @@ class _ModelGroupsSectionState extends State<ModelGroupsSection> {
   Widget _row(BuildContext context, ModelGroup g, List<ModelSpec> models) {
     final strings = L10n.s(context);
     final detail = TextStyle(fontSize: PB.fsSm, color: PB.textTertiary);
+    final status = g.hasKey
+        ? strings.tf('model.keyMasked', {'key': g.keyMasked})
+        : strings.t('model.noKey');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  Text(
-                    g.name,
-                    style: TextStyle(
-                      fontSize: PB.fsLg,
-                      fontWeight: FontWeight.w600,
-                      color: PB.textPrimary,
-                    ),
-                  ),
-                  if (g.builtin) _badge(strings.t('model.inUse'), PB.success),
-                  if (!g.enabled)
-                    _badge(strings.t('model.groupDisabled'), PB.textTertiary),
-                ],
+        ModelGroupHeader(
+          title: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 4,
+            children: [
+              Tooltip(
+                message: g.name,
+                child: Text(
+                  g.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
-            ),
-            TextButton.icon(
-              onPressed: () => _openEditor(context, group: g),
-              icon: const Icon(LucideIcons.pencil, size: 14),
-              label: Text(strings.t('common.edit')),
-            ),
-            // 内置组（从本机配置带出来的）不给删 —— 删了等于把自己踢下线
-            if (!g.builtin)
-              IconButton(
-                tooltip: strings.t('common.delete'),
-                icon: Icon(LucideIcons.trash2, size: 15, color: PB.danger),
-                onPressed: () async {
-                  final app = AppScope.read(context);
-                  final origin = app.api;
-                  final ok = await showDialog<bool>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      backgroundColor: PB.bgElevated,
-                      title: Text(
-                        strings.tf('model.deleteTitle', {'name': g.name}),
-                        style: const TextStyle(fontSize: PB.fsLg),
-                      ),
-                      content: Text(
-                        strings.t('model.deleteBody'),
-                        style: TextStyle(
-                          fontSize: PB.fsSm,
-                          color: PB.textSecondary,
-                        ),
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx, false),
-                          child: Text(strings.t('common.cancel')),
-                        ),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: PB.danger,
-                          ),
-                          onPressed: () => Navigator.pop(ctx, true),
-                          child: Text(strings.t('common.delete')),
-                        ),
-                      ],
-                    ),
-                  );
-                  if (ok != true || !context.mounted) return;
-                  if (!identical(app.api, origin)) {
-                    toast(
-                      context,
-                      strings.t('conn.serverSwitched'),
-                      kind: ToastKind.error,
-                    );
-                    return;
-                  }
-                  await app.deleteModelGroup(g.id);
-                },
-              ),
-          ],
-        ),
-        Wrap(
-          spacing: 14,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (g.baseUrl.isNotEmpty) Text(g.baseUrl, style: PB.mono(detail)),
-            Text(
-              strings.tf('model.count', {'n': g.models.length}),
+              if (g.builtin) _badge(strings.t('model.inUse'), PB.success),
+              if (!g.enabled)
+                _badge(strings.t('model.groupDisabled'), PB.textTertiary),
+            ],
+          ),
+          url: Tooltip(
+            message: g.baseUrl,
+            child: Text(
+              g.baseUrl,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: detail,
             ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  g.hasKey ? LucideIcons.keyRound : LucideIcons.circleAlert,
-                  size: 13,
-                  color: g.hasKey ? PB.textTertiary : PB.warn,
-                ),
-                const SizedBox(width: 5),
-                Flexible(
+          ),
+          count: Text(
+            strings.tf('model.count', {'n': g.models.length}),
+            style: detail,
+          ),
+          credential: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                g.hasKey ? LucideIcons.keyRound : LucideIcons.circleAlert,
+                size: 13,
+                color: g.hasKey ? PB.textTertiary : PB.warn,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Tooltip(
+                  message: status,
                   child: Text(
-                    g.hasKey
-                        ? strings.tf('model.keyMasked', {'key': g.keyMasked})
-                        : strings.t('model.noKey'),
+                    status,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: g.hasKey ? detail : detail.copyWith(color: PB.warn),
                   ),
                 ),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
+          edit: TextButton.icon(
+            onPressed: () => _openEditor(context, group: g),
+            icon: const Icon(LucideIcons.pencil, size: 14),
+            label: Text(strings.t('common.edit')),
+          ),
+          // 内置组（从本机配置带出来的）不给删 —— 删了等于把自己踢下线
+          remove: g.builtin
+              ? null
+              : IconButton(
+                  tooltip: strings.t('common.delete'),
+                  icon: Icon(LucideIcons.trash2, size: 15, color: PB.danger),
+                  onPressed: () async {
+                    final app = AppScope.read(context);
+                    final origin = app.api;
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        backgroundColor: PB.bgElevated,
+                        title: Text(
+                          strings.tf('model.deleteTitle', {'name': g.name}),
+                          style: const TextStyle(fontSize: PB.fsLg),
+                        ),
+                        content: Text(
+                          strings.t('model.deleteBody'),
+                          style: TextStyle(
+                            fontSize: PB.fsSm,
+                            color: PB.textSecondary,
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: Text(strings.t('common.cancel')),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: PB.danger,
+                            ),
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: Text(strings.t('common.delete')),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok != true || !context.mounted) return;
+                    if (!identical(app.api, origin)) {
+                      toast(
+                        context,
+                        strings.t('conn.serverSwitched'),
+                        kind: ToastKind.error,
+                      );
+                      return;
+                    }
+                    await app.deleteModelGroup(g.id);
+                  },
+                ),
         ),
         // 摘要独占整行，窄屏下不与编辑、删除按钮争抢宽度。
         if (models.isNotEmpty) ...[
@@ -249,20 +247,22 @@ class _ModelGroupsSectionState extends State<ModelGroupsSection> {
     );
   }
 
-  Widget _badge(String text, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.12),
-      borderRadius: BorderRadius.circular(PB.rFull),
-    ),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: color,
-        fontSize: PB.fsXs,
-        fontWeight: FontWeight.w600,
+  Widget _badge(String text, Color color) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 6,
+        height: 6,
+        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
       ),
-    ),
+      const SizedBox(width: 6),
+      Flexible(
+        child: Text(
+          text,
+          style: TextStyle(color: color, fontSize: PB.fsSm),
+        ),
+      ),
+    ],
   );
 
   Future<void> _openEditor(
@@ -281,7 +281,10 @@ Future<void> openModelGroupEditor(
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (ctx) => _Editor(group: group, modelId: modelId),
+    builder: (ctx) => Theme(
+      data: SettingsStyle.theme(ctx),
+      child: _Editor(group: group, modelId: modelId),
+    ),
   );
 }
 
@@ -618,25 +621,29 @@ class _EditorState extends State<_Editor> {
         ),
         if (isNew) ...[
           const SizedBox(height: 14),
-          ModelPresetStrip(
-            selectedPresetId: _presetId,
-            selectedVariantId: _variantId,
-            onSelectPreset: (p) => setState(() {
-              final variant = p.defaultVariant;
-              _presetId = p.id;
-              _variantId = variant?.id;
-              _name.text = p.name;
-              _baseUrl.text = variant?.baseUrl ?? p.baseUrl;
-              _api = variant?.api ?? p.api;
-              _changed(connection: true);
-            }),
-            onSelectVariant: (p, v) => setState(() {
-              _presetId = p.id;
-              _variantId = v.id;
-              _baseUrl.text = v.baseUrl;
-              _api = v.api;
-              _changed(connection: true);
-            }),
+          ModelEditorField(
+            strings.t('model.presetsLabel'),
+            child: ModelPresetStrip(
+              grid: true,
+              selectedPresetId: _presetId,
+              selectedVariantId: _variantId,
+              onSelectPreset: (p) => setState(() {
+                final variant = p.defaultVariant;
+                _presetId = p.id;
+                _variantId = variant?.id;
+                _name.text = p.name;
+                _baseUrl.text = variant?.baseUrl ?? p.baseUrl;
+                _api = variant?.api ?? p.api;
+                _changed(connection: true);
+              }),
+              onSelectVariant: (p, v) => setState(() {
+                _presetId = p.id;
+                _variantId = v.id;
+                _baseUrl.text = v.baseUrl;
+                _api = v.api;
+                _changed(connection: true);
+              }),
+            ),
           ),
         ],
         const SizedBox(height: 20),
@@ -647,55 +654,25 @@ class _EditorState extends State<_Editor> {
                 : box.maxWidth;
             return Wrap(
               spacing: 14,
-              runSpacing: 18,
+              runSpacing: 14,
               children: [
                 SizedBox(
                   width: width,
                   child: _field(
                     'model-group-name',
-                    strings.t('model.fieldName'),
+                    strings.t('model.groupName'),
                     _name,
                     strings.t('model.fieldNameHint'),
                   ),
                 ),
                 SizedBox(
                   width: width,
-                  child: DropdownButtonFormField<String>(
-                    key: ValueKey(_api),
-                    initialValue: _api,
-                    dropdownColor: PB.bgElevated,
-                    isExpanded: true,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                    decoration: InputDecoration(
-                      labelText: strings.t('model.apiType'),
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: 'openai-completions',
-                        child: Text(
-                          strings.t('model.openaiCompatible'),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const DropdownMenuItem(
-                        value: 'openai-responses',
-                        child: Text(
-                          'OpenAI Responses',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const DropdownMenuItem(
-                        value: 'anthropic-messages',
-                        child: Text(
-                          'Anthropic Messages',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                    onChanged: _saving
+                  child: ModelApiField(
+                    value: _api,
+                    onChange: _saving
                         ? null
                         : (api) => setState(() {
-                            _api = api ?? _api;
+                            _api = api;
                             _changed(connection: true);
                           }),
                   ),
@@ -704,14 +681,14 @@ class _EditorState extends State<_Editor> {
             );
           },
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
         _field(
           'model-group-url',
           strings.t('model.baseUrl'),
           _baseUrl,
           'https://api.example.com/v1',
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
         _field(
           'model-group-key',
           strings.t(originalKey ? 'model.apiKeyUnchanged' : 'model.apiKey'),
@@ -736,10 +713,10 @@ class _EditorState extends State<_Editor> {
               key: const ValueKey('model-probe'),
               onPressed: _testing || _saving ? null : _runTest,
               style: OutlinedButton.styleFrom(
-                foregroundColor: PB.colors(context).accentBright,
+                foregroundColor: PB.textPrimary,
                 side: BorderSide(color: PB.borderSecondary),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(7),
                 ),
               ),
               icon: _testing
@@ -773,19 +750,18 @@ class _EditorState extends State<_Editor> {
     TextEditingController c,
     String hint, {
     bool obscure = false,
-  }) => TextField(
-    key: ValueKey(key),
-    controller: c,
-    enabled: !_saving,
-    onChanged: (_) => setState(() => _changed(connection: c != _name)),
-    obscureText: obscure,
-    enableSuggestions: !obscure,
-    autocorrect: false,
-    style: const TextStyle(fontSize: PB.fsBase),
-    decoration: InputDecoration(
-      labelText: label,
-      hintText: hint,
-      floatingLabelBehavior: FloatingLabelBehavior.always,
+  }) => ModelEditorField(
+    label,
+    child: TextField(
+      key: ValueKey(key),
+      controller: c,
+      enabled: !_saving,
+      onChanged: (_) => setState(() => _changed(connection: c != _name)),
+      obscureText: obscure,
+      enableSuggestions: !obscure,
+      autocorrect: false,
+      style: const TextStyle(fontSize: PB.fsBase, height: 1.4),
+      decoration: modelInput(hint: hint),
     ),
   );
 
@@ -840,43 +816,29 @@ class _EditorState extends State<_Editor> {
             : strings.t('model.connectionFailed'),
       if (r['note'] is String) '${r['note']}',
     ];
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: (ok ? PB.success : PB.danger).withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(PB.rLg),
-        border: Border.all(
-          color: (ok ? PB.success : PB.danger).withValues(alpha: 0.35),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(
             ok ? LucideIcons.circleCheck : LucideIcons.circleAlert,
             size: 15,
             color: ok ? PB.success : PB.danger,
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final l in lines)
-                  Text(
-                    l,
-                    style: TextStyle(
-                      fontSize: PB.fsXs,
-                      height: 1.5,
-                      color: ok ? PB.textSecondary : PB.textPrimary,
-                    ),
-                  ),
-              ],
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            lines.join('\n'),
+            style: TextStyle(
+              fontSize: PB.fsSm,
+              height: 1.5,
+              color: ok ? PB.textSecondary : PB.textPrimary,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
