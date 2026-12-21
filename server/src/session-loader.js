@@ -14,6 +14,7 @@ import { isReadonlyPolicy } from './role-tools.js';
 import { createPolicyExtension } from './policy-hook.js';
 import { sanitizeContextMessages } from './raw-tool-call.js';
 import { createMcpExtension } from './mcp-hook.js';
+import { isInside } from './data-migration.js';
 
 /**
  * 会话历史净化扩展（context 钩子）。
@@ -42,6 +43,25 @@ export const DSML_CONTEXT_EXTENSION = Object.freeze({
     });
   },
 });
+
+/**
+ * 只认工作区（含这个会话自己的工作目录，即 git worktree）里的上下文文件。
+ *
+ * ★ pi 默认会读 agentDir（~/.pi/agent）与工作目录**所有上层目录**里的 AGENTS.md / CLAUDE.md。
+ *   那是用户给自己的编码 agent 写的个人规矩：混进每个 bot 的系统提示既白占 token，
+ *   又和 Orbis 自己的规矩打架（实测 87 个会话里 54 个带着它，其中「一律用 ego」
+ *   与 Orbis 的「别用 ego 做调研」正好相反），还会随每个请求发给模型供应商。
+ * ★ `isInside(child, parent)` 的参数顺序是 (文件路径, 目录) —— 写反了会把工作区自己的也滤光；
+ *   Windows 下按不分大小写比较（isInside 自己处理）。
+ *
+ * @param {Array<{path:string, content:string}>} agentsFiles
+ * @param {string[]} roots 允许的根目录（空值忽略）
+ */
+export function contextFilesWithin(agentsFiles, roots) {
+  const dirs = (Array.isArray(roots) ? roots : []).filter(Boolean);
+  return (Array.isArray(agentsFiles) ? agentsFiles : [])
+    .filter((f) => typeof f?.path === 'string' && dirs.some((dir) => isInside(f.path, dir)));
+}
 
 /**
  * 资源加载器的全套默认参数。
@@ -105,6 +125,8 @@ export function buildLoaderDefaults({
         }),
       };
     },
+    // 上下文文件只认工作区与本会话的工作目录（worktree），不读宿主个人配置
+    agentsFilesOverride: ({ agentsFiles }) => ({ agentsFiles: contextFilesWithin(agentsFiles, [config?.workspace, cwd]) }),
     appendSystemPrompt,
     ...resourceOptions,
     ...(isolatedLane || isDeptLead || isReadonlyPolicy(effectivePolicy)

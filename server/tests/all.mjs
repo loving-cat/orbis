@@ -276,6 +276,8 @@ const TESTS = [
   'perf-report',
   // 上下文构成报告：投影 / 构成分桶 / 重复注入 / 工具重复执行 / 回放思考计费回归
   'context-report',
+  // 会话加载器：上下文文件只认工作区与 worktree，不读宿主个人 AGENTS.md
+  'session-loader',
   // Windows 桌面助手（SPEC-PERF-V1 P1-2 阶段 A）：契约 + 回退
   'desktop-helper-win',
   // 流式期间不重写 state.json（SPEC-PERF-V1 §8 / P2-4）
