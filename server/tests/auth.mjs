@@ -92,6 +92,20 @@ await test('回环请求可获取配对码', async () => {
   assert.equal(r.body.code, pairing.code, '本机要看到真码');
 });
 
+await test('输错二十次后仅刷新有权读码的页面才换码，正常刷新保持原码', async () => {
+  const before = pairing.code;
+  for (let i = 0; i < 20; i++) assert.equal(pairing.verify('wrong'), false);
+  assert.equal(pairing.verify(before), false);
+  pairing.snapshot({ withCode: false });
+  assert.ok(pairing.attempts >= 20);
+  const next = (await call('127.0.0.1', '/api/pairing')).body;
+  assert.equal(pairing.attempts, 0);
+  assert.notEqual(next.code, before);
+  assert.equal(pairing.snapshot().code, next.code);
+  assert.equal(pairing.verify(next.code), true);
+  pairing.rotate({force:true});
+});
+
 await test('本机能看设备列表，也能撤销设备', async () => {
   const { token } = store.addDevice('测试手机');
   const list = await call('127.0.0.1', '/api/devices');

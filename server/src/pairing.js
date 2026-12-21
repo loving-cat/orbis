@@ -85,11 +85,12 @@ export class Pairing {
    * 换一个新码。
    *
    * force：配对成功时要立刻作废当前码（一个码只能用一次）。
-   * 定时器调的时候不传 force —— 只在已过期时才真换。
+   * 定时器或配对页刷新只替换过期或耗尽尝试次数的码。
    */
   rotate({ force = false } = {}) {
-    if (!force && Date.now() < this.expiresAt) return;
-    this.code = pairingCode();
+    if (!force && this.attempts < 20 && Date.now() < this.expiresAt) return;
+    const previous = this.code;
+    do { this.code = pairingCode(); } while (this.code === previous);
     this.rotatedAt = Date.now();
     this.expiresAt = this.rotatedAt + config.pairTtlMs;
     this.attempts = 0;
