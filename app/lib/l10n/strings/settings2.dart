@@ -6,6 +6,12 @@ import 'area.dart';
 
 const areaSettings2 = StringArea(
   zh: {
+    'settings.mode.appearance': '界面外观',
+    'settings.mode.device': '选择这台设备上的显示模式。',
+    'settings.mode.light': '浅色',
+    'settings.mode.dark': '深色',
+    'settings.nav.preferences': '偏好设置',
+    'settings.advanced.appearance': '外观与语言',
     'settings.devices.summary': '查看已配对的手机，移除不再使用的设备',
     'settings.decisionKeyTarget': '服务地址已更改。请先清空输入的密钥，再为新地址填写密钥。',
     'settings.decisionChanged': '服务配置已更新。请撤销当前修改后重新编辑。',
@@ -91,6 +97,12 @@ const areaSettings2 = StringArea(
     'shell.closePane': '关闭右侧面板',
   },
   en: {
+    'settings.mode.appearance': 'Appearance',
+    'settings.mode.device': 'Choose how Orbis looks on this device.',
+    'settings.mode.light': 'Light',
+    'settings.mode.dark': 'Dark',
+    'settings.nav.preferences': 'Preferences',
+    'settings.advanced.appearance': 'Appearance & language',
     'settings.devices.summary': 'Review paired phones and remove devices you no longer use.',
     'settings.decisionKeyTarget': 'The endpoint changed. Clear the entered key before entering one for the new endpoint.',
     'settings.decisionChanged': 'The service configuration changed. Undo your changes and edit again.',

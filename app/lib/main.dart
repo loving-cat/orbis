@@ -625,13 +625,11 @@ class _OrbisThemedApplicationState extends State<OrbisThemedApplication> {
 
   void _onColorModeChanged() {
     if (!mounted) return;
-    // ★ 窗口本体也要换底色。
-    //
-    //   界面内容之间是有缝隙的（分栏之间的拖拽条、圆角外沿等），
-    //   那些地方透出来的是 **macOS 窗口自己的背景色**，不是 Flutter 画的。
-    //   只换 Flutter 主题的话，切到浅色后这些缝里还是黑的 ——
-    //   表现就是侧栏和聊天区之间夹着一条深色竖条，怎么切都不掉。
-    windowManager.setBackgroundColor(PB.bgApp);
+    // ★ 桌面端分栏缝隙和圆角外沿会透出窗口底色，macOS 切浅色后会残留黑边。
+    //   移动端未注册 window_manager，只更新 Flutter 主题。
+    if (DesktopWindowFrame.isSupported) {
+      unawaited(windowManager.setBackgroundColor(PB.bgApp));
+    }
     setState(() {
       _theme = PB.theme(seed: _currentSeed(), light: isLightMode);
       // 丢掉缓存的 MaterialApp 实例，强制重建。

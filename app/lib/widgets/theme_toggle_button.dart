@@ -48,25 +48,27 @@ class _ThemeToggleButtonState extends State<ThemeToggleButton>
     super.initState();
     // 启动时如果已经是浅色，把动画直接放到终点，别播一遍
     _c.value = isLightMode ? 1 : 0;
+    pbColorMode.addListener(_syncMode);
+  }
+
+  void _syncMode() {
+    if (isLightMode) {
+      _c.forward();
+    } else {
+      _c.reverse();
+    }
   }
 
   @override
   void dispose() {
+    pbColorMode.removeListener(_syncMode);
     _c.dispose();
     super.dispose();
   }
 
-  Future<void> _toggle() async {
-    final next = !isLightMode;
-    // 存偏好和切模式一起做：动画立刻开始，不阻塞在磁盘上
-    unawaited(saveColorMode(next ? PBColorMode.light : PBColorMode.dark));
-    // 双向播放：深 -> 浅 正放，浅 -> 深 倒放。
-    // 这样图标始终朝同一个方向转，不会"弹回去"。
-    if (next) {
-      await _c.forward();
-    } else {
-      await _c.reverse();
-    }
+  void _toggle() {
+    // 设置页和主窗口共用偏好，两个入口由同一个监听器驱动动画。
+    unawaited(saveColorMode(isLightMode ? PBColorMode.dark : PBColorMode.light));
   }
 
   @override

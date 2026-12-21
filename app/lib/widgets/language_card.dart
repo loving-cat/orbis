@@ -13,12 +13,27 @@ import '../theme.dart';
 ///    看起来像上一代桌面软件的复选按钮；现代做法是"选中 = 底色/文字变色"。
 /// 3. 未选中项**不加边框**，靠间距和文字色区分，鼠标悬停才浮出浅底。
 class LanguageCard extends StatelessWidget {
-  const LanguageCard({super.key});
+  const LanguageCard({super.key, this.inline = false});
+  final bool inline;
 
   @override
   Widget build(BuildContext context) {
     final controller = L10n.controllerOf(context);
     final strings = controller.strings;
+    final options = Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (final language in AppLanguage.values)
+          _LanguagePill(
+            language: language,
+            label: language.labelIn(controller.language),
+            selected: controller.language == language,
+            onTap: () => controller.setLanguage(language),
+          ),
+      ],
+    );
+    if (inline) return options;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -31,19 +46,7 @@ class LanguageCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final language in AppLanguage.values)
-              _LanguagePill(
-                language: language,
-                label: language.labelIn(controller.language),
-                selected: controller.language == language,
-                onTap: () => controller.setLanguage(language),
-              ),
-          ],
-        ),
+        options,
       ],
     );
   }
@@ -69,9 +72,9 @@ class _LanguagePill extends StatelessWidget {
     return Material(
       key: ValueKey('language-${language.code}'),
       color: selected ? colors.accentSoft : Colors.transparent,
-      borderRadius: BorderRadius.circular(PB.rFull),
+      borderRadius: BorderRadius.circular(PB.rLg),
       child: InkWell(
-        borderRadius: BorderRadius.circular(PB.rFull),
+        borderRadius: BorderRadius.circular(PB.rLg),
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
