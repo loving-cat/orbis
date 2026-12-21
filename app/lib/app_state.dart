@@ -132,11 +132,14 @@ class AppState extends ChangeNotifier {
   set api(Api? next) {
     if (identical(_api, next)) return;
     _api = next;
+    _resetGrantSession();
     _memoryRequests.reset();
     _roomPreviewReads.clear();
     // API/凭据/服务代次切换：旧 hello 的设备绑定立即失效；
     // 当前 HTTP 认证结果不依赖旧 WS 身份也能正确消费。
     _deviceId = null;
+    // 旧页仍可能挂着。等调用方同步整套连接信息后再通知界面重新拉取。
+    if (hasListeners) scheduleMicrotask(_notify);
   }
 
   /// 发送 outbox：身份/重传由独立模块负责，AppState 只接线。
@@ -1731,20 +1734,12 @@ class AppState extends ChangeNotifier {
   /// 拉有效授权（设置 → 系统里看）。
   ///
   /// 这个 GET 不要 nonce，所以进设置页就能拉 —— 看一眼权限不该要一次点击。
-  Future<void> loadGrants() async {
-    if (api == null) return;
-    try {
-      final json = await api!.get('/api/grants');
-      grants = grantsFromResponse(json);
-      grantPolicyRevision = json['policyRevision'] as String?;
-      grantGeneration = json['generation'] as String?;
-      grantsLoaded = true;
-      _notify();
-    } catch (err) {
-      lastError = '授权列表加载失败：$err';
-      _notify();
-    }
-  }
+  Future<void> loadGrants() => _loadCurrentGrants();
+
+  /// 区分同一地址重新连接后的不同身份，供设置页丢弃旧的操作和筛选菜单。
+  Object _grantSession = Object();
+  Object get grantSession => _grantSession;
+  int _grantListSeq = 0;
 
   /// 审计请求序号：后发的「换筛选 / 刷新」接管先发的，迟到的响应直接丢弃。
   ///
@@ -1767,6 +1762,7 @@ class AppState extends ChangeNotifier {
       if (grantAuditLoading || grantAuditNextOffset == null) return;
     }
     final seq = ++_grantAuditSeq;
+    bool current() => seq == _grantAuditSeq && _settingsCurrent(client);
     final offset = append ? grantAuditNextOffset! : 0;
     grantAuditLoading = true;
     _notify();
@@ -1775,7 +1771,7 @@ class AppState extends ChangeNotifier {
         '/api/audit',
         query: next.toQuery(limit: 50, offset: offset),
       );
-      if (_disposed || seq != _grantAuditSeq) return;
+      if (!current()) return;
       final page = GrantAuditPage.fromJson(json);
       grantAudit = append ? [...grantAudit, ...page.items] : page.items;
       grantAuditFilter = next;
@@ -1788,16 +1784,15 @@ class AppState extends ChangeNotifier {
           '/api/audit/summary',
           query: next.toSummaryQuery(),
         );
-        if (_disposed || seq != _grantAuditSeq) return;
+        if (!current()) return;
         grantAuditSummary = GrantAuditSummary.fromJson(summary);
       } catch (_) {
-        grantAuditSummary = null;
+        if (current()) grantAuditSummary = null;
       }
-    } catch (err) {
-      if (_disposed || seq != _grantAuditSeq) return;
-      lastError = '授权审计加载失败：$err';
+    } catch (_) {
+      if (current()) lastError = '授权审计加载失败';
     } finally {
-      if (!_disposed && seq == _grantAuditSeq) {
+      if (current()) {
         grantAuditLoading = false;
         _notify();
       }
@@ -1811,16 +1806,7 @@ class AppState extends ChangeNotifier {
   ///
   /// 收权是**降低权限**的动作，服务端刻意不要 nonce：
   /// 发现异常时应该一点就收，不该再走一道“证明你是你”的流程。
-  Future<String?> revokeGrant(String id) async {
-    if (api == null) return '未连接服务端';
-    try {
-      await api!.post('/api/grants/${Uri.encodeComponent(id)}/revoke', const {});
-      await loadGrants();
-      return null;
-    } catch (err) {
-      return '$err';
-    }
-  }
+  Future<String?> revokeGrant(String id) => _revokeCurrentGrant(id);
 
   /// 同步已加载的公共连接库，不触发连接中心再次刷新。
   void applyMcpServers(List<McpServer> servers) {

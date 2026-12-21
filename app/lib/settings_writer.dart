@@ -6,6 +6,57 @@ typedef _SettingsJson = Map<String, dynamic>;
 extension _SettingsWriter on AppState {
   bool _settingsCurrent(Api client) => !_disposed && identical(api, client);
 
+  void _resetGrantSession() {
+    _grantSession = Object();
+    _grantListSeq++;
+    _grantAuditSeq++;
+    grants = const [];
+    grantsLoaded = false;
+    grantGeneration = grantPolicyRevision = null;
+    grantAudit = const [];
+    grantAuditLoaded = grantAuditLoading = false;
+    grantAuditFilter = const GrantAuditFilter();
+    grantAuditSummary = null;
+    grantAuditNextOffset = null;
+    grantAuditTotal = 0;
+  }
+
+  Future<void> _loadCurrentGrants() async {
+    final client = api;
+    if (client == null || _disposed) return;
+    final seq = ++_grantListSeq;
+    bool current() => seq == _grantListSeq && _settingsCurrent(client);
+    try {
+      final response = await client.get('/api/grants');
+      if (!current()) return;
+      final revision = response['policyRevision'] as String?;
+      final generation = response['generation'] as String?;
+      grants = grantsFromResponse(response);
+      grantPolicyRevision = revision;
+      grantGeneration = generation;
+      grantsLoaded = true;
+    } catch (_) {
+      if (!current()) return;
+      lastError = '授权列表加载失败';
+    }
+    _notify();
+  }
+
+  Future<String?> _revokeCurrentGrant(String id) async {
+    final client = api;
+    if (client == null || _disposed) return '未连接服务端';
+    final session = grantSession;
+    bool current() => session == grantSession && _settingsCurrent(client);
+    try {
+      await client.post('/api/grants/${Uri.encodeComponent(id)}/revoke', const {});
+      if (!current()) return '服务端已切换';
+      await loadGrants();
+      return current() ? null : '服务端已切换';
+    } catch (_) {
+      return current() ? '请刷新授权列表后重试' : '服务端已切换';
+    }
+  }
+
   Future<void> _loadSettingList(
     String path,
     String failure,
