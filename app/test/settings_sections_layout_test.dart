@@ -76,7 +76,7 @@ class _Connections extends ConnectionsController {
 }
 
 void main() {
-  testWidgets('技能库可以搜索、展开长标签并访问本机导入', (tester) async {
+  testWidgets('技能库可以搜索、查看详情中的长标签并访问本机导入', (tester) async {
     final state = AppState()
       ..skillsLoaded = true
       ..localCapabilities = LocalCapabilities(
@@ -94,10 +94,14 @@ void main() {
     await tester.enterText(find.byType(TextField), 'weekly');
     await tester.pump();
     expect(find.text('Shipping'), findsNothing);
+    expect(find.byTooltip('Edit'), findsOneWidget);
     await tester.tap(find.text('Reports'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Edit'), findsOneWidget);
-    await tester.tap(find.text('Installed locally'));
+    expect(find.text('Skill details'), findsOneWidget);
+    expect(find.text('operational metrics'), findsWidgets);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Import from this computer'));
     await tester.pumpAndSettle();
     expect(find.text('Local skill'), findsOneWidget);
   });

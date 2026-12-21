@@ -8,7 +8,7 @@ import 'package:pi_bot/widgets/local_capabilities_section.dart';
 
 /// 「本机已装」区块的布局回归。
 ///
-/// 这个区块的头部是「标题 + 名单预览 + 全部导入」。名单可能有 20 条、
+/// 打开导入面板并全选后，操作区仍须可用。名单可能有 20 条、
 /// 每条都是长英文名 —— Row 里的 Text 按固有宽度占位，一旦放不下就会把
 /// 右边的「全部导入」整个挤到屏幕外（用户看到的就是按钮消失了）。
 /// 这里盯两件事：
@@ -54,6 +54,10 @@ void main() {
 
     await tester.pumpWidget(host(stateWithSkills(longNames)));
     await tester.pump();
+    await tester.tap(find.text('从本机导入'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull, reason: '不应有布局溢出');
 
@@ -78,6 +82,10 @@ void main() {
 
     await tester.pumpWidget(host(stateWithSkills(longNames), width: 280));
     await tester.pump();
+    await tester.tap(find.text('从本机导入'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
     final rect = tester.getRect(find.text('全部导入'));
@@ -98,6 +106,9 @@ void main() {
 
     await tester.pumpWidget(host(state));
     await tester.pump();
+    await tester.tap(find.text('从本机导入'));
+    await tester.pumpAndSettle();
+    expect(find.text('全选'), findsNothing);
 
     expect(tester.takeException(), isNull);
     expect(find.text('全部导入'), findsNothing);

@@ -7,21 +7,21 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../models.dart';
-import '../motion.dart';
 import '../scope.dart';
 import '../theme.dart';
-import 'md_text.dart';
-import 'settings_panel.dart';
-import 'toast.dart';
 import 'local_capabilities_section.dart';
+import 'settings_panel.dart';
+import 'skill_inspector.dart';
+import 'toast.dart';
 
 /// 技能库面板（设置在「技能」标签页里）。
 ///
 /// 一条技能就是一套做法（SOP）：库是全局的、所有 bot 共享，
 /// 主控按任务挑相关的几条注入，而不是把整个库塞进每个 bot 的提示词。
 ///
-/// 支持两种录入方式：
+/// 支持三种录入方式：
 ///   · 手填（标题 + 一句话说明 + 做法）
+///   · 从本机按需扫描并勾选导入
 ///   · 导入 `SKILL.md`（带 frontmatter 的 markdown，解析在服务端做，
 ///     保证导入和手填走同一套规范化）
 class SkillsLibrarySection extends StatefulWidget {
@@ -33,23 +33,30 @@ class SkillsLibrarySection extends StatefulWidget {
 
 class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   String _query = '';
+  bool _loading = true;
+  bool? _enabled;
+  final _pending = <String>{};
 
   @override
   void initState() {
     super.initState();
-    // 打开就拉一次（幂等，已有数据也会刷新）
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.of(context).loadSkills();
+      if (mounted) _load();
     });
-    _search.addListener(() {
-      if (_search.text == _query) return;
-      setState(() => _query = _search.text);
-    });
+  }
+
+  Future<void> _load() async {
+    final state = AppScope.read(context);
+    if (!_loading) setState(() => _loading = true);
+    await state.loadSkills();
+    if (mounted) setState(() => _loading = false);
   }
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -58,11 +65,16 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final all = state.skills;
-    final list = _query.trim().isEmpty
-        ? all
-        : all.where((s) => s.matches(_query)).toList();
-
+    final list = all
+        .where(
+          (skill) =>
+              (_enabled == null || _enabled == skill.enabled) &&
+              skill.matches(_query),
+        )
+        .toList();
+    final active = all.where((s) => s.enabled).length;
     final strings = L10n.s(context);
+
     return SettingsPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -71,11 +83,15 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
             icon: LucideIcons.sparkles,
             title: strings.t('settings.library'),
             actions: [
+              LocalCapabilitiesSection(
+                kind: 'skill',
+                title: strings.t('skills.title'),
+              ),
               Tooltip(
                 message: strings.t('skills.importTooltip'),
                 child: SettingsAction(
                   icon: LucideIcons.upload,
-                  label: strings.t('skills.import'),
+                  label: strings.t('skills.importFile'),
                   onPressed: () => _importFiles(context, state),
                 ),
               ),
@@ -83,77 +99,164 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
                 SettingsAction(
                   icon: LucideIcons.plus,
                   label: strings.t('skills.new'),
-                  onPressed: () => _editSkill(context, state, null),
+                  onPressed: () => _inspect(state, edit: true),
                   primary: true,
                 ),
             ],
           ),
           const SizedBox(height: 16),
-          // 用户在终端里装过的 skill，一键导进来（只读扫描，不改他的配置）
-          LocalCapabilitiesSection(
-            kind: 'skill',
-            title: strings.t('skills.title'),
-          ),
-          TextField(
-            controller: _search,
-            style: const TextStyle(fontSize: PB.fsBase),
-            decoration: InputDecoration(
-              isDense: true,
-              prefixIcon: const Icon(LucideIcons.search, size: 17),
-              hintText: all.isEmpty
-                  ? strings.t('skills.searchEmptyHint')
-                  : strings.tf('skills.searchHint', {'n': all.length}),
-              suffixIcon: _query.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: strings.t('conn.clearSearch'),
-                      onPressed: _search.clear,
-                      icon: const Icon(LucideIcons.x, size: 17),
-                    ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (!state.skillsLoaded)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 30),
-              child: Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+          if (!state.skillsLoaded && _loading)
+            const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          else if (!state.skillsLoaded)
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(strings.t('skills.loadFailed')),
+                SettingsAction(
+                  icon: LucideIcons.refreshCw,
+                  label: strings.t('common.retry'),
+                  onPressed: _load,
                 ),
-              ),
+              ],
             )
           else if (all.isEmpty)
-            _EmptyHint(onAdd: () => _editSkill(context, state, null))
-          else if (list.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              child: Text(
-                strings.tf('skills.noMatch', {'query': _query}),
-                style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
-              ),
-            )
-          else
-            ...list.map(
-              (skill) => _SkillCard(
+            _EmptyHint(onAdd: () => _inspect(state, edit: true))
+          else ...[
+            _toolbar(strings, all.length, active),
+            const SizedBox(height: 12),
+            if (list.isEmpty) _emptyFilter(strings),
+            for (final skill in list)
+              _SkillRow(
                 key: ValueKey(skill.id),
                 skill: skill,
-                onEdit: () => _editSkill(context, state, skill),
-                onToggle: (v) async {
-                  final err = await state.updateSkill(skill.id, enabled: v);
-                  if (err != null && context.mounted) _toast(context, err);
-                },
+                busy: _pending.contains(skill.id),
+                onView: () => _inspect(state, skill: skill),
+                onEdit: () => _inspect(state, skill: skill, edit: true),
+                onToggle: (v) => _toggle(state, skill, v),
                 onDelete: () => _confirmDelete(context, state, skill),
               ),
-            ),
+          ],
         ],
       ),
     );
   }
 
-  void _toast(BuildContext context, String text) {
-    toast(context, text);
+  void _clearSearch({bool clearFilter = false}) {
+    _search.clear();
+    setState(() {
+      if (clearFilter) _enabled = null;
+      _query = '';
+    });
+    _searchFocus.requestFocus();
+  }
+
+  Widget _toolbar(AppStrings s, int total, int enabled) {
+    final filters = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final (value, label, count) in [
+          (null, 'conn.filter.all', total),
+          (true, 'conn.enabled', enabled),
+          (false, 'conn.disabled', total - enabled),
+        ])
+          SettingsFilterChip(
+            label: '${s.t(label)} $count',
+            selected: value == _enabled,
+            onTap: () => setState(() => _enabled = value),
+          ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final wide =
+            box.maxWidth >=
+            620 * MediaQuery.textScalerOf(context).scale(PB.fsSm) / PB.fsSm;
+        final field = TextField(
+          controller: _search,
+          focusNode: _searchFocus,
+          style: const TextStyle(fontSize: PB.fsBase),
+          onChanged: (v) => setState(() => _query = v),
+          decoration: InputDecoration(
+            isDense: true,
+            prefixIcon: const Icon(LucideIcons.search, size: 17),
+            hintText: s.tf('skills.searchHint', {'n': total}),
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: s.t('conn.clearSearch'),
+                    onPressed: _clearSearch,
+                    icon: const Icon(LucideIcons.x, size: 17),
+                  ),
+          ),
+        );
+        if (wide)
+          return Row(
+            spacing: 14,
+            children: [
+              Expanded(child: field),
+              filters,
+            ],
+          );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 12,
+          children: [field, filters],
+        );
+      },
+    );
+  }
+
+  Widget _emptyFilter(AppStrings s) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        child: Column(
+          children: [
+            Text(
+              _query.trim().isEmpty
+                  ? s.t('skills.noFilterResults')
+                  : s.tf('skills.noMatch', {'query': _query}),
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
+            ),
+            TextButton(
+              onPressed: () => _clearSearch(clearFilter: true),
+              child: Text(s.t('skills.clearFilters')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _inspect(
+    AppState state, {
+    LibrarySkill? skill,
+    bool edit = false,
+  }) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => SkillInspector(state: state, skill: skill, edit: edit),
+    );
+    if (saved == true && mounted) {
+      toast(
+        context,
+        L10n.s(context).t('common.saved'),
+        kind: ToastKind.success,
+      );
+    }
+  }
+
+  Future<void> _toggle(AppState state, LibrarySkill skill, bool enabled) async {
+    if (_pending.contains(skill.id)) return;
+    setState(() => _pending.add(skill.id));
+    final error = await state.updateSkill(skill.id, enabled: enabled);
+    if (!mounted) return;
+    setState(() => _pending.remove(skill.id));
+    if (error != null) toast(context, error, kind: ToastKind.error);
   }
 
   Future<void> _confirmDelete(
@@ -161,6 +264,7 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
     AppState state,
     LibrarySkill skill,
   ) async {
+    final server = state.api;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -191,156 +295,33 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
       ),
     );
     if (ok != true || !context.mounted) return;
-    final err = await state.removeSkill(skill.id);
-    if (err != null && context.mounted) _toast(context, err);
-  }
-
-  /// 新增 / 编辑：手填表单
-  Future<void> _editSkill(
-    BuildContext context,
-    AppState state,
-    LibrarySkill? skill,
-  ) async {
-    final strings = L10n.s(context);
-    final title = TextEditingController(text: skill?.title ?? '');
-    final summary = TextEditingController(text: skill?.summary ?? '');
-    final howto = TextEditingController(text: skill?.howto ?? '');
-    final tags = TextEditingController(
-      text: (skill?.tags ?? []).join(strings.t('skills.listSeparator')),
-    );
-    String? error;
-
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: PB.bgElevated,
-          title: Text(
-            strings.t(
-              skill == null ? 'skills.createTitle' : 'skills.editTitle',
-            ),
-            style: const TextStyle(fontSize: PB.fsLg),
-          ),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    strings.t('skills.formIntro'),
-                    style: TextStyle(
-                      fontSize: PB.fsXs,
-                      color: PB.textTertiary,
-                      height: 1.6,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: title,
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      labelText: strings.t('skills.fieldTitle'),
-                      hintText: strings.t('skills.fieldTitleHint'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: summary,
-                    decoration: InputDecoration(
-                      labelText: strings.t('skills.fieldSummary'),
-                      hintText: strings.t('skills.fieldSummaryHint'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: tags,
-                    decoration: InputDecoration(
-                      labelText: strings.t('skills.fieldTags'),
-                      hintText: strings.t('skills.fieldTagsHint'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: howto,
-                    minLines: 6,
-                    maxLines: 12,
-                    decoration: InputDecoration(
-                      labelText: strings.t('skills.fieldHowto'),
-                      hintText: strings.t('skills.fieldHowtoHint'),
-                      alignLabelWithHint: true,
-                    ),
-                  ),
-                  if (error != null) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      error!,
-                      style: TextStyle(fontSize: PB.fsXs, color: PB.danger),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(strings.t('common.cancel')),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final t = title.text.trim();
-                if (t.isEmpty) {
-                  setLocal(() => error = strings.t('skills.titleRequired'));
-                  return;
-                }
-                final tagList = tags.text
-                    .split(RegExp(r'[、,，]'))
-                    .map((x) => x.trim())
-                    .where((x) => x.isNotEmpty)
-                    .toList();
-                final err = skill == null
-                    ? await state.addSkill(
-                        title: t,
-                        summary: summary.text.trim(),
-                        howto: howto.text.trim(),
-                        tags: tagList,
-                      )
-                    : await state.updateSkill(
-                        skill.id,
-                        title: t,
-                        summary: summary.text.trim(),
-                        howto: howto.text.trim(),
-                        tags: tagList,
-                      );
-                if (err != null) {
-                  setLocal(() => error = err);
-                  return;
-                }
-                if (ctx.mounted) Navigator.pop(ctx, true);
-              },
-              child: Text(strings.t('common.save')),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    title.dispose();
-    summary.dispose();
-    howto.dispose();
-    tags.dispose();
-    if (saved == true && context.mounted) {
-      _toast(context, strings.t('common.saved'));
+    if (!identical(state.api, server)) {
+      toast(
+        context,
+        L10n.s(context).t('conn.serverSwitched'),
+        kind: ToastKind.error,
+      );
+      return;
     }
+    final err = await state.removeSkill(skill.id);
+    if (err != null && context.mounted)
+      toast(context, err, kind: ToastKind.error);
   }
 
   /// 导入 SKILL.md：读文本 → 交给服务端解析（规则只有一份）
   Future<void> _importFiles(BuildContext context, AppState state) async {
+    final server = state.api;
     final picked = await _pickMarkdownFiles();
     if (picked == null || picked.isEmpty) return;
     if (!context.mounted) return;
+    if (!identical(server, state.api)) {
+      toast(
+        context,
+        L10n.s(context).t('conn.serverSwitched'),
+        kind: ToastKind.error,
+      );
+      return;
+    }
 
     final res = await state.importSkillFiles(picked);
     if (!context.mounted) return;
@@ -353,7 +334,7 @@ class _SkillsLibrarySectionState extends State<SkillsLibrarySection> {
       lines.add(strings.tf('skills.skippedCount', {'n': res.skipped.length}));
       lines.addAll(res.skipped.take(6));
     }
-    _toast(
+    toast(
       context,
       lines.isEmpty ? strings.t('skills.nothingToImport') : lines.join('\n'),
     );
@@ -427,172 +408,150 @@ class _EmptyHint extends StatelessWidget {
   }
 }
 
-/// 一条技能：折叠显示摘要，展开看做法
-class _SkillCard extends StatefulWidget {
-  const _SkillCard({
+/// 常用操作始终可见。只有点开技能时才解析完整的 Markdown 正文。
+class _SkillRow extends StatelessWidget {
+  const _SkillRow({
     super.key,
     required this.skill,
+    required this.busy,
+    required this.onView,
     required this.onEdit,
     required this.onToggle,
     required this.onDelete,
   });
 
   final LibrarySkill skill;
+  final bool busy;
+  final VoidCallback onView;
   final VoidCallback onEdit;
   final ValueChanged<bool> onToggle;
   final VoidCallback onDelete;
 
   @override
-  State<_SkillCard> createState() => _SkillCardState();
-}
-
-class _SkillCardState extends State<_SkillCard> {
-  bool _open = false;
-  bool _hover = false;
-
-  @override
   Widget build(BuildContext context) {
-    final strings = L10n.s(context);
-    final s = widget.skill;
+    final s = L10n.s(context);
+    final title = Text(
+      skill.title,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: PB.fsLg,
+        fontWeight: FontWeight.w600,
+        color: skill.enabled ? PB.textPrimary : PB.textTertiary,
+      ),
+    );
+    final toggle = Tooltip(
+      message: s.tf(skill.enabled ? 'skills.disable' : 'skills.enable', {
+        'title': skill.title,
+      }),
+      child: Switch(value: skill.enabled, onChanged: busy ? null : onToggle),
+    );
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: s.t('skills.details'),
+          onPressed: busy ? null : onView,
+          icon: const Icon(LucideIcons.eye, size: 16),
+        ),
+        IconButton(
+          tooltip: s.t('common.edit'),
+          onPressed: busy ? null : onEdit,
+          icon: const Icon(LucideIcons.pencil, size: 16),
+        ),
+        IconButton(
+          tooltip: s.t('common.delete'),
+          onPressed: busy ? null : onDelete,
+          icon: const Icon(LucideIcons.trash2, size: 16),
+        ),
+      ],
+    );
     final description = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              s.title,
-              style: TextStyle(
-                fontSize: PB.fsBase,
-                fontWeight: FontWeight.w500,
-                color: s.enabled ? PB.textPrimary : PB.textQuaternary,
-                decoration: s.enabled ? null : TextDecoration.lineThrough,
-              ),
-            ),
-            for (final tag in s.tags.take(3)) _Tag(text: tag),
-          ],
-        ),
-        if (s.summary.isNotEmpty) ...[
-          const SizedBox(height: 2),
+        title,
+        if (skill.summary.isNotEmpty) ...[
+          const SizedBox(height: 3),
           Text(
-            s.summary,
-            maxLines: 1,
+            skill.summary,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
+            style: TextStyle(
+              fontSize: PB.fsSm,
+              color: PB.textTertiary,
+              height: 1.6,
+            ),
           ),
         ],
       ],
     );
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: AnimatedContainer(
-        duration: Motion.fast,
-        margin: const EdgeInsets.only(bottom: 8),
-        decoration: BoxDecoration(
-          color: _hover ? PB.bgHover : PB.bgBubble,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: PB.borderSecondary),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => setState(() => _open = !_open),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          AnimatedRotation(
-                            turns: _open ? 0.25 : 0,
-                            duration: Motion.fast,
-                            curve: Motion.inC,
-                            child: Icon(
-                              LucideIcons.chevronRight,
-                              size: 15,
-                              color: PB.textQuaternary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(child: description),
-                        ],
-                      ),
-                      if (_hover || _open)
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(LucideIcons.pencil, size: 16),
-                              tooltip: strings.t('common.edit'),
-                              onPressed: widget.onEdit,
-                            ),
-                            IconButton(
-                              icon: const Icon(LucideIcons.trash2, size: 16),
-                              tooltip: strings.t('common.delete'),
-                              onPressed: widget.onDelete,
-                              color: PB.danger,
-                            ),
-                            Transform.scale(
-                              scale: 0.8,
-                              child: Switch(
-                                value: s.enabled,
-                                onChanged: widget.onToggle,
-                              ),
-                            ),
-                          ],
-                        ),
-                    ],
+    final tags = Wrap(
+      spacing: 5,
+      runSpacing: 5,
+      children: [
+        for (final tag in skill.tags.take(3)) _Tag(text: tag),
+        if (skill.tags.length > 3) _Tag(text: '+${skill.tags.length - 3}'),
+      ],
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: PB.borderTertiary)),
+      ),
+      child: InkWell(
+        onTap: busy ? null : onView,
+        borderRadius: BorderRadius.circular(PB.rLg),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              if (box.maxWidth < 440) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: description),
+                        toggle,
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        Expanded(child: tags),
+                        actions,
+                      ],
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                spacing: 14,
+                children: [
+                  Icon(
+                    LucideIcons.bookOpen,
+                    size: 19,
+                    color: skill.enabled
+                        ? PB.colors(context).accentBright
+                        : PB.textQuaternary,
                   ),
-                ),
-              ),
-            ),
-            AnimatedCrossFade(
-              firstChild: const SizedBox(width: double.infinity),
-              secondChild: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(35, 0, 12, 12),
-                // ★ 做法用 markdown 渲染，不是原样贴纯文本。
-                //   SKILL.md 里全是 `#` 标题、列表、```代码块```、表格 ——
-                //   原样显示就是一坨符号，既难读也看不出结构。
-                child: s.howto.isEmpty
-                    ? SelectableText(
-                        strings.t('skills.noHowto'),
-                        style: TextStyle(
-                          fontSize: PB.fsXs,
-                          color: PB.textQuaternary,
-                          height: 1.7,
-                        ),
-                      )
-                    : MdText(
-                        s.howto,
-                        selectable: true,
-                        compact: true,
-                        style: TextStyle(
-                          fontSize: PB.fsXs,
-                          color: PB.textSecondary,
-                          height: 1.7,
-                        ),
-                      ),
-              ),
-              crossFadeState: _open
-                  ? CrossFadeState.showSecond
-                  : CrossFadeState.showFirst,
-              duration: Motion.base,
-              sizeCurve: Motion.move,
-            ),
-          ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        description,
+                        if (skill.tags.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          tags,
+                        ],
+                      ],
+                    ),
+                  ),
+                  toggle,
+                  actions,
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -612,7 +571,12 @@ class _Tag extends StatelessWidget {
         color: PB.bgActive,
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Text(text, style: TextStyle(fontSize: 10, color: PB.textTertiary)),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary),
+      ),
     );
   }
 }
