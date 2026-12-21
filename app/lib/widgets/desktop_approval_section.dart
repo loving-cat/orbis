@@ -43,7 +43,7 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
     if (_busy) return;
     setState(() => _busy = true);
     final s = L10n.s(context);
-    final err = await AppScope.of(context).setDesktopSettings(patch);
+    final err = await AppScope.read(context).setDesktopSettings(patch);
     if (!mounted) return;
     setState(() => _busy = false);
     toast(
@@ -60,8 +60,9 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
     final settings = state.desktopSettings;
     final allowLocal = settings['allowLocalApproval'] == true;
     final trustPhantom = settings['trustPhantomInput'] == true;
-    final awayMinutes =
-        ((settings['awayAfterMs'] as num?)?.toInt() ?? 0) ~/ 60000;
+    const defaultAwayMs = 60 * 60 * 1000;
+    final awayMs = (settings['awayAfterMs'] as num?)?.toInt() ?? 0;
+    final displayMs = awayMs > 0 ? awayMs : defaultAwayMs;
     final synthetic = state.desktopEnvironment?['syntheticSource'] == true;
 
     return SettingsPanel(
@@ -91,14 +92,14 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
           ),
           const Divider(),
           SettingsToggleRow(
-            value: awayMinutes > 0,
+            value: awayMs > 0,
             onChanged: _busy
                 ? null
-                : (v) => _patch({'awayAfterMs': v ? 90 * 60 * 1000 : 0}),
+                : (v) => _patch({'awayAfterMs': v ? defaultAwayMs : 0}),
             title: s.t('desk.awayAfter'),
-            subtitle: s.tf('desk.awayAfterHint', {
-              'minutes': awayMinutes > 0 ? awayMinutes : 90,
-            }),
+            subtitle: displayMs % 60000 == 0
+                ? s.tf('desk.awayAfterHint', {'minutes': displayMs ~/ 60000})
+                : s.tf('desk.awaySecondsHint', {'seconds': (displayMs / 1000).ceil()}),
           ),
           const Divider(),
           const SizedBox(height: 20),
