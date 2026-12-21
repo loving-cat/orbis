@@ -26,7 +26,7 @@ class SettingsLayout extends StatelessWidget {
   final ValueChanged<SettingsGroup> selectGroup;
   final ValueChanged<SettingsPage> select;
   final List<Widget> sections;
-  final VoidCallback? refresh;
+  final Widget? refresh;
   final VoidCallback openSearch;
 
   @override
@@ -47,6 +47,7 @@ class SettingsLayout extends StatelessWidget {
               final bounded = page == SettingsPage.audit;
               final section = SettingsStyle(
                 primary: true,
+                refresh: refresh,
                 child: sections.first,
               );
               // 主体始终处在同一棵 Flex 下。跨断点移动窗口时不卸载输入框。
@@ -61,7 +62,6 @@ class SettingsLayout extends StatelessWidget {
                     select: select,
                     selectGroup: selectGroup,
                     openSearch: openSearch,
-                    refresh: refresh,
                   ),
                   Expanded(
                     child: Column(
@@ -178,7 +178,6 @@ class _Navigation extends StatelessWidget {
     required this.select,
     required this.selectGroup,
     required this.openSearch,
-    required this.refresh,
   });
   final Size viewport;
   final bool desktop;
@@ -186,7 +185,6 @@ class _Navigation extends StatelessWidget {
   final ValueChanged<SettingsPage> select;
   final ValueChanged<SettingsGroup> selectGroup;
   final VoidCallback openSearch;
-  final VoidCallback? refresh;
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
@@ -240,16 +238,6 @@ class _Navigation extends StatelessWidget {
                   ),
                   if (!desktop)
                     SettingsSearchButton(wide: false, onOpen: openSearch),
-                  IconButton(
-                    tooltip: s.t('common.refresh'),
-                    onPressed: refresh,
-                    icon: refresh == null
-                        ? const SizedBox.square(
-                            dimension: 15,
-                            child: CircularProgressIndicator(strokeWidth: 1.8),
-                          )
-                        : const Icon(LucideIcons.refreshCw, size: 16),
-                  ),
                 ],
               ),
             ),

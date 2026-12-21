@@ -123,7 +123,7 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('桌面概览与日志、称呼对齐，滚动内容后刷新仍可使用', (tester) async {
+  testWidgets('桌面概览与日志、称呼对齐，刷新位于概览标题行', (tester) async {
     final state = await show(tester, 1280);
     final first = tester.getCenter(
       find.byKey(const ValueKey('settings.page.connect')),
@@ -140,8 +140,10 @@ void main() {
     expect(logs.left, closeTo(name.left, 1));
     expect(logs.right, closeTo(name.right, 1));
     expect(tester.getRect(find.text('本机服务端')).top, lessThan(110));
-    await tester.drag(find.byType(ListView).first, const Offset(0, -540));
-    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.byTooltip('刷新')).dy,
+      closeTo(tester.getCenter(find.text('本机服务端')).dy, 2),
+    );
     expect(find.byTooltip('刷新').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('刷新').first);
     await tester.pump();

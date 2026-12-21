@@ -162,7 +162,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             select: _select,
             selectGroup: (group) => _select(_last[group] ?? group.pages.first),
             openSearch: _search,
-            refresh: busy ? null : () => _refresh(active),
+            refresh: switch (active) {
+              SettingsPage.advanced || SettingsPage.connect => null,
+              _ => IconButton(
+                tooltip: L10n.s(context).t('common.refresh'),
+                onPressed: busy ? null : () => _refresh(active),
+                icon: busy
+                    ? const SizedBox.square(
+                        dimension: 15,
+                        child: CircularProgressIndicator(strokeWidth: 1.8),
+                      )
+                    : const Icon(LucideIcons.refreshCw, size: 16),
+              ),
+            },
             sections: switch (_page) {
               SettingsPage.connect => _connectTab(busy),
               SettingsPage.devices => const [SettingsDevices()],
@@ -440,7 +452,7 @@ class _UpdateRowState extends State<_UpdateRow> {
               height: 12,
               child: CircularProgressIndicator(strokeWidth: 1.6),
             )
-          : const Icon(LucideIcons.refreshCw, size: 15),
+          : const Icon(LucideIcons.download, size: 15),
       label: Text(
         _checking
             ? s.t('settings.update.checking')

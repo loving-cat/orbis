@@ -35,7 +35,13 @@ void main() {
     testWidgets('Windows ${width.toInt()} 双击刷新不缩放，标题区域仍可拖动和双击缩放', (
       tester,
     ) async {
-      final app = _App();
+      final app = _App()
+        ..pairing = {
+          'code': '012345',
+          'url': 'http://192.168.1.20:8787',
+          'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
+          'qr': {'size': 53, 'bits': '01${'0' * (53 * 53 - 3)}1'},
+        };
       final window = _Window();
       addTearDown(window.dispose);
       addTearDown(app.dispose);
@@ -62,7 +68,13 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      final button = find.byTooltip('刷新');
+      expect(find.byTooltip('刷新'), findsNothing);
+      final button = find.byTooltip('刷新配对信息');
+      final qr = find.byKey(const ValueKey('pairing-qr'));
+      expect(
+        tester.getCenter(button).dy,
+        greaterThan(tester.getBottomLeft(qr).dy),
+      );
       final initial = app.refreshes;
       await twice(button);
       expect(window.toggles, 0, reason: '刷新按钮不能触发双击标题栏');

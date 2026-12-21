@@ -284,7 +284,7 @@ class _GrantAuditSectionState extends State<GrantAuditSection> {
           title: s.t('settings.audit.title'),
           subtitle: s.t('settings.audit.hint'),
           actions: [
-            if (state.grantAuditLoading)
+            if (state.grantAuditLoading && !SettingsStyle.inWorkspace(context))
               const SizedBox.square(
                 dimension: 14,
                 child: CircularProgressIndicator(strokeWidth: 1.6),

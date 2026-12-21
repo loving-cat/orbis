@@ -4,20 +4,25 @@ import '../theme.dart';
 
 /// 设置工作区的表面、文字和控件规格。只在设置页和相应编辑器内使用。
 class SettingsStyle extends InheritedWidget {
-  const SettingsStyle({super.key, required this.primary, required super.child});
+  const SettingsStyle({
+    super.key,
+    required this.primary,
+    this.refresh,
+    required super.child,
+  });
 
   final bool primary;
+  final Widget? refresh;
 
   static bool inWorkspace(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<SettingsStyle>() != null;
 
-  static bool pageTitle(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<SettingsStyle>()?.primary ??
-      false;
+  static SettingsStyle? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SettingsStyle>();
 
   @override
   bool updateShouldNotify(SettingsStyle oldWidget) =>
-      oldWidget.primary != primary;
+      oldWidget.primary != primary || oldWidget.refresh != refresh;
 
   static Color get background =>
       isLightMode ? Colors.white : const Color(0xff111215);

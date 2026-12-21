@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/l10n/l10n.dart';
+import 'package:pi_bot/grant_view.dart';
+import 'package:pi_bot/widgets/settings_panel.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/screens/settings_screen.dart';
@@ -35,6 +37,16 @@ class _State extends AppState {
   Future<void> refresh() async {
     requests++;
     await waiting?.future;
+  }
+
+  int audits = 0;
+  @override
+  Future<void> loadGrantAudit({
+    GrantAuditFilter? filter,
+    bool append = false,
+  }) async {
+    audits++;
+    grantAuditFilter = filter ?? grantAuditFilter;
   }
 
   int skillLoads = 0, lessonLoads = 0;
@@ -285,6 +297,56 @@ void main() {
       find.byKey(const ValueKey('settings.page.info')).hitTestable(),
       findsOneWidget,
     );
+  });
+
+  testWidgets('刷新跟随各页主标题，偏好设置与侧栏没有通用刷新', (tester) async {
+    await render(tester);
+    for (final page in SettingsPage.values.where(
+      (p) => p != SettingsPage.connect,
+    )) {
+      await select(tester, 'settings.page.${page.name}');
+      final refresh = find.byTooltip('刷新');
+      if (page == SettingsPage.advanced) {
+        expect(refresh, findsNothing);
+        continue;
+      }
+      expect(refresh, findsOneWidget, reason: page.name);
+      expect(
+        find.ancestor(of: refresh, matching: find.byType(SettingsHeading)),
+        findsOneWidget,
+      );
+      expect(tester.getCenter(refresh).dx, greaterThan(780), reason: page.name);
+    }
+  });
+
+  testWidgets('授权记录的刷新保留过滤选择，不刷新全局状态', (tester) async {
+    final state = await render(tester);
+    await select(tester, 'settings.page.audit');
+    await tester.tap(find.text('仅看拒绝'));
+    await tester.pumpAndSettle();
+    expect(state.audits, 2);
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(state.audits, 3);
+    expect(state.grantAuditFilter.deniedOnly, isTrue);
+    expect(state.requests, 0);
+  });
+
+  testWidgets('不同页面的刷新状态相互独立', (tester) async {
+    final state = await render(tester);
+    await select(tester, 'settings.page.overview');
+    state.waiting = Completer<void>();
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('settings.page.skills')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pump();
+    expect(state.skillLoads, 2);
+    state.waiting!.complete();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('连续点击刷新只发起一次未完成的请求', (tester) async {

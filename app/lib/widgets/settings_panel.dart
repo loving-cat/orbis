@@ -51,8 +51,10 @@ class SettingsHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final primary = SettingsStyle.pageTitle(context) && !secondary;
-    final standalone = !SettingsStyle.inWorkspace(context);
+    final workspace = SettingsStyle.maybeOf(context);
+    final primary = workspace?.primary == true && !secondary;
+    final standalone = workspace == null;
+    final refresh = primary ? workspace?.refresh : null;
     final large = MediaQuery.sizeOf(context).width >= kTwoPaneMinWidth;
     final style = SettingsStyle.text(
       primary ? (large ? 24 : 20) : 16,
@@ -77,7 +79,21 @@ class SettingsHeading extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (actions.isEmpty)
+          if (refresh != null && (!large || actions.isEmpty)) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Align(alignment: Alignment.centerLeft, child: name),
+                ),
+                const SizedBox(width: 8),
+                refresh,
+              ],
+            ),
+            if (actions.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(spacing: 8, runSpacing: 8, children: actions),
+            ],
+          ] else if (actions.isEmpty)
             name
           else
             SizedBox(
@@ -93,7 +109,7 @@ class SettingsHeading extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     spacing: 8,
                     runSpacing: 8,
-                    children: actions,
+                    children: [...actions, ?refresh],
                   ),
                 ],
               ),
