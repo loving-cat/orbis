@@ -4,15 +4,17 @@
 // 以前只有「全部 / 只看被拒」两个格子、最多 50 条，还翻不了页 ——
 // 被拒的记录一多就消失在时间线里，用户只能猜。
 //
-// 这里钉四件事：
+// 这里钉五件事：
 //   1. 筛选条件真的传到 AppState（不是只在界面上高亮）；
 //   2. 被拒条目说清原因，不只是一个红色禁止图标；
 //   3. 分页：还有下一页时给「加载更多」，到底了明确说「已全部载入」；
-//   4. 筛空了与「一条记录都没有」不是同一句话。
+//   4. 筛空了与「一条记录都没有」不是同一句话；
+//   5. 保留期限与时间筛选各自独立。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/grant_view.dart';
+import 'package:pi_bot/l10n/l10n.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/widgets/grants_section.dart';
@@ -52,8 +54,15 @@ class _AuditState extends AppState {
   Future<void> loadMoreGrantAudit() => loadGrantAudit(append: true);
 }
 
-Future<void> _pump(WidgetTester tester, AppState state) async {
-  tester.view.physicalSize = const Size(900, 1600);
+Future<void> _pump(
+  WidgetTester tester,
+  AppState state, {
+  AppLanguage language = AppLanguage.zh,
+  double width = 900,
+}) async {
+  final locale = LocaleController(initial: language);
+  addTearDown(locale.dispose);
+  tester.view.physicalSize = Size(width, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -66,7 +75,10 @@ Future<void> _pump(WidgetTester tester, AppState state) async {
               padding: const EdgeInsets.all(16),
               child: AnimatedBuilder(
                 animation: state,
-                builder: (context, _) => const GrantAuditSection(),
+                builder: (context, _) => L10n(
+                  controller: locale,
+                  child: const GrantAuditSection(),
+                ),
               ),
             ),
           ),
@@ -93,6 +105,36 @@ GrantAuditEntry _denied({
 
 void main() {
   group('GrantAuditSection', () {
+    for (final language in AppLanguage.values) {
+      testWidgets('${language.name} 时间筛选不会改变 7 天和 500 条自动清理提示', (tester) async {
+        final state = _AuditState();
+        addTearDown(state.dispose);
+        await _pump(tester, state, language: language, width: 320);
+        final zh = language == AppLanguage.zh;
+        final hint = find.textContaining(zh ? '自动删除' : 'automatically');
+        expect(hint, findsOneWidget);
+        final message = tester.widget<Text>(hint).data!;
+        expect(message, contains(zh ? '7 天' : '7 days'));
+        expect(message, contains('500'));
+        expect(message, contains(zh ? '不影响授权' : 'permissions'));
+        expect(message, contains(zh ? '筛选' : 'Filters'));
+
+        state.calls.clear();
+        for (final (label, days) in [
+          (zh ? '近 24 小时' : 'Last 24h', 1),
+          (zh ? '近 7 天' : 'Last 7 days', 7),
+          (zh ? '近 7 天' : 'Last 7 days', null),
+        ]) {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+          expect(state.calls.last.$1.windowMs,
+              days == null ? null : Duration(days: days).inMilliseconds);
+          expect(find.text(message), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      });
+    }
+
     testWidgets('被拒条目给出可读原因，不是只有图标', (tester) async {
       await _pump(
         tester,
