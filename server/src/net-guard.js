@@ -19,7 +19,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 
-import { currentProxy, isDirectHost, proxyFetch } from './http-client.js';
+import { currentProxy, isDirectHost, fetchViaProxy } from './http-client.js';
 
 const MAX_REDIRECTS = 5;
 const DNS_TIMEOUT_MS = 2_000;
@@ -488,7 +488,7 @@ async function dispatch(url, init, addresses, fetchImpl, limits = {}) {
   // 第二次解析可以被换成回环（DNS rebinding）。
   if (!isDirectHost(url.hostname)) {
     const proxy = await currentProxy();
-    if (proxy) return proxyFetch(target, { ...init, redirect: 'manual' });
+    if (proxy) return fetchViaProxy(target, { ...init, redirect: 'manual' }, proxy, limits);
   }
   return nodeRequest(target, init, addresses, limits);
 }

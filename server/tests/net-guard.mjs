@@ -97,6 +97,52 @@ await test('非 http/https 仍然拒绝', async () => {
   await assert.rejects(() => webFetch('file:///etc/passwd'), /只支持 http\/https/);
 });
 
+const { publicFetch } = await import('../src/net-guard.js');
+const { setProxyOverride } = await import('../src/http-client.js');
+const proxyTestUrl = 'https://192.0.2.11/resource';
+
+async function viaProxy(stub, fn) {
+  const saved = globalThis.fetch;
+  setProxyOverride('http://127.0.0.1:9');
+  globalThis.fetch = stub; // 在 fetch 边界拦截，绝不发送真实请求。
+  try { await fn(); }
+  finally { globalThis.fetch = saved; setProxyOverride(''); }
+}
+
+await test('代理失败后不再用未指定 dispatcher 的裸请求重试', async () => {
+  const calls = [];
+  await viaProxy(async (url, init) => {
+    calls.push({ proxied: Boolean(init.dispatcher), redirect: init.redirect });
+    if (init.dispatcher) throw new Error('fixture proxy failed');
+    return new Response('unexpected direct request');
+  }, async () => {
+    await assert.rejects(publicFetch(proxyTestUrl), /fixture proxy failed/);
+    assert.deepEqual(calls, [{proxied:true, redirect:'manual'}]);
+  });
+});
+
+await test('代理响应按字节限制，分块越限时中断或按调用方要求截断', async () => {
+  let cancelled = 0;
+  await viaProxy(async (_url, init) => {
+    assert.ok(init.dispatcher);
+    return new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(Buffer.from('abcd'));
+        c.enqueue(Buffer.from('efgh'));
+      },
+      cancel() { cancelled++; },
+    }));
+  }, async () => {
+    const read = async truncateOnMaxBytes => {
+      const {res} = await publicFetch(proxyTestUrl, {}, {maxBytes:5,truncateOnMaxBytes,timeoutMs:500});
+      return res.text();
+    };
+    await assert.rejects(read(false), /5 字节/);
+    assert.equal(await read(true), 'abcde');
+    assert.equal(cancelled, 2);
+  });
+});
+
 let failed = 0;
 for (const r of results) {
   if (r.ok) console.log(`  ✓ ${r.name}`);

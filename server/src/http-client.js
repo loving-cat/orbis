@@ -329,6 +329,33 @@ async function agentFor(proxyUrl) {
 }
 
 /**
+ * 本跳只使用已经选定的代理，不重新探测或直连。受保护的 publicFetch 另传字节限额，
+ * 在读取解压后的流时限制实际字节数，不信任远端 Content-Length。
+ */
+export async function fetchViaProxy(input, init, proxy, limits) {
+  const dispatcher = await agentFor(proxy);
+  const response = await fetch(input, { ...init, dispatcher });
+  if (!limits || !response.body) return response;
+
+  let remaining = limits.maxBytes;
+  const bounded = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      if (chunk.byteLength <= remaining) {
+        remaining -= chunk.byteLength;
+        controller.enqueue(chunk);
+        return;
+      }
+      if (!limits.truncateOnMaxBytes) {
+        throw new Error(`响应超过 ${limits.maxBytes} 字节上限，已中断`);
+      }
+      if (remaining) controller.enqueue(chunk.slice(0, remaining));
+      controller.terminate();
+    },
+  }));
+  return new Response(bounded, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+/**
  * 带代理的 fetch —— 拿它替换 `globalThis.fetch` 的直接调用。
  *
  * @param {string|URL} input
@@ -364,8 +391,7 @@ export async function proxyFetch(input, init = {}) {
   }
 
   try {
-    const dispatcher = await agentFor(proxy);
-    return await fetch(input, { ...init, dispatcher });
+    return await fetchViaProxy(input, init, proxy);
   } catch (err) {
     // ★ 假 IP 的站点不能退化成直连 —— 直连假地址 100% 失败，
     //   还会把“代理没生效”伪装成“站点挂了”。直接把原因抛出去。
