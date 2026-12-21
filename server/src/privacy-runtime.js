@@ -35,32 +35,45 @@ function requestView(context, personal, contacts, activeLogin) {
   const repeats = (text) => repeatPattern
     ? text.replace(repeatPattern, (match) => sensitive.get(match) ?? match) : text;
 
-  const mask = (text, parseJson = false) => {
+  const mask = (text, { parseJson = false, signed = false, protocol = false } = {}) => {
     if (typeof text !== 'string') throw new TypeError('invalid text');
     if (parseJson && /^\s*[{[]/.test(text)) {
       let obj;
       try { obj = JSON.parse(text); } catch { /* 普通段落仍按文本识别 */ }
       if (obj && typeof obj === 'object') {
-        const cleaned = JSON.stringify(argumentsView(obj));
-        if (JSON.stringify(obj) !== cleaned) return cleaned;
+        // 消息内的 JSON 允许脱敏键名，不把它当作实际调用工具的参数契约。
+        const cleaned = JSON.stringify(argumentsView(obj, '', 0, { json: true, signed }));
+        try {
+          if (JSON.stringify(obj) !== cleaned) return cleaned;
+        } catch (error) {
+          // 原文深度可能超出 JSON.stringify 的调用栈，投影已限制深度。
+          if (!(error instanceof RangeError)) throw error;
+          return cleaned;
+        }
       }
     }
     // 凭据已失效或进入摘要、同事、旁路时，随机引用本身也不必再交给模型。
-    const clean = text.replace(/login_[a-f0-9]{32}/g, ref => ref === activeLogin ? ref : '[LOGIN_EXPIRED]');
-    return repeats(maskPrivacyText(clean, { personal, replace }));
+    // 随机引用本身不能兑换凭据。签名块保留原字节，实际取用仍需会话绑定和有效授权。
+    const clean = signed ? text : text.replace(/login_[a-f0-9]{32}/g, ref => ref === activeLogin ? ref : '[LOGIN_EXPIRED]');
+    const masked = maskPrivacyText(clean, { personal, replace });
+    // 固定字段名里偶然含一个短口令不是它的另一次引用，完整命中仍须拦截。
+    return protocol && !sensitive.has(masked) ? masked : repeats(masked);
   };
 
-  function mapValues(value, visit) {
+  function mapValues(value, visit, { json = false, signed = false } = {}) {
     if (Array.isArray(value)) return value.map((v) => visit(v, ''));
     if (!value || typeof value !== 'object') throw new TypeError('invalid record');
     return Object.fromEntries(Object.entries(value).map(([k, v]) => {
-      if (mask(k) !== k) throw new Error('sensitive property name');
-      return [k, visit(v, k)];
+      const name = mask(k, { signed, protocol: !json });
+      if (!json && name !== k) throw new Error('sensitive property name');
+      return [name, visit(v, k)];
     }));
   }
 
-  function argumentsView(value, key = '', depth = 0) {
-    if (depth > 64) throw new TypeError('excessive nesting');
+  function argumentsView(value, key = '', depth = 0, options = {}) {
+    if (depth > 64 && !options.json) throw new TypeError('excessive nesting');
+    // 对非协议的文本采用有限递归。极端深层的剩余部分整体隐藏，不能回退明文。
+    if (depth > 256) return '[DEEP_JSON_OMITTED]';
     const kind = privacyFieldKind(key);
     if (kind && (typeof value === 'string' || typeof value === 'number') &&
         value !== '' && !fieldCode.test(String(value))) return replace(kind, String(value));
@@ -70,17 +83,18 @@ function requestView(context, personal, contacts, activeLogin) {
       const clean = maskPrivacyText(label + value, { personal, replace }).slice(label.length);
       if (clean !== String(value)) return repeats(clean);
     }
-    if (typeof value === 'string') return mask(value);
+    if (typeof value === 'string') return mask(value, options);
     if (value == null || typeof value !== 'object') return value;
-    return mapValues(value, (v, k) => argumentsView(v, kind || (phone && !k) ? key : k, depth + 1));
+    return mapValues(value, (v, k) => argumentsView(v, kind || (phone && !k) ? key : k, depth + 1, options), options);
   }
 
   // 参数类型、枚举和工具名属于 SDK 协议；仅处理 schema 中的说明文字。
-  function schema(value, depth = 0) {
-    if (typeof value === 'string' && mask(value) !== value) throw new Error('sensitive schema');
+  function schema(value, depth = 0, field = '') {
+    const protocol = field === 'required' || field === 'type';
+    if (typeof value === 'string' && mask(value, { protocol }) !== value) throw new Error('sensitive schema');
     if (!value || typeof value !== 'object') return value;
     if (depth > 64) throw new TypeError('schema too deep');
-    return mapValues(value, (v, k) => k === 'description' && typeof v === 'string' ? mask(v) : schema(v, depth + 1));
+    return mapValues(value, (v, k) => k === 'description' && typeof v === 'string' ? mask(v) : schema(v, depth + 1, k || field));
   }
   const tools = (list) => list.map((tool) => ({
     ...tool,
@@ -88,17 +102,29 @@ function requestView(context, personal, contacts, activeLogin) {
     ...(tool.parameters ? { parameters: schema(tool.parameters) } : {}),
   }));
 
+  function textBlocks(group, history) {
+    const first = group[0];
+    const key = first.type;
+    if (group.some(p => typeof p[key] !== 'string')) throw new TypeError('invalid text');
+    const joined = group.map(p => p[key]).join('');
+    const signed = group.some(p => p.textSignature || p.thinkingSignature || p.thoughtSignature);
+    const masked = mask(joined, { parseJson: true, signed });
+    if (masked === joined) return group;
+    if (signed) {
+      // 已结束轮次的普通文本可用脱敏副本重放，不把原签名挪到新内容上。
+      // 工具及推理签名、尚未结束的轮次继续拒发，不能借失效引用放过真实凭据。
+      if (!history || key !== 'text' || group.some(p => p.thinkingSignature || p.thoughtSignature)) {
+        throw new Error('signed content');
+      }
+      return [{ type: 'text', text: masked }];
+    }
+    return [{ ...first, [key]: masked }];
+  }
+
   function blockView(block) {
     if (block.type === 'image') return block;
-    if (block.type === 'text' || block.type === 'thinking') {
-      const key = block.type;
-      const masked = mask(block[key], true);
-      if (masked === block[key]) return block;
-      if (block.thinkingSignature || block.textSignature) throw new Error('signed content');
-      return { ...block, [key]: masked };
-    }
     if (block.type === 'toolCall') {
-      const args = argumentsView(block.arguments);
+      const args = argumentsView(block.arguments, '', 0, { signed: !!block.thoughtSignature });
       if (block.thoughtSignature && JSON.stringify(args) !== JSON.stringify(block.arguments)) {
         throw new Error('signed arguments');
       }
@@ -121,7 +147,7 @@ function requestView(context, personal, contacts, activeLogin) {
       if (message.errorMessage) out.errorMessage = mask(message.errorMessage);
       const content = message.content;
       current = index === latest;
-      if (typeof content === 'string') out.content = mask(content, true);
+      if (typeof content === 'string') out.content = mask(content, { parseJson: true });
       else {
         if (!Array.isArray(content)) throw new TypeError('unsupported message');
         // 合并相邻文本后再识别跨块的值，保留未命中的块及图片顺序。
@@ -129,20 +155,14 @@ function requestView(context, personal, contacts, activeLogin) {
         for (let i = 0; i < content.length; i++) {
           const part = content[i];
           const key = part.type;
-          if (!['text', 'thinking'].includes(key) || content[i + 1]?.type !== key) {
+          if (key !== 'text' && key !== 'thinking') {
             blocks.push(blockView(part));
             continue;
           }
           const start = i;
           while (content[i + 1]?.type === key) i++;
           const group = content.slice(start, i + 1);
-          const joined = group.map((p) => p[key]).join('');
-          const masked = mask(joined, true);
-          if (masked === joined) blocks.push(...group);
-          else {
-            if (group.some((p) => p.textSignature || p.thinkingSignature)) throw new Error('signed content');
-            blocks.push({ ...part, [key]: masked });
-          }
+          blocks.push(...textBlocks(group, message.role === 'assistant' && index < latest));
         }
         out.content = blocks;
       }

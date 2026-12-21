@@ -166,10 +166,97 @@ await test('记忆与复盘不还原；关闭联系方式后保留邮箱，仍�
   assert.ok(seen[1].context.messages[0].content.includes(addr));
   assert.match(seen[1].context.messages[0].content,token);
 });
+await test('已失效的登录引用保留在原签名块，普通历史仍清除，下一轮可继续', async () => {
+  const {api,seen}=setup();
+  const ref='login_'+'a'.repeat(32);
+  const history = [
+    {type:'toolCall',name:'browser_login',id:'x',thoughtSignature:'sig',arguments:{loginRef:ref}},
+    {type:'text',text:ref,textSignature:'opaque'},
+    {type:'thinking',thinking:ref,thinkingSignature:'signed'},
+  ];
+  const input={messages:[
+    ...ctx(ref).messages,
+    {role:'assistant',content:history},
+    ...ctx('继续').messages,
+  ]};
+  const original=structuredClone(input);
+  await api.streamSimple({},input).result();
+  assert.deepEqual(seen[0].context.messages[1].content,history);
+  assert.equal(seen[0].context.messages[0].content,'[LOGIN_EXPIRED]');
+  assert.deepEqual(input,original);
+  await assert.rejects(async()=>api.completeSimple({}, {messages:[
+    {role:'assistant',content:[{...history[0],arguments:{loginRef:ref,pwd:secret}}]},...ctx('继续').messages,
+  ]}), /脱敏/);
+  assert.equal(seen.length,1);
+});
+
+await test('过往带 textSignature 的普通模型文本脱敏后去掉旧签名，只改本轮投影',async()=>{
+  const {api,seen}=setup();
+  for(const content of [
+    [{type:'text',text:addr,textSignature:'msg_1'}],
+    [{type:'text',text:'recipient@',textSignature:'msg_2'},{type:'text',text:'example.invalid'}],
+  ]) {
+    const input={messages:[{role:'assistant',content},...ctx('继续').messages]};
+    const snapshot=structuredClone(input);
+    await api.completeSimple({},input);
+    const blocks=seen.at(-1).context.messages[0].content;
+    assert.equal(blocks.length,1);
+    assert.match(blocks[0].text,email);
+    assert.equal(blocks[0].textSignature,undefined);
+    assert.deepEqual(input,snapshot);
+  }
+});
+
+await test('普通 JSON 文本中的联系方式键和深层凭据可脱敏，原文保持不变',async()=>{
+  const {api,seen}=setup();
+  const deep='['.repeat(100)+JSON.stringify({pwd:secret})+']'.repeat(100);
+  for(const value of [JSON.stringify({[addr]:'yes',[phone]:'no'}),deep]){
+    const input=ctx(value);
+    await api.completeSimple({},input);
+    const out=seen.at(-1).context.messages[0].content;
+    const parsed=JSON.parse(out);
+    if(value===deep) assert.match(parsed.flat(Infinity)[0].pwd,token);
+    else {
+      assert.deepEqual(Object.values(parsed).sort(),['no','yes']);
+      assert.match(out,email);
+      assert.match(out,/\[PHONE_[a-f0-9]{8}_\d+\]/);
+    }
+    for(const raw of [addr,phone,secret]) assert.ok(!out.includes(raw));
+    assert.equal(input.messages[0].content,value);
+  }
+});
+
+await test('极端嵌套 JSON 只隐藏过深子树，外层内容可正常阅读',async()=>{
+  const {api,seen}=setup();
+  const input='{"note":"safe","rows":'+'['.repeat(10000)+JSON.stringify({pwd:secret})+']'.repeat(10000)+'}';
+  await api.completeSimple({},ctx(input));
+  const out=seen[0].context.messages[0].content;
+  assert.ok(!out.includes(secret));
+  const data=JSON.parse(out);
+  assert.equal(data.note,'safe');
+  assert.equal(data.rows.flat(Infinity)[0],'[DEEP_JSON_OMITTED]');
+});
+
+await test('凭据只是协议属性名的子串时保留属性名，其他位置的重复真值仍遮盖',async()=>{
+  const {api,seen}=setup();
+  const word='output';
+  const data={output_directory:'save '+word};
+  const parameters={type:'object',properties:{output_directory:{type:'string'}},required:['output_directory']};
+  await api.completeSimple({}, {messages:[
+    ...ctx('pwd='+word).messages,
+    {role:'assistant',content:[{type:'toolCall',name:'save',id:'a',arguments:data}]},
+  ], tools:[{name:'save',parameters}]});
+  const out=seen[0].context;
+  assert.deepEqual(out.tools[0].parameters,parameters);
+  assert.match(out.messages[1].content[0].arguments.output_directory,token);
+  assert.match(out.messages[0].content,token);
+});
+
 await test('不可安全改写签名或异常结构时阻止发送，错误不包含原文', async () => {
   const {api,seen}=setup();
   const bad={};bad.loop=bad;
   for (const content of [[{type:'thinking',thinking:addr,thinkingSignature:'signed'}],
+    [{type:'text',text:{unexpected:addr}}], [{type:'thinking',thinking:undefined}],
     [{type:'toolCall',name:'send',arguments:bad}], [{type:'unknown',text:addr}]]) {
     await assert.rejects(async()=>api.streamSimple({},{messages:[{role:'assistant',content}]}).result(),e=>!e.message.includes(addr)&&/脱敏/.test(e.message));
   }
