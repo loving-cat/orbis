@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:pi_bot/api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/l10n/l10n.dart';
@@ -8,6 +11,30 @@ import 'package:pi_bot/theme.dart';
 import 'package:pi_bot/widgets/log_section.dart';
 import 'package:pi_bot/widgets/user_name_section.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _PairApi extends Api {
+  _PairApi() : super('https://example.invalid', null);
+  bool fail = false;
+  int loads = 0;
+  Completer<void>? pending;
+  @override
+  Future<Map<String, dynamic>> get(
+    String path, {
+    Map<String, String>? query,
+  }) async {
+    if (path == '/api/devices') return {'devices': []};
+    if (path != '/api/pairing') throw StateError(path);
+    loads++;
+    await pending?.future;
+    if (fail) throw ApiException('offline');
+    return {
+      'url': 'http://192.168.1.20:8787',
+      'code': '654321',
+      'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
+      'qr': {'size': 53, 'bits': '01${'0' * (53 * 53 - 3)}1'},
+    };
+  }
+}
 
 class _State extends AppState {
   int refreshes = 0;
@@ -52,6 +79,49 @@ void main() {
     await tester.pump();
     return state;
   }
+
+  testWidgets('过期配对码能原地重试，成功前不显示旧码，等待中只调用一次', (tester) async {
+    final state = await show(
+      tester,
+      1280,
+      pairing: {
+        'url': 'http://192.168.1.20:8787',
+        'code': '012345',
+        'expiresAt': DateTime.now().millisecondsSinceEpoch - 1000,
+        'qr': {'size': 53, 'bits': '01${'0' * (53 * 53 - 3)}1'},
+      },
+    );
+    final api = _PairApi()..fail = true;
+    state.api = api;
+    await tester.pumpAndSettle();
+    final retry = find.text('重新获取二维码');
+    final qr = find.byKey(const ValueKey('pairing-qr'));
+    expect(qr, findsNothing);
+    expect(find.text('012345'), findsNothing);
+    await tester.tap(retry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.loads, 1);
+    expect(find.textContaining('配对信息刷新失败'), findsOneWidget);
+    expect(retry, findsOneWidget);
+    api.fail = false;
+    api.pending = Completer<void>();
+    final point = tester.getCenter(retry);
+    await tester.tap(retry);
+    await tester.pump();
+    await tester.tapAt(point);
+    await tester.pump();
+    expect(api.loads, 2);
+    expect(qr, findsNothing);
+    api.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(qr, findsOneWidget);
+    expect(find.text('654321'), findsOneWidget);
+    expect(find.byTooltip('刷新配对信息'), findsOneWidget);
+    expect(retry, findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('桌面概览与日志、称呼对齐，滚动内容后刷新仍可使用', (tester) async {
     final state = await show(tester, 1280);

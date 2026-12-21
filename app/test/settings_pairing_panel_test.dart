@@ -22,6 +22,8 @@ void main() {
     Map<String, dynamic> data, {
     double width = 760,
     String fallback = base,
+    VoidCallback? onRefresh,
+    bool refreshing = false,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -30,7 +32,12 @@ void main() {
           body: SingleChildScrollView(
             child: SizedBox(
               width: width,
-              child: SettingsPairingPanel(pairing: data, base: fallback),
+              child: SettingsPairingPanel(
+                pairing: data,
+                base: fallback,
+                onRefresh: onRefresh,
+                refreshing: refreshing,
+              ),
             ),
           ),
         ),
@@ -136,6 +143,136 @@ void main() {
     // 左上角的第二格和右下角涂黑，可区分矩阵转置和边界裁剪。
     'bits': '01${'0' * (n * n - 3)}1',
   };
+
+  testWidgets('二维码下只展示一处倒计时，刷新时不能重复操作', (tester) async {
+    var calls = 0;
+    final data = {
+      'url': lan,
+      'code': '012345',
+      'expiresAt': expiry(90),
+      'qr': matrix(53),
+    };
+    final timer = find.textContaining('秒后过期');
+    final refresh = find.byTooltip('刷新配对信息');
+    await show(tester, data, onRefresh: () => calls++);
+    expect(timer, findsOneWidget);
+    expect(
+      tester.getTopLeft(timer).dy,
+      greaterThan(tester.getBottomLeft(qr).dy),
+    );
+    expect(
+      tester.getCenter(refresh).dy,
+      closeTo(tester.getCenter(timer).dy, 1),
+    );
+    await tester.tap(refresh);
+    expect(calls, 1);
+    await show(tester, data, refreshing: true, onRefresh: () => calls++);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(refresh);
+    expect(calls, 1);
+    expect(qr, findsOneWidget);
+    expect(find.text('012345'), findsOneWidget);
+  });
+
+  testWidgets('二维码与纯手动模式到期时主地址和备用地址均留在原位', (tester) async {
+    for (final width in [755.0, 490.0, 320.0]) {
+      for (final hasQr in [true, false]) {
+        await show(
+          tester,
+          {
+            'url': lan,
+            'code': '102030',
+            'expiresAt': expiry(2),
+            'addresses': [
+              {'url': 'http://10.0.0.8:8787', 'name': 'Ethernet'},
+            ],
+            if (hasQr) 'qr': matrix(53),
+          },
+          width: width,
+          onRefresh: () {},
+        );
+        final main = tester.getRect(find.text(lan));
+        final other = tester.getRect(find.text('其他网络地址'));
+        expect(find.text('102030'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 3));
+        expect(find.text('102030'), findsNothing);
+        expect(
+          tester.getRect(find.text(lan)),
+          main,
+          reason: 'width=$width, qr=$hasQr',
+        );
+        expect(tester.getRect(find.text('其他网络地址')), other);
+        expect(find.byTooltip('复制配对码'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    }
+  });
+
+  testWidgets('窄屏过期后保留二维码原位，刷新成功展示新码和倒计时', (tester) async {
+    var calls = 0;
+    final stale = {
+      'url': lan,
+      'code': '012345',
+      'expiresAt': expiry(2),
+      'qr': matrix(53),
+    };
+    final slot = find.byKey(const ValueKey('pairing-qr-slot'));
+    await show(tester, stale, width: 300, onRefresh: () => calls++);
+    final bounds = tester.getRect(slot);
+    final address = tester.getTopLeft(find.text(lan));
+    await tester.pump(const Duration(seconds: 3));
+    expect(qr, findsNothing);
+    expect(find.text('012345'), findsNothing);
+    expect(find.textContaining('秒后过期'), findsNothing);
+    expect(find.byTooltip('复制配对码'), findsNothing);
+    expect(tester.getRect(slot), bounds);
+    expect(tester.getTopLeft(find.text(lan)), address);
+    final retry = find.text('重新获取二维码');
+    expect(bounds.contains(tester.getCenter(retry)), isTrue);
+    await tester.tap(retry);
+    expect(calls, 1);
+    await show(
+      tester,
+      stale,
+      width: 300,
+      refreshing: true,
+      onRefresh: () => calls++,
+    );
+    expect(qr, findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tapAt(bounds.center);
+    expect(calls, 1);
+    await show(
+      tester,
+      {...stale, 'code': '987654', 'expiresAt': expiry(90)},
+      width: 300,
+      onRefresh: () => calls++,
+    );
+    expect(qr, findsOneWidget);
+    expect(find.text('987654'), findsOneWidget);
+    expect(find.textContaining('秒后过期'), findsOneWidget);
+    expect(retry, findsNothing);
+  });
+
+  testWidgets('旧服务端没有矩阵时手动配对可直接刷新，异常码可重试', (tester) async {
+    var calls = 0;
+    final data = {'url': lan, 'code': '012345', 'expiresAt': expiry(2)};
+    await show(tester, data, width: 295, onRefresh: () => calls++);
+    expect(qr, findsNothing);
+    expect(find.textContaining('秒后过期'), findsOneWidget);
+    await tester.tap(find.byTooltip('刷新配对信息'));
+    expect(calls, 1);
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('012345'), findsNothing);
+    await tester.tap(find.text('重新获取配对码'));
+    expect(calls, 2);
+    await show(tester, {'url': lan}, width: 295, onRefresh: () => calls++);
+    expect(find.text(lan), findsOneWidget);
+    expect(find.text('重新获取二维码'), findsNothing);
+    await tester.tap(find.text('重新获取配对码'));
+    expect(calls, 3);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('连接指引与二维码左侧对齐，备用地址使用次级标题', (tester) async {
     await show(tester, {

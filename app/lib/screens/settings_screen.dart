@@ -50,7 +50,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _last = <SettingsGroup, SettingsPage>{};
   final _shortcutFocus = FocusNode();
   bool _dirty = false;
-  bool _refreshing = false;
+  final _pending = <SettingsPage>{};
   late final _connections = ConnectionsController(
     apiProvider: () => mounted ? AppScope.read(context).api : null,
   );
@@ -66,7 +66,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) AppScope.read(context).loadPairingInfo();
+      if (mounted) _refresh(SettingsPage.connect, initial: true);
     });
   }
 
@@ -100,12 +100,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (target != null && mounted) await _select(target);
   }
 
-  Future<void> _refresh() async {
-    if (_refreshing) return;
-    setState(() => _refreshing = true);
+  Future<void> _refresh(SettingsPage page, {bool initial = false}) async {
+    final request = page == SettingsPage.devices ? SettingsPage.connect : page;
+    if (_pending.contains(request) || (!initial && page != _page)) return;
+    setState(() => _pending.add(request));
     final app = AppScope.read(context);
+    final client = app.api;
     try {
-      await switch (_page) {
+      await switch (page) {
         SettingsPage.connect || SettingsPage.devices => app.loadPairingInfo(),
         SettingsPage.skills => app.loadSkills(),
         SettingsPage.lessons => app.loadLessons(),
@@ -116,15 +118,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SettingsPage.audit => app.loadGrantAudit(),
         _ => app.refresh(),
       };
+      if (!mounted || initial || page != _page || client != app.api) return;
+      if (request == SettingsPage.connect &&
+          (app.pairingLoadFailed || client == null)) {
+        toast(
+          context,
+          L10n.s(context).t('settings.connect.refreshFailed'),
+          kind: ToastKind.error,
+        );
+      }
     } finally {
-      if (mounted) setState(() => _refreshing = false);
+      if (mounted) setState(() => _pending.remove(request));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    AppScope.of(context);
+    final app = AppScope.of(context);
     final active = _page;
+    final busy =
+        _pending.contains(
+          active == SettingsPage.devices ? SettingsPage.connect : active,
+        ) ||
+        (active == SettingsPage.audit && app.grantAuditLoading);
     void edited(bool value) {
       if (mounted && active == _page && _dirty != value)
         setState(() => _dirty = value);
@@ -146,9 +162,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             select: _select,
             selectGroup: (group) => _select(_last[group] ?? group.pages.first),
             openSearch: _search,
-            refresh: _refreshing ? null : _refresh,
+            refresh: busy ? null : () => _refresh(active),
             sections: switch (_page) {
-              SettingsPage.connect => _connectTab,
+              SettingsPage.connect => _connectTab(busy),
               SettingsPage.devices => const [SettingsDevices()],
               SettingsPage.overview => [
                 if (isHostPlatform) const ServerConfigSection(),
@@ -174,14 +190,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  List<Widget> get _connectTab {
+  List<Widget> _connectTab(bool busy) {
     final state = AppScope.read(context);
     final pairing = state.pairing;
     // ★ 手机配对后也可能收到 pairing，仍须显示换机入口，不能展示宿主配对码。
     if (!isHostPlatform) return const [MobileConnectSection()];
-    if (pairing != null) {
+    if (pairing != null || state.pairingLoadFailed || state.api == null) {
       return [
-        SettingsPairingPanel(pairing: pairing, base: state.serverUrl ?? ''),
+        SettingsPairingPanel(
+          pairing: pairing ?? const {},
+          base: state.serverUrl ?? '',
+          onRefresh: () => _refresh(SettingsPage.connect),
+          refreshing: busy,
+        ),
       ];
     }
     return [
@@ -189,7 +210,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: SettingsHeading(
           icon: LucideIcons.keyRound,
           title: L10n.s(context).t('settings.connect.title'),
-          subtitle: L10n.s(context).t('settings.connect.fixedTokenHint'),
+          subtitle: L10n.s(context).t(
+            busy
+                ? 'settings.connect.codeRefreshing'
+                : 'settings.connect.fixedTokenHint',
+          ),
         ),
       ),
     ];

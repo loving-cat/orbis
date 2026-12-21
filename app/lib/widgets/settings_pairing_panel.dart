@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import 'pairing_qr.dart';
+import 'pairing_refresh.dart';
 import 'settings_panel.dart';
 import 'settings_style.dart';
 import 'toast.dart';
@@ -45,10 +46,14 @@ class SettingsPairingPanel extends StatelessWidget {
     super.key,
     required this.pairing,
     required this.base,
+    this.onRefresh,
+    this.refreshing = false,
   });
 
   final Map<String, dynamic> pairing;
   final String base;
+  final VoidCallback? onRefresh;
+  final bool refreshing;
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +108,10 @@ class SettingsPairingPanel extends StatelessWidget {
                   if (!valid) {
                     return _Methods(
                       address: address,
-                      code: _Hint(s.t('settings.connect.noCode')),
+                      code: PairingRefresh(
+                        onRefresh: onRefresh,
+                        refreshing: refreshing,
+                      ),
                     );
                   }
                   // 备用地址可用于手填，但不能据此认定矩阵里的主地址有效。
@@ -125,6 +133,8 @@ class SettingsPairingPanel extends StatelessWidget {
                     expires: expires,
                     address: address,
                     qr: qr,
+                    onRefresh: onRefresh,
+                    refreshing: refreshing,
                   );
                 },
               ),
@@ -237,7 +247,7 @@ class _Methods extends StatelessWidget {
 
   final Widget? address;
   final Widget code;
-  final PairingQr? qr;
+  final PairingRefresh? qr;
 
   @override
   Widget build(BuildContext context) {
@@ -249,6 +259,7 @@ class _Methods extends StatelessWidget {
         final width = constraints.maxWidth;
         if (image == null && width >= 600) {
           return Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Expanded(flex: 6, child: primary),
               Container(
@@ -297,10 +308,14 @@ class _CodeBlock extends StatefulWidget {
     required this.expires,
     required this.address,
     required this.qr,
+    required this.onRefresh,
+    required this.refreshing,
   });
 
   final Widget? address;
   final PairingQr? qr;
+  final VoidCallback? onRefresh;
+  final bool refreshing;
 
   final String code;
   final int expires;
@@ -341,25 +356,46 @@ class _CodeBlockState extends State<_CodeBlock> {
   Widget build(BuildContext context) {
     final s = L10n.s(context);
     final active = _remaining > 0 && _timeLeft > 0;
+    final status = PairingRefresh(
+      qr: widget.qr,
+      seconds: active ? _remaining : 0,
+      onRefresh: widget.onRefresh,
+      refreshing: widget.refreshing,
+    );
+    final manual = widget.qr == null;
     return _Methods(
       address: widget.address,
-      qr: active ? widget.qr : null,
-      code: active
-          ? _digits(context, s)
-          : _Hint(s.t('settings.connect.expired')),
+      qr: manual ? null : status,
+      // 用无效占位字符维持实际字号与按钮高度，不保留失效凭据或复制入口。
+      code: Stack(
+        alignment: AlignmentDirectional.centerStart,
+        children: [
+          Visibility.maintain(
+            visible: active,
+            child: _digits(
+              s,
+              manual ? (active ? status : const SizedBox(height: 36)) : null,
+              active,
+            ),
+          ),
+          if (!active)
+            manual ? status : _Hint(s.t('settings.connect.codeExpired')),
+        ],
+      ),
     );
   }
 
-  Widget _digits(BuildContext context, AppStrings s) {
+  Widget _digits(AppStrings s, Widget? countdown, bool active) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Wrap(
           spacing: 12,
           runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             _Hint(s.t('pair.codeLabel')),
-            _Hint(s.tf('settings.connect.codeRefreshIn', {'n': _remaining})),
+            if (countdown != null) countdown,
           ],
         ),
         const SizedBox(height: 7),
@@ -370,7 +406,7 @@ class _CodeBlockState extends State<_CodeBlock> {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  widget.code,
+                  active ? widget.code : '–',
                   style: TextStyle(
                     color: PB.textPrimary,
                     fontSize: 32,
@@ -383,7 +419,13 @@ class _CodeBlockState extends State<_CodeBlock> {
               ),
             ),
             const SizedBox(width: 8),
-            _CopyButton(value: widget.code, expires: widget.expires),
+            if (active)
+              _CopyButton(value: widget.code, expires: widget.expires)
+            else
+              const IconButton(
+                onPressed: null,
+                icon: Icon(LucideIcons.copy, size: 16),
+              ),
           ],
         ),
       ],

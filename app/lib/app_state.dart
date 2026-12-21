@@ -915,6 +915,7 @@ class AppState extends ChangeNotifier {
   MigrationStatus migrationStatus = MigrationStatus.none;
   bool get migrationNeeded => migrationStatus.needed;
   Map<String, dynamic>? pairing;
+  bool pairingLoadFailed = false;
 
   /// 待批的连接请求（只有宿主端会用到：手机点"连接"之后，这里弹窗问允许）
   List<PairRequestHost> pairRequests = const [];
@@ -2368,23 +2369,21 @@ class AppState extends ChangeNotifier {
     if (client == null) return;
     try {
       final p = await client.get('/api/pairing');
-      if (_disposed || !identical(client, api)) return;
-      pairing = p.containsKey('static') ? null : p;
+      if (!_settingsCurrent(client)) return;
+      pairing = p['static'] == true ? null : p;
+      pairingLoadFailed = false;
       final d = await client.get('/api/devices');
-      if (_disposed || !identical(client, api)) return;
-      devices = ((d['devices'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
+      if (!_settingsCurrent(client)) return;
+      devices = (d['devices'] as List? ?? []).whereType<Map<String, dynamic>>().toList();
     } catch (err) {
+      if (!_settingsCurrent(client)) return;
+      pairingLoadFailed = true;
       lastError = '$err';
     }
     _notify();
   }
 
-  /// 电脑端：补拉一次待批的连接请求。
-  ///
-  /// WS 事件只推一次；App 关掉重开、或者断线期间来的请求会漏掉，所以 hello 之后
-  /// 和设置页刷新时都补一次（服务端那侧只保留一小会儿，过期就查不到了）。
+  /// 电脑端在 hello 后补拉待批请求，找回断线期间可能错过的一次性 WS 事件。
   Future<void> loadPairRequests() async {
     final client = api;
     if (client == null) return;
