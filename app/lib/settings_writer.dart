@@ -6,6 +6,96 @@ typedef _SettingsJson = Map<String, dynamic>;
 extension _SettingsWriter on AppState {
   bool _settingsCurrent(Api client) => !_disposed && identical(api, client);
 
+  // GET、PATCH 和推送均为完整快照。旧版本没有隐私字段，不能合并上次的值。
+  _SettingsJson? _desktopSnapshot(Object? raw) {
+    if (raw is! Map) return null;
+    final settings = <String, dynamic>{};
+    for (final key in ['trustPhantomInput', 'allowLocalApproval']) {
+      if (raw[key] is bool) settings[key] = raw[key];
+    }
+    final away = raw['awayAfterMs'];
+    if (away is num && away.isFinite && away >= 0) {
+      settings['awayAfterMs'] = away;
+    }
+    if (raw['privacyMasking'] is bool &&
+        (!raw.containsKey('privacyPersonal') || raw['privacyPersonal'] is bool)) {
+      settings['privacyMasking'] = raw['privacyMasking'];
+      if (raw.containsKey('privacyPersonal')) {
+        settings['privacyPersonal'] = raw['privacyPersonal'];
+      }
+    }
+    return settings;
+  }
+
+  void _applyDesktopPush(Object? raw) {
+    if (_disposed) return;
+    final settings = _desktopSnapshot(raw);
+    if (settings == null || settings.isEmpty) return;
+    _desktopChange++;
+    _desktopRead++;
+    desktopSettings = settings;
+    _notify();
+  }
+
+  Future<void> _readDesktopSettings() async {
+    final client = api;
+    if (client == null || _disposed) return;
+    final read = ++_desktopRead;
+    bool current() => read == _desktopRead && _settingsCurrent(client);
+    try {
+      final response = await client.get('/api/desktop-settings');
+      if (!current()) return;
+      final settings = _desktopSnapshot(response['settings']);
+      if (settings == null ||
+          response['ok'] == false ||
+          response['error'] != null) {
+        throw const FormatException();
+      }
+      final environment = response['environment'];
+      desktopEnvironment = environment is _SettingsJson ? environment : null;
+      desktopSettings = settings;
+    } catch (_) {
+      if (!current()) return;
+      lastError = '桌面设置读取失败，请刷新后重试';
+    }
+    _notify();
+  }
+
+  Future<String?> _writeDesktopSettings(_SettingsJson patch) async {
+    final client = api;
+    if (client == null || _disposed) return '未连接服务端';
+    const failed = '设置未确认，请刷新后重试';
+    _desktopRead++;
+    final change = ++_desktopChange;
+    try {
+      final response = await client.patch('/api/desktop-settings', patch);
+      if (!_settingsCurrent(client)) return '服务端已切换';
+      final settings = _desktopSnapshot(response['settings']);
+      if (settings == null ||
+          response['ok'] == false ||
+          response['error'] != null ||
+          patch.isEmpty ||
+          !patch.keys.every(settings.containsKey)) {
+        return failed;
+      }
+      for (final key in ['privacyMasking', 'privacyPersonal']) {
+        if (patch.containsKey(key) && settings[key] != patch[key]) return failed;
+      }
+      // 服务端先推送再回 HTTP。相同推送可以确认这次保存，但不能覆盖更新的决定。
+      if (change != _desktopChange) {
+        return patch.keys.every((key) => desktopSettings[key] == settings[key])
+            ? null
+            : failed;
+      }
+      _desktopRead++;
+      desktopSettings = settings;
+      _notify();
+      return null;
+    } catch (_) {
+      return _settingsCurrent(client) ? failed : '服务端已切换';
+    }
+  }
+
   void _resetGrantSession() {
     _grantSession = Object();
     _grantListSeq++;

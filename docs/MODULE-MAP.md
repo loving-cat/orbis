@@ -326,7 +326,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（250 个文件）
+### 客户端 `app/lib`（253 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -380,6 +380,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/l10n/strings/onboarding.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/panel.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/panel2.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/privacy.dart` | 请求脱敏设置与本地演示 |
 | `app/lib/l10n/strings/registry.dart` | 全部区域 |
 | `app/lib/l10n/strings/room.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/settings.dart` | (无文件头说明) |
@@ -534,6 +535,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/pairing_qr.dart` | 桌面配对二维码 |
 | `app/lib/widgets/pairing_refresh.dart` | 配对时效与刷新操作 |
 | `app/lib/widgets/permission_setup_gate.dart` | 首次授权页（规格 §13.2） |
+| `app/lib/widgets/privacy_demo.dart` | 离线演示只有固定样例，不接收聊天、凭据或请求接口 |
+| `app/lib/widgets/privacy_section.dart` | 只修改服务端明确支持的请求脱敏设置，演示使用独立的本地状态 |
 | `app/lib/widgets/progress_notice.dart` | 聚合展示部门进度回执，点击查看完整回执明细 |
 | `app/lib/widgets/reaction_bar.dart` | 把稳定 actorId 解析成当前显示名（Bot 改名后实时生效） |
 | `app/lib/widgets/room_panel.dart` | 点聊天顶部的胶囊 → 从右边滑出来的面板 |

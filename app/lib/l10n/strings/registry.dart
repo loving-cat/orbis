@@ -10,6 +10,7 @@ import 'model.dart';
 import 'onboarding.dart';
 import 'panel.dart';
 import 'panel2.dart';
+import 'privacy.dart';
 import 'room.dart';
 import 'settings.dart';
 import 'settings2.dart';
@@ -27,6 +28,7 @@ const allStringAreas = <StringArea>[
   areaOnboarding,
   areaPanel,
   areaPanel2,
+  areaPrivacy,
   areaRoom,
   areaSettings,
   areaSettings2,

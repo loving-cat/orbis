@@ -132,6 +132,10 @@ class AppState extends ChangeNotifier {
   set api(Api? next) {
     if (identical(_api, next)) return;
     _api = next;
+    _desktopRead++;
+    _desktopChange++;
+    desktopSettings = _initialDesktopSettings;
+    desktopEnvironment = null;
     _resetGrantSession();
     _memoryRequests.reset();
     _roomPreviewReads.clear();
@@ -701,45 +705,26 @@ class AppState extends ChangeNotifier {
   ///   PC 桌面端拥有最高控制权、卡片上直接能批；手机端是远程遥控端。
   ///   初始值必须跟服务端一致，否则启动瞬间桌面端会先按“仅限手机”渲染一次
   ///   （卡片闪一下按钮又冒出来），用户会以为按钮是坏的。
-  Map<String, dynamic> desktopSettings = const {
+  static const _initialDesktopSettings = <String, dynamic>{
     'trustPhantomInput': false,
     'awayAfterMs': 0,
     'allowLocalApproval': true,
   };
+  Map<String, dynamic> desktopSettings = _initialDesktopSettings;
+  int _desktopRead = 0;
+  int _desktopChange = 0;
 
   /// 输入环境诊断（有东西在合成输入 / 信任没开），用来解释"它为什么不动鼠标"。
   Map<String, dynamic>? desktopEnvironment;
 
-  Future<void> loadDesktopSettings() async {
-    final client = api;
-    if (client == null) return;
-    try {
-      final json = await client.get('/api/desktop-settings');
-      desktopSettings = (json['settings'] as Map?)?.cast<String, dynamic>() ?? desktopSettings;
-      desktopEnvironment = (json['environment'] as Map?)?.cast<String, dynamic>();
-      _notify();
-    } catch (err) {
-      lastError = '桌面设置读取失败：$err';
-      _notify();
-    }
-  }
+  Future<void> loadDesktopSettings() => _readDesktopSettings();
 
   /// 改桌面设置。返回错误文案（成功 null）。
   ///
   /// ★ 这两个开关都是**放宽**，所以服务端要 nonce + 记审计 ——
   ///   `Api.post/patch` 会自己按路径补，调用点不用记得。
-  Future<String?> setDesktopSettings(Map<String, dynamic> patch) async {
-    final client = api;
-    if (client == null) return '未连接服务端';
-    try {
-      final json = await client.patch('/api/desktop-settings', patch);
-      desktopSettings = (json['settings'] as Map?)?.cast<String, dynamic>() ?? desktopSettings;
-      _notify();
-      return null;
-    } catch (err) {
-      return '$err';
-    }
-  }
+  Future<String?> setDesktopSettings(Map<String, dynamic> patch) =>
+      _writeDesktopSettings(patch);
 
   // ---------------------------------------------------------------- 首次授权页（§13.2）
 
@@ -3645,13 +3630,7 @@ class AppState extends ChangeNotifier {
       case 'desktop.settings':
         // 用户在另一台设备（或设置页）改了「允许在这台电脑上批准」：
         // 卡片上的按钮要立刻跟着变，不用重连、不用重启。
-        {
-          final settings = (ev['settings'] as Map?)?.cast<String, dynamic>();
-          if (settings != null) {
-            desktopSettings = settings;
-            _notify();
-          }
-        }
+        _applyDesktopPush(ev['settings']);
         break;
       case 'bot.compacting':
         {
