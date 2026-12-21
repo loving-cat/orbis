@@ -4,8 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/theme.dart';
+import 'package:pi_bot/widgets/settings_devices.dart';
 import 'package:pi_bot/widgets/settings_pairing_panel.dart';
+import 'package:pi_bot/widgets/settings_style.dart';
 
 void main() {
   const lan = 'http://192.168.1.42:8787';
@@ -132,6 +136,86 @@ void main() {
     // 左上角的第二格和右下角涂黑，可区分矩阵转置和边界裁剪。
     'bits': '01${'0' * (n * n - 3)}1',
   };
+
+  testWidgets('连接指引与二维码左侧对齐，备用地址使用次级标题', (tester) async {
+    await show(tester, {
+      'url': lan,
+      'code': '123456',
+      'expiresAt': expiry(90),
+      'qr': matrix(53),
+      'addresses': [
+        {'name': 'Ethernet', 'url': 'https://10.0.0.25:8787'},
+      ],
+    });
+    expect(find.textContaining('Wi-Fi'), findsOneWidget);
+    final title = find.text('连接手机');
+    final others = find.text('其他网络地址');
+    expect(
+      tester.getTopLeft(title).dx,
+      closeTo(tester.getTopLeft(others).dx, 1),
+    );
+    expect(tester.getBottomLeft(qr).dy, lessThan(tester.getTopLeft(others).dy));
+  });
+
+  testWidgets('设备管理展示摘要，桌面行内对齐，窄窗长名称和移除操作保持可读', (tester) async {
+    final state = AppState()
+      ..devices = [
+        {
+          'id': 'a',
+          'name': 'Phone',
+          'lastSeenAt': DateTime.now().millisecondsSinceEpoch,
+        },
+        {
+          'id': 'b',
+          'name': 'A long device name with spaces and a suffix for testing',
+          'lastSeenAt': 0,
+        },
+      ];
+    addTearDown(state.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: PB.theme(),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              child: SettingsStyle(primary: true, child: SettingsDevices()),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('设备管理'), findsOneWidget);
+    expect(find.textContaining('查看已配对'), findsOneWidget);
+    expect(
+      tester.getCenter(find.textContaining('最后活跃')).dy,
+      closeTo(tester.getCenter(find.text('Phone')).dy, 1),
+    );
+    await tester.binding.setSurfaceSize(const Size(320, 620));
+    await tester.pumpAndSettle();
+    expect(find.text('移除').hitTestable(), findsNWidgets(2));
+    expect(find.textContaining('suffix for testing'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('最小桌面窗口里二维码和手填信息在首屏并列', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(760, 520);
+    addTearDown(tester.view.reset);
+    await show(tester, {
+      'url': lan,
+      'code': '012345',
+      'expiresAt': expiry(90),
+      'qr': matrix(53),
+    }, width: 524);
+    expect(
+      tester.getTopRight(qr).dx,
+      lessThan(tester.getTopLeft(find.text(lan)).dx),
+    );
+    expect(find.byTooltip('复制配对码').hitTestable(), findsOneWidget);
+    expect(tester.getSize(qr).width, greaterThanOrEqualTo(183));
+  });
 
   testWidgets('桌面二维码排在手填信息左侧，按设备像素绘制并保留四格静区', (tester) async {
     tester.view.devicePixelRatio = 1.25;

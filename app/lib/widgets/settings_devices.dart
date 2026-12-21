@@ -5,6 +5,7 @@ import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 import 'toast.dart';
 
 /// 退出连接、移除设备、丢弃草稿都需要明确选择，返回或点遮罩保留现状。
@@ -77,7 +78,8 @@ class _SettingsDevicesState extends State<SettingsDevices> {
         children: [
           SettingsHeading(
             icon: LucideIcons.monitorSmartphone,
-            title: s.t('settings.server.devices'),
+            title: s.t('settings.devices'),
+            subtitle: s.t('settings.devices.summary'),
           ),
           const SizedBox(height: 14),
           if (rows.isEmpty)
@@ -85,8 +87,8 @@ class _SettingsDevicesState extends State<SettingsDevices> {
               s.t('settings.server.noDevices'),
               style: TextStyle(color: PB.textTertiary, fontSize: PB.fsSm),
             ),
-          for (final (i, row) in rows.indexed) ...[
-            if (i != 0) Divider(color: PB.borderTertiary),
+          for (final row in rows) ...[
+            Divider(height: 1, color: PB.borderTertiary),
             _device(row, s),
           ],
         ],
@@ -103,40 +105,66 @@ class _SettingsDevicesState extends State<SettingsDevices> {
     final time = row['lastSeenAt'];
     final valid =
         time is num && time.isFinite && time > 0 && time < 8640000000000000;
-    return Row(
-      children: [
-        Icon(LucideIcons.smartphone, size: 18, color: PB.textTertiary),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(name, style: Theme.of(context).textTheme.titleSmall),
-              if (valid)
-                Text(
-                  s.tf('settings.server.lastSeen', {
-                    'time': formatTime(time.toInt()),
-                  }),
-                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
+    final title = Text(
+      name,
+      style: SettingsStyle.text(PB.fsLg, weight: FontWeight.w500),
+    );
+    final lastSeen = valid
+        ? Text(
+            s.tf('settings.server.lastSeen', {
+              'time': formatTime(time.toInt()),
+            }),
+            style: SettingsStyle.text(PB.fsSm, color: SettingsStyle.secondary),
+          )
+        : null;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 60),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final wide =
+              box.maxWidth >=
+              460 * MediaQuery.textScalerOf(context).scale(12) / 12;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              spacing: 12,
+              children: [
+                Icon(
+                  LucideIcons.smartphone,
+                  size: 17,
+                  color: SettingsStyle.secondary,
                 ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        TextButton(
-          style: TextButton.styleFrom(foregroundColor: PB.danger),
-          onPressed:
-              id is String && id.trim().isNotEmpty && !_removing.contains(id)
-              ? () => _remove(id, name)
-              : null,
-          child: _removing.contains(id)
-              ? const SizedBox.square(
-                  dimension: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(s.t('common.remove')),
-        ),
-      ],
+                if (wide) ...[
+                  Expanded(flex: 3, child: title),
+                  Expanded(flex: 2, child: lastSeen ?? const SizedBox.shrink()),
+                ] else
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 3,
+                      children: [title, ?lastSeen],
+                    ),
+                  ),
+                TextButton(
+                  style: TextButton.styleFrom(foregroundColor: PB.danger),
+                  onPressed:
+                      id is String &&
+                          id.trim().isNotEmpty &&
+                          !_removing.contains(id)
+                      ? () => _remove(id, name)
+                      : null,
+                  child: _removing.contains(id)
+                      ? const SizedBox.square(
+                          dimension: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(s.t('common.remove')),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

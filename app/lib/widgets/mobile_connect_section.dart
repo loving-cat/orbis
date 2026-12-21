@@ -6,6 +6,7 @@ import '../scope.dart';
 import '../theme.dart';
 import '../screens/pair_screen.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 
 /// 手机端「连接」页：我连的是哪台电脑 / 是不是加密 / 怎么换一台。
 ///
@@ -25,7 +26,6 @@ class MobileConnectSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = L10n.s(context);
     final state = AppScope.of(context);
-    final accent = PB.colors(context).accentBright;
     final encrypted = state.serverFingerprint.isNotEmpty;
 
     return Column(
@@ -38,14 +38,12 @@ class MobileConnectSection extends StatelessWidget {
               SettingsHeading(
                 icon: LucideIcons.smartphone,
                 title: s.t('settings.connect.connectedServer'),
-                color: accent,
+                subtitle: s.t('settings.connect.subtitleRemote'),
               ),
               const SizedBox(height: 14),
-              Text(
+              SelectableText(
                 state.serverUrl ?? s.t('settings.connect.unknownServer'),
-                style: PB.mono(
-                  TextStyle(fontSize: PB.fsSm, color: PB.textPrimary),
-                ),
+                style: PB.mono(SettingsStyle.text(PB.fsLg)),
               ),
               const SizedBox(height: 8),
               // 加密状态要显式写出来：用户有权知道"这条链路是不是明文"。
@@ -54,7 +52,7 @@ class MobileConnectSection extends StatelessWidget {
                   Icon(
                     encrypted ? LucideIcons.lock : LucideIcons.lockOpen,
                     size: 13,
-                    color: encrypted ? accent : PB.danger,
+                    color: encrypted ? PB.success : PB.danger,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
@@ -83,38 +81,30 @@ class MobileConnectSection extends StatelessWidget {
                   ),
                 ),
               ],
-              const SizedBox(height: 8),
-              Text(
-                s.t('settings.connect.remoteHint'),
-                style: TextStyle(
-                  fontSize: PB.fsSm,
-                  color: PB.textQuaternary,
-                  height: 1.6,
-                ),
-              ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const Divider(height: 32),
         // ★ 用 Material 而不是 Container 包 ListTile：带背景色的 DecoratedBox
         //   会挡住 ListTile 的水波纹（debug 模式直接断言报错）。
         Material(
-          color: SettingsPanel.surface,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(PB.r3xl),
-            side: BorderSide(color: PB.borderTertiary),
-          ),
+          type: MaterialType.transparency,
           child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 4,
+            contentPadding: EdgeInsets.zero,
+            trailing: Icon(
+              LucideIcons.chevronRight,
+              size: 16,
+              color: SettingsStyle.secondary,
             ),
-            // 这个按钮不是扫码 —— 它打开的是"附近的电脑"那一页。
-            leading: Icon(LucideIcons.laptop, size: 20, color: accent),
+            // 配对页里可以扫码、从附近电脑中选择，或手填地址。
+            leading: Icon(
+              LucideIcons.laptop,
+              size: 18,
+              color: SettingsStyle.secondary,
+            ),
             title: Text(
               s.t('settings.connect.rescan'),
-              style: const TextStyle(fontSize: PB.fsSm),
+              style: SettingsStyle.text(PB.fsLg, weight: FontWeight.w500),
             ),
             subtitle: Text(
               s.t('settings.connect.rescanSubtitle'),

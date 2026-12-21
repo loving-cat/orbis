@@ -9,6 +9,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import 'pairing_qr.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 import 'toast.dart';
 
 final _codePattern = RegExp(r'^[0-9]{6}$');
@@ -52,7 +53,6 @@ class SettingsPairingPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    final colors = PB.colors(context);
     final networks = <String, String>{};
     final rows = pairing['addresses'];
     if (rows is List) {
@@ -89,65 +89,57 @@ class SettingsPairingPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsPanel(
-          padding: EdgeInsets.zero,
-          child: Ink(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topRight,
-                end: Alignment.bottomLeft,
-                colors: [
-                  colors.accent.withValues(alpha: .105),
-                  Colors.transparent,
-                ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SettingsHeading(
+                icon: LucideIcons.smartphone,
+                title: s.t('settings.connect.pair'),
+                subtitle: s.t('settings.connect.subtitleHost'),
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SettingsHeading(
-                  icon: LucideIcons.smartphone,
-                  color: colors.accentBright,
-                  title: s.t('settings.connect.pair'),
-                ),
-                const SizedBox(height: 24),
-                LayoutBuilder(
-                  builder: (context, box) {
-                    if (!valid) {
-                      return _Methods(
-                        address: address,
-                        code: _Hint(s.t('settings.connect.noCode')),
-                      );
-                    }
-                    // 备用地址可用于手填，但不能据此认定矩阵里的主地址有效。
-                    final qr = advertised == null
-                        ? null
-                        : PairingQr.from(
-                            pairing['qr'],
-                            maxWidth: box.maxWidth,
-                            pixelRatio: MediaQuery.devicePixelRatioOf(context),
-                          );
-                    return _CodeBlock(
-                      key: ValueKey(expires),
-                      code: code,
-                      expires: expires,
+              const SizedBox(height: 20),
+              LayoutBuilder(
+                builder: (context, box) {
+                  if (!valid) {
+                    return _Methods(
                       address: address,
-                      qr: qr,
+                      code: _Hint(s.t('settings.connect.noCode')),
                     );
-                  },
-                ),
-              ],
-            ),
+                  }
+                  // 备用地址可用于手填，但不能据此认定矩阵里的主地址有效。
+                  PairingQr? matrix(double width) => advertised == null
+                      ? null
+                      : PairingQr.from(
+                          pairing['qr'],
+                          maxWidth: width,
+                          pixelRatio: MediaQuery.devicePixelRatioOf(context),
+                        );
+                  // 小桌面尽量并排。若无法保证每格至少三个物理像素，仍按原宽度竖排。
+                  final width = box.maxWidth;
+                  final qr = width >= 460 && width < 580
+                      ? matrix(width - 268) ?? matrix(width)
+                      : matrix(width);
+                  return _CodeBlock(
+                    key: ValueKey(expires),
+                    code: code,
+                    expires: expires,
+                    address: address,
+                    qr: qr,
+                  );
+                },
+              ),
+            ],
           ),
         ),
         if (networks.isNotEmpty) ...[
-          const SizedBox(height: 16),
+          const Divider(height: 57),
           SettingsPanel(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SettingsHeading(
                   icon: LucideIcons.network,
+                  secondary: true,
                   title: s.t('settings.connect.otherAddresses'),
                 ),
                 const SizedBox(height: 16),
@@ -178,13 +170,44 @@ class _AddressRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!primary) {
+      return LayoutBuilder(
+        builder: (context, box) {
+          final address = SelectableText(
+            url,
+            style: PB.mono(SettingsStyle.text(PB.fsBase)),
+          );
+          final name = _Hint(label);
+          if (box.maxWidth >= 460) {
+            return Row(
+              spacing: 14,
+              children: [
+                SizedBox(width: 164, child: name),
+                Expanded(child: address),
+                _CopyButton(value: url),
+              ],
+            );
+          }
+          return Row(
+            spacing: 10,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 4,
+                  children: [if (label.isNotEmpty) name, address],
+                ),
+              ),
+              _CopyButton(value: url),
+            ],
+          );
+        },
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (label.isNotEmpty) ...[
-          _Hint(label),
-          if (primary) const SizedBox(height: 7),
-        ],
+        if (label.isNotEmpty) ...[_Hint(label), const SizedBox(height: 7)],
         Row(
           children: [
             Expanded(
@@ -192,7 +215,7 @@ class _AddressRow extends StatelessWidget {
                 url,
                 style: PB.mono(
                   TextStyle(
-                    fontSize: primary ? PB.fsXl : PB.fsBase,
+                    fontSize: PB.fsXl,
                     color: PB.textPrimary,
                     height: 1.45,
                   ),
@@ -238,35 +261,15 @@ class _Methods extends StatelessWidget {
             ],
           );
         }
-        final beside = image != null && width >= image.width + 360;
+        final gap = width < 580 ? 20.0 : 40.0;
+        final beside =
+            image != null && width >= 460 && width >= image.width + gap + 248;
         final details = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (image != null) ...[
-              Row(
-                children: [
-                  Icon(
-                    LucideIcons.scanLine,
-                    size: 17,
-                    color: PB.colors(context).accentBright,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      L10n.s(context).t('settings.connect.scanHint'),
-                      style: TextStyle(
-                        fontSize: PB.fsBase,
-                        color: PB.textSecondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            if (image != null && !beside) ...[
+              Center(child: image),
               const SizedBox(height: 20),
-              if (!beside) ...[
-                Center(child: image),
-                const SizedBox(height: 20),
-              ],
             ],
             primary,
             Divider(height: 32, color: PB.borderTertiary),
@@ -277,7 +280,7 @@ class _Methods extends StatelessWidget {
         return Row(
           children: [
             image,
-            const SizedBox(width: 32),
+            SizedBox(width: gap),
             Expanded(child: details),
           ],
         );
@@ -369,9 +372,9 @@ class _CodeBlockState extends State<_CodeBlock> {
                 child: Text(
                   widget.code,
                   style: TextStyle(
-                    color: PB.colors(context).accentBright,
-                    fontSize: 36,
-                    letterSpacing: 7,
+                    color: PB.textPrimary,
+                    fontSize: 32,
+                    letterSpacing: 5,
                     height: 1.15,
                     fontWeight: FontWeight.w600,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -405,11 +408,7 @@ class _CopyButton extends StatelessWidget {
             : 'settings.connect.copyCode',
       ),
       icon: const Icon(LucideIcons.copy, size: 16),
-      style: IconButton.styleFrom(
-        backgroundColor: PB.bgInput,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        side: BorderSide(color: PB.borderTertiary),
-      ),
+      style: IconButton.styleFrom(foregroundColor: PB.textSecondary),
       onPressed: () async {
         if (deadline != null &&
             deadline <= DateTime.now().millisecondsSinceEpoch) {
@@ -445,6 +444,6 @@ class _Hint extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     text,
-    style: TextStyle(color: PB.textTertiary, fontSize: PB.fsSm, height: 1.5),
+    style: SettingsStyle.text(PB.fsSm, color: SettingsStyle.secondary),
   );
 }

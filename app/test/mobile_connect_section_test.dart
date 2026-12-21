@@ -65,6 +65,18 @@ void main() {
     expect(find.textContaining('ABABAB'), findsOneWidget, reason: '校验码是给人念着对一遍的');
   });
 
+  testWidgets('手机可以选取地址，换机入口显示扫码和附近设备两种方式', (tester) async {
+    final state = _State(url:'https://192.168.1.7:8443',token:'t',fingerprint:'ab'*32);
+    addTearDown(state.dispose);
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(320,660));
+    await _pump(tester,state);
+    expect(find.byType(SelectableText),findsOneWidget);
+    expect(find.textContaining('扫码'),findsOneWidget);
+    expect(find.text('换一台电脑').hitTestable(),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
+
   testWidgets('明文链路要明确警告，不能假装安全', (tester) async {
     final state = _State(url: 'http://192.168.1.7:8787', token: 't');
     addTearDown(state.dispose);
