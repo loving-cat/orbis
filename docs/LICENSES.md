@@ -4,7 +4,7 @@
 > 来源是"真的装在机器上的东西"（`server/node_modules`、`app/.dart_tool`、`native/*/Cargo.lock`），
 > 不是手写的依赖列表 —— 规格 §14.2 要求核对的是锁文件与打包清单，不是记忆。
 
-生成时间：2026-12-09　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
+生成时间：2026-12-21　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
 
 ## 判定规则
 
@@ -46,16 +46,16 @@
 | @aws-sdk/xml-builder | 3.972.41 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @aws/lambda-invoke-store | 0.3.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | @babel/runtime | 7.29.10 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-agent-core | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-ai | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-codemode | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-coding-agent | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-mcp | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-schema | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-telemetry | 1.7.0 | MIT | ✅ 宽松 | node_modules |
-| @earendil-works/pi-tui | 1.7.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-agent-core | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-ai | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-codemode | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-coding-agent | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-mcp | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-schema | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-telemetry | 1.10.0 | MIT | ✅ 宽松 | node_modules |
+| @earendil-works/pi-tui | 1.10.0 | MIT | ✅ 宽松 | node_modules |
 | @google/genai | 3.6.1 | Apache-2.0 | ✅ 宽松 | node_modules |
-| @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
+| @isaacs/nonrecursive-glob-match | 1.1.9 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
 | @napi-rs/canvas | 0.1.80 | MIT | ✅ 宽松 | node_modules |
 | @napi-rs/canvas-win32-x64-msvc | 0.1.80 | MIT | ✅ 宽松 | node_modules |
 | @protobufjs/aspromise | 1.1.2 | BSD-3-Clause | ✅ 宽松 | node_modules |
@@ -114,7 +114,7 @@
 | crc-32 | 1.2.2 | Apache-2.0 | ✅ 宽松 | node_modules |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | cross_file | 0.3.5+5 | MIT | ✅ 宽松 | pubspec |
-| cross-spawn | 7.0.6 | MIT | ✅ 宽松 | node_modules |
+| cross-spawn | 7.1.2 | MIT | ✅ 宽松 | node_modules |
 | crypto | 3.0.8 | MIT | ✅ 宽松 | pubspec |
 | css-select | 5.2.2 | BSD-2-Clause | ✅ 宽松 | node_modules |
 | css-what | 6.2.2 | BSD-2-Clause | ✅ 宽松 | node_modules |
@@ -230,7 +230,7 @@
 | material_color_utilities | 0.13.0 | MIT | ✅ 宽松 | pubspec |
 | meta | 1.19.0 | MIT | ✅ 宽松 | pubspec |
 | mime | 2.1.0 | MIT | ✅ 宽松 | pubspec |
-| minimatch | 11.0.3 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
+| minimatch | 11.0.9 | BlueOak-1.0.0 | ✅ 宽松 | node_modules |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | ✅ 宽松 | cargo (orbis-desktop-win) |
 | mobile_scanner | 6.0.11 | MIT | ✅ 宽松 | pubspec |
