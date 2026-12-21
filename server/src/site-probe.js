@@ -21,6 +21,7 @@ import { assertPublicTarget, publicFetch } from './net-guard.js';
 import {
   LOGIN_PATH_CANDIDATES,
   SITE_LIMITS,
+  siteLoginTarget,
   ACCOUNT_FIELDS,
   PASSWORD_FIELDS,
   TOKEN_PATHS,
@@ -66,9 +67,8 @@ export async function probeLogin({
   timeoutMs = TIMEOUT_MS,
   maxAttempts = MAX_ATTEMPTS,
 } = {}) {
-  const base = String(baseUrl ?? '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(base)) {
-    return { ok: false, reason: '站点地址要以 http:// 或 https:// 开头', tried: 0 };
+  if (!Array.isArray(paths) || !paths.length || paths.some(path => !siteLoginTarget(baseUrl, path))) {
+    return { ok: false, reason: '请检查 http:// 或 https:// 站点地址和登录路径', tried: 0 };
   }
   if (!String(account ?? '').trim()) {
     return { ok: false, reason: '请填账号', tried: 0 };
@@ -93,7 +93,7 @@ export async function probeLogin({
         if (tried >= maxAttempts) break outer;
         tried++;
         const result = await tryLogin({
-          base,
+          base: baseUrl,
           path,
           body: { [af]: account, [pf]: password },
           fetchImpl,
@@ -151,11 +151,13 @@ export async function probeLogin({
  *                    reason:string, status:number}>}
  */
 async function tryLogin({ base, path, body, fetchImpl, timeoutMs }) {
+  const target = siteLoginTarget(base, path);
+  if (!target) return { ok: false, status: 0, reason: '拒绝访问：站点地址或登录路径无效' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const { res } = await publicFetch(
-      `${base}${path}`,
+      target.url,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -231,12 +233,10 @@ export async function verifySiteConnection(input) {
       !fits(password, SITE_LIMITS.password) || !fits(loginPath, SITE_LIMITS.path) ||
       !fits(accountField, SITE_LIMITS.field) || !fits(passwordField, SITE_LIMITS.field) ||
       accountField === passwordField) return invalid;
-  const url = URL.parse(baseUrl);
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
-      /[?#\\\s]/.test(baseUrl) || !/^\/(?!\/)[^?#\\\s]*$/.test(loginPath)) return invalid;
+  if (!siteLoginTarget(baseUrl, loginPath)) return invalid;
 
   const result = await tryLogin({
-    base: baseUrl.replace(/\/+$/, ''), path: loginPath,
+    base: baseUrl, path: loginPath,
     body: { [accountField]: account.trim(), [passwordField]: password }, timeoutMs: TIMEOUT_MS,
   });
   if (!result.ok) {
@@ -260,8 +260,8 @@ export async function verifySiteConnection(input) {
 export async function loginSite(site, { fetchImpl = null, timeoutMs = TIMEOUT_MS } = {}) {
   const auth = site?.auth ?? {};
   const result = await tryLogin({
-    base: String(site?.baseUrl ?? '').replace(/\/+$/, ''),
-    path: auth.loginPath ?? '/api/auth/login',
+    base: site?.baseUrl,
+    path: auth.loginPath,
     body: {
       [auth.accountField ?? 'account']: site?.account ?? '',
       [auth.passwordField ?? 'password']: site?.password ?? '',

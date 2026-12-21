@@ -43,6 +43,23 @@ export const PASSWORD_FIELDS = ['password', 'passwd', 'pwd', 'secret'];
 export const TOKEN_PATHS = ['accessToken', 'token', 'access_token', 'data.token', 'data.accessToken', 'result.token'];
 
 /**
+ * 站点可挂在子目录下，保留 base 的路径。拒绝歧义地址、越限截断及拼接后改变来源的请求。
+ * 仅在调用方未指定路径时使用默认值，不替存量的非法路径选择其它凭据接收端。
+ */
+export function siteLoginTarget(raw, loginPath = '/api/auth/login') {
+  if (typeof raw !== 'string' || typeof loginPath !== 'string') return null;
+  const baseUrl = raw.trim().replace(/\/+$/, '');
+  if (baseUrl.length > SITE_LIMITS.baseUrl || !/^https?:\/\/[^/@]+(?:\/.*)?$/i.test(baseUrl) ||
+      /[?#\\\s\x00-\x1f\x7f]/.test(baseUrl) || loginPath.length > SITE_LIMITS.path ||
+      !/^\/(?!\/)[^?#\\\s\x00-\x1f\x7f]*$/.test(loginPath)) return null;
+  const base = URL.parse(baseUrl);
+  if (!base || base.username || base.password) return null;
+  const url = URL.parse(baseUrl + loginPath);
+  if (!url || url.origin !== base.origin || url.username || url.password) return null;
+  return { baseUrl, loginPath, url };
+}
+
+/**
  * 规范化一个站点配置。
  *
  * @param {object} raw
@@ -50,25 +67,23 @@ export const TOKEN_PATHS = ['accessToken', 'token', 'access_token', 'data.token'
  * @returns {object|null} 缺少关键字段（baseUrl / account）时返回 null
  */
 export function normalizeSite(raw = {}, now = Date.now()) {
-  const baseUrl = String(raw?.baseUrl ?? '').trim().replace(/\/+$/, '');
-  if (!baseUrl) return null;
-  // 只接受 http(s)：防止 file:// 之类被当成"站点"
-  if (!/^https?:\/\//i.test(baseUrl)) return null;
+  const target = siteLoginTarget(raw?.baseUrl, raw?.auth?.loginPath);
+  if (!target) return null;
+  const { baseUrl, loginPath } = target;
 
   const account = String(raw?.account ?? '').trim();
   if (!account) return null;
 
   const auth = raw?.auth ?? {};
-  const loginPath = String(auth.loginPath ?? '/api/auth/login').trim() || '/api/auth/login';
 
   return {
     id: String(raw?.id ?? '').trim() || `site_${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
     name: String(raw?.name ?? '').trim().slice(0, SITE_LIMITS.name) || hostOf(baseUrl),
-    baseUrl: baseUrl.slice(0, SITE_LIMITS.baseUrl),
+    baseUrl,
     auth: {
       // 目前只支持 JSON 登录；字段名可由探测结果或用户手填决定
       kind: 'json',
-      loginPath: loginPath.slice(0, SITE_LIMITS.path),
+      loginPath,
       accountField: String(auth.accountField ?? 'account').slice(0, SITE_LIMITS.field),
       passwordField: String(auth.passwordField ?? 'password').slice(0, SITE_LIMITS.field),
       tokenPath: String(auth.tokenPath ?? 'accessToken').slice(0, SITE_LIMITS.tokenPath),

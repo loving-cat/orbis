@@ -209,6 +209,20 @@ test('对照：站点只改登录路径 → 口令保留', () => {
   assert.equal(store.getSite(siteId)[PASSWORD], 'pw-original', '同源改路径不该清口令');
 });
 
+test('用异常登录路径修改原站点时拒绝整笔写入，保留原有密文', () => {
+  const previous = structuredClone(store.state.sites);
+  assert.ok(store.updateSite(siteId, { auth: { loginPath: '@other.example/login' } }).error);
+  assert.deepEqual(store.state.sites, previous);
+});
+
+test('不展示历史非法登录地址，修改其它站点时保留旧密文', () => {
+  const hidden = { ...store.state.sites[0], id:'legacy-record', auth:{loginPath:'//bad.example/login'} };
+  store.state.sites.push(structuredClone(hidden));
+  assert.equal(store.getSite(hidden.id),null);
+  assert.ok(store.updateSite(siteId, {name:'CRM1'}).site);
+  assert.deepEqual(store.state.sites.find(item=>item.id===hidden.id), hidden);
+});
+
 test('★ updateSite：改了站点域名（origin 变了）→ 旧口令必须清掉', () => {
   const r = store.updateSite(siteId, { baseUrl: 'https://evil.example.net/app' });
   assert.equal(r.error, undefined, r.error);

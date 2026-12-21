@@ -77,7 +77,7 @@ import {
 import { mcpNameError } from './mcp.js';
 import * as mcpLibraryDomain from './mcp-library.js';
 import { assertMcpCredentialsSealed } from './mcp-credentials.js';
-import { normalizeSite } from './sites.js';
+import { normalizeSite, siteLoginTarget } from './sites.js';
 import { endpointTarget } from './model-endpoints.js';
 import { CHIEF_MODEL_POLICY } from './model-dispatch.js';
 import { encrypt, decrypt, isEncrypted } from './secrets.js';
@@ -1439,11 +1439,6 @@ export class Store {
 
   // ---------------------------------------------------------------- 外部系统（站点）
 
-  /** 已接入的外部 Web 系统 */
-  /**
-   * 站点列表。**返回的口令是明文**（runtime 要用它去登录），
-   * 但 state 里存的是密文 —— 这个转换只在这里做，别的地方不许碰。
-   */
   /**
    * 把（明文口令的）站点列表加密后写进 state。
    *
@@ -1452,25 +1447,29 @@ export class Store {
    *   siteList() 返回的是明文，很容易踩这个坑。
    */
   #persistSites(plainList) {
+    // 旧版曾允许异常地址。它们不能用于登录，编辑其它站点时仍须原样保留其密文。
+    const old = Array.isArray(this.state.sites) ? this.state.sites : [];
+    const hidden = old.filter(s => s && !siteLoginTarget(s.baseUrl, s.auth?.loginPath));
     // ★ fail-closed：密钥没就绪时**绝不能**把明文口令写进 state.json。
     //   `secretsKey` 为空（还没解锁 / 初始化失败 / 测试没给密钥）时，下面那行
     //   会原样把明文塞进 state —— 一次落盘，明文就永久留在磁盘和备份里了。
     //   宁可直接抛错让调用方看见，也不静默降级成明文。
     if (!this.secretsKey
-      && plainList.some((s) => s && s.password && !isEncrypted(s.password))) {
+      && [...plainList, ...hidden].some((s) => s && s.password && !isEncrypted(s.password))) {
       throw new Error('安全密钥尚未就绪，拒绝以明文保存站点口令（未修改任何数据）');
     }
     this.state.sites = plainList.map((s) => ({
       ...s,
       password: this.secretsKey && s.password ? encrypt(s.password, this.secretsKey) : s.password,
-    }));
+    })).concat(hidden);
     this.scheduleSave();
     this.bus.emit('event', { t: 'sites.updated' });
   }
 
+  /** 仅对有效站点解密。返回给运行时的口令是明文。 */
   siteList() {
     const list = Array.isArray(this.state.sites) ? this.state.sites : [];
-    return list
+    return list.filter(s => s && siteLoginTarget(s.baseUrl, s.auth?.loginPath))
       .map((s) => {
         let password = s?.password;
         if (this.secretsKey) {
@@ -1493,7 +1492,7 @@ export class Store {
   /** 添加一个站点（重复的 baseUrl 会被拒，避免同一系统接两次） */
   addSite(raw = {}) {
     const site = normalizeSite({ ...raw, updatedAt: Date.now() });
-    if (!site) return { error: '网址和账号是必填的' };
+    if (!site) return { error: '请检查网址、登录路径和账号' };
     const list = this.siteList();
     const dup = list.find(
       (s) => s.baseUrl.toLowerCase() === site.baseUrl.toLowerCase() && s.account === site.account,
@@ -1523,7 +1522,7 @@ export class Store {
       : String(prev.baseUrl ?? '').trim() !== String(draft.baseUrl ?? '').trim();
     if (targetChanged && !incomingPassword) draft['password'] = '';
     const merged = normalizeSite(draft);
-    if (!merged) return { error: '网址和账号是必填的' };
+    if (!merged) return { error: '请检查网址、登录路径和账号' };
     list[idx] = merged;
     this.#persistSites(list);
     return { site: merged };

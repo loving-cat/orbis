@@ -277,6 +277,42 @@ await test('登录（非探测）：用站点保存的配置', async () => {
   assert.equal(r.token, token);
 });
 
+await test('站点保存、设置验证、自动探测与旧记录重登共用登录地址校验', async () => {
+  const base = 'https://192.0.2.11';
+  const variants = [
+    ...['@192.0.2.12/login', '.invalid/login', ':123/login', '//other/login', '/bad\\path',
+      '/with space', '/query?x', '/part#id', 'login', '/line\nbreak', '/c\0c', 17, '/'+ 'a'.repeat(122)]
+      .map(loginPath => ({ baseUrl: base, loginPath })),
+    ...['https://identity@192.0.2.11', 'https://@192.0.2.11', 'https://192.0.2.11#',
+      base+'?next', base+'/folder with space', base+'\\bad', 'https:///192.0.2.11', 'ftp://192.0.2.11',
+      base+'/'+ 'x'.repeat(201)].map(baseUrl => ({ baseUrl, loginPath: '/session' })),
+  ];
+  const f = fakeFetch(async () => jsonResponse({ token: 'unwanted' }));
+  for (const {baseUrl, loginPath} of variants) {
+    const input = { baseUrl, account:'u', password:'fixture', auth:{ loginPath } };
+    assert.equal(normalizeSite(input), null);
+    assert.equal((await loginSite(input, {fetchImpl:f})).ok, false);
+    assert.equal((await probeLogin({...input, paths:[loginPath], fetchImpl:f})).tried, 0);
+  }
+  assert.equal(f.calls(), 0);
+});
+
+await test('旧配置未经规范化也阻止跨源凭据提交，同源子路径照常并拒绝 307', async () => {
+  const baseUrl = 'http://192.0.2.11';
+  const site = { baseUrl, account:'u', password:'fixture', auth:{loginPath:'@192.0.2.12/login'} };
+  const f = fakeFetch(async () => jsonResponse({ token: 'unexpected' }));
+  assert.equal((await loginSite(site, {fetchImpl:f})).ok, false);
+  assert.equal(f.calls(), 0);
+  const calls = [];
+  const redirect = fakeFetch(async (url, init) => {
+    calls.push([url, init.redirect]);
+    return new Response('', {status:307, headers:{location:'https://192.0.2.12/other'}});
+  });
+  const safe = normalizeSite({...site, baseUrl:baseUrl+'/v2/', auth:{loginPath:'/auth/login.json'}});
+  assert.equal((await loginSite(safe, {fetchImpl:redirect})).ok, false);
+  assert.deepEqual(calls, [[baseUrl+'/v2/auth/login.json', 'manual']]);
+});
+
 // ---------------------------------------------------------------- 安全
 
 await test('拒绝内网地址', async () => {
