@@ -176,7 +176,13 @@ void main() {
         ],
       ),
     );
-    expect(find.byType(SwitchListTile), findsNWidgets(3));
+    expect(find.byType(Switch), findsNWidgets(3));
+    expect(
+      tester
+          .widgetList<Switch>(find.byType(Switch))
+          .every((toggle) => toggle.onChanged != null),
+      isTrue,
+    );
     await tester.ensureVisible(find.text(action));
     await tester.tap(find.text(action));
     await tester.pumpAndSettle();

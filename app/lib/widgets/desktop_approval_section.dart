@@ -5,6 +5,7 @@ import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'settings_panel.dart';
+import 'settings_style.dart';
 import 'toast.dart';
 
 /// 设置里「这台电脑上的批准与操作」面板（系统标签页，和授权面板同页）。
@@ -34,7 +35,7 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppScope.of(context).loadDesktopSettings();
+      if (mounted) AppScope.read(context).loadDesktopSettings();
     });
   }
 
@@ -73,67 +74,34 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
             title: s.t('desk.title'),
             subtitle: s.t('desk.subtitle'),
           ),
-          const SizedBox(height: 10),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          const SizedBox(height: 14),
+          const Divider(),
+          SettingsToggleRow(
             value: allowLocal,
             onChanged: _busy ? null : (v) => _patch({'allowLocalApproval': v}),
-            title: Text(
-              s.t('desk.allowLocal'),
-              style: const TextStyle(fontSize: PB.fsBase),
-            ),
-            subtitle: Text(
-              s.t('desk.allowLocalHint'),
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                color: PB.textTertiary,
-                height: 1.5,
-              ),
-            ),
-            dense: true,
+            title: s.t('desk.allowLocal'),
+            subtitle: s.t('desk.allowLocalHint'),
           ),
-          Divider(height: 12, color: PB.borderTertiary),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          const Divider(),
+          SettingsToggleRow(
             value: trustPhantom,
             onChanged: _busy ? null : (v) => _patch({'trustPhantomInput': v}),
-            title: Text(
-              s.t('desk.trustPhantom'),
-              style: const TextStyle(fontSize: PB.fsBase),
-            ),
-            subtitle: Text(
-              s.t('desk.trustPhantomHint'),
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                color: PB.textTertiary,
-                height: 1.5,
-              ),
-            ),
-            dense: true,
+            title: s.t('desk.trustPhantom'),
+            subtitle: s.t('desk.trustPhantomHint'),
           ),
-          Divider(height: 12, color: PB.borderTertiary),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          const Divider(),
+          SettingsToggleRow(
             value: awayMinutes > 0,
             onChanged: _busy
                 ? null
                 : (v) => _patch({'awayAfterMs': v ? 90 * 60 * 1000 : 0}),
-            title: Text(
-              s.t('desk.awayAfter'),
-              style: const TextStyle(fontSize: PB.fsBase),
-            ),
-            subtitle: Text(
-              '${s.t('desk.awayAfterHint')}'
-              '${awayMinutes > 0 ? '\n${s.t('desk.minutes')}: $awayMinutes' : ''}',
-              style: TextStyle(
-                fontSize: PB.fsSm,
-                color: PB.textTertiary,
-                height: 1.5,
-              ),
-            ),
-            dense: true,
+            title: s.t('desk.awayAfter'),
+            subtitle: s.tf('desk.awayAfterHint', {
+              'minutes': awayMinutes > 0 ? awayMinutes : 90,
+            }),
           ),
-          Divider(height: 24, color: PB.borderTertiary),
+          const Divider(),
+          const SizedBox(height: 20),
           Row(
             children: [
               Icon(
