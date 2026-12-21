@@ -7,7 +7,7 @@ extension _SettingsWriter on AppState {
   bool _settingsCurrent(Api client) => !_disposed && identical(api, client);
 
   // GET、PATCH 和推送均为完整快照。旧版本没有隐私字段，不能合并上次的值。
-  _SettingsJson? _desktopSnapshot(Object? raw) {
+  _SettingsJson? _desktopSnapshot(Object? raw, {bool? transport}) {
     if (raw is! Map) return null;
     final settings = <String, dynamic>{};
     for (final key in ['trustPhantomInput', 'allowLocalApproval']) {
@@ -22,6 +22,9 @@ extension _SettingsWriter on AppState {
       settings['privacyMasking'] = raw['privacyMasking'];
       if (raw['privateLoginAvailable'] == true) {
         settings['privateLoginAvailable'] = true;
+        // 该能力只由当前连接的 GET 判定，不能由另一台设备的 WS 快照授予。
+        settings['privateLoginTransportAllowed'] =
+            transport ?? (desktopSettings['privateLoginTransportAllowed'] == true);
       }
       if (raw.containsKey('privacyPersonal')) {
         settings['privacyPersonal'] = raw['privacyPersonal'];
@@ -48,7 +51,10 @@ extension _SettingsWriter on AppState {
     try {
       final response = await client.get('/api/desktop-settings');
       if (!current()) return;
-      final settings = _desktopSnapshot(response['settings']);
+      final settings = _desktopSnapshot(
+        response['settings'],
+        transport: response['privateLoginTransportAllowed'] == true,
+      );
       if (settings == null ||
           response['ok'] == false ||
           response['error'] != null) {

@@ -28,6 +28,7 @@ const _receipt = {'ok': true, 'roomId': 'dm_alpha', 'messageId': 'm_login'};
 
 class _Client extends Api {
   _Client([String url = 'http://127.0.0.1:8787']) : super(url, 'fixture');
+  bool? transport = true;
   Map<String, dynamic> settings = {
     'privacyMasking': true,
     'privateLoginAvailable': true,
@@ -39,7 +40,10 @@ class _Client extends Api {
     Map<String, String>? query,
   }) async {
     expect(path, '/api/desktop-settings');
-    return {'settings': settings};
+    return {
+      'settings': settings,
+      if (transport != null) 'privateLoginTransportAllowed': transport,
+    };
   }
 
   final writes = <Map<String, String>>[];
@@ -154,6 +158,18 @@ void main() {
     state.api = _Client('https://orbis.example.org:8443');
     await t.pumpAndSettle();
     expect(t.widget<SettingsAction>(open).onPressed, isNotNull);
+  });
+
+  testWidgets('中转与未知连接一律禁用，连接改变后重新获取许可', (t) async {
+    final state = await show(t, _Client('https://relay.example.org/tunnel/site'));
+    expect(t.widget<SettingsAction>(open).onPressed, isNull);
+    for (final transport in [false, null, true]) {
+      final next = _Client('https://orbis.example.org')..transport = transport;
+      state.api = next;
+      await t.pumpAndSettle();
+      expect(t.widget<SettingsAction>(open).onPressed, transport == true ? isNotNull : isNull);
+      expect(next.writes, isEmpty);
+    }
   });
 
   testWidgets('只读策略不能发起登录，显示实际接收凭据的服务端', (t) async {
@@ -323,7 +339,10 @@ void main() {
           '/api/private-login',
         ]);
         expect(calls.every((r) => !r.followRedirects), isTrue);
-        expect(jsonDecode(calls.first.body), {'purpose': 'policy'});
+        expect(jsonDecode(calls.first.body), {
+          'purpose': 'policy',
+          'privateLogin': {'botId': 'b_alpha', 'url': 'https://signin.example.com'},
+        });
         expect(calls.last.headers[Api.nonceHeader], 'single');
         expect(jsonDecode(calls.last.body), _form);
         expect(calls.last.headers[Api.clientHeader], Api.clientHeaderValue);
@@ -337,7 +356,7 @@ void main() {
       () => MockClient((req) async {
         calls.add(req);
         if (req.url.path == '/api/local-nonce')
-          return http.Response('{"nonce":"single"}', 200);
+          return http.Response('{"nonce":"single","privateLoginAllowed":true}', 200);
         return http.Response(jsonEncode(receipt), status);
       }),
     );
@@ -367,6 +386,36 @@ void main() {
       }),
     );
     expect(seen, ['/api/local-nonce']);
+  });
+
+  test('拒绝中转、未获网络授权和旧版预检，口令不会进入申请', () async {
+    final api = Api('https://server.example.invalid', 'fixture');
+    final sent = <http.Request>[];
+    var code = 'LOGIN_TRANSPORT';
+    await http.runWithClient(
+      () async {
+        for (final error in ['LOGIN_TRANSPORT', 'LOGIN_NETWORK']) {
+          code = error;
+          await expectLater(
+            api.requestPrivateLogin(_form, current: () => true),
+            throwsA(predicate((e) => e.toString() == error)),
+          );
+        }
+        code = 'old';
+        expect(await api.requestPrivateLogin(_form, current: () => true), isNull);
+        expect(sent, hasLength(3));
+        for (final r in sent) {
+          expect(r.url.path, '/api/local-nonce');
+          expect(r.body, isNot(contains(_form['account']!)));
+          expect(r.body, isNot(contains('two words')));
+        }
+      },
+      () => MockClient((req) async {
+        sent.add(req);
+        if (code == 'old') return http.Response('{"nonce":"legacy"}', 200);
+        return http.Response(jsonEncode({'code': code, 'error': 'unsafe'}), 403);
+      }),
+    );
   });
 
   test('原有策略与 MCP 路由各自保留授权目的、方法和对应的 nonce', () async {

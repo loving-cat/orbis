@@ -60,7 +60,8 @@ const areaPrivacy = StringArea(
     'privateLogin.hint': '为指定 Bot 授权一次登录。账号和密码不进入模型、聊天或记忆。',
     'privateLogin.disabled': '开启模型请求脱敏后，可为指定 Bot 授权一次登录。',
     'privateLogin.unsupported': '请连接支持网站登录的 Orbis 服务端。',
-    'privateLogin.transport': '请使用本机回环连接，或通过 HTTPS 连接可信的 Orbis 服务端。',
+    'privateLogin.transport': '请直连本机或受信任的 HTTPS 服务端。中转连接不能提交登录凭据。',
+    'privateLogin.network': '该 Bot 当前没有访问此站点并发送数据的权限。请检查网络授权，或换用其他 Bot。',
     'privateLogin.readOnly': '当前是只读模式，无法发起网站登录。',
     'privateLogin.noBots': '暂无可用的 Bot。',
     'privateLogin.bot': '使用哪个 Bot',
@@ -143,7 +144,8 @@ const areaPrivacy = StringArea(
         'Turn on masking to authorize a bot to sign in once.',
     'privateLogin.unsupported':
         'Connect to an Orbis server that supports website sign-in.',
-    'privateLogin.transport': 'Use a loopback connection or connect to a trusted Orbis server over HTTPS.',
+    'privateLogin.transport': 'Connect directly over loopback or trusted HTTPS. Relays cannot submit credentials.',
+    'privateLogin.network': 'This bot lacks network access or send permission for this site. Check its grants or select another bot.',
     'privateLogin.readOnly':
         'Website sign-in is unavailable in read-only mode.',
     'privateLogin.noBots': 'No bots are available.',

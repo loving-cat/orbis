@@ -18,7 +18,8 @@ String? _unavailable(AppState state) {
   if (settings['privateLoginAvailable'] != true) return 'unsupported';
   if (settings['privacyMasking'] != true) return 'disabled';
   if (state.policy['dangerous'] == 'deny') return 'readOnly';
-  if (state.api?.canSendPrivateLogin != true) return 'transport';
+  if (state.api?.canSendPrivateLogin != true ||
+      settings['privateLoginTransportAllowed'] != true) return 'transport';
   if (!state.bots.any(_eligible)) return 'noBots';
   return null;
 }
@@ -181,11 +182,14 @@ class _LoginDialogState extends State<_LoginDialog> {
     };
     _secret.clear();
     String? room;
+    var failure = 'failed';
     try {
       room = await widget.api.requestPrivateLogin(
         data,
         current: () => _current && _bot != null,
       );
+    } on PrivateLoginFailure catch (error) {
+      failure = error.name;
     } catch (_) {
       // 网络错误可能包含原始请求，不直接显示、转发或记录。
     } finally {
@@ -195,7 +199,7 @@ class _LoginDialogState extends State<_LoginDialog> {
     setState(() {
       _sending = false;
       if (room == null || _bot == null) {
-        _error = 'failed';
+        _error = failure;
       } else {
         _url.clear();
         _account.clear();

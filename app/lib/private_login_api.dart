@@ -30,7 +30,9 @@ extension PrivateLoginTransport on Api {
   bool get canSendPrivateLogin {
     if (token == null || token!.isEmpty) return false;
     final address = _address(baseUrl);
-    if (address == null) return false;
+    if (address == null || (address.path.isNotEmpty && address.path != '/')) {
+      return false;
+    }
     return address.scheme == 'https' ||
         (address.scheme == 'http' &&
             (address.host == '127.0.0.1' || address.host == '::1'));
@@ -59,6 +61,16 @@ bool validPrivateLoginValue(String text, {required int limit}) =>
     text.length <= limit &&
     !_invalidEntry.hasMatch(text);
 
+/// 只传递允许展示的固定错误码，不回显服务端错误内容。
+enum PrivateLoginFailure implements Exception {
+  transport('LOGIN_TRANSPORT'), network('LOGIN_NETWORK');
+
+  const PrivateLoginFailure(this.code);
+  final String code;
+  @override
+  String toString() => code;
+}
+
 /// 不走通用 post。只解析成功响应的白名单字段，异常中可能含原始请求或响应。
 Future<String?> _submitLogin(
   Api api,
@@ -78,7 +90,7 @@ Future<String?> _submitLogin(
   final client = http.Client();
   Future<Map<String, dynamic>?> send(
     String path,
-    Map<String, String> body, {
+    Map<String, dynamic> body, {
     String? nonce,
   }) async {
     final request = http.Request('POST', api._uri(path))
@@ -89,13 +101,21 @@ Future<String?> _submitLogin(
       })
       ..bodyBytes = utf8.encode(jsonEncode(body));
     final response = await client.send(request);
-    if (response.statusCode < 200 || response.statusCode >= 300) return null;
+    final denied = response.statusCode == 403;
+    if (!denied && (response.statusCode < 200 || response.statusCode >= 300)) return null;
     final bytes = BytesBuilder();
     await for (final chunk in response.stream) {
       if (bytes.length + chunk.length > 8192) return null;
       bytes.add(chunk);
     }
-    return decodeJsonBody(bytes.takeBytes());
+    final json = await decodeJsonBody(bytes.takeBytes());
+    if (denied) {
+      for (final failure in PrivateLoginFailure.values) {
+        if (failure.code == json['code']) throw failure;
+      }
+      return null;
+    }
+    return json;
   }
 
   try {
@@ -103,9 +123,15 @@ Future<String?> _submitLogin(
     if (purpose != 'policy') return null;
     final ticket = await send('/api/local-nonce', {
       'purpose': purpose!,
+      // 先让当前连接核验站点与执行模式，旧端无明确许可时不发送账号密码。
+      'privateLogin': {
+        'botId': payload['botId'],
+        'url': Uri.parse(payload['url']!).origin,
+      },
     }).timeout(const Duration(seconds: 10));
     final nonce = ticket?['nonce'];
-    if (nonce is! String || nonce.isEmpty || !ready()) return null;
+    if (ticket?['privateLoginAllowed'] != true ||
+        nonce is! String || nonce.isEmpty || !ready()) return null;
     final receipt = await send(
       _loginRoute,
       payload,
@@ -123,6 +149,8 @@ Future<String?> _submitLogin(
         !_receiptId.hasMatch(id))
       return null;
     return room;
+  } on PrivateLoginFailure {
+    rethrow;
   } catch (_) {
     return null;
   } finally {
