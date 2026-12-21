@@ -159,6 +159,41 @@ await test('runtime 靠 state.json 的映射找会话：登记过的文件走 op
   }
 });
 
+await test('恢复外部 JSONL 保留原文件，派生会话只写入当前实例的 sessions 目录', async () => {
+  const file = writeSession('imported', SAMPLE.split('\n'));
+  const dataDir = path.join(root, 'instance', 'data');
+  const state = { behavior: 'reply' };
+  const rt = await sdk.createOrbisRuntime({
+    dataDir,
+    workspace: path.join(root, 'instance', 'workspace'),
+    defaultModel: 'mock/fast-1',
+    modelRuntimeFactory: makeMockModelRuntimeFactory(),
+    // 只替换模型和工具装配，真实会话管理器负责恢复、分叉和写盘。
+    sessionApi: { ...makeMockSessionApi(state, process.env.PI_CODING_AGENT_DIR), SessionManager },
+  });
+  try {
+    const chief = rt.store.mainBot();
+    const dm = rt.store.ensureDm(chief.id);
+    rt.store.setSessionFile(dm.id, chief.id, file);
+    await rt.askMain('继续这段历史');
+    const sm = state.sessionOptions[0].sessionManager;
+    assert.equal(sm.getSessionFile(), file);
+    const context = sm.buildSessionContext();
+    assert.equal(context.messages.length, 2);
+    assert.equal(context.model.modelId, 'demo-1');
+    const dir = path.join(dataDir, 'sessions');
+    assert.equal(sm.getSessionDir(), dir);
+    const branch = sm.createBranchedSession(sm.getLeafId());
+    assert.equal(path.dirname(branch), dir);
+    assert.ok(fs.existsSync(branch));
+    assert.deepEqual(SessionManager.open(branch, dir).buildSessionContext(), context);
+    assert.equal(fs.readFileSync(file, 'utf8'), `${SAMPLE}\n`);
+    assert.equal(rt.store.sessionFileFor(dm.id, chief.id), file);
+  } finally {
+    await rt.dispose();
+  }
+});
+
 await test('没登记的会话走 create（新会话），并且文件名由 pi 决定、不靠猜', async () => {
   const state = { behavior: 'reply' };
   const dataDir = path.join(root, 'fresh', 'data');

@@ -255,7 +255,7 @@ export function createSessionBuilder({
           ? SessionManager.inMemory(config.workspace)
           : {})
       : (savedFile && fs.existsSync(savedFile)
-          ? SessionManager.open(savedFile)
+          ? SessionManager.open(savedFile, sessionDir)
           : SessionManager.create(config.workspace, sessionDir));
 
     const isChief = bot.role === 'main';
