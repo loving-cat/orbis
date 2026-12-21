@@ -271,6 +271,34 @@ await test('★ removeDirWithRetry：能删就第一次就退（不多等），�
   }
 });
 
+await test('Windows 会话关闭时等待较慢的文件锁释放，永久失败不能报告已清理', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-close-'));
+  const original = fs.rmSync;
+  const delay = globalThis.setTimeout;
+  let locks = 22;
+  try {
+    // 只模拟本用例的临时目录与重试间隔，不启动浏览器。
+    fs.rmSync = (file, options) => {
+      if (file === dir && locks-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return original(file, options);
+    };
+    globalThis.setTimeout = (callback) => queueMicrotask(callback);
+    const close = () => closeHeadless({key: __registerHeadlessSessionForTest({
+      key:'slow-unlock',mode:'headless',platform:'win32',profileDir:dir,ephemeralProfile:true,
+    })});
+    assert.equal((await close()).ok,true);
+    assert.equal(fs.existsSync(dir),false,'文件锁稍后释放仍应清理临时目录');
+    fs.mkdirSync(dir);
+    locks = Infinity;
+    assert.equal((await close()).ok,false,'持续占用不能被报告为已清理');
+    assert.equal(fs.existsSync(dir),true);
+  } finally {
+    globalThis.setTimeout = delay;
+    fs.rmSync = original;
+    if (fs.existsSync(dir)) fs.rmdirSync(dir);
+  }
+});
+
 // ---------------------------------------------------------------- 真机
 const probe = locateBrowser({ app: 'chrome.exe' });
 if (!probe.ok) {

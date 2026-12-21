@@ -725,7 +725,7 @@ export async function closeHeadless({ key } = {}) {
     //   `--user-data-dir`，那时候删目录就会撞“文件还被占着”，
     //   表现就是关闭后偶发残留临时 profile（CI 上就是那条间歇性红）。
     //   所以判据是「**整组**都没了」：父进程已退 **且** 组里没有活口。
-    const groupGone = () => isProcExited(session.proc) && !isProcessGroupAlive(session.proc.pid);
+    const groupGone = () => isProcExited(session.proc) && (platform === 'win32' || !isProcessGroupAlive(session.proc.pid));
     const waitGroupGone = async (ms) => {
       const until = Date.now() + ms;
       while (Date.now() < until) {
@@ -735,9 +735,8 @@ export async function closeHeadless({ key } = {}) {
       return groupGone();
     };
     killBrowserProc(session.proc, platform);
-    if (platform === 'win32') {
-      await new Promise((r) => setTimeout(r, 300));
-    } else if (!(await waitGroupGone(800))) {
+    if (platform === 'win32') await waitGroupGone(2500);
+    else if (!(await waitGroupGone(800))) {
       // ★ 父进程可能已经退了，只要组里还有活口就得**向整组**补发 SIGKILL：
       //   `proc.kill()` 对已退的父进程是空操作，残留的那个子进程要等 800ms 才被收。
       killBrowserProc(session.proc, platform, { force: true });
@@ -753,8 +752,8 @@ export async function closeHeadless({ key } = {}) {
       // ★ 删不掉 ≠ 删掉了：进程刚退、内核还占着句柄时 rmSync 会失败（Windows 上
       //   渲染进程是孤儿时更常见）。以前这里把异常一吞就走人，临时 profile 就留在
       //   os.tmpdir() 里越堆越多，CI 上还表现为「关掉了但目录还在」的偶发红。
-      //   统一走 removeDirWithRetry：正常一次就成，真占着才退让重试。
-      await removeDirWithRetry(profileDir);
+      const cleared = await removeDirWithRetry(profileDir, platform === 'win32' ? { attempts: 60 } : {});
+      if (!cleared) return { ok: false, text: '调研会话已关闭，但临时目录仍被占用' };
     } else {
       clearProfileLocks(profileDir);
     }

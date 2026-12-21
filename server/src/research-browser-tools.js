@@ -142,6 +142,7 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
           typeof shareLogin === 'boolean' ? shareLogin : undefined;
         if (action === 'close') {
           const r = await closeHeadless({ key: sessionKey });
+          if (!r.ok) return fail('会话已关闭，但临时目录未清理完成。');
           return ok(r.alreadyClosed ? '本来就没开着。' : '已收掉后台浏览器。');
         }
 
