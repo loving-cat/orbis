@@ -1614,13 +1614,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     showRoomPanel(context, room);
                   }
                 },
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(6, 5, 14, 5),
-                  decoration: BoxDecoration(
-                    color: PB.bgElevated,
-                    borderRadius: BorderRadius.circular(PB.rFull),
-                    border: Border.all(color: PB.borderSecondary),
-                  ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 5, 2, 5),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -4151,7 +4146,7 @@ Future<void> openBotDm(BuildContext context, String name) async {
 ///
 /// 为什么要它：胶囊是**唯一**能打开右侧面板的入口，但上面什么提示都没有 ——
 /// 用户不知道它可点（"现代化交互"里，可点的东西得自己说出来）。
-/// 不做成常驻箭头是因为那会一直占着宽度、看着吵；悬停才出现刚好。
+/// 预留箭头位置，悬停时标题与头像不横移。
 class _HoverLift extends StatefulWidget {
   const _HoverLift({required this.child, this.onTap});
 
@@ -4179,29 +4174,30 @@ class _HoverLiftState extends State<_HoverLift> {
           curve: Curves.easeOut,
           // 浮起来：往上挪 1px + 一层柔和的影
           transform: Matrix4.translationValues(0, _hover ? -1 : 0, 0),
+          padding: const EdgeInsets.only(right: 6),
           decoration: BoxDecoration(
+            color: PB.bgElevated,
             borderRadius: BorderRadius.circular(PB.rFull),
-            boxShadow: _hover
-                ? PB.shadow(y: 3, blur: 12, alpha: 0.36)
-                : const [],
+            border: Border.all(color: PB.borderSecondary),
+            boxShadow: !_hover
+                ? const []
+                : isLightMode
+                ? PB.shadow(y: 1, blur: 8, alpha: 0.08)
+                : PB.shadow(y: 3, blur: 12, alpha: 0.36),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               widget.child,
-              // `>` 悬停才出现，并用宽度动画让胶囊自然变宽（不跳）
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                width: _hover ? 16 : 0,
-                child: _hover
-                    ? Icon(
-                        LucideIcons.chevronRight,
-                        size: 14,
-                        color: PB.textTertiary,
-                      )
-                    : null,
+              SizedBox.square(
+                dimension: 14,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 140),
+                  child: _hover
+                      ? Icon(LucideIcons.chevronRight, size: 14, color: PB.textTertiary)
+                      : null,
+                ),
               ),
-              SizedBox(width: _hover ? 4 : 0),
             ],
           ),
         ),

@@ -1,6 +1,9 @@
 // 聊天栏布局参数（纯函数）+ 输入框与内容列对齐。
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/chat_layout.dart';
 import 'package:pi_bot/l10n/l10n.dart';
@@ -46,6 +49,82 @@ Future<void> pumpChat(WidgetTester tester, AppState state, double width) async {
 }
 
 void main() {
+  for (final mode in PBColorMode.values) {
+    testWidgets('聊天标题 ${mode.name} 悬停浮起、点击开侧栏、移开收起阴影', (tester) async {
+      final previous = pbColorMode.value;
+      addTearDown(() => pbColorMode.value = previous);
+      pbColorMode.value = mode;
+      final state = _State();
+      addTearDown(state.dispose);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: PB.theme(light: mode == PBColorMode.light),
+            home: ChatScreen(room: room, embedded: true),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      final bar = find.byType(AppBar);
+      final title = find.descendant(of: bar, matching: find.text(room.name));
+      final arrow = find.descendant(
+        of: bar,
+        matching: find.byIcon(LucideIcons.chevronRight),
+      );
+      final surfaces = find.ancestor(
+        of: title,
+        matching: find.byType(DecoratedBox),
+      );
+      Iterable<BoxShadow> shadows() => tester
+          .widgetList<DecoratedBox>(surfaces)
+          .map((box) => box.decoration)
+          .whereType<BoxDecoration>()
+          .expand<BoxShadow>((box) => box.boxShadow ?? const [])
+          .where((shadow) => shadow.color.a > 0);
+
+      final rest = tester.getCenter(title);
+      expect(shadows(), isEmpty);
+      expect(arrow, findsNothing);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(rest);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(arrow, findsOneWidget);
+      expect(tester.getCenter(title).dy, closeTo(rest.dy - 1, 0.01));
+      final shadow = shadows().single;
+      if (mode == PBColorMode.light) {
+        expect(shadow.color.a, inInclusiveRange(.04, .10));
+        expect(shadow.blurRadius, inInclusiveRange(6.0, 12.0));
+      } else {
+        expect(shadow.color.a, closeTo(.36, .001));
+        expect(shadow.offset, const Offset(0, 3));
+        expect(shadow.blurRadius, 12);
+      }
+      expect(tester.getCenter(title).dx, rest.dx);
+      final capsule = find.ancestor(
+        of: arrow,
+        matching: find.byWidgetPredicate((widget) {
+          if (widget is! DecoratedBox) return false;
+          final box = widget.decoration;
+          return box is BoxDecoration &&
+              box.color == PB.bgElevated &&
+              box.boxShadow?.contains(shadow) == true;
+        }),
+      );
+      expect(tester.getRect(capsule).contains(tester.getCenter(arrow)), isTrue);
+      await tester.tap(arrow);
+      expect(state.panelOpen, isTrue);
+      await mouse.removePointer();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(shadows(), isEmpty);
+      expect(arrow, findsNothing);
+      expect(tester.getCenter(title), rest);
+    });
+  }
+
   group('chatLayoutFor：窄栏', () {
     test('窄栏吃满：左 12、右 24（避开锚点轨）', () {
       final layout = chatLayoutFor(500);
