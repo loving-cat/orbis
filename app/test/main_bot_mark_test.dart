@@ -1,7 +1,6 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
-import 'package:pi_bot/widgets/main_bot_mark.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
@@ -9,8 +8,10 @@ import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/screens/bots_screen.dart';
 import 'package:pi_bot/screens/chat_screen.dart';
+import 'package:pi_bot/screens/rooms_screen.dart';
 import 'package:pi_bot/theme.dart';
 import 'package:pi_bot/widgets/blob_avatar.dart';
+import 'package:pi_bot/widgets/main_bot_mark.dart';
 
 class _State extends AppState {
   final patches = <Map<String, dynamic>>[];
@@ -46,37 +47,43 @@ void main() {
     child: MaterialApp(theme: PB.theme(), home: child),
   );
 
-  testWidgets('大头像用 Orbis 角标兼容两代默认符号，自定义和忙碌标志优先', (tester) async {
-    Widget avatar(String? symbol, {bool main = true, Widget? busy}) => host(
-      Center(
-        child: BlobAvatar(
-          seed: 'not-hard-coded',
-          color: Colors.purple,
-          size: 46,
-          ring: main,
-          emoji: symbol,
-          badge: busy,
-          animate: false,
-        ),
-      ),
-    );
+  testWidgets('星环仅出现在左侧主助手一行，自定义符号和忙碌状态优先', (tester) async {
+    final bot = Bot(id: 'primary', name: 'Ari', role: 'main', emoji: 'π');
+    final room = Room(id: 'dm', name: bot.name, kind: 'dm', botIds: [bot.id]);
+    app.bots = [bot];
+    app.rooms = [room];
+    Future<void> render({bool embedded = true}) async {
+      await tester.pumpWidget(host(RoomsScreen(embedded: embedded)));
+      await tester.pump();
+    }
+
     for (final symbol in ['π', '◉', null, '']) {
-      await tester.pumpWidget(avatar(symbol));
-      if (symbol != null && symbol.isNotEmpty)
+      bot.emoji = symbol;
+      await render();
+      if (symbol != null && symbol.isNotEmpty) {
         expect(find.text(symbol), findsNothing);
+      }
       expect(badge, findsOneWidget);
       expect(tester.getSize(badge).width, inInclusiveRange(13, 17));
     }
-    await tester.pumpWidget(avatar('☀'));
+    bot.emoji = '☀';
+    await render();
     expect(find.text('☀'), findsOneWidget);
     expect(badge, findsNothing);
-    await tester.pumpWidget(avatar('π', main: false));
+    bot.emoji = 'π';
+    bot.role = 'member';
+    await render();
     expect(badge, findsNothing);
-    await tester.pumpWidget(
-      avatar('π', busy: const CircularProgressIndicator()),
-    );
+    bot.role = 'main';
+    app.typing[room.id] = true;
+    await render();
     expect(badge, findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    app.typing.clear();
+    await render(embedded: false);
+    expect(find.text(bot.name), findsOneWidget);
+    expect(badge, findsNothing);
+    expect(find.text('π'), findsNothing);
   });
 
   testWidgets('角标中空区域只有一条前景亮带，后半圈被星体遮住', (tester) async {
@@ -113,7 +120,7 @@ void main() {
     });
   });
 
-  testWidgets('标题只在主 Bot 默认头像上显示星环，角色和符号决定展示', (tester) async {
+  testWidgets('标题胶囊始终保留无环的原始动态头像', (tester) async {
     final bot = Bot(id: 'main-test', name: 'Ari', role: 'main', emoji: 'π');
     final room = Room(
       id: 'private',
@@ -123,26 +130,23 @@ void main() {
     );
     app.bots = [bot];
     app.rooms = [room];
-    Future<void> render() async {
+    for (final symbol in ['π', '◉', null, '☀']) {
+      bot.emoji = symbol;
       await tester.pumpWidget(host(ChatScreen(room: room, embedded: true)));
       await tester.pump(const Duration(milliseconds: 300));
+      final avatar = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byType(BlobAvatar),
+      );
+      final title = tester.widget<BlobAvatar>(avatar);
+      expect(title.seed, bot.id);
+      expect(title.size, 22);
+      expect(title.animate, isTrue);
+      expect(title.ring, isFalse);
+      expect(title.badge, isNull);
+      expect(find.byType(MainBotMark), findsNothing);
+      expect(orbit, findsNothing);
     }
-
-    await render();
-    final title = find.descendant(of: find.byType(AppBar), matching: orbit);
-    expect(title, findsOneWidget);
-    expect(tester.getSize(title), const Size.square(22));
-    expect(bot.emoji, 'π');
-    bot.emoji = '◉';
-    await render();
-    expect(title, findsOneWidget);
-    bot.role = 'member';
-    await render();
-    expect(orbit, findsNothing);
-    bot.role = 'main';
-    bot.emoji = 'X';
-    await render();
-    expect(orbit, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -158,7 +162,7 @@ void main() {
       );
       app.bots = [bot];
       await tester.pumpWidget(host(const BotsScreen()));
-      expect(badge, main ? findsOneWidget : findsNothing);
+      expect(badge, findsNothing);
       Future<void> edit(String? symbol) async {
         await tester.tap(find.text(bot.name).first);
         await tester.pumpAndSettle();
@@ -166,6 +170,7 @@ void main() {
           (w) => w is TextField && w.decoration?.labelText == '符号标记',
         );
         expect(input, findsOneWidget);
+        expect(find.byType(MainBotMark), findsNothing);
         expect(
           tester.widget<TextField>(input).controller!.text,
           main ? '' : 'π',

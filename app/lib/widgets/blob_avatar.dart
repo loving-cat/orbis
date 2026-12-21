@@ -13,7 +13,6 @@ import '../scope.dart';
 import 'avatar_life.dart';
 import 'avatar_character.dart';
 import 'avatar_character_painter.dart';
-import 'main_bot_mark.dart';
 
 /// 角色头像宿主，协调交互、动画及独立绘制模块。
 class BlobAvatar extends StatefulWidget {
@@ -747,10 +746,11 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
         : AvatarCharacterKind.values[shape];
     if (_character.kind != kind) _character = _baseCharacter.withKind(kind);
     _resolvedColor = resolveAvatarColor(bot) ?? widget.color;
-    final main = widget.ring && widget.badge == null;
-    final cornerBadge = main
-        ? MainBotMark.badgeFor(widget.emoji, widget.size)
-        : widget.badge;
+    final symbol = widget.emoji?.trim() ?? '';
+    final cornerBadge = widget.badge ??
+        (widget.ring && widget.size >= 40 && symbol.isNotEmpty
+            ? Text(symbol, style: TextStyle(fontSize: widget.size * .27, height: 1))
+            : null);
     return MouseRegion(
       onEnter: _onEnter,
       onExit: _onExit,
@@ -768,8 +768,6 @@ class _BlobAvatarState extends State<BlobAvatar> with TickerProviderStateMixin {
               )
             else
               _content(),
-            if (main && widget.size < 40 && usesOrbisMark(widget.emoji))
-              const Positioned.fill(child: MainBotMark.orbit()),
             if (cornerBadge != null)
               Positioned(
                 right: -3,

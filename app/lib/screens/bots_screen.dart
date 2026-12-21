@@ -206,10 +206,11 @@ class _BotRow extends StatelessWidget {
                   BlobAvatar(
                     seed: bot.id,
                     color: PB.colorFor(bot.id),
-                    emoji: bot.emoji,
                     size: 44,
                     animate: false,
-                    ring: bot.isMain,
+                    badge: bot.isMain
+                        ? Icon(LucideIcons.shieldCheck, size: 12, color: colors.accentBright)
+                        : null,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -352,9 +353,7 @@ class _BotRow extends StatelessWidget {
                           seed: bot.id,
                           color: PB.colorFor(bot.id),
                           emoji: emojiController.text,
-                          ring: bot.isMain,
                           size: 46,
-                          animate: true,
                         ),
                         const SizedBox(width: 14),
                         Expanded(

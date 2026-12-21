@@ -25,6 +25,7 @@ import '../widgets/create_group_dialog.dart';
 import 'pair_screen.dart';
 import '../widgets/theme_toggle_button.dart';
 import '../widgets/blob_avatar.dart';
+import '../widgets/main_bot_mark.dart';
 import '../widgets/floating_menu.dart';
 import '../widgets/skeleton.dart';
 import 'bots_screen.dart';
@@ -412,6 +413,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                         // 元素跟着挪，而不是整行销毁重建（会重播 hover/动画状态）
                         key: ValueKey(room.id),
                         room: room,
+                        sidebar: widget.embedded,
                         state: state,
                         pending: pendingMap[room.id],
                         selected: widget.selectedId == room.id,
@@ -794,6 +796,7 @@ class _RoomRow extends StatefulWidget {
   const _RoomRow({
     super.key,
     required this.room,
+    required this.sidebar,
     required this.state,
     required this.onOpen,
     this.pending,
@@ -801,6 +804,7 @@ class _RoomRow extends StatefulWidget {
   });
 
   final Room room;
+  final bool sidebar;
   final AppState state;
   final void Function(Room room) onOpen;
   final PendingRoomAction? pending;
@@ -829,6 +833,7 @@ class _RoomRowState extends State<_RoomRow> {
     final bot = state.botById(
       room.botIds.isNotEmpty ? room.botIds.first : null,
     );
+    final branded = bot != null && bot.isMain && usesOrbisMark(bot.emoji);
     final s = L10n.s(context);
     final noMessages = s.t('rooms.noMessages');
     final previewText = busy
@@ -945,13 +950,7 @@ class _RoomRowState extends State<_RoomRow> {
                                   ? room.botIds.first
                                   : room.id,
                             ),
-                            emoji: state
-                                .botById(
-                                  room.botIds.isNotEmpty
-                                      ? room.botIds.first
-                                      : null,
-                                )
-                                ?.emoji,
+                            emoji: branded ? null : bot?.emoji,
                             size: 46,
                             animate: false,
                             // ★ 聊天头部一直传了 mood，侧边栏没传 —— 于是"哪个群/同事
@@ -964,15 +963,7 @@ class _RoomRowState extends State<_RoomRow> {
                             // 用户的心智是"我进到这条会话上，它就该看着我"，
                             // 而不是"鼠标必须精确压在头像那 46px 里"。
                             hovered: _hovered || _pressed,
-                            ring:
-                                state
-                                    .botById(
-                                      room.botIds.isNotEmpty
-                                          ? room.botIds.first
-                                          : null,
-                                    )
-                                    ?.isMain ??
-                                false,
+                            ring: bot?.isMain ?? false,
                             badge: busy
                                 ? SizedBox(
                                     width: 12,
@@ -982,6 +973,8 @@ class _RoomRowState extends State<_RoomRow> {
                                       color: PB.colors(context).accentBright,
                                     ),
                                   )
+                                : widget.sidebar && branded
+                                ? const MainBotMark.badge()
                                 : null,
                           ),
                         const SizedBox(width: 12),
