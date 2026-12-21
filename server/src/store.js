@@ -1190,6 +1190,8 @@ export class Store {
     const raw = this.state.desktop ?? {};
     const away = Number(raw.awayAfterMs);
     return {
+      privacyMasking: raw.privacyMasking === true,
+      privacyPersonal: raw.privacyPersonal !== false,
       trustPhantomInput: raw.trustPhantomInput === true,
       /**
        * "只在用户离开时才动鼠标"这个模式的门槛。**默认 0 = 关闭**。
@@ -1228,33 +1230,26 @@ export class Store {
   }
 
   setDesktopSettings(patch = {}) {
-    const prev = this.desktopSettings();
-    const raw = this.state.desktop ?? {};
+    const next = this.desktopSettings();
+    for (const key of ['privacyMasking', 'privacyPersonal']) {
+      if (!Object.hasOwn(patch, key)) continue;
+      if (typeof patch[key] !== 'boolean') {
+        throw Object.assign(new TypeError(`${key} 必须是布尔值`), { code: 'INVALID_DESKTOP_SETTINGS' });
+      }
+      next[key] = patch[key];
+    }
+    if (patch.trustPhantomInput !== undefined) next.trustPhantomInput = patch.trustPhantomInput === true;
     const away = Number(patch.awayAfterMs);
+    if (Number.isFinite(away) && away >= 0) next.awayAfterMs = Math.min(away, 3600_000);
     // ★ 用户显式动过这个开关就要落盘记下来（`allowLocalExplicit`）：
     //   否则下次读取时“关”会被当成旧版默认值、又变回开 —— 开关形同虚设。
     const explicitLocal = patch.allowLocalApproval !== undefined;
-    const next = {
-      trustPhantomInput: patch.trustPhantomInput === undefined
-        ? prev.trustPhantomInput
-        : patch.trustPhantomInput === true,
-      awayAfterMs: patch.awayAfterMs === undefined
-        ? prev.awayAfterMs
-        : (Number.isFinite(away) && away >= 0 ? Math.min(away, 3600_000) : prev.awayAfterMs),
-      allowLocalApproval: patch.allowLocalApproval === undefined
-        ? prev.allowLocalApproval
-        : patch.allowLocalApproval === true,
-      // 只记在 state 里（settings 接口不回传它：它是“是否显式选过”的元数据，不是设置项）
-      allowLocalExplicit: explicitLocal ? true : raw.allowLocalExplicit === true,
-    };
+    if (explicitLocal) next.allowLocalApproval = patch.allowLocalApproval === true;
+    next.allowLocalExplicit = explicitLocal || this.state.desktop?.allowLocalExplicit === true;
     this.state.desktop = next;
     this.scheduleSave();
-    // 对外事件只给真正的设置项（不含内部元数据），与 desktopSettings() 同形
-    const settings = {
-      trustPhantomInput: next.trustPhantomInput,
-      awayAfterMs: next.awayAfterMs,
-      allowLocalApproval: next.allowLocalApproval,
-    };
+    // 对外事件与读取接口共用同一份白名单，内部标记留在 state。
+    const settings = this.desktopSettings();
     this.bus.emit('event', { t: 'desktop.settings', settings });
     return settings;
   }
@@ -2352,6 +2347,8 @@ export class Store {
    * 这样 decision-router 不用关心"用户选的是哪种"，拿到的永远是能直接用的值。
    */
   decisionRoute() {
+    // Jev 直接接收消息与任务文本，不经过模型会话的脱敏。仅暂停路由，保留用户配置。
+    if (this.desktopSettings().privacyMasking) return { enabled: false };
     const d = this.decision();
     const isCustom = d.mode === 'custom';
     return {

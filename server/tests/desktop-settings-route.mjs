@@ -36,7 +36,7 @@ globalThis.fetch = () => {
 };
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
-const { store } = await import(src('store.js'));
+const { createStore, store } = await import(src('store.js'));
 const { createGrantGate } = await import(src('grant-gate.js'));
 const { createHttpServer } = await import(src('http.js'));
 const { Pairing } = await import(src('pairing.js'));
@@ -182,6 +182,75 @@ await test('★ 显式关闭会落盘（allowLocalExplicit），之后读多少�
   } finally {
     store.state.desktop = saved;
   }
+});
+
+async function patchSettings(body) {
+  const n = await req('POST', '/api/local-nonce', { body: { purpose: 'policy' } });
+  return req('PATCH', '/api/desktop-settings', { body, nonce: n.json.nonce });
+}
+
+await test('隐私开关兼容旧配置，鉴权后写入、广播，重启后读回', async () => {
+  const path = '/api/desktop-settings';
+  const initial = (await req('GET', path)).json.settings;
+  assert.equal(initial.privacyMasking, false);
+  assert.equal(initial.privacyPersonal, true);
+  const events = [];
+  const collect = (ev) => { if (ev.t === 'desktop.settings') events.push(ev.settings); };
+  store.bus.on('event', collect);
+  try {
+    const body = { privacyMasking: true, privacyPersonal: false };
+    assert.equal((await req('PATCH', path, { body })).status, 403);
+    assert.deepEqual(store.desktopSettings(), initial);
+    const r = await patchSettings(body);
+    assert.equal(r.status, 200);
+    const expected = { ...initial, ...body };
+    assert.deepEqual(r.json.settings, expected);
+    assert.deepEqual(events, [expected]);
+    const [audit] = store.listAdminActions({ limit: 1 });
+    assert.equal(audit.path, path);
+    assert.equal(audit.level, 'defense');
+    assert.match(audit.label, /隐私/);
+    assert.equal(store.flushNow().ok, true);
+    const restored = createStore({ dataDir: fixture });
+    try {
+      assert.deepEqual(restored.desktopSettings(), expected);
+    } finally {
+      restored.dispose();
+    }
+    const next = await patchSettings({ privacyMasking: false });
+    assert.deepEqual(next.json.settings, { ...expected, privacyMasking: false });
+  } finally {
+    store.bus.off('event', collect);
+  }
+});
+
+await test('拒绝字符串、数字和 null，混合补丁不写入部分字段', async () => {
+  const initial = store.desktopSettings();
+  for (const bad of ['false', 0, null]) {
+    for (const key of ['privacyMasking', 'privacyPersonal']) {
+      const r = await patchSettings({ [key]: bad, awayAfterMs: 123 });
+      assert.equal(r.status, 400);
+      assert.equal(r.json.code, 'INVALID_DESKTOP_SETTINGS');
+      assert.deepEqual(store.desktopSettings(), initial);
+    }
+  }
+});
+
+await test('主控 set_policy 不能借其他桌面设置修改隐私开关', async () => {
+  const { buildJarvisTools } = await import(src('jarvis-tools.js'));
+  const botId = store.mainBot().id;
+  const tools = buildJarvisTools({ runner, store, botId, roomId: store.ensureDm(botId).id });
+  const policy = tools.find((t) => t.name === 'set_policy');
+  const body = { privacyMasking: true, privacyPersonal: true };
+  assert.equal((await patchSettings(body)).status, 200);
+  for (const key of Object.keys(body)) assert.equal(key in policy.parameters.properties, false);
+  await policy.execute('test', {
+    op: 'update', awayAfterMs: 345, privacyMasking: false, privacyPersonal: false,
+  });
+  const settings = store.desktopSettings();
+  assert.equal(settings.awayAfterMs, 345);
+  assert.equal(settings.privacyMasking, true);
+  assert.equal(settings.privacyPersonal, true);
 });
 
 server.close();

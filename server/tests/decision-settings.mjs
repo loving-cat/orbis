@@ -105,6 +105,28 @@ test('不传 apiKey 时不动它', () => {
   assert.equal(s.decision().apiKey, 'k1', '改别的字段不该把 key 冲掉');
 });
 
+test('开启脱敏后决策留在本机，关闭后沿用之前的远程配置', async () => {
+  const { decide, shouldUseJev } = await import('../src/decision-router.js');
+  const s = new Store({ memory: true });
+  s.useSecretsKey(Buffer.alloc(32, 7));
+  s.updateDecision({ enabled: true, apiKey: 'fixture-credential-decision' });
+  const before = s.decisionRoute();
+  s.setDesktopSettings({ privacyMasking: true, privacyPersonal: false });
+  assert.equal(s.decision().enabled, true);
+  const local = s.decisionRoute();
+  assert.equal(local.enabled, false);
+  let calls = 0;
+  const fetchImpl = async () => { calls++; throw new Error('不应发给远程决策服务'); };
+  for (const point of ['busy-intent', 'should-reply', 'assign-model']) {
+    assert.equal(shouldUseJev(point, before).use, true);
+    const result = await decide(point, { message: '测试', task: '测试' }, local, { fetchImpl });
+    assert.equal(result.source, 'fallback');
+  }
+  assert.equal(calls, 0);
+  s.setDesktopSettings({ privacyMasking: false });
+  assert.deepEqual(s.decisionRoute(), before);
+});
+
 test('decisionRoute 按接入方式补齐地址和模型名', () => {
   const s = new Store();
   s.useSecretsKey(Buffer.alloc(32, 4));
