@@ -91,7 +91,7 @@ void main() {
   final main = find.byWidgetPredicate((w) => w is Text && w.data == 'Ari');
   final tab = find.byKey(const ValueKey('rooms-tab-all'));
 
-  testWidgets('手机主控在看板和用户置顶之前，滚动与实时重排不移动，点击仍更新已读', (t) async {
+  testWidgets('手机主控在筛选栏下第一行，随列表滚动，重排仍优先且点击更新已读', (t) async {
     state.rooms.addAll(
       List.generate(
         30,
@@ -101,12 +101,23 @@ void main() {
     mainRoom.unreadCount = 3;
     await show(t);
     final top = t.getTopLeft(main).dy;
-    expect(top, lessThan(t.getTopLeft(find.text('任务看板')).dy));
+    final filters = t.getTopLeft(tab).dy;
+    expect(t.getBottomLeft(find.text('任务看板')).dy, lessThan(filters));
+    expect(top, greaterThan(t.getBottomLeft(tab).dy));
+    expect(find.ancestor(of: main, matching: find.byType(ListView)), findsOneWidget);
     expect(top, lessThan(t.getTopLeft(find.text(userPin.name)).dy));
     expect(state.rooms.first, same(userPin));
     expect(find.byKey(const ValueKey('unread-mine')), findsOneWidget);
     expect(find.byKey(const ValueKey('pin-priority')), findsOneWidget);
-    await t.drag(find.byType(ListView).first, const Offset(0, -500));
+    final list = find.byType(ListView).first;
+    await t.drag(list, const Offset(0, -64));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(main).dy, lessThan(top));
+    expect(t.getTopLeft(main).dy - t.getTopLeft(tab).dy, closeTo(top - filters, .01));
+    await t.drag(list, const Offset(0, -640));
+    await t.pumpAndSettle();
+    expect(main.hitTestable(), findsNothing);
+    await t.drag(list, const Offset(0, 1000));
     await t.pumpAndSettle();
     expect(t.getTopLeft(main).dy, top);
     state.handleFrameForTest({
@@ -131,12 +142,17 @@ void main() {
     expect(state.read, ['mine']);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('筛选、搜索与空结果保留唯一主控；只有主控时不显示错误的空列表', (t) async {
+  testWidgets('筛选与搜索仅在匹配时将主控放在首行，只有主控时列表不为空', (t) async {
     await show(t);
     for (final token in ['groups', 'bots', 'pending', 'all']) {
       await t.tap(find.byKey(ValueKey('rooms-tab-$token')));
       await t.pumpAndSettle();
-      expect(main, findsOneWidget);
+      if (token == 'bots' || token == 'all') {
+        expect(main, findsOneWidget);
+        expect(t.getTopLeft(main).dy, lessThan(t.getTopLeft(find.text(userPin.name)).dy));
+      } else {
+        expect(main, findsNothing);
+      }
       if (token == 'groups') expect(find.text(team.name), findsOneWidget);
       if (token == 'pending') expect(find.text('没有待处理的事项'), findsOneWidget);
     }
@@ -144,7 +160,7 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), '没有匹配项');
     await t.pumpAndSettle();
-    expect(main, findsOneWidget);
+    expect(main, findsNothing);
     expect(find.text('没找到「没有匹配项」'), findsOneWidget);
     await t.enterText(find.byType(TextField), 'Ari');
     await t.pumpAndSettle();
@@ -186,6 +202,9 @@ void main() {
     await t.pump();
     expect(find.byKey(const ValueKey('pending-mine')), findsNothing);
     expect(find.text('没有待处理的事项'), findsOneWidget);
+    expect(main, findsNothing);
+    await t.tap(tab);
+    await t.pump();
     expect(find.text('正在干活…'), findsOneWidget);
     expect(main, findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
@@ -203,6 +222,7 @@ void main() {
     ];
     await show(t);
     expect(main, findsOneWidget);
+    expect(t.getTopLeft(main).dy, greaterThan(t.getBottomLeft(tab).dy));
     expect(find.textContaining('隐藏的消息'), findsNothing);
     await t.tap(main);
     expect(state.opened, ['hidden']);
@@ -214,13 +234,15 @@ void main() {
     await t.pumpAndSettle();
     expect(main, findsOneWidget);
     expect(state.created, isEmpty);
+    expect(t.getTopLeft(main).dy, greaterThan(t.getBottomLeft(tab).dy));
+    expect(t.getTopLeft(main).dy, lessThan(t.getTopLeft(find.text(team.name)).dy));
     await t.tap(main);
     await t.pumpAndSettle();
     expect(state.created, ['primary']);
     expect(state.opened, ['hidden', 'restored']);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('非主控成员不可冒充，手机长按固定行不提供无效取消置顶或隐藏', (t) async {
+  testWidgets('非主控成员不可冒充，手机长按主控行不提供无效取消置顶或隐藏', (t) async {
     await show(t);
     await t.longPress(main);
     await t.pumpAndSettle();

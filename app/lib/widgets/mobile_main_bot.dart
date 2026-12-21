@@ -9,7 +9,7 @@ import '../theme.dart';
 import 'blob_avatar.dart';
 import 'main_bot_mark.dart';
 
-/// 手机主控入口固定在滚动区之外，不覆盖服务端的隐藏与置顶偏好。
+/// 手机主控是会话列表首行，随列表滚动，不覆盖服务端的隐藏与置顶偏好。
 class MobileMainBot extends StatefulWidget {
   const MobileMainBot({
     super.key,
@@ -18,7 +18,6 @@ class MobileMainBot extends StatefulWidget {
     required this.onOpen,
     required this.room,
     required this.row,
-    required this.child,
   });
 
   final Bot bot;
@@ -26,7 +25,6 @@ class MobileMainBot extends StatefulWidget {
   final ValueChanged<Room> onOpen;
   final Room? room;
   final Widget Function(Room room) row;
-  final Widget child;
 
   static Bot? selected(AppState state) {
     if (kIsWeb ||
@@ -116,17 +114,6 @@ class _MobileMainBotState extends State<MobileMainBot> {
   @override
   Widget build(BuildContext context) {
     final room = widget.room;
-    return Column(
-      children: [
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
-            child: room == null || room.hidden ? _shortcut() : widget.row(room),
-          ),
-        ),
-        Expanded(child: widget.child),
-      ],
-    );
+    return room == null || room.hidden ? _shortcut() : widget.row(room);
   }
 }

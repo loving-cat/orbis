@@ -307,17 +307,15 @@ class _RoomsScreenState extends State<RoomsScreen> {
         listenable: state.taskRuns,
         builder: (context, _) {
           final main = MobileMainBot.selected(state);
-          final fixed = main == null ? null : state.rooms.where((r) => MobileMainBot.matches(r, main)).firstOrNull;
-          final visible = state.rooms.any((r) => !r.hidden);
+          final mainRoom = main == null ? null : state.rooms.where((r) => MobileMainBot.matches(r, main)).firstOrNull;
+          final visible = main != null || state.rooms.any((r) => !r.hidden);
           final pendingList = collectPendingRoomActions(state);
           final pendingMap = {
             for (final item in pendingList) item.room.id: item,
           };
           final showFilters = visible || _filter != _RoomFilter.all;
 
-          final matched = state.rooms.where(
-            (r) => _matchesQuery(r, state, _query),
-          );
+          final matched = state.rooms.where((r) => _matchesQuery(r, state, _query));
           final rooms = matched.where((r) {
             if (r.hidden) return false;
             return switch (_filter) {
@@ -327,16 +325,19 @@ class _RoomsScreenState extends State<RoomsScreen> {
               _RoomFilter.pending => pendingMap.containsKey(r.id),
             };
           }).toList();
-          final hidden = matched.where((r) => r.hidden && r.id != fixed?.id).toList();
-          final empty = rooms.isEmpty && (main == null || _query.isNotEmpty || _filter != _RoomFilter.all);
-          // 用原会话 key 和同一行组件，固定时继续显示实时未读、审批和忙碌状态。
+          final hidden = matched.where((r) => r.hidden && r.id != mainRoom?.id).toList();
+          // 只调整本次筛选的结果。隐藏或已删除的主控私聊仅在普通列表保留安全入口。
+          final showMain = main != null && (mainRoom == null || mainRoom.hidden
+              ? _query.isEmpty && (_filter == _RoomFilter.all || _filter == _RoomFilter.bots)
+              : rooms.contains(mainRoom));
+          final empty = rooms.isEmpty && !showMain;
           Widget row(Room r) => _RoomRow(
             key: ValueKey(r.id), room: r, sidebar: widget.embedded, state: state,
             pending: pendingMap[r.id], selected: widget.selectedId == r.id,
-            onOpen: _openRoom, fixed: r.id == fixed?.id,
+            onOpen: _openRoom, fixed: r.id == mainRoom?.id,
           );
 
-          final list = RefreshIndicator(
+          return RefreshIndicator(
             color: PB.colors(context).accent,
             backgroundColor: PB.bgElevated,
             onRefresh: () => state.refresh(),
@@ -364,9 +365,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                         pendingCount: pendingList.length,
                         onSelect: (next) => setState(() => _filter = next),
                       ),
-                    if (empty &&
-                        _query.isEmpty &&
-                        _filter == _RoomFilter.all &&
+                    if (empty && _query.isEmpty && _filter == _RoomFilter.all &&
                         state.link != LinkState.online)
                       const RoomListSkeleton()
                     else if (empty)
@@ -417,7 +416,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
                           ],
                         ),
                       ),
-                    for (final room in rooms) if (room.id != fixed?.id) row(room),
+                    if (showMain)
+                      MobileMainBot(bot: main, room: mainRoom, state: state, row: row, onOpen: _openRoom),
+                    for (final room in rooms) if (room.id != mainRoom?.id) row(room),
                     if (hidden.isNotEmpty)
                       _HiddenRow(
                         count: hidden.length,
@@ -427,9 +428,6 @@ class _RoomsScreenState extends State<RoomsScreen> {
                 ),
               ),
             ),
-          );
-          return main == null ? list : MobileMainBot(
-            bot: main, room: fixed, state: state, row: row, onOpen: _openRoom, child: list,
           );
         },
       ),
