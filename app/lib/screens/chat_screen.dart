@@ -1586,8 +1586,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           automaticallyImplyLeading: !widget.embedded,
           titleSpacing: 0,
           centerTitle: true,
-          // 居中的小胶囊：头像 + 会话名（状态只在"干活/压缩"时露出来，
-          // 平时保持安静）
+          // 居中显示头像和会话名，仅在工作或压缩时显示状态。
           // 点胶囊 → 右侧面板（这个会话是谁 / 里面有谁 / 上下文用得怎么样）。
           // 宽屏它是布局里的一栏（和左边同级，没遮罩）；窄屏才走整页滑入。
           // 鼠标移上去会**浮起来**、右边冒出一个 `>` —— 告诉用户"这里能点开"。
@@ -1658,6 +1657,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       Text(
                         room.isGroup ? room.name : (lead?.name ?? room.name),
                         style: const TextStyle(
+                          fontFamilyFallback: PB.fontFallback,
                           fontSize: PB.fsSm,
                           fontWeight: FontWeight.w500,
                         ),

@@ -49,6 +49,54 @@ Future<void> pumpChat(WidgetTester tester, AppState state, double width) async {
 }
 
 void main() {
+  for (final name in ['智能体测试员', '课程项目导师']) {
+    testWidgets('聊天标题「$name」静止和悬停时均优先使用随包中文字体', (tester) async {
+      final state = _State();
+      addTearDown(state.dispose);
+      final bot = state.bots.single..name = name;
+      final dm = Room(id: 'dm', name: '旧名称', kind: 'dm', botIds: [bot.id]);
+      state.rooms = [dm];
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: PB.theme(),
+            home: ChatScreen(room: dm, embedded: true),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      final bar = find.byType(AppBar);
+      final title = find.descendant(of: bar, matching: find.text(name));
+      final rich = find.descendant(of: title, matching: find.byType(RichText));
+      final arrow = find.descendant(
+        of: bar,
+        matching: find.byIcon(LucideIcons.chevronRight),
+      );
+
+      // 读取合并 AppBar 默认样式后的实际文本，避免只检查局部 TextStyle。
+      void checkTitle() {
+        final style = tester.widget<RichText>(rich).text.style!;
+        expect(style.fontFamily, PB.fontFamily);
+        expect(style.fontFamilyFallback, PB.fontFallback);
+        expect(style.fontFamilyFallback!.first, PB.cjkFamily);
+        expect(style.fontSize, PB.fsSm);
+        expect(style.fontWeight, FontWeight.w500);
+      }
+
+      expect(arrow, findsNothing);
+      checkTitle();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(title));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(arrow, findsOneWidget);
+      checkTitle();
+      await mouse.removePointer();
+    });
+  }
+
   for (final mode in PBColorMode.values) {
     testWidgets('聊天标题 ${mode.name} 悬停浮起、点击开侧栏、移开收起阴影', (tester) async {
       final previous = pbColorMode.value;
