@@ -331,7 +331,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（257 个文件）
+### 客户端 `app/lib`（258 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -409,6 +409,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/open_file.dart` | 附件文件名 → 安全的**单段**文件名（纯函数，可单测） |
 | `app/lib/overlay_focus_keeper.dart` | 浮层开合时搬运焦点 |
 | `app/lib/pair_request.dart` | 连接请求（"附近的电脑"那条路） |
+| `app/lib/pairing_info.dart` | 配对码和设备列表并行读取，独立报告错误，过期请求不影响当前主机 |
 | `app/lib/paste_paths.dart` | macOS `autofs` 目录前缀：对其调用 `existsSync()` 可能触发内核阻塞等待，必须跳过 |
 | `app/lib/pinned_http.dart` | 证书指纹固定（certificate pinning） |
 | `app/lib/platform.dart` | 运行环境判断 |

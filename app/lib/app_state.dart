@@ -43,6 +43,7 @@ import 'typing_restore.dart';
 
 part 'room_activity.dart';
 part 'server_connection.dart';
+part 'pairing_info.dart';
 part 'bot_roster.dart';
 part 'settings_writer.dart';
 
@@ -137,6 +138,9 @@ class AppState extends ChangeNotifier {
     if (identical(_api, next)) return;
     _api = next;
     _settingWrites.clear();
+    pairing = null;
+    devices = const [];
+    pairingLoadFailed = devicesLoadFailed = false;
     _desktopRead++;
     _desktopChange++;
     desktopSettings = _initialDesktopSettings;
@@ -912,6 +916,8 @@ class AppState extends ChangeNotifier {
   bool get migrationNeeded => migrationStatus.needed;
   Map<String, dynamic>? pairing;
   bool pairingLoadFailed = false;
+  bool devicesLoadFailed = false;
+  int _pairingRead = 0;
 
   /// 待批的连接请求（只有宿主端会用到：手机点"连接"之后，这里弹窗问允许）
   List<PairRequestHost> pairRequests = const [];
@@ -2294,24 +2300,7 @@ class AppState extends ChangeNotifier {
   /// 最近一次 /api/state 的结果（只用来判断「本机 token 填错了」）
   int? _lastRefreshStatus;
   /// 设置页用：当前配对码 / 二维码信息 / 已配对设备
-  Future<void> loadPairingInfo() async {
-    final client = api;
-    if (client == null) return;
-    try {
-      final p = await client.get('/api/pairing');
-      if (!_settingsCurrent(client)) return;
-      pairing = p['static'] == true ? null : p;
-      pairingLoadFailed = false;
-      final d = await client.get('/api/devices');
-      if (!_settingsCurrent(client)) return;
-      devices = (d['devices'] as List? ?? []).whereType<Map<String, dynamic>>().toList();
-    } catch (err) {
-      if (!_settingsCurrent(client)) return;
-      pairingLoadFailed = true;
-      lastError = '$err';
-    }
-    _notify();
-  }
+  Future<void> loadPairingInfo() => _readPairingInfo();
 
   /// 电脑端在 hello 后补拉待批请求，找回断线期间可能错过的一次性 WS 事件。
   Future<void> loadPairRequests() async {

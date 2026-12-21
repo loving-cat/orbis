@@ -71,7 +71,8 @@ class _SettingsDevicesState extends State<SettingsDevices> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    final rows = AppScope.of(context).devices;
+    final app = AppScope.of(context);
+    final rows = app.devices;
     return SettingsPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -82,7 +83,9 @@ class _SettingsDevicesState extends State<SettingsDevices> {
             subtitle: s.t('settings.devices.summary'),
           ),
           const SizedBox(height: 14),
-          if (rows.isEmpty)
+          if (app.devicesLoadFailed)
+            Text(s.t('settings.devices.failed'), style: TextStyle(color: PB.danger, fontSize: PB.fsSm))
+          else if (rows.isEmpty)
             Text(
               s.t('settings.server.noDevices'),
               style: TextStyle(color: PB.textTertiary, fontSize: PB.fsSm),

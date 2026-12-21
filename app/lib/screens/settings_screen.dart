@@ -63,11 +63,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  Object? _client = Object();
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = AppScope.of(context).api;
+    if (identical(next, _client)) return;
+    _client = next;
+    _pending.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _refresh(SettingsPage.connect, initial: true);
+      if (mounted && identical(next, _client)) _refresh(SettingsPage.connect, initial: true);
     });
   }
 
@@ -121,16 +127,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _ => app.refresh(),
       };
       if (!mounted || initial || page != _page || client != app.api) return;
+      final devices = page == SettingsPage.devices;
       if (request == SettingsPage.connect &&
-          (app.pairingLoadFailed || client == null)) {
+          (client == null || (devices ? app.devicesLoadFailed : app.pairingLoadFailed))) {
         toast(
           context,
-          L10n.s(context).t('settings.connect.refreshFailed'),
+          L10n.s(context).t(devices ? 'settings.devices.failed' : 'settings.connect.refreshFailed'),
           kind: ToastKind.error,
         );
       }
     } finally {
-      if (mounted) setState(() => _pending.remove(request));
+      if (mounted && identical(client, _client)) setState(() => _pending.remove(request));
     }
   }
 
@@ -165,7 +172,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             selectGroup: (group) => _select(_last[group] ?? group.pages.first),
             openSearch: _search,
             refresh: switch (active) {
-              SettingsPage.advanced || SettingsPage.connect => null,
+              SettingsPage.advanced => null,
+              SettingsPage.connect when !isHostPlatform || app.api == null || app.pairing != null || app.pairingLoadFailed => null,
               _ => IconButton(
                 tooltip: L10n.s(context).t('common.refresh'),
                 onPressed: busy ? null : () => _refresh(active),

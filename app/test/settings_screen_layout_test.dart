@@ -55,10 +55,12 @@ void main() {
     WidgetTester tester,
     double width, {
     AppLanguage language = AppLanguage.zh,
+    _PairApi? client,
     Map<String, dynamic>? pairing,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final state = _State()
+      ..api = client
       ..userName = 'Alex'
       ..serverUrl = 'http://127.0.0.1:8787'
       ..pairing = pairing;
@@ -81,9 +83,11 @@ void main() {
   }
 
   testWidgets('过期配对码能原地重试，成功前不显示旧码，等待中只调用一次', (tester) async {
+    final api = _PairApi()..fail = true;
     final state = await show(
       tester,
       1280,
+      client:api,
       pairing: {
         'url': 'http://192.168.1.20:8787',
         'code': '012345',
@@ -91,9 +95,12 @@ void main() {
         'qr': {'size': 53, 'bits': '01${'0' * (53 * 53 - 3)}1'},
       },
     );
-    final api = _PairApi()..fail = true;
-    state.api = api;
     await tester.pumpAndSettle();
+    expect(api.loads,1);
+    state.api = api; // 相同连接重复绑定，不清空旧码，也不额外发起刷新。
+    await tester.pumpAndSettle();
+    expect(api.loads,1);
+    expect(state.pairing?['code'],'012345');
     final retry = find.text('重新获取二维码');
     final qr = find.byKey(const ValueKey('pairing-qr'));
     expect(qr, findsNothing);
@@ -101,7 +108,7 @@ void main() {
     await tester.tap(retry);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(api.loads, 1);
+    expect(api.loads, 2);
     expect(find.textContaining('配对信息刷新失败'), findsOneWidget);
     expect(retry, findsOneWidget);
     api.fail = false;
@@ -111,7 +118,7 @@ void main() {
     await tester.pump();
     await tester.tapAt(point);
     await tester.pump();
-    expect(api.loads, 2);
+    expect(api.loads, 3);
     expect(qr, findsNothing);
     api.pending!.complete();
     await tester.pumpAndSettle();
