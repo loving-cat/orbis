@@ -144,6 +144,7 @@ Map<String, String> defaultThinkingLevelMap({
 class ModelCardDraft {
   const ModelCardDraft({
     required this.rowId,
+    this.persisted = false,
     this.id = '',
     this.name = '',
     this.capacity = const ModelCapacityInput(),
@@ -153,6 +154,7 @@ class ModelCardDraft {
   });
 
   final int rowId;
+  final bool persisted;
   final String id;
   final String name;
   final ModelCapacityInput capacity;
@@ -162,6 +164,16 @@ class ModelCardDraft {
   /// 服务端已存的那份：界面清空时回退到这里，不能清成"不思考"
   final ModelThinkingInput retainedThinking;
 
+  // 新建时的占位行没有业务数据。已保存过的模型即使被清空也要保留，
+  // 否则一次探测就可能把用户正在改名的模型从组里删除。
+  bool get isPlaceholder =>
+      !persisted &&
+      id.trim().isEmpty &&
+      name.trim().isEmpty &&
+      capacity.contextWindow.trim().isEmpty &&
+      capacity.maxTokens.trim().isEmpty &&
+      !thinking.touched;
+
   ModelCardDraft copyWith({
     String? id,
     String? name,
@@ -169,6 +181,7 @@ class ModelCardDraft {
     ModelThinkingInput? thinking,
   }) => ModelCardDraft(
     rowId: rowId,
+    persisted: persisted,
     id: id ?? this.id,
     name: name ?? this.name,
     capacity: capacity ?? this.capacity,
@@ -202,6 +215,7 @@ List<ModelCardDraft> modelCardDrafts(Iterable<ModelSpec> models) {
     rows.add(
       ModelCardDraft(
         rowId: rows.length,
+        persisted: true,
         id: model.id,
         name: model.name == model.id ? '' : model.name,
         capacity: retained,
@@ -212,6 +226,24 @@ List<ModelCardDraft> modelCardDrafts(Iterable<ModelSpec> models) {
     );
   }
   return rows;
+}
+
+/// 保持已有模型顺序和草稿身份，只追加首次发现的合法 ID。
+List<ModelCardDraft> mergeDiscoveredModels(
+  List<ModelCardDraft> rows,
+  Iterable<String> ids, {
+  required int Function() nextRowId,
+}) {
+  final next = rows.where((row) => !row.isPlaceholder).toList();
+  final seen = {for (final row in next) row.id.trim()};
+  for (final value in ids) {
+    final id = value.trim();
+    if (id.isEmpty || id.contains('\r') || id.contains('\n') || !seen.add(id)) {
+      continue;
+    }
+    next.add(ModelCardDraft(rowId: nextRowId(), id: id));
+  }
+  return next.isEmpty ? rows : next;
 }
 
 /// 容量输入：支持 128000 / 256K / 1M 三种写法，留空沿用已有值。
@@ -260,11 +292,14 @@ Map<String, dynamic> _modelWithCapacity(
 ModelGroupModelsPayload buildModelCardModels(Iterable<ModelCardDraft> rows) {
   final models = <Map<String, dynamic>>[];
   final seen = <String>{};
+  var position = 0;
   for (final row in rows) {
+    position++;
+    if (row.isPlaceholder) continue;
     final id = row.id.trim();
     if (id.isEmpty) {
       return ModelGroupModelsPayload.failure(
-        '第 ${models.length + 1} 个模型需要填写模型 ID',
+        '第 $position 个模型需要填写模型 ID',
       );
     }
     if (id.contains('\n') || id.contains('\r')) {
