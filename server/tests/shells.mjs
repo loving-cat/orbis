@@ -134,7 +134,9 @@ await test('结束进程', async () => {
   assert.equal(reg.get(started.id).running, true);
   const killed = reg.kill(started.id);
   assert.equal(killed.ok, true);
-  await sleep(600);
+  // kill 只启动异步回收，等进程实际退出后再核对读取结果。
+  const exit = await reg.waitExit(started.id, 5000);
+  assert.equal(exit.ok, true, `后台进程未退出（timedOut=${exit.timedOut}）`);
   const r = await reg.read(started.id);
   assert.equal(r.running, false);
 });
