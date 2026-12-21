@@ -2,12 +2,12 @@
  * 配对码 + 二维码。
  *
  * 服务端定期轮换一个 6 位数字，手机扫码或输码换长期 token。
- * 二维码里放的是 JSON：{"v":1,"url":"http://192.168.1.100:8787","code":"482913"}
- * 手机 App 扫到就直接把地址和码填好。
+ * 设置页的二维码只带协议版本、配对地址、一次性码、过期时间及可选的证书指纹。
  *
  * 也支持 ORBIS_TOKEN 固定 token（服务器部署 / 自用免配对）。
  */
 import os from 'node:os';
+import { isIPv4 } from 'node:net';
 import QRCode from 'qrcode';
 import { config } from './config.js';
 import { pairingCode } from './util.js';
@@ -52,6 +52,25 @@ export function preferredUrl() {
   return `http://${host}:${config.port}`;
 }
 
+/** 扫码凭据只从本次快照取，不能再查一次网卡或读下一轮的码。 */
+function pairingQr({ url, code, expiresAt, ttlMs }, { tls, tlsEnabled }) {
+  if (!Number.isSafeInteger(expiresAt) || ttlMs <= 0 || !/^\d{6}$/.test(code)) return null;
+  const address = URL.parse(url);
+  if (!address || !isIPv4(address.hostname) || address.hostname.startsWith('127.') ||
+      address.hostname === '0.0.0.0' || address.port === '0') return null;
+
+  const payload = { v: 1, url, code, expiresAt };
+  // 开启加密但监听尚未就绪或证书异常时保留手动配对，不悄悄生成明文码。
+  if (tlsEnabled || tls != null) {
+    if (!Number.isInteger(tls?.port) || tls.port < 1 || tls.port > 65535 ||
+        typeof tls.fingerprint !== 'string' || !/^[a-f0-9]{64}$/i.test(tls.fingerprint)) return null;
+    payload.url = `https://${address.hostname}:${tls.port}`;
+    payload.fingerprint = tls.fingerprint.toLowerCase();
+  }
+  const { size, data } = QRCode.create(JSON.stringify(payload), { errorCorrectionLevel: 'M' }).modules;
+  return { size, bits: data.join('') };
+}
+
 export class Pairing {
   constructor() {
     this.code = pairingCode();
@@ -90,7 +109,7 @@ export class Pairing {
    * withCode=false 时**不带码**：码是「只在服务端控制台可见」的凭证，
    * 发给任何未鉴权的请求就等于配对机制白设。
    */
-  snapshot({ withCode = true } = {}) {
+  snapshot({ withCode = true, qrOptions } = {}) {
     const snap = {
       code: this.code,
       expiresAt: this.expiresAt,
@@ -99,6 +118,10 @@ export class Pairing {
       addresses: lanAddresses().map(({ name, address }) => ({ name, url: `http://${address}:${config.port}` })),
     };
     if (!withCode) delete snap.code;
+    else if (qrOptions) {
+      const qr = pairingQr(snap, qrOptions);
+      if (qr) snap.qr = qr;
+    }
     return snap;
   }
 

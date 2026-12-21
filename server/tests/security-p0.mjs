@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import QRCode from 'qrcode';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-p0-'));
 process.env.ORBIS_HOME = root;
@@ -277,8 +278,14 @@ await test('★ ③ 改状态接口不带 token → 401（POST/PATCH/DELETE）',
 
 // 补漏用例要用一个还活着的服务端（前面的 server 已关闭会连不上）
 const { attachWs } = await import('../src/ws.js');
-const server2 = createHttpServer({ runner, pairing: new Pairing() });
-attachWs(server2, { runner });
+const { activeTls, setActiveTls } = await import('../src/tls.js');
+const { config } = await import('../src/config.js');
+const { createBus } = await import('../src/bus.js');
+const pairing = new Pairing();
+const pairConfig = { ...config, tlsEnabled: true };
+const pairRunner = { ...runner, config: pairConfig, bus: createBus() };
+const server2 = createHttpServer({ runner: pairRunner, pairing });
+attachWs(server2, { runner: pairRunner });
 await new Promise((r) => server2.listen(0, '127.0.0.1', r));
 
 // ────────────────── ③b WebSocket 与配对码（补漏） ──────────────────
@@ -300,50 +307,114 @@ await test('★ ③ WS 不带 token 被拒（只改 HTTP 等于没堵）', async
   assert.equal(verdict.sawHello, false, '不能拿到 hello 身份');
 });
 
-await test('★ ③ /api/pairing 不带 token 不给配对码', async () => {
-  const status = await new Promise((resolve, reject) => {
-    const req = http.request(
-      { host: '127.0.0.1', port: server2.address().port, path: '/api/pairing', method: 'GET' },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          let body = null;
-          try { body = JSON.parse(text); } catch {}
-          resolve({ status: res.statusCode, body });
-        });
-      },
-    );
-    req.on('error', reject);
-    req.end();
-  });
-  // 免 token 路径可能返回 200 也可能 401；关键是**不能出现 code**
-  if (status.body) {
-    assert.equal(status.body.code, undefined, '无 token 不该拿到配对码');
+const testLan = '192.168.1.15';
+const testTls = { port: 9443, fingerprint: 'ab'.repeat(32) };
+
+// 真实调用路由，但不依赖 CI 机器的网卡、证书或端口。
+async function getPairing({ path = '/api/pairing', token = LOCAL_TOKEN, tls = testTls,
+  tlsEnabled = true, staticToken = null, lan = testLan } = {}) {
+  const originalInterfaces = os.networkInterfaces;
+  const originalTls = activeTls();
+  const originalConfig = { tlsEnabled: pairConfig.tlsEnabled, staticToken: pairConfig.staticToken };
+  try {
+    os.networkInterfaces = () => lan ? { wifi: [{ family: 'IPv4', address: lan, internal: false }] } : {};
+    Object.assign(pairConfig, { tlsEnabled, staticToken });
+    setActiveTls(tls);
+    const res = await fetch(`http://127.0.0.1:${server2.address().port}${path}`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+    return { status: res.status, body: await res.json(), cache: res.headers.get('cache-control') };
+  } finally {
+    os.networkInterfaces = originalInterfaces;
+    Object.assign(pairConfig, originalConfig);
+    setActiveTls(originalTls);
+  }
+}
+
+function assertQr(body, url, fingerprint) {
+  const { code, expiresAt, qr } = body;
+  assert.equal(code, pairing.code);
+  assert.equal(expiresAt, pairing.expiresAt);
+  assert.ok(qr, '已鉴权且有可用地址和有效配对码时应返回二维码');
+  // 按协议独立编码并逐模块比对，避免把 token、私有数据或不同轮次的码带进二维码。
+  const expected = QRCode.create(JSON.stringify({ v: 1, url, code, expiresAt, fingerprint }), {
+    errorCorrectionLevel: 'M',
+  }).modules;
+  assert.deepEqual(qr, { size: expected.size, bits: expected.data.join('') });
+}
+
+await test('★ ③ /api/pairing 不带 token 或凭据无效时不给配对码和二维码', async () => {
+  for (const token of ['', 'invalid']) {
+    const { status, body } = await getPairing({ token });
+    assert.ok(status === 401 || (!token && status === 200));
+    assert.equal(body.code, undefined);
+    assert.equal(body.qr, undefined);
   }
 });
 
-await test('★ ③ /api/pairing 带 token 正常给码', async () => {
-  const body = await new Promise((resolve, reject) => {
-    const req = http.request(
-      {
-        host: '127.0.0.1', port: server2.address().port, path: '/api/pairing', method: 'GET',
-        headers: { authorization: 'Bearer ' + LOCAL_TOKEN },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); } });
-      },
-    );
-    req.on('error', reject);
-    req.end();
-  });
-  assert.ok(body, '应返回 JSON');
-  assert.ok(typeof body.code === 'string' && body.code.length > 0, '带 token 应拿到配对码');
+await test('★ ③ /api/pairing 真凭据可见 HTTPS 二维码，绑定实际监听端口、指纹与配对码', async () => {
+  const { token } = store.addDevice('配对测试');
+  for (const credential of [LOCAL_TOKEN, token]) {
+    const { status, body, cache } = await getPairing({ token: credential });
+    assert.equal(status, 200);
+    assert.equal(body.url, `http://${testLan}:${config.port}`, '手动配对地址保持兼容');
+    assertQr(body, `https://${testLan}:9443`, testTls.fingerprint);
+    assert.equal(cache, 'no-store');
+  }
 });
 
+await test('③ 明确关闭 TLS 时保留 HTTP 扫码，常规状态同步不下发矩阵', async () => {
+  const { body } = await getPairing({ tls: null, tlsEnabled: false });
+  assertQr(body, body.url);
+  const state = await getPairing({ path: '/api/state' });
+  assert.equal(state.status, 200);
+  assert.equal(state.body.pairing.qr, undefined);
+});
+
+await test('③ TLS 监听未就绪、端口或指纹异常、无可用网卡时不出码', async () => {
+  for (const tls of [null, {}, { ...testTls, port: 65536 }, { ...testTls, fingerprint: 'z'.repeat(64) }]) {
+    const { body } = await getPairing({ tls });
+    assert.equal(body.code, pairing.code);
+    assert.equal(body.qr, undefined);
+  }
+  const offline = await getPairing({ lan: null });
+  assert.equal(offline.body.qr, undefined);
+});
+
+await test('③ 成功兑换后才通知其他设备刷新，事件不携带任何凭据', async () => {
+  const updates = [];
+  const onEvent = (event) => { if (event.t === 'pairing.rotated') updates.push(event); };
+  const redeem = async (code) => {
+    const res = await fetch(`http://127.0.0.1:${server2.address().port}/api/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, deviceName: '测试手机' }),
+    });
+    await res.json();
+    return res.status;
+  };
+  pairRunner.bus.on('event', onEvent);
+  try {
+    assert.equal(await redeem('invalid'), 401);
+    assert.equal(updates.length, 0);
+    assert.equal(await redeem(pairing.code), 200);
+    assert.deepEqual(updates, [{ t: 'pairing.rotated' }]);
+  } finally {
+    pairRunner.bus.off('event', onEvent);
+  }
+});
+
+await test('③ 固定 token 模式和已过期的配对码不出二维码', async () => {
+  const staticToken = 'fixture-token';
+  const fixed = await getPairing({ staticToken, token: staticToken });
+  assert.deepEqual(fixed.body, { static: true });
+  pairing.expiresAt = Date.now() - 1;
+  const expired = await getPairing();
+  assert.equal(expired.status, 200);
+  assert.equal(expired.body.qr, undefined);
+});
+
+pairing.stop();
 server2.close();
 
 server.close();

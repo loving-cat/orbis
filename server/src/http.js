@@ -547,6 +547,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         const { token, device } = store.addDevice(body.deviceName);
         // 配对码一次性：换到 token 后立即作废，避免同一码重复换发。
         pairing.rotate({ force: true });
+        bus.emit('event', { t: 'pairing.rotated' });
         return send(res, 200, { token, device, serverName: config.serverName, workspace: config.workspace });
       }
 
@@ -656,12 +657,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         //   本机任意进程 GET /api/pairing 就能拿到 6 位配对码，
         //   再拿去换设备 token —— 整个 token 机制被完全绕过。
         //   （p0 回归测试里有一条专门验证这个。）
-        const trustedForCode = Boolean(device) && !device.viaLocalFallback;
-        return send(
-          res,
-          200,
-          config.staticToken ? { static: true } : pairing.snapshot({ withCode: trustedForCode }),
-        );
+        res.setHeader('cache-control', 'no-store');
+        if (config.staticToken) return send(res, 200, { static: true });
+        const qrOptions = { tls: activeTls(), tlsEnabled: config.tlsEnabled };
+        return send(res, 200, pairing.snapshot({ withCode: !device.viaLocalFallback, qrOptions }));
       }
 
       if (pathname === '/api/devices' && req.method === 'GET') {
