@@ -25,6 +25,7 @@ import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.
 import { normalizeRules } from './shell-policy.js';
 import * as preferencesDomain from './preferences.js';
 import { sanitizeMemoryText } from './memory-sanitize.js';
+import { memoryKeyFor } from './memory-persistence.js';
 import { roomActivity, roomsByActivity } from './room-activity.js';
 import { normalizeGroupChatMode } from './group-mode.js';
 import { redactChatSecrets } from './chat-redact.js';
@@ -391,7 +392,6 @@ export const MAIN_PERSONA = [
   '【风格】直接、简短、不废话。先说结论再说过程。不要复述用户的指令。',
   '派完活用一两句话交代“交给谁了、在干什么、什么时候有结果”，不要把别人的长输出再抄一遍。',
 ].join('\n');
-
 
 /** 技能（SOP）规范化 —— create 和 update 两条路必须产出同样的形状 */
 function normalizeSkills(list) {
@@ -3529,17 +3529,17 @@ export class Store {
 
   // 生成任务排队前取样。每次写入/清空都换代，包括空记录清空和同毫秒定稿。
   memoryVersionFor(roomId, botId) {
-    const key = `${roomId}:${botId}`;
+    const key = memoryKeyFor(this.state, roomId, botId);
     if (!this.#memoryVersions.has(key)) this.#memoryVersions.set(key, Symbol());
     return this.#memoryVersions.get(key);
   }
 
   memorySummaryFor(roomId, botId) {
-    return this.state.memorySummaries?.[`${roomId}:${botId}`] ?? null;
+    return this.state.memorySummaries?.[memoryKeyFor(this.state, roomId, botId)] ?? null;
   }
 
   clearMemorySummary(roomId, botId) {
-    const key = `${roomId}:${botId}`;
+    const key = memoryKeyFor(this.state, roomId, botId);
     this.#memoryVersions.delete(key);
     if (this.state.memorySummaries) delete this.state.memorySummaries[key];
     this.scheduleSave();
@@ -3574,7 +3574,7 @@ export class Store {
       return this.memorySummaryFor(roomId, botId);
     }
     const next = { ...record, text, at: record.at ?? now() };
-    const key = `${roomId}:${botId}`;
+    const key = memoryKeyFor(this.state, roomId, botId);
     this.state.memorySummaries[key] = next;
     this.#memoryVersions.delete(key);
     this.scheduleSave();

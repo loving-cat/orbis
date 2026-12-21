@@ -106,7 +106,7 @@ for (const [name, initial, edits, mode] of [
   });
 }
 
-test('排队前绑定版本，静默请求保护人工定稿；其他房间与同房成员可以生成', async (t) => {
+test('排队前绑定版本，静默请求保护人工定稿；同房成员共用团队定稿，其他房间可以生成', async (t) => {
   const room = group('排队');
   const other = group('邻房');
   say(room, '主房材料');
@@ -123,11 +123,13 @@ test('排队前绑定版本，静默请求保护人工定稿；其他房间与�
   assert.equal((await refresh(room, true)).manual, true);
   assert.equal((await summarizeMemory(runner, room.id, lead.id)).text, '排队时定稿');
   assert.equal(prompts.length, before);
-  assert.equal((await refresh(room, true, member.id)).summary, '离线模型');
+  const memberRes = await refresh(room, true, member.id);
+  assert.equal(memberRes.summary, '排队时定稿');
+  assert.equal(memberRes.manual, true);
   assert.equal((await refresh(other, true)).summary, '离线模型');
   assert.equal((await read(room)).summary, '排队时定稿');
   assert.equal((await refresh(room)).manual, false);
-  assert.equal(prompts.length, before + 3);
+  assert.equal(prompts.length, before + 2);
 });
 
 test('清空后新版本能在旧租约仍排队时重试，旧任务返回新记录', async (t) => {
@@ -153,7 +155,8 @@ test('清空后新版本能在旧租约仍排队时重试，旧任务返回新�
 });
 
 test('成功后重载会话时发生清空，PUT 与 POST 的迟到应答都读当前值', async (t) => {
-  const room = group('重载');
+  const dmBot = store.createBot({ name: '私聊重载', persona: '测试' });
+  const room = store.ensureDm(dmBot.id);
   say(room, '一次运行');
   model = () => '早先摘要';
   const release = Promise.withResolvers();
@@ -163,11 +166,11 @@ test('成功后重载会话时发生清空，PUT 与 POST 的迟到应答都读�
     entered[reloads++].resolve();
     return release.promise;
   });
-  const running = refresh(room);
+  const running = refresh(room, false, dmBot.id);
   await entered[0].promise;
-  const edited = put(room, '稍后会被清空');
+  const edited = put(room, '稍后会被清空', dmBot.id);
   await entered[1].promise;
-  const clear = put(room, '');
+  const clear = put(room, '', dmBot.id);
   await entered[2].promise;
   release.resolve();
   for (const result of await Promise.all([running, edited, clear])) {

@@ -33,7 +33,7 @@ import {
 import { lanAddresses } from './pairing.js';
 import { timingSafeEqual, log } from './util.js';
 import { readLocalToken } from './local-token.js';
-import { currentMemory, memoryInput, MEMORY_WINDOW } from './memory-persistence.js';
+import { currentMemory, memoryInput, MEMORY_WINDOW, reloadMemorySessions } from './memory-persistence.js';
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
 import { planAdminRoute } from './http-admin.js';
@@ -2047,7 +2047,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         }
         // 重载期间也可能有下一次保存/清空。按此刻的已存值作答。
         const version = store.memoryVersionFor(roomId, botId);
-        try { await runner.reloadSessionForBot?.(botId); }
+        try { await reloadMemorySessions(runner, room, botId); }
         catch (err) { if (version === store.memoryVersionFor(roomId, botId)) throw err; }
         const rec = currentMemory(store, room, botId, limit, { emptyStale: false });
         return send(res, 200, {

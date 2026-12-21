@@ -41,7 +41,8 @@ async function test(name, fn) {
 }
 
 const bot = store.createBot({ name: '记忆测试员', persona: '测试' });
-const room = store.createGroup({ name: 'MCP 记忆测试组', botIds: [bot.id] });
+// 群聊团队记忆一群一份（重置单成员故意不清团队记忆）；这里验证 bot 自身私聊会话的 reload 与 reset。
+const room = store.ensureDm(bot.id);
 
 const runner = new PiRunner();
 

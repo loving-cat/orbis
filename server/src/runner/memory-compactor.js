@@ -19,7 +19,7 @@ import {
   SMALL_CONTEXT_WINDOW,
 } from '../context-budget.js';
 import { buildMemoryDigestResult, buildSummarizePrompt, checkpointForDigest } from '../memory-digest.js';
-import { currentMemory, memoryInput, MEMORY_WINDOW } from '../memory-persistence.js';
+import { currentMemory, memoryInput, memoryKeyFor, MEMORY_WINDOW, reloadMemorySessions } from '../memory-persistence.js';
 import { sanitizeMemoryText } from '../memory-sanitize.js';
 import { shouldAutoSummarize } from '../memory-policy.js';
 import {
@@ -154,7 +154,8 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
   const { store } = runner;
   const room = store.getRoom(roomId);
   if (!room) return { error: '会话不存在' };
-  const bot = store.getBot(botId);
+  // ★ 群聊是团队记忆：用负责人的身份与模型总结（成员各自触发也是同一份、只总结一次）
+  const bot = room.kind === 'group' ? (store.getBot(room.leadBotId) ?? store.getBot(botId)) : store.getBot(botId);
   if (!bot) return { error: 'bot 不存在' };
   const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
   const full = force && !incremental;
@@ -162,7 +163,7 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
   if (!full && store.memorySummaryFor(roomId, botId)?.manual) return view();
 
   // 在后台槽与 provider 租约排队之前取样。新版本或显式重算不能搭旧增量的便车。
-  const key = `${roomId}:${botId}`;
+  const key = memoryKeyFor(store.state, roomId, botId);
   const version = store.memoryVersionFor(roomId, botId);
   const jobs = runner.memoryJobs ??= new Map();
   const active = jobs.get(key);
@@ -243,7 +244,8 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
     if (!saved || saved === cached) throw new Error('记忆摘要未保存');
     job.version = store.memoryVersionFor(room.id, bot.id);
     // 显式整理立即更新系统提示，后台摘要在下次自然建会话时注入。
-    if (job.full) await runner.reloadSessionForBot?.(bot.id);
+    // ★ 群聊：全群成员都要看到新记忆（不只负责人一个）
+    if (job.full) await reloadMemorySessions(runner, room, bot.id);
   } finally {
     clearTimeout(timer);
   }
