@@ -414,7 +414,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/screens/home_shell.dart` | 外层容器：宽屏左右分栏（左边会话列表 + 右边对话），窄屏走原来的单页导航 |
 | `app/lib/screens/host_connect_screen.dart` | 桌面端专用：本机服务端连不上时的兜底页 |
 | `app/lib/screens/migration_gate.dart` | 「数据还没迁移」的阻断页 |
-| `app/lib/screens/pair_screen.dart` | /// 手机端：广播发现的附近主机 |
+| `app/lib/screens/pair_screen.dart` | 手机配对入口，支持扫码、附近电脑批准和手动连接 |
 | `app/lib/screens/rooms_screen.dart` | /// 宽屏分栏里当左栏用：点会话不跳页，交给 onSelect |
 | `app/lib/screens/scan_camera.dart` | 扫码页传入外部控制器时，mobile_scanner 不负责监听应用生命周期 |
 | `app/lib/screens/scan_screen.dart` | 扫出来的配对信息 |

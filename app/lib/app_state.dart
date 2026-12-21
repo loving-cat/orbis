@@ -1372,21 +1372,13 @@ class AppState extends ChangeNotifier {
     await connectLocal();
   }
 
-  Future<void> pairWithCode(String url, String code, {String? device}) async {
+  Future<void> pairWithCode(String url, String code,
+      {String? device, String fingerprint = '', bool Function()? stillCurrent}) async {
+    final previous = api;
     final base = normalizeBaseUrl(url);
-    final res = await Api.pair(base, code.trim(), device ?? deviceName);
-    serverUrl = base;
-    token = res['token'] as String;
-    localMode = false;
-    if (device != null && device.isNotEmpty) deviceName = device;
-    api = Api(serverUrl!, token);
-      taskRuns.bindApi(api);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kUrl, serverUrl!);
-    await prefs.setString(_kToken, token!);
-    await prefs.setString(_kDevice, deviceName);
-    await refresh();
-    connect();
+    final credential = await redeemPairingCode(base, code, device ?? deviceName, fingerprint);
+    if (_disposed || !identical(api, previous) || stillCurrent?.call() == false) return;
+    await useToken(base, credential, device: device, fingerprint: fingerprint);
   }
 
   Future<void> useToken(
@@ -2392,8 +2384,10 @@ class AppState extends ChangeNotifier {
     if (client == null) return;
     try {
       final p = await client.get('/api/pairing');
+      if (_disposed || !identical(client, api)) return;
       pairing = p.containsKey('static') ? null : p;
       final d = await client.get('/api/devices');
+      if (_disposed || !identical(client, api)) return;
       devices = ((d['devices'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
@@ -3482,6 +3476,9 @@ class AppState extends ChangeNotifier {
         connectionsRevision++;
         break;
 
+      case 'pairing.rotated':
+        if (isHostPlatform && pairing != null) unawaited(loadPairingInfo());
+        break;
       // 手机请求连接这台电脑：弹窗等人点"允许"。
       case 'pair.request':
         final request = PairRequestHost.fromJson(

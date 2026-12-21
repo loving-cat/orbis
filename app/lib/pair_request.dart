@@ -6,8 +6,30 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show HttpOverrides;
 
 import 'api.dart';
+import 'pinned_http.dart';
+
+final _deviceCredential = RegExp(r'^[!-~]{1,512}$');
+
+/// 只在本次换码请求中使用目标电脑的证书。失败或取消时保留原连接的信任设置。
+Future<String> redeemPairingCode(
+  String baseUrl,
+  String code,
+  String device,
+  String fingerprint,
+) async {
+  final res = await HttpOverrides.runWithHttpOverrides(
+    () => Api.pair(baseUrl, code.trim(), device),
+    FingerprintPin(fingerprint),
+  );
+  final credential = res['token'];
+  if (credential is! String || !_deviceCredential.hasMatch(credential)) {
+    throw const FormatException('Invalid pairing response');
+  }
+  return credential;
+}
 
 /// 服务端的请求有效期（`server/src/pair-requests.js` 的 REQUEST_TTL_MS）。
 ///
@@ -109,14 +131,17 @@ Future<PairApprovalResult> awaitApproval({
   Duration timeout = kPairApprovalTimeout,
   Future<Map<String, dynamic>> Function(String baseUrl, String id)? statusOf,
   Future<void> Function(Duration)? sleep,
+  bool Function()? stillCurrent,
 }) async {
   final poll = statusOf ?? Api.pairRequestStatus;
   final wait = sleep ?? Future<void>.delayed;
   final deadline = DateTime.now().add(timeout);
 
   while (DateTime.now().isBefore(deadline)) {
+    if (stillCurrent?.call() == false) return const PairApprovalResult(PairApprovalStatus.failed);
     try {
       final body = await poll(ticket.baseUrl, ticket.id);
+      if (stillCurrent?.call() == false) return const PairApprovalResult(PairApprovalStatus.failed);
       final status = body['status'];
       if (status == 'approved') {
         final token = body['token'];

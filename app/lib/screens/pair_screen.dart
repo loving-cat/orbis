@@ -1,6 +1,5 @@
-import 'dart:io' show Platform;
+import 'dart:io' show HttpOverrides, Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import 'scan_screen.dart';
@@ -18,8 +17,12 @@ import '../widgets/app_logo.dart';
 
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+/// 手机配对入口，支持扫码、附近电脑批准和手动连接。
 class PairScreen extends StatefulWidget {
-  const PairScreen({super.key});
+  const PairScreen({super.key, this.discovery});
+
+  /// 可注入手机端的附近设备来源，测试不用在实际局域网广播。
+  final Future<List<DiscoveredHost>> Function()? discovery;
 
   @override
   State<PairScreen> createState() => _PairScreenState();
@@ -43,6 +46,7 @@ class _PairScreenState extends State<PairScreen> {
 
   /// "请求连接"的进度：发出去 → 等电脑上点允许 → 拿到 token
   _PairPhase _phase = _PairPhase.idle;
+  int _approvalGeneration = 0;
 
   /// 选中的电脑如果不支持"请求连接"（老版本），就直接落到填配对码
   bool _useCode = false;
@@ -51,7 +55,7 @@ class _PairScreenState extends State<PairScreen> {
   PairApprovalStatus? _lastApproval;
 
   /// 手机上一上来就该是"选设备"，而不是"抄 IP + 抄配对码"（那套是桌面端的形态）。
-  bool get _phone => isMobilePlatform;
+  bool get _phone => isMobilePlatform || widget.discovery != null;
 
   @override
   void initState() {
@@ -67,12 +71,12 @@ class _PairScreenState extends State<PairScreen> {
 
   /// 广播搜索附近的电脑。找不到就把手填区打开，免得用户卡在空列表上。
   Future<void> _discover() async {
-    if (!_phone || _scanning) return;
+    if (!mounted || !_phone || _scanning) return;
     setState(() {
       _scanning = true;
       _error = null;
     });
-    final hosts = await discoverHosts();
+    final hosts = await (widget.discovery ?? discoverHosts)();
     if (!mounted) return;
     setState(() {
       _hosts = hosts;
@@ -82,7 +86,10 @@ class _PairScreenState extends State<PairScreen> {
   }
 
   void _pick(DiscoveredHost host) {
+    if (_busy) return;
     setState(() {
+      _scanResult = null;
+      _secretController.clear();
       _picked = host;
       _urlController.text = host.url;
       // 固定 token 的主机没有配对码可填，直接切到 token 模式
@@ -101,6 +108,8 @@ class _PairScreenState extends State<PairScreen> {
     final host = _picked;
     if (host == null || _busy) return;
     final state = AppScope.read(context);
+    final generation = ++_approvalGeneration;
+    bool current() => mounted && generation == _approvalGeneration;
     setState(() {
       _busy = true;
       _phase = _PairPhase.sending;
@@ -108,17 +117,21 @@ class _PairScreenState extends State<PairScreen> {
       _error = null;
     });
     try {
-      // 先固定证书再发请求：这台电脑的 https 是自签的，不装指纹第一条请求就握手失败
-      installPinnedFingerprint(host.fingerprint);
-      final ticket = await requestPairing(
-        host.url,
-        device: _deviceController.text.trim(),
-        platform: Platform.operatingSystem,
+      // 仅在批准请求和轮询期间信任目标电脑，取消后可以直接改用扫码。
+      final result = await HttpOverrides.runWithHttpOverrides(
+        () async {
+          final ticket = await requestPairing(
+            host.url,
+            device: _deviceController.text.trim(),
+            platform: Platform.operatingSystem,
+          );
+          if (!current()) return null;
+          setState(() => _phase = _PairPhase.waiting);
+          return awaitApproval(ticket: ticket, stillCurrent: current);
+        },
+        FingerprintPin(host.fingerprint),
       );
-      if (!mounted) return;
-      setState(() => _phase = _PairPhase.waiting);
-      final result = await awaitApproval(ticket: ticket);
-      if (!mounted) return;
+      if (!current() || result == null) return;
       if (result.ok) {
         // 拿到 token 之后和填配对码成功走同一条路
         await state.useToken(
@@ -135,13 +148,13 @@ class _PairScreenState extends State<PairScreen> {
         _lastApproval = result.status;
       });
     } catch (err) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _phase = _PairPhase.idle;
         _error = err is ApiException ? err.message : '$err';
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (current()) setState(() => _busy = false);
     }
   }
 
@@ -153,37 +166,29 @@ class _PairScreenState extends State<PairScreen> {
     super.dispose();
   }
 
-  /// 扫码入口**暂时关掉**（用户：“这个扫码暂时取消掉 先用code连接”）。
-  ///
-  /// 原因：真机上相机起不来（权限给了也不弹预览），而扫码页的布局在真机上
-  /// 也是错位的（内容堆在屏幕最上面）。先把主路改回“手填地址 + 配对码”——
-  /// 这条路本来就能用（配对页是 Center + SingleChildScrollView，怎么都摆得下）。
-  ///
-  /// 想重新打开：把这里改成 true（代码都留着，没删）。
-  static const _scanEnabled = false;
+  PairPayload? _scanResult;
 
-  /// ORBIS_FAKE_SCAN 是给桌面端截图预览用的（桌面没有 mobile_scanner 实现）。
-  bool get _canScan =>
-      _scanEnabled &&
-      (const bool.fromEnvironment('ORBIS_FAKE_SCAN') ||
-          (!kIsWeb && (Platform.isAndroid || Platform.isIOS)));
-
-  /// 扫码 → 自动填地址和配对码 → 直接连
   Future<void> _scan() async {
-    final result = await Navigator.of(
-      context,
-    ).push<PairPayload>(MaterialPageRoute(builder: (_) => const ScanScreen()));
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    final result = await Navigator.of(context).push<PairPayload>(
+      MaterialPageRoute(builder: (_) => const ScanScreen()),
+    );
     if (result == null || !mounted) return;
     setState(() {
-      if (result.url != null && result.url!.isNotEmpty)
-        _urlController.text = result.url!;
-      if (result.code != null && result.code!.isNotEmpty) {
-        _secretController.text = result.code!;
-        _useToken = false;
-      }
+      _error = null;
+      _picked = null;
+      _lastApproval = null;
+      _phase = _PairPhase.idle;
+      _showManual = true;
+      _useToken = false;
+      _useCode = true;
+      _scanResult = result;
+      // 二维码不能借用之前的主机、指纹或固定 token。裸码和旧链接只填表。
+      _urlController.text = result.url ?? '';
+      _secretController.text = result.code ?? '';
     });
-    if (_urlController.text.trim().isNotEmpty &&
-        _secretController.text.trim().isNotEmpty) {
+    if (result.direct && result.url != null && result.code != null) {
       await _connect();
     }
   }
@@ -195,9 +200,10 @@ class _PairScreenState extends State<PairScreen> {
     });
     final state = AppScope.read(context);
     try {
-      // 选中了某台电脑就带上它公告的证书指纹；手动填地址时没有指纹（明文）
-      final fingerprint = _picked?.fingerprint ?? '';
-      installPinnedFingerprint(fingerprint);
+      final url = _urlController.text.trim();
+      final fingerprint = _picked?.url == url
+          ? _picked!.fingerprint
+          : _scanResult?.url == url ? _scanResult!.fingerprint : '';
       if (_useToken) {
         await state.useToken(
           _urlController.text,
@@ -210,9 +216,15 @@ class _PairScreenState extends State<PairScreen> {
           _urlController.text,
           _secretController.text,
           device: _deviceController.text,
+          fingerprint: fingerprint,
+          stillCurrent: () => mounted && ModalRoute.of(context)?.isCurrent == true,
         );
       }
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        await Navigator.of(context).maybePop();
+      }
     } catch (err) {
+      if (!mounted) return;
       setState(() => _error = err is ApiException ? err.message : '$err');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -257,8 +269,12 @@ class _PairScreenState extends State<PairScreen> {
                     ),
                   ),
                   const SizedBox(height: 28),
-                  if (_canScan) ...[
-                    _ScanButton(onTap: _scan),
+                  if (_phone) ...[
+                    FilledButton.icon(
+                      onPressed: _busy ? null : _scan,
+                      icon: const Icon(LucideIcons.scanQrCode, size: 21),
+                      label: Text(s.t('pair.scanTitle')),
+                    ),
                     const SizedBox(height: 18),
                     _OrDivider(label: s.t('pair.orManual')),
                     const SizedBox(height: 18),
@@ -318,7 +334,11 @@ class _PairScreenState extends State<PairScreen> {
           host: _picked!.label,
           title: s.t('pair.waitingApproval'),
           hint: s.t('pair.waitingHint'),
-          onCancel: () => setState(() => _phase = _PairPhase.idle),
+          onCancel: () => setState(() {
+            _approvalGeneration++;
+            _phase = _PairPhase.idle;
+            _busy = false;
+          }),
         )
       else if (!_useCode) ...[
         Text(
@@ -567,81 +587,6 @@ class _StepsCard extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// 主按钮：扫码配对
-class _ScanButton extends StatelessWidget {
-  const _ScanButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(PB.r3xl),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(PB.r3xl),
-        child: Ink(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                PB.colors(context).accentBright,
-                PB.colors(context).accentHover,
-              ],
-            ),
-            borderRadius: BorderRadius.circular(PB.r3xl),
-            boxShadow: PB.glow(
-              PB.colors(context).accent,
-              blur: 22,
-              alpha: 0.35,
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 17),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(LucideIcons.link, size: 21, color: Colors.white),
-                const SizedBox(width: 10),
-                Text(
-                  L10n.s(context).t('pair.scanTitle'),
-                  style: const TextStyle(
-                    fontSize: PB.fsLg,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(PB.rFull),
-                  ),
-                  child: Text(
-                    L10n.s(context).t('pair.recommended'),
-                    style: const TextStyle(
-                      fontSize: PB.fsXxs,
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
