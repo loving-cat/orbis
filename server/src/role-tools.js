@@ -10,7 +10,7 @@
  * 现在这里只做转发和判定逻辑。**加工具请去 `capabilities.js` 的 TOOL_SPECS**。
  */
 import {
-  READONLY_ALLOW, MUTATING_TOOLS, COORDINATION_TOOLS, CHIEF_ONLY_TOOLS,
+  TOOL_SPECS, READONLY_ALLOW, MUTATING_TOOLS, COORDINATION_TOOLS, CHIEF_ONLY_TOOLS,
   LEAD_EXTRA_BUILTINS, OPAQUE_SCRIPT_TOOLS, SECURITY_CONFIG_TOOLS,
   isJarvisApprovalCall,
   needsSecondFactor,
@@ -50,8 +50,10 @@ export function isSecurityConfigCall(tool, input = null) {
  * ★ 工具名从能力清单读（`OPAQUE_SCRIPT_TOOLS`），不在这里写死 ——
  *   否则以后再加一个"跑脚本"的工具，这条规则就悄悄漏了。
  */
-export function opaqueScriptBlockReason(policy, tool) {
+export function opaqueScriptBlockReason(policy, tool, input = null) {
   if (!OPAQUE_SCRIPT_TOOLS.includes(tool)) return null;
+  const script = TOOL_SPECS[tool].opaqueScript;
+  if (script !== true && script !== input?.action) return null;
   return policy?.denyCommands?.length || policy?.allowCommands?.length
     ? '当前命令规则不允许执行无法逐条核验的浏览器脚本。'
     : null;

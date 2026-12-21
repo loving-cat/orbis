@@ -280,11 +280,11 @@ export const TOOL_SPECS = Object.freeze({
 
   //   ego_browser 会动手（点按钮、填表、提交），web_fetch/search 只读。
   //   把它们混成一个标志，只读档就会要么放行浏览器脚本、要么禁掉查资料。
-  ego_browser: { action: ACTION.netFetch, mutating: true },
+  ego_browser: { action: ACTION.netFetch, mutating: true, opaqueScript: true },
   browser_login: { action: ACTION.netFetch, mutating: true, target: { kind: 'host', fields: ['url'] } },
   // ★ 后台浏览器（调研）：同样是"访问网络"，同在 mutating 一档。
   //   它挂的是用户浏览器配置的副本，所以"能读登录页"这件事和 ego 同级。
-  browser_research: { action: ACTION.netFetch, mutating: true },
+  browser_research: { action: ACTION.netFetch, mutating: true, opaqueScript: 'eval' },
   web_fetch: { action: ACTION.netFetch, readonly: true, target: { kind: 'host', fields: ['url'] } },
   web_search: { action: ACTION.netFetch, readonly: true },
 
@@ -401,7 +401,7 @@ export const LEAD_EXTRA_BUILTINS = Object.freeze(['read', 'ls', 'grep', 'find'])
  * 有命令白名单/黑名单时，这类工具必须关闭 —— 否则模型可以写一段脚本
  * 绕过所有命令规则（`await page.evaluate('...')` 里跑什么谁也不知道）。
  */
-export const OPAQUE_SCRIPT_TOOLS = Object.freeze(['ego_browser']);
+export const OPAQUE_SCRIPT_TOOLS = Object.freeze(toolsWhere(s => s.opaqueScript));
 
 /**
  * 改「安全配置本身」的工具 —— **无条件**逐次审批。

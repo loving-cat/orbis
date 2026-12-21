@@ -146,6 +146,7 @@ const TESTS = [
   'server-mode',
   'model-health',
   'net-guard',
+  'research-browser-tools',
   'security-regress',
   'relay-openstream',
   'ssrf-regress',

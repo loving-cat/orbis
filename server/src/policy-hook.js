@@ -310,7 +310,7 @@ export function createPolicyExtension({
         }
         // 主控（贾维斯宿主模式）：非只读、非 Talk 旁路时享受宿主最高执行权限
         const isJarvisHost = !talkLane && currentBot?.role === 'main' && config.jarvisMode !== false && policy?.dangerous !== 'deny';
-        const scriptReason = isJarvisHost ? null : opaqueScriptBlockReason(policy, tool);
+        const scriptReason = isJarvisHost ? null : opaqueScriptBlockReason(policy, tool, event?.input);
         if (scriptReason) return { block: true, reason: scriptReason };
 
         // ★ 授权网关（P0-1）：**在执行边界逐次核**。

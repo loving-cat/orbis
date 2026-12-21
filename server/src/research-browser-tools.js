@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { config } from './config.js';
+import { assertPublicTarget } from './net-guard.js';
 import { screenshotPath } from './desktop-observe.js';
 import { openBrowser, closeHeadless, listHeadless } from './headless-browser.js';
 import { isSupported as islandSupported } from './desktop-island-win.js';
@@ -54,6 +55,52 @@ export function researchBrowserDescription({ island = islandSupported() } = {}) 
     + '· eval  + js ：在页面里跑一段 JS，返回它的值（异步也行，`await` 会被等）\n'
     + '· shot  ：截一张整页图存到工作目录，返回路径（要看图就自己用 send_image 发）\n'
     + '· close ：收掉浏览器（用完记得收，它占着一个进程）';
+}
+
+const guardSetup = new WeakMap();
+const guardTimeout = { timeout: 3000 };
+
+async function publicPage(raw) {
+  if (typeof raw !== 'string' || !/^https?:\/\//i.test(raw)) return null;
+  const target = URL.parse(raw);
+  if (!target || target.username || target.password) return null;
+  try {
+    await assertPublicTarget(target);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+// 导航后站点仍能重定向或加载子资源。对当前页在请求发出前逐次校验，并在会话复用时保持拦截。
+async function installGuard(page) {
+  page.onEvent('Fetch.requestPaused', async (params) => {
+    const { requestId, request } = params ?? {};
+    try {
+      if (typeof requestId !== 'string' || !requestId) throw new Error('无效的浏览器请求');
+      if (await publicPage(request?.url)) {
+        await page.send('Fetch.continueRequest', { requestId }, guardTimeout);
+      } else {
+        await page.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, guardTimeout);
+      }
+    } catch {
+      // 拦截通道失效不能退为无保护的会话。只关闭这张调研页，不操作其它 Bot 的会话。
+      guardSetup.set(page, false);
+      await page.send('Page.close', {}, guardTimeout);
+    }
+  });
+  await page.send('Network.setBypassServiceWorker', { bypass: true }, guardTimeout);
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, guardTimeout);
+  return true;
+}
+
+async function currentPageAllowed(page) {
+  try {
+    const tree = await page.send('Page.getFrameTree', {}, guardTimeout);
+    return Boolean(await publicPage(tree?.frameTree?.frame?.url));
+  } catch {
+    return false;
+  }
 }
 
 export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
@@ -98,6 +145,10 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
           return ok(r.alreadyClosed ? '本来就没开着。' : '已收掉后台浏览器。');
         }
 
+        if (!['open', 'eval', 'shot'].includes(action)) return fail('未知调研操作。');
+        const target = action === 'open' ? await publicPage(url) : null;
+        if (action === 'open' && !target) return fail('调研只允许访问可验证的公网 HTTP/HTTPS 地址。');
+
         const opened = mode === 'headless'
           ? await openBrowser({
               key: sessionKey,
@@ -115,21 +166,31 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
           );
         }
         const session = opened.session;
+        const page = session.page;
+        if (!page?.onEvent || !page?.send) return fail('调研页面尚未就绪。');
+        try {
+          if (!guardSetup.has(page)) guardSetup.set(page, installGuard(page));
+          if (!await guardSetup.get(page)) return fail('调研保护已中断，请关闭后重试。');
+          if (action === 'open') {
+            await session.navigate(target.href);
+            // 等页面稳定：`load` 之后还有 JS 在渲染，给一小会儿
+            await new Promise((r) => setTimeout(r, 800));
+          }
+        } catch {
+          return fail('无法安全打开页面，请检查公网地址或关闭后重试。');
+        }
+        if (!await currentPageAllowed(page)) return fail('当前页面不允许调研，请打开公网 HTTP/HTTPS 地址。');
 
         if (action === 'open') {
-          const target = String(url ?? '').trim();
-          if (!target) return fail('要打开哪个地址？给 url。');
-          await session.navigate(target);
-          // 等页面稳定：`load` 之后还有 JS 在渲染，给一小会儿
-          await new Promise((r) => setTimeout(r, 800));
           const info = await session.evaluate(`(() => {
             const t = document.title || '';
             const body = (document.body && document.body.innerText) || '';
             return { title: t, url: location.href, text: body.slice(0, ${MAX_TEXT}), length: body.length };
           })()`);
-          const meta = `标题：${info?.title || '(无)'}\n地址：${info?.url || target}\n正文长度：${info?.length ?? 0} 字`;
+          if (!await publicPage(info?.url)) return fail('页面地址已变化，未返回内容。');
+          const meta = `标题：${info?.title || '(无)'}\n地址：${info.url}\n正文长度：${info?.length ?? 0} 字`;
           return ok(`${meta}\n\n--- 正文开头 ---\n${(info?.text ?? '').trim() || '(空)'}`, {
-            title: info?.title ?? '', url: info?.url ?? target, length: info?.length ?? 0,
+            title: info?.title ?? '', url: info.url, length: info?.length ?? 0,
             mode: session.mode ?? 'headless',
           });
         }

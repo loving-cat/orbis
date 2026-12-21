@@ -43,6 +43,12 @@ export async function connectCdp({ wsUrl, timeoutMs = DEFAULT_TIMEOUT_MS } = {})
   /** id → {resolve, reject, timer} */
   const pending = new Map();
   const events = [];
+  // 每条页面连接独立接收事件。拦截请求里可能有凭据，交给处理器后不放入诊断缓存。
+  const listeners = new Map();
+  const onEvent = (method, listener) => {
+    if (listeners.has(method)) throw new Error('事件已有处理器');
+    listeners.set(method, listener);
+  };
 
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('连 CDP 超时')), timeoutMs);
@@ -70,6 +76,11 @@ export async function connectCdp({ wsUrl, timeoutMs = DEFAULT_TIMEOUT_MS } = {})
       clearTimeout(waiter.timer);
       if (msg.error) waiter.reject(new Error(`${msg.error.message ?? 'CDP 错误'}（${msg.error.code ?? '?'}）`));
       else waiter.resolve(msg.result ?? {});
+      return;
+    }
+    const listener = listeners.get(msg.method);
+    if (listener) {
+      void Promise.resolve().then(() => listener(msg.params)).catch(() => close());
       return;
     }
     // 事件：留最近一批给诊断用（不消费，也不阻塞）
@@ -105,12 +116,13 @@ export async function connectCdp({ wsUrl, timeoutMs = DEFAULT_TIMEOUT_MS } = {})
       waiter.reject(new Error('CDP 已关闭'));
     }
     pending.clear();
+    listeners.clear();
     try {
       ws.close();
     } catch { /* 已经关了 */ }
   };
 
-  return { send, close, wsUrl: url, recentEvents: () => events.slice() };
+  return { send, close, wsUrl: url, onEvent, recentEvents: () => events.slice() };
 }
 
 /**
