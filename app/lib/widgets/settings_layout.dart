@@ -178,36 +178,47 @@ class _Navigation extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
         children: [
-          WindowDragArea(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                wide ? 16 : 6,
-                wide ? windowChromeHeaderHeight : insets.top,
-                wide ? 16 : insets.right + 6,
-                wide ? 22 : 0,
-              ),
-              child: SizedBox(
-                height: wide ? 54 : 48,
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context)
-                          .backButtonTooltip,
-                      icon: const Icon(LucideIcons.arrowLeft, size: 19),
-                      onPressed: () => Navigator.maybePop(context),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        s.t('settings.title'),
-                        style: wide
-                            ? Theme.of(context).textTheme.headlineSmall
-                            : Theme.of(context).textTheme.titleLarge,
+          // ★ 拖动区只能是标题和留白。刷新、返回和搜索按钮必须是它的兄弟节点，
+          // 否则双击按钮会被父节点判定为窗口最大化，单击也会等待双击超时。
+          SizedBox(
+            height: wide ? windowChromeHeaderHeight : insets.top,
+            child: const WindowDragArea(),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              wide ? 16 : 6,
+              0,
+              wide ? 16 : insets.right + 6,
+              wide ? 22 : 0,
+            ),
+            child: SizedBox(
+              height: wide ? 54 : 48,
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: MaterialLocalizations.of(context)
+                        .backButtonTooltip,
+                    icon: const Icon(LucideIcons.arrowLeft, size: 19),
+                    onPressed: () => Navigator.maybePop(context),
+                  ),
+                  Expanded(
+                    child: WindowDragArea(
+                      child: Container(
+                        alignment: Alignment.centerLeft,
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Text(
+                          s.t('settings.title'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: wide
+                              ? Theme.of(context).textTheme.headlineSmall
+                              : Theme.of(context).textTheme.titleLarge,
+                        ),
                       ),
                     ),
-                    _Refresh(onTap: refresh),
-                  ],
-                ),
+                  ),
+                  _Refresh(onTap: refresh),
+                ],
               ),
             ),
           ),
