@@ -222,6 +222,25 @@ await test('mergeGroupModels 拒绝非法档位映射', () => {
   assert.match(merged.error, /思考档位 turbo 不认识/);
 });
 
+await test('显式清空上游格式后重新加载仍用默认，保留用户提供的档位与原容量', () => {
+  const previous = [{ id: 'a', reasoning: true, thinkingFormat: 'openai',
+    thinkingLevelMap: { low: 'low' }, contextWindow: 128000, maxTokens: 4000 }];
+  const update = { id: 'a', reasoning: true, thinkingFormat: null, thinkingLevelMap: { high: 'high' } };
+  const saved = mergeGroupModels([update], {}, previous);
+  assert.equal(saved.error, undefined);
+  const disk = JSON.parse(JSON.stringify(saved.models));
+  const reopened = mergeGroupModels(disk, {}, disk).models[0];
+  assert.equal(reopened.reasoning, true);
+  assert.equal(Object.hasOwn(reopened, 'thinkingFormat'), false);
+  assert.deepEqual(reopened.thinkingLevelMap, { high: 'high' });
+  assert.equal(reopened.contextWindow, 128000);
+  assert.equal(reopened.maxTokens, 4000);
+  for (const value of ['', 'unknown', undefined]) {
+    const kept = normalizeThinking({ thinkingFormat: value }, previous[0]);
+    assert.equal(kept.thinkingFormat, 'openai');
+  }
+});
+
 await test('已有模型不传思考字段时保留原来的思考配置', () => {
   const previous = [
     {

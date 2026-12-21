@@ -317,6 +317,12 @@ ModelGroupModelsPayload buildModelCardModels(Iterable<ModelCardDraft> rows) {
         // 用户没动思考设置时回传已存那份；动过就提交用户的选择
         thinking: row.thinking.touched ? row.thinking : row.retainedThinking,
       );
+      // 省略字段会沿用旧格式，只有主动改回默认才发送重置信号。
+      if (row.thinking.enabled &&
+          row.thinking.format.isEmpty &&
+          row.retainedThinking.format.isNotEmpty) {
+        model['thinkingFormat'] = null;
+      }
       model['name'] = row.name.trim().isEmpty ? id : row.name.trim();
       models.add(model);
     } on FormatException catch (error) {

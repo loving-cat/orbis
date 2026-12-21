@@ -107,8 +107,7 @@ export function thinkingLevelMapError(value) {
  * 把用户输入 / 已存配置 / 格式预设合成一份完整的思考配置。
  *
  * 优先级：本次输入 > 同 id 已存配置 > 该格式的预设 > 不思考。
- * 空字符串（界面上的"留空"）**视同未提供**，这样用户在输入框里清空就等于回退默认，
- * 而不是把上游值写成空串。
+ * 省略、空字符串和未知格式沿用旧值。显式传入 thinkingFormat: null 才恢复默认格式。
  */
 export function normalizeThinking(src = {}, previous = {}) {
   const hasReasoning = own(src, 'reasoning');
@@ -116,13 +115,11 @@ export function normalizeThinking(src = {}, previous = {}) {
     ? Boolean(src.reasoning)
     : previous.reasoning ?? false;
 
-  const format =
-    normalizeFormat(src.thinkingFormat) ||
-    normalizeFormat(previous.thinkingFormat) ||
-    '';
+  const previousFormat = normalizeFormat(previous.thinkingFormat);
+  const resetFormat = own(src, 'thinkingFormat') && src.thinkingFormat === null;
+  const format = resetFormat ? '' : normalizeFormat(src.thinkingFormat) || previousFormat;
 
   // 用户显式给了映射就用它（允许只给几档）；否则回退到该格式的预设
-  const previousFormat = normalizeFormat(previous.thinkingFormat) || '';
   // 格式换了一一旧格式的映射对新格式无意义（比如 openai 没有 xhigh），
   // 必须重套预设，否则会静默少一档。
   const formatChanged = format !== '' && format !== previousFormat;

@@ -324,6 +324,36 @@ void main() {
         expect(model['thinkingLevelMap'], {'high': 'high', 'xhigh': 'max'});
       });
 
+      test('从指定格式切回默认时显式清空，单改容量则不改变上游格式', () {
+        final row = modelCardDrafts([
+          ModelSpec(
+            id: 'model-a',
+            reasoning: true,
+            thinkingFormat: 'openai',
+            thinkingLevelMap: const {'high': 'high'},
+          ),
+        ]).single;
+        final resized = row.copyWith(
+          capacity: const ModelCapacityInput(contextWindow: '256K'),
+        );
+        expect(
+          buildModelCardModels([resized]).models.single['thinkingFormat'],
+          'openai',
+        );
+        final edited = resized.copyWith(
+          thinking: row.thinking.copyWith(format: ''),
+        );
+        final model = buildModelCardModels([edited]).models.single;
+        expect(model, containsPair('thinkingFormat', null));
+        expect(model['reasoning'], isTrue);
+        expect(model['thinkingLevelMap'], {'high': 'high'});
+        final fresh = modelCardDrafts([ModelSpec(id: 'new', reasoning: true)]);
+        expect(
+          buildModelCardModels(fresh).models.single,
+          isNot(contains('thinkingFormat')),
+        );
+      });
+
       test('没动思考设置时回传已存配置，不会把思考能力清掉', () {
         final result = buildModelCardModels([
           const ModelCardDraft(
