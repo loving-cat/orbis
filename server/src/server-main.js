@@ -6,7 +6,7 @@ import { config, describeConfig } from './config.js';
 import { store } from './store.js';
 import { backfillProgressSenders } from './progress-migration.js';
 import { PiRunner } from './pi-runner.js';
-import { Pairing, lanAddresses } from './pairing.js';
+import { startPairing, lanAddresses } from './pairing.js';
 import { createHttpServer } from './http.js';
 import { createSiteRuntime } from './site-runtime.js';
 import { loadOrCreateKey } from './secrets.js';
@@ -227,12 +227,9 @@ async function main() {
   runner.taskCommands = createTaskCommands({ store, runner, taskRuns: store.taskRuns });
   // 探活结果 24 小时过期 —— 服务连跑几天也不会让「全员不可用」这种假结论冻在那儿
   if (config.autoProbe) runner.health?.startAutoRefresh();
-  const pairing = new Pairing();
-  pairing.onRotate = async (code) => {
-    log(`🔑 配对码已轮换：${code}`);
-    if (!config.staticToken) {
-      console.log(`  配对码 ${code}   网页版 ${pairing.snapshot().url}/pair`);
-    }
+  const pairing = startPairing(config);
+  if (pairing) pairing.onRotate = (code) => {
+    console.log(`  配对码 ${code}   网页版 ${pairing.snapshot().url}/pair`);
   };
 
   // 站点口令的加密密钥：只在本机数据目录，权限 0600，不进仓库。
@@ -454,7 +451,7 @@ async function main() {
     if (closing) return;
     closing = true;
     log(`${signal} → 收工`);
-    pairing.stop();
+    pairing?.stop();
     discovery?.close?.();
     try { tlsServer?.close(); } catch {}
     runner.grantGate.stop();

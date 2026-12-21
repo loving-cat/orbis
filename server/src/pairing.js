@@ -71,6 +71,11 @@ function pairingQr({ url, code, expiresAt, ttlMs }, { tls, tlsEnabled }) {
   return { size, bits: data.join('') };
 }
 
+/** 静态凭据模式不生成配对码，也没有后台轮换或日志回调。 */
+export function startPairing({ staticToken }) {
+  return staticToken ? null : new Pairing();
+}
+
 export class Pairing {
   constructor() {
     this.code = pairingCode();

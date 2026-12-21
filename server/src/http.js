@@ -503,10 +503,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         });
       }
 
-      // ---------- 连接请求（手机发起、电脑上点允许） ----------
-      //
-      // 和配对码一样是**未鉴权**入口（手机此时还没有 token），但比配对码多一道闸：
-      // 必须有人在电脑上点"允许"，token 才会发下来。
+      // 固定 token 禁止走配对旁路，包括申请、轮询和批准；保留 /api/pairing 状态查询。
+      if (config.staticToken && (pathname === '/api/pair' || pathname.startsWith('/api/pair/request'))) {
+        return fail(res, 403, 'PAIRING_DISABLED', '当前服务仅支持固定 token 连接');
+      }
       if (pathname === '/api/pair/request' && req.method === 'POST') {
         const body = await readBody(req);
         try {

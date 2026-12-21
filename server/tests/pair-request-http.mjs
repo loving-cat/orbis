@@ -136,6 +136,34 @@ await test('已经批过的请求再批一次 → 409（不会重复发设备）
   assert.equal(r.status, 409);
 });
 
+await test('静态 Token 模式禁止新建、轮询、批准以及直接换码，管理接口仍可用',async()=>{
+  const {config}=await import('../src/config.js');
+  const original=config.staticToken;
+  const token='fixed-for-test';
+  config.staticToken=token;
+  try {
+    const requestPath='/api/pair/request';
+    const post={method:'POST',body:{device:'sample',code:'invalid'}};
+    for (const path of ['/api/pair',requestPath,requestPath+'/'+requestId]){
+      const r=await call(path,{...post,token});
+      assert.equal(r.status,403,path);
+      assert.equal(r.body.code,'PAIRING_DISABLED');
+      assert.equal(r.body.token,undefined);
+    }
+    assert.equal((await call(requestPath+'/'+requestId)).status,403);
+    assert.equal((await call('/api/pair/requests',{token})).status,403);
+    assert.deepEqual((await call('/api/pairing',{token})).body,{static:true});
+    assert.equal((await call('/api/devices',{token})).status,200);
+  } finally {config.staticToken=original;}
+});
+
+await test('固定 Token 不创建配对定时器，普通模式可正常轮换',async()=>{
+  const pairing=await import('../src/pairing.js');
+  assert.equal(pairing.startPairing({staticToken:'configured'}),null);
+  const normal=pairing.startPairing({staticToken:''});
+  try { assert.ok(normal.timer); assert.ok(normal.verify(normal.code)); } finally {normal.stop();}
+});
+
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed} 通过 / ${failed} 失败`);
 server.close();
