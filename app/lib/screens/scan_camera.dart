@@ -4,6 +4,26 @@ import 'package:flutter/widgets.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+// 只传递固定分类，原生异常可能携带设备详情或调用栈。
+enum ScanFailure { permissionCheck, permissionDenied, scanner, camera, preview }
+
+ScanFailure _startFailure(Object? failure) {
+  if (failure is! MobileScannerException) return ScanFailure.scanner;
+  return switch (failure.errorCode) {
+    MobileScannerErrorCode.permissionDenied => ScanFailure.permissionDenied,
+    MobileScannerErrorCode.unsupported => ScanFailure.camera,
+    MobileScannerErrorCode.genericError => switch (failure.errorDetails?.code) {
+      'MOBILE_SCANNER_CAMERA_ERROR' => ScanFailure.camera,
+      'MOBILE_SCANNER_CAMERA_PERMISSION_REQUEST_PENDING' =>
+        ScanFailure.permissionCheck,
+      // Flutter 的原生初始化异常使用 error，插件也会将其归为 genericError。
+      'error' => ScanFailure.scanner,
+      _ => ScanFailure.camera,
+    },
+    _ => ScanFailure.scanner,
+  };
+}
+
 /// 扫码页传入外部控制器时，mobile_scanner 不负责监听应用生命周期。
 class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
   final controller = MobileScannerController(
@@ -13,7 +33,7 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
   );
 
   PermissionStatus? permission;
-  MobileScannerErrorCode? error;
+  ScanFailure? error;
   bool slow = false;
   Timer? _timer;
   bool _closed = false;
@@ -38,6 +58,7 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
       !_closed &&
       error == null &&
       controller.value.isRunning &&
+      controller.value.size.isFinite &&
       !controller.value.size.isEmpty;
 
   void attach() {
@@ -78,7 +99,7 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
       // 系统没有可打开的设置页时仍可手动配对。
     }
     if (_closed) return;
-    error = MobileScannerErrorCode.permissionDenied;
+    error = ScanFailure.permissionDenied;
     notifyListeners();
   }
 
@@ -86,6 +107,7 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
     if (_closed || !_active) return;
     final generation = ++_generation;
     bool current() => !_closed && _active && generation == _generation;
+    permission = null;
     error = null;
     slow = false;
     _timer?.cancel();
@@ -114,11 +136,17 @@ class ScanCamera extends ChangeNotifier with WidgetsBindingObserver {
         if (!current()) return;
         // 插件把一部分启动异常放在 state 里，start() 本身会正常返回。
         final value = controller.value;
-        if (!value.isRunning || value.size.isEmpty || value.error != null) {
-          error = value.error?.errorCode ?? MobileScannerErrorCode.genericError;
+        if (!value.isRunning || value.error != null) {
+          error = _startFailure(value.error);
+        } else if (value.size.isEmpty || !value.size.isFinite) {
+          error = ScanFailure.preview;
         }
-      } catch (_) {
-        if (current()) error = MobileScannerErrorCode.genericError;
+      } catch (failure) {
+        if (current()) {
+          error = permission == null
+              ? ScanFailure.permissionCheck
+              : _startFailure(failure);
+        }
       } finally {
         if (current()) {
           _timer?.cancel();

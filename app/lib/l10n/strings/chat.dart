@@ -224,8 +224,6 @@ const areaChat = StringArea(
     'pair.retry': '重新请求',
     'pair.failed': '授权已经被取走了，重新请求一次',
     'pair.approvedConnecting': '已允许，正在连接…',
-
-
     // ---- 扫码 ----
     'scan.permPermanentlyDenied':
         '扫码要用相机。\n你之前拒绝过两次，系统不再弹窗了 ——\n去设置里把 Orbis 的相机权限打开。',
@@ -233,12 +231,14 @@ const areaChat = StringArea(
     'scan.openSettings': '去系统设置',
     'scan.allowCamera': '允许使用相机',
     'scan.manualInstead': '不用扫码，手动填地址和配对码',
-    'scan.cameraSlow': '相机启动较慢，请检查是否被其他应用占用。',
+    'scan.cameraSlow': '相机仍在启动，你也可以手动配对。',
     'scan.cameraStarting': '正在启动相机…',
     'scan.firstUseHint': '第一次用会弹一个相机权限，点「允许」',
     'scan.errorPermission': '没拿到相机权限。\n去「系统设置 → 应用 → Orbis → 权限」里打开相机，再回来点重试。',
-    'scan.errorUnsupported': '这台设备不支持扫码。',
-    'scan.errorGeneric': '相机打不开：{error}',
+    'scan.errorPermissionCheck': '无法检查相机权限，请重试。',
+    'scan.errorScanner': '扫码组件未能启动，请重试或手动配对。',
+    'scan.errorCamera': '无法启动相机，请重试或手动配对。',
+    'scan.errorPreview': '无法显示相机预览，请重试或手动配对。',
     'scan.alignHint': '对准电脑上「设置 → 连接」里的二维码',
     'scan.flash': '切换手电筒',
     'scan.invalidCode': '二维码无效或已过期，请刷新电脑上的配对码',
@@ -486,8 +486,6 @@ const areaChat = StringArea(
     'pair.retry': 'Ask again',
     'pair.failed': 'That approval was already used - ask again',
     'pair.approvedConnecting': 'Approved, connecting…',
-
-
     // ---- Scanning ----
     'scan.permPermanentlyDenied': 'Scanning needs the camera.\nYou denied it twice, so the system no longer asks —\nallow camera access for Orbis in Settings.',
     'scan.permNeeded': 'Scanning needs the camera.\nWithout permission you cannot scan (you can still type the address and code by hand).',
@@ -498,8 +496,10 @@ const areaChat = StringArea(
     'scan.cameraStarting': 'Starting the camera…',
     'scan.firstUseHint': 'The first time, allow the camera permission prompt',
     'scan.errorPermission': 'No camera permission.\nAllow the camera in System Settings → Apps → Orbis → Permissions, then come back and retry.',
-    'scan.errorUnsupported': 'This device does not support scanning.',
-    'scan.errorGeneric': 'Cannot open the camera: {error}',
+    'scan.errorPermissionCheck': 'Could not check camera access. Please try again.',
+    'scan.errorScanner': 'Could not start the scanner. Try again or pair manually.',
+    'scan.errorCamera': 'Could not start the camera. Try again or pair manually.',
+    'scan.errorPreview': 'Could not show the camera preview. Try again or pair manually.',
     'scan.alignHint': 'Scan the QR code in Settings → Connect on your computer',
     'scan.flash': 'Toggle flashlight',
     'scan.invalidCode': 'Invalid or expired QR code. Refresh it on your computer.',

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:pi_bot/l10n/l10n.dart';
 import 'package:pi_bot/screens/scan_screen.dart';
 import 'package:pi_bot/theme.dart';
 
@@ -15,17 +16,23 @@ void main() {
   late PermissionStatus status;
   late List<String> calls;
   Completer<void>? pending;
-  bool fail = false;
+  String? startError;
+  bool permissionFailure = false;
+  bool emptyPreview = false;
   bool torchFails = false;
   Completer<void>? stopping;
 
-  Future<void> show(WidgetTester tester) async {
+  Future<void> show(
+    WidgetTester tester, {
+    AppLanguage language = AppLanguage.zh,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(event, (call) async => null);
     messenger.setMockMethodCallHandler(permissions, (call) async {
       calls.add(call.method);
+      if (permissionFailure) throw PlatformException(code: 'permission_probe');
       return switch (call.method) {
         'checkPermissionStatus' => status.index,
         'requestPermissions' => {Permission.camera.value: status.index},
@@ -41,19 +48,30 @@ void main() {
       if (call.method == 'toggleTorch' && torchFails)
         throw PlatformException(code: 'gone');
       if (call.method == 'start') {
-        if (fail) throw PlatformException(code: 'cameraError');
+        if (startError != null) {
+          throw PlatformException(
+            code: startError!,
+            message: 'Attempt to invoke virtual method on a null object reference',
+            details: 'private trace',
+          );
+        }
         if (pending != null) await pending!.future;
         return {
           'textureId': 1,
           'numberOfCameras': 2,
           'currentTorchState': 0,
-          'size': {'width': 480.0, 'height': 640.0},
+          'size': {'width': emptyPreview ? 0.0 : 480.0, 'height': 640.0},
         };
       }
       return null;
     });
+    final locale = LocaleController(initial: language);
+    addTearDown(locale.dispose);
     await tester.pumpWidget(
-      MaterialApp(theme: PB.theme(), home: const ScanScreen()),
+      L10n(
+        controller: locale,
+        child: MaterialApp(theme: PB.theme(), home: const ScanScreen()),
+      ),
     );
     await tester.pump();
     await tester.pump();
@@ -69,7 +87,9 @@ void main() {
     calls = [];
     status = PermissionStatus.granted;
     pending = null;
-    fail = false;
+    startError = null;
+    permissionFailure = false;
+    emptyPreview = false;
     torchFails = false;
     stopping = null;
   });
@@ -169,15 +189,66 @@ void main() {
   });
 
   testWidgets('原生初始化失败可重试，成功后移除错误提示', (tester) async {
-    fail = true;
+    startError = 'error';
     await show(tester);
+    expect(find.textContaining('扫码组件未能启动'), findsOneWidget);
+    expect(find.textContaining('genericError'), findsNothing);
+    expect(find.textContaining('null object'), findsNothing);
+    expect(find.textContaining('private trace'), findsNothing);
+    expect(find.text('不用扫码，手动填地址和配对码').hitTestable(), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
-    fail = false;
+    startError = null;
     await tester.tap(find.text('重试'));
     await tester.pump();
     await tester.pump();
     expect(find.byType(Texture), findsOneWidget);
     expect(find.text('重试'), findsNothing);
+  });
+
+  testWidgets('权限查询失败不冒充用户拒绝，不启动预览，重试重新检查', (tester) async {
+    permissionFailure = true;
+    await show(tester);
+    expect(find.textContaining('无法检查相机权限'), findsOneWidget);
+    expect(find.text('允许使用相机'), findsNothing);
+    expect(find.text('去系统设置'), findsNothing);
+    expect(calls, isNot(contains('start')));
+    expect(find.text('不用扫码，手动填地址和配对码').hitTestable(), findsOneWidget);
+    permissionFailure = false;
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    expect(find.byType(Texture), findsOneWidget);
+  });
+
+  testWidgets('插件明确拒绝相机权限时提供系统设置入口', (tester) async {
+    startError = 'MOBILE_SCANNER_CAMERA_PERMISSION_DENIED';
+    await show(tester);
+    expect(find.text('去系统设置'), findsOneWidget);
+    await tester.tap(find.text('去系统设置'));
+    await tester.pump();
+    expect(calls.last, 'openAppSettings');
+  });
+
+  testWidgets('相机原生启动失败使用英文提示，不回显错误码和原生信息', (tester) async {
+    startError = 'MOBILE_SCANNER_CAMERA_ERROR';
+    await show(tester, language: AppLanguage.en);
+    expect(find.textContaining('Could not start the camera'), findsOneWidget);
+    expect(find.textContaining('genericError'), findsNothing);
+    expect(find.textContaining('null object'), findsNothing);
+    expect(find.textContaining('private trace'), findsNothing);
+    expect(find.textContaining('enter the address and code manually').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('预览尺寸无效时重试先停用原生相机', (tester) async {
+    emptyPreview = true;
+    await show(tester);
+    expect(find.textContaining('无法显示相机预览'), findsOneWidget);
+    expect(find.text('不用扫码，手动填地址和配对码').hitTestable(), findsOneWidget);
+    emptyPreview = false;
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    await tester.pump();
+    expect(calls, containsAllInOrder(['start', 'stop', 'start']));
+    expect(find.byType(Texture), findsOneWidget);
   });
 
   test('扫码协议拒绝非配对数据和不完整地址，不复用旧凭据', () {

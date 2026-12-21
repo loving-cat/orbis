@@ -248,13 +248,16 @@ class _ScanScreenState extends State<ScanScreen> {
     final denied =
         permission != null && !permission.isGranted && !permission.isLimited;
     final settings =
+        _camera.error == ScanFailure.permissionDenied ||
         permission?.isPermanentlyDenied == true ||
         permission?.isRestricted == true;
     final failed = denied || _camera.error != null;
     final message = switch (_camera.error) {
-      MobileScannerErrorCode.permissionDenied => s.t('scan.errorPermission'),
-      MobileScannerErrorCode.unsupported => s.t('scan.errorUnsupported'),
-      final code? => s.tf('scan.errorGeneric', {'error': code.name}),
+      ScanFailure.permissionDenied => s.t('scan.errorPermission'),
+      ScanFailure.permissionCheck => s.t('scan.errorPermissionCheck'),
+      ScanFailure.scanner => s.t('scan.errorScanner'),
+      ScanFailure.camera => s.t('scan.errorCamera'),
+      ScanFailure.preview => s.t('scan.errorPreview'),
       null when denied => s.t(
         settings ? 'scan.permPermanentlyDenied' : 'scan.permNeeded',
       ),
