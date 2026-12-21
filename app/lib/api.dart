@@ -471,10 +471,9 @@ class Api {
     return body;
   }
 
-  String get wsUrl {
-    final ws = baseUrl
-        .replaceFirst('http://', 'ws://')
-        .replaceFirst('https://', 'wss://');
-    return '$ws/ws?token=${Uri.encodeQueryComponent(token ?? '')}';
+  Uri get socketUri {
+    final base = Uri.parse(baseUrl);
+    return Uri(scheme: base.scheme == 'https' ? 'wss' : 'ws', host: base.host,
+        port: base.hasPort ? base.port : null, path: '${base.path}/ws');
   }
 }

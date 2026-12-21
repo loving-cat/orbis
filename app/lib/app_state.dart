@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
+import 'server_socket.dart';
 
 import 'api.dart';
 import 'request_outbox.dart';
@@ -820,7 +820,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  WebSocketChannel? _channel;
+  ServerSocketConnection? _channel;
   StreamSubscription<dynamic>? _sub;
   Timer? _reconnectTimer;
   Timer? _pingWatchTimer;
@@ -3001,7 +3001,7 @@ class AppState extends ChangeNotifier {
     link = LinkState.connecting;
     _notify();
     try {
-      final channel = WebSocketChannel.connect(Uri.parse(client.wsUrl));
+      final channel = ServerSocketConnection.connect(client, serverFingerprint);
       _channel = channel;
       _presence?.dispose();
       _presence = PresenceReporter(send: (p) { if (identical(_channel, channel)) channel.sink.add(jsonEncode(p)); }, onActivate: refreshVisibleRoom, initialVisible: _visible, initialRoomId: _openRoomId, initialSupported: false);
@@ -3009,12 +3009,12 @@ class AppState extends ChangeNotifier {
         (raw) {
           if (identical(api, client) && identical(_channel, channel)) _onFrame(raw);
         },
-        onError: (Object err) { if (identical(_channel, channel)) _onClosed('$err'); },
+        onError: (Object err) { if (identical(_channel, channel)) _onClosed(serverSocketError(err)); },
         onDone: () { if (identical(_channel, channel)) _onClosed('连接已断开'); },
         cancelOnError: true,
       );
     } catch (err) {
-      _onClosed('$err');
+      _onClosed(serverSocketError(err));
     }
   }
 
@@ -3962,9 +3962,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _onClosed(String reason) {
-    _roomPreviewReads.clear();
-    _channel = null;
-    _sub = null;
+    disconnect(keepConfig: true);
     if (_disposed) return;
     link = LinkState.offline;
     if (reason.isNotEmpty && !reason.contains('连接已断开')) lastError = reason;
@@ -3991,12 +3989,11 @@ class AppState extends ChangeNotifier {
     _reconnectTimer = null;
     _pingWatchTimer?.cancel();
     _pingWatchTimer = null;
-    _sub?.cancel();
-    _sub = null;
-    try {
-      _channel?.sink.close();
-    } catch (_) {}
+    final channel = _channel;
     _channel = null;
+    unawaited(_sub?.cancel());
+    _sub = null;
+    channel?.close();
     _presence?.dispose();
     _presence = null;
     if (!keepConfig) {

@@ -13,9 +13,8 @@ import 'package:flutter/foundation.dart';
 /// 这里必须**逐字节相等**，换一张证书就立刻连不上。dnS 名/IP 的校验交给
 /// Dart 自己（服务端证书的 SAN 里写了每个局域网 IP）。
 ///
-/// 用 [HttpOverrides.global] 的全局钩子而不是给每个请求塞 client：
-/// `package:http`、WebSocket、`Image.network` 走的都是 `dart:io` 的 HttpClient，
-/// 一个全局覆盖能把它们一起管住 —— 漏掉任何一条都会在密文链路上留下明文的口子。
+/// 为 HTTP 请求安装当前连接的指纹。WebSocket 默认会复用首次握手的客户端，
+/// 因此每次建立实时连接都由 server_socket.dart 单独绑定指纹。
 class FingerprintPin extends HttpOverrides {
   FingerprintPin(this.fingerprint);
 

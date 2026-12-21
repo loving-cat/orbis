@@ -35,6 +35,15 @@ Future<String?> _serverDefaultDataDir() async {
   }
 }
 
+// 此用例只验证 connectLocal 选中的文件。Flutter 的假 HTTP 响应无法升级为
+// WebSocket，真实的握手和切服回归在 socket_connection_test.dart 里用回环服务验证。
+class _DirectoryProbe extends AppState {
+  bool requested = false;
+
+  @override
+  void connect() => requested = true;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -44,7 +53,7 @@ void main() {
       return;
     }
     SharedPreferences.setMockInitialValues({});
-    final state = AppState();
+    final state = _DirectoryProbe();
     addTearDown(state.dispose);
 
     // 私有方法，只有同库可见；这里通过公开行为验证：
@@ -74,6 +83,7 @@ void main() {
     // 然后去候选目录里找 token。这里不打网络，直接看它有没有把
     // localToken 填上 —— 用不到服务的接口。
     await state.connectLocal(url: 'http://127.0.0.1:1');
+    expect(state.requested, isTrue);
     expect(
       state.localToken,
       probe,
