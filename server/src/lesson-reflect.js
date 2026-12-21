@@ -36,6 +36,7 @@ import { readBrandEnv } from './brand.js';
 import { store as defaultStore } from './store.js';
 import { log } from './util.js';
 import { resolveModelFamilyForModel, selectLessonCatalog } from './lessons.js';
+import { MODEL_IDENTITY_EXTENSION } from './session-loader.js';
 import {
   REFLECT_SYSTEM,
   REFLECT_MAX_CHARS,
@@ -235,6 +236,7 @@ export function createLessonReflector({ runner, logFn = log, config: scopedConfi
         noPromptTemplates: true,
         noThemes: true,
         noContextFiles: true,
+        extensionFactories: [MODEL_IDENTITY_EXTENSION],
         systemPrompt,
       });
       // ★ 传入的 loader 不会被 createAgentSession 代为 reload：不 reload 的话

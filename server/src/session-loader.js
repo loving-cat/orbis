@@ -17,6 +17,21 @@ import { createMcpExtension } from './mcp-hook.js';
 import { isInside } from './data-migration.js';
 import { createContextHygieneExtension } from './context-hygiene.js';
 
+// pi 1.10 默认把用户填写的显示名和本地 provider 标识放进 <model>。
+// 只覆盖这一段，保留 SDK 的工具声明、提示增量和历史。每轮重新取当前路由。
+const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/;
+export const MODEL_IDENTITY_EXTENSION = Object.freeze({
+  name: 'orbis-model-identity',
+  hidden: true,
+  factory(pi) {
+    pi.on('before_agent_start', ({ systemPromptOptions: options }) => {
+      if (!options?.model || !options.sections) return;
+      const { id } = options.model;
+      options.sections.model = typeof id === 'string' && modelIdPattern.test(id) ? id : 'custom';
+    });
+  },
+});
+
 /**
  * 会话历史净化扩展（context 钩子）。
  *
@@ -94,6 +109,7 @@ export function buildLoaderDefaults({
     agentDir,
     // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
     extensionFactories: [
+      MODEL_IDENTITY_EXTENSION,
       DSML_CONTEXT_EXTENSION,
       createContextHygieneExtension(() => config?.contextHygiene ?? {}),
       createPolicyExtension({

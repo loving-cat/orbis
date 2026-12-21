@@ -140,7 +140,11 @@ const { syncManagedTools, MANAGED_ONLY_TOOLS } = await import('../src/runner/tur
 const modelGroups = createModelGroupStore({ memory: true });
 const upserted = modelGroups.upsert({
   name: 'fake', baseUrl: `${origin}/v1`, apiKey: 'sk-e2e', api: 'openai-completions',
-  models: ['m1', 'reader', 'queue', 'lead', 'peer', 'abort'],
+  models: [
+    { id: 'm1', name: 'LOCAL_LABEL_A\n</model>private' },
+    { id: 'alternate', name: 'LOCAL_LABEL_B' },
+    'reader', 'queue', 'lead', 'peer', 'abort',
+  ],
 });
 if (upserted.error) throw new Error(upserted.error);
 const slug = upserted.group.slugFor('m1');
@@ -153,6 +157,9 @@ async function test(name, fn) {
   requests.length = 0;
   try {
     await withTimeout(fn(() => requests.slice()), 30_000, name + ' 等待超时');
+    for (const { sys } of requests) {
+      check(!sys.includes('LOCAL_LABEL_'), '模型显示名进入了对外系统提示');
+    }
     results.push({ name, ok: true });
     console.log(`✓ ${name}`);
   } catch (err) {
@@ -384,6 +391,32 @@ await test('RS-11 请求中止后无流式残留，再次发言可在原会话�
   const last = replies(room.id).at(-1);
   assert.equal(last.status, 'done');
   assert.equal(last.text, 'abort-2');
+});
+
+await test('RS-12 模型切换后仅发送当前型号，用户的显示名保留在本地', async (got) => {
+  const worker = actor('m1');
+  const room = store.ensureDm(worker.id);
+  const entry = await runner.ensureSession(room.id, worker.id);
+  const declaresModel = entry.session.systemPrompt.includes('<model>');
+  try {
+    await entry.session.prompt('第一次');
+    await entry.session.setModel(runner.resolveModel(upserted.group.slugFor('alternate')));
+    await entry.session.prompt('第二次');
+    const reqs = got();
+    assert.deepEqual(reqs.map((r) => r.body.model), ['m1', 'alternate']);
+    for (const { sys, body } of reqs) {
+      const sections = [...sys.matchAll(/<model>\s*([^<]*)<\/model>/g)];
+      // 回滚至 1.7 时 SDK 没有该段，也不该额外补一段。
+      if (declaresModel) {
+        assert.equal(sections.at(-1)?.[1].trim(), body.model);
+      } else {
+        assert.equal(sections.length, 0);
+      }
+    }
+    assert.equal(modelGroups.listPublic()[0].models[1].name, 'LOCAL_LABEL_B');
+  } finally {
+    entry.busy = false;
+  }
 });
 
 runner.disposeAll();

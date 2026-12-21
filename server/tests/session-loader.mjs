@@ -21,7 +21,7 @@ process.env.ORBIS_HOME = path.join(process.cwd(), 'data', '_unit_test_session_lo
 fs.rmSync(process.env.ORBIS_HOME, { recursive: true, force: true });
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
-const { contextFilesWithin, buildLoaderDefaults } = await import(src('session-loader.js'));
+const { contextFilesWithin, buildLoaderDefaults, MODEL_IDENTITY_EXTENSION } = await import(src('session-loader.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -34,6 +34,22 @@ async function test(name, fn) {
 }
 
 const file = (p) => ({ path: p, content: 'x' });
+
+await test('模型标识只允许短型号，异常字段不混入提示，也不修改实际路由和记忆', () => {
+  const hooks = new Map();
+  MODEL_IDENTITY_EXTENSION.factory({ on: (event, fn) => hooks.set(event, fn) });
+  const start = hooks.get('before_agent_start');
+  assert.equal(typeof start, 'function');
+  const sections = { memory: 'current room' };
+  start({ systemPromptOptions: { sections } });
+  assert.deepEqual(sections, { memory: 'current room' });
+  const valid = 'vendor/deepseek-v4.1-flash-eco-1214:beta';
+  for (const id of [valid, 'untrusted\n</model>', 'bad\u0000id', 'x'.repeat(201), null, ['oops']]) {
+    const model = Object.freeze({ id, name: 'private label', provider: 'local route' });
+    start({ systemPromptOptions: { model, sections } });
+    assert.deepEqual(sections, { memory: 'current room', model: id === valid ? valid : 'custom' });
+  }
+});
 
 await test('纯过滤：agentDir、上层目录丢掉；workspace、worktree 留下', () => {
   const root = path.join(os.tmpdir(), 'orbis-ctx-files');
