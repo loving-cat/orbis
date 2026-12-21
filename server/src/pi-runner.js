@@ -74,17 +74,16 @@ import {
   clearPendingGroupDispatches,
 } from './runner/group-dispatch.js';
 import { executeTurn } from './runner/turn-executor.js';
+import { cancelPrivateLogin, resumePrivateLogin } from './private-login.js';
 
 export class PiRunner {
   static MEMORY_WINDOW = MEMORY_WINDOW;
   static TARGET_RECENT_TOKENS = TARGET_RECENT_TOKENS;
   static COMPACT_PROMPT = COMPACT_PROMPT;
-
   /** @see planCompaction */
   static planCompaction(args) { return planCompaction(args); }
 
   #onBusEvent = null;
-
   constructor(opts = {}) {
     this.config = opts.config ?? defaultConfig;
     this.store = opts.store ?? defaultStore;
@@ -674,8 +673,8 @@ export class PiRunner {
   }
 
   async resumeAfterApproval(approval) {
-    // 上次 terminate 留下的 aborting 会把这个房间判成"仍在取消"，用户批了也跑不动
-    if (approval?.roomId) this.aborting.delete(approval.roomId);
+    if (approval?.tool === 'browser_login') return resumePrivateLogin(this, approval, resumeApprovalInRunner);
+    if (approval?.roomId) this.aborting.delete(approval.roomId); // 普通审批可清理上次 terminate 残留
     return resumeApprovalInRunner(this, approval);
   }
 
@@ -737,6 +736,7 @@ export class PiRunner {
   async abort(roomId, { scope = 'all' } = {}) {
     const cleanScope = scope === 'work' || scope === 'talk' ? scope : 'all';
     if (cleanScope !== 'talk') {
+      cancelPrivateLogin(this.store, roomId);
       this.directDeliveryEpochs.set(roomId, (this.directDeliveryEpochs.get(roomId) ?? 0) + 1);
       this.roundQueue.delete(roomId);
       clearPendingGroupDispatches(this, roomId);
