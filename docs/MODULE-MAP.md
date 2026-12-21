@@ -323,7 +323,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（236 个文件）
+### 客户端 `app/lib`（237 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -416,6 +416,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/screens/migration_gate.dart` | 「数据还没迁移」的阻断页 |
 | `app/lib/screens/pair_screen.dart` | /// 手机端：广播发现的附近主机 |
 | `app/lib/screens/rooms_screen.dart` | /// 宽屏分栏里当左栏用：点会话不跳页，交给 onSelect |
+| `app/lib/screens/scan_camera.dart` | 扫码页传入外部控制器时，mobile_scanner 不负责监听应用生命周期 |
 | `app/lib/screens/scan_screen.dart` | 扫出来的配对信息 |
 | `app/lib/screens/settings_screen.dart` | 设置页 |
 | `app/lib/server/health_client.dart` | 启动器和端口探测共用的健康检查请求，统一超时、正文上限和连接清理 |

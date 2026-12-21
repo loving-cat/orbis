@@ -187,7 +187,7 @@ const areaChat = StringArea(
 
     // ---- 配对 ----
     'pair.tagline': '连上你自己的 Orbis',
-    'pair.orManual': '或者手动填',
+    'pair.orManual': '或选择其他方式',
     'pair.serverUrl': '服务器地址',
     'pair.codeLabel': '6 位配对码',
     'pair.deviceName': '这台手机的名字',
@@ -199,7 +199,7 @@ const areaChat = StringArea(
     'pair.step2Sample': 'http://192.168.1.100:8787  (以太网)\n★ 配对码：482913',
     'pair.step3': '手机和电脑连同一个 WiFi，把上面两行填进来',
     'pair.hint': '地址和配对码在电脑终端里，也可以在浏览器打开\nhttp://<你的IP>:8787/pair 查看。',
-    'pair.scanTitle': '配对连接',
+    'pair.scanTitle': '扫码连接',
     'pair.recommended': '推荐',
     'pair.modeCode': '配对码',
     'pair.modeToken': '固定 token',
@@ -233,14 +233,16 @@ const areaChat = StringArea(
     'scan.openSettings': '去系统设置',
     'scan.allowCamera': '允许使用相机',
     'scan.manualInstead': '不用扫码，手动填地址和配对码',
-    'scan.cameraSlow': '相机还没起来…',
+    'scan.cameraSlow': '相机启动较慢，请检查是否被其他应用占用。',
     'scan.cameraStarting': '正在启动相机…',
     'scan.firstUseHint': '第一次用会弹一个相机权限，点「允许」',
     'scan.errorPermission': '没拿到相机权限。\n去「系统设置 → 应用 → Orbis → 权限」里打开相机，再回来点重试。',
     'scan.errorUnsupported': '这台设备不支持扫码。',
     'scan.errorGeneric': '相机打不开：{error}',
-    'scan.alignHint': '对准电脑终端里那个二维码',
-    'scan.manualHint': '扫不了？在电脑端「设置 → 远程连接」里有配对码，回上一页手动填',
+    'scan.alignHint': '对准电脑上「设置 → 连接」里的二维码',
+    'scan.flash': '切换手电筒',
+    'scan.invalidCode': '二维码无效或已过期，请刷新电脑上的配对码',
+    'scan.manualHint': '电脑端「设置 → 连接」里有配对码，可返回手动填写',
 
     // ---- 本机服务端兜底页 ----
     'host.connected': '连上了',
@@ -260,7 +262,7 @@ const areaChat = StringArea(
     'host.startingShort': '正在启动…',
     'host.restartPaused': '重新启动服务端（自动重试已暂停）',
     'host.restart': '重新启动服务端',
-    'host.pairPhoneHint': '要把手机接进来？去「设置 → 远程连接」，扫一下二维码就行，这里不用填。',
+    'host.pairPhoneHint': '要把手机接进来？去「设置 → 连接」，用手机扫一下二维码即可。',
   },
   en: {
     // ---- Conversation list ----
@@ -446,7 +448,7 @@ const areaChat = StringArea(
 
     // ---- Pairing ----
     'pair.tagline': 'Connect to your own Orbis',
-    'pair.orManual': 'or fill it in manually',
+    'pair.orManual': 'or connect another way',
     'pair.serverUrl': 'Server address',
     'pair.codeLabel': '6-digit pairing code',
     'pair.deviceName': 'Name for this phone',
@@ -498,8 +500,10 @@ const areaChat = StringArea(
     'scan.errorPermission': 'No camera permission.\nAllow the camera in System Settings → Apps → Orbis → Permissions, then come back and retry.',
     'scan.errorUnsupported': 'This device does not support scanning.',
     'scan.errorGeneric': 'Cannot open the camera: {error}',
-    'scan.alignHint': 'Point at the QR code in the terminal on your computer',
-    'scan.manualHint': 'Cannot scan? The pairing code is under Settings → Remote access on the computer — go back and enter it by hand.',
+    'scan.alignHint': 'Scan the QR code in Settings → Connect on your computer',
+    'scan.flash': 'Toggle flashlight',
+    'scan.invalidCode': 'Invalid or expired QR code. Refresh it on your computer.',
+    'scan.manualHint': 'Find the pairing code under Settings → Connect on your computer.',
 
     // ---- Host server fallback ----
     'host.connected': 'Connected',
@@ -519,6 +523,6 @@ const areaChat = StringArea(
     'host.startingShort': 'Starting…',
     'host.restartPaused': 'Restart the server (auto-retry paused)',
     'host.restart': 'Restart the server',
-    'host.pairPhoneHint': 'Want to connect your phone? Open Settings → Remote access and scan the QR code — nothing to fill in here.',
+    'host.pairPhoneHint': 'Open Settings → Connect and scan the QR code with your phone.',
   },
 );

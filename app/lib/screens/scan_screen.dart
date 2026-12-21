@@ -1,56 +1,95 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../l10n/l10n.dart';
 import '../theme.dart';
+import 'scan_camera.dart';
 
-import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-/// 扫出来的配对信息
+/// 扫出来的配对信息。裸码只能填表，不能和先前选择的主机自动组合。
 class PairPayload {
-  const PairPayload({this.url, this.code});
+  const PairPayload({
+    this.url,
+    this.code,
+    this.fingerprint = '',
+    this.direct = false,
+  });
 
   final String? url;
   final String? code;
-
-  bool get isEmpty =>
-      (url == null || url!.isEmpty) && (code == null || code!.isEmpty);
+  final String fingerprint;
+  final bool direct;
+  bool get isEmpty => code == null;
 }
 
-/// 解析二维码内容，兼容三种写法：
-///   1. 服务端打印的 JSON：{"v":1,"url":"http://192.168.1.100:8787","code":"482913"}
-///   2. 网页地址：http://192.168.1.100:8787/#pair?code=482913
-///   3. 光秃秃一个 6 位配对码
+final _digits = RegExp(r'^[0-9]{6}$');
+final _sha256 = RegExp(r'^[0-9a-fA-F]{64}$');
+final _invalid = RegExp(r'[\s\\\x00-\x1f]');
+
+/// 接受 Orbis v1、旧配对链接及独立六位码。丢弃其它二维码和过期数据。
 PairPayload parsePairPayload(String raw) {
+  const empty = PairPayload();
+  if (raw.length > 2048) return empty;
   final text = raw.trim();
-  if (text.isEmpty) return const PairPayload();
-
-  if (text.startsWith('{')) {
-    try {
-      final json = jsonDecode(text) as Map<String, dynamic>;
-      return PairPayload(
-        url: json['url']?.toString(),
-        code: json['code']?.toString(),
-      );
-    } catch (_) {
-      /* 落到下面继续试 */
+  if (_digits.hasMatch(text)) return PairPayload(code: text);
+  try {
+    final json = text.startsWith('{') ? jsonDecode(text) : null;
+    if (json != null && json is! Map) return empty;
+    final data = json as Map?;
+    final target = data == null ? text : data['url'];
+    if (target is! String || _invalid.hasMatch(target)) return empty;
+    final uri = Uri.tryParse(target);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        !(uri.isScheme('http') || uri.isScheme('https')) ||
+        uri.host.isEmpty ||
+        uri.host == 'localhost' ||
+        uri.host.startsWith('127.') ||
+        uri.host == '0.0.0.0' ||
+        uri.host == '::1' ||
+        uri.host.contains('%') ||
+        uri.port <= 0 ||
+        uri.port > 65535 ||
+        uri.userInfo.isNotEmpty) {
+      return empty;
     }
-  }
-
-  final uri = Uri.tryParse(text);
-  if (uri != null && uri.hasAuthority && uri.queryParameters['code'] != null) {
+    if (data == null) {
+      if (!const ['', '/', '/pair'].contains(uri.path)) return empty;
+      final link = uri.fragment.startsWith('pair?')
+          ? Uri.parse(uri.fragment)
+          : uri;
+      final codes = link.queryParametersAll['code'];
+      if (codes == null || codes.length != 1 || !_digits.hasMatch(codes.single))
+        return empty;
+      return PairPayload(url: uri.origin, code: codes.single);
+    }
+    if (uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/'))
+      return empty;
+    if (data.containsKey('v') && data['v'] != 1) return empty;
+    final expires = data['expiresAt'];
+    if (data.containsKey('expiresAt') &&
+        (expires is! int || expires <= DateTime.now().millisecondsSinceEpoch))
+      return empty;
+    final pin = data['fingerprint'];
+    if (data.containsKey('fingerprint') &&
+        (pin is! String || !_sha256.hasMatch(pin) || !uri.isScheme('https')))
+      return empty;
+    final code = data['code'];
+    if (code is! String || !_digits.hasMatch(code)) return empty;
     return PairPayload(
-      url: '${uri.scheme}://${uri.authority}',
-      code: uri.queryParameters['code'],
+      url: uri.origin,
+      code: code,
+      fingerprint: (pin as String?)?.toLowerCase() ?? '',
+      direct: data['v'] == 1,
     );
+  } on FormatException {
+    return empty;
   }
-
-  if (RegExp(r'^\d{4,8}$').hasMatch(text)) return PairPayload(code: text);
-  return const PairPayload();
 }
 
 class ScanScreen extends StatefulWidget {
@@ -61,362 +100,214 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
-  final MobileScannerController _controller = MobileScannerController(
-    detectionSpeed: DetectionSpeed.noDuplicates,
-    formats: const [BarcodeFormat.qrCode],
-    // 预览分辨率别开太大，低端机上启动更快
-    cameraResolution: const Size(1280, 720),
-    // ★ 权限由本组件先去要（见 _askPermission），要到了再启动相机。
-    //   不能交给插件自己启自己要：拒过一次之后系统就不再弹权限框，
-    //   相机起不来，用户看到的就是一片黑。
-    autoStart: false,
-  );
+  final _camera = ScanCamera();
   bool _handled = false;
-  bool _torch = false;
-  bool _slow = false;
-  Timer? _slowTimer;
-
-  /// 相机权限当前是什么状态（不给权限就不让扫）
-  PermissionStatus? _perm;
+  bool _invalidCode = false;
 
   @override
   void initState() {
     super.initState();
-    _controller.addListener(_onState);
-    _slowTimer = Timer(const Duration(milliseconds: 1200), () {
-      if (mounted && !_controller.value.isInitialized)
-        setState(() => _slow = true);
-    });
-    // 进页面就问权限 —— 不给就不起相机
-    WidgetsBinding.instance.addPostFrameCallback((_) => _askPermission());
-  }
-
-  /// 显式申请相机权限。
-  ///
-  /// 为什么不能指望插件自己弹：Android 一旦被拒过两次（或用户在系统里
-  /// 关掉了），**再请求就不弹窗了** —— 直接回"拒绝"。用户看到的现象就是
-  /// "压根没跟手机申请权限"。所以：
-  ///   · 能弹就弹（系统对话框，用户点"允许"就完事）；
-  ///   · 不能弹（永久拒绝）就直说，并给一个**去系统设置**的按钮；
-  ///   · 就是不给 —— 那就手动填地址配对码，不堵死。
-  Future<void> _askPermission() async {
-    var status = await Permission.camera.status;
-    if (status.isDenied) {
-      status = await Permission.camera.request();
-    }
-    if (!mounted) return;
-    setState(() => _perm = status);
-    if (status.isGranted || status.isLimited) {
-      try {
-        await _controller.start();
-      } catch (_) {}
-    }
-  }
-
-  Future<void> _openSettings() async {
-    await openAppSettings();
-    // 从设置回来再看一眼（用户可能刚打开）
-    if (!mounted) return;
-    await _askPermission();
-  }
-
-  void _onState() {
-    if (mounted) setState(() {});
+    _camera.attach();
   }
 
   @override
   void dispose() {
-    _slowTimer?.cancel();
-    _controller.removeListener(_onState);
-    _controller.dispose();
+    _camera.dispose();
     super.dispose();
   }
 
-  Future<void> _retry() async {
-    setState(() => _slow = false);
-    _slowTimer?.cancel();
-    _slowTimer = Timer(const Duration(milliseconds: 1200), () {
-      if (mounted && !_controller.value.isInitialized)
-        setState(() => _slow = true);
-    });
-    // 先看权限 —— 没给就把系统对话框再叫一次，而不是盲启相机
-    final status = await Permission.camera.status;
-    if (mounted) setState(() => _perm = status);
-    if (!status.isGranted && !status.isLimited) {
-      await _askPermission();
+  void _finish([PairPayload? payload]) {
+    if (_handled || !mounted || ModalRoute.of(context)?.isCurrent != true)
       return;
-    }
-    try {
-      await _controller.stop();
-    } catch (_) {}
-    try {
-      await _controller.start();
-    } catch (_) {}
+    _handled = true;
+    Navigator.of(context).pop(payload);
   }
 
   void _onDetect(BarcodeCapture capture) {
-    if (_handled) return;
+    if (_handled || !_camera.running || !mounted) return;
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue;
-      if (raw == null || raw.isEmpty) continue;
-      final payload = parsePairPayload(raw);
-      if (payload.isEmpty) continue;
-      _handled = true;
-      Navigator.of(context).pop(payload);
-      return;
+      if (raw == null) continue;
+      final result = parsePairPayload(raw);
+      if (!result.isEmpty) return _finish(result);
     }
+    if (!_invalidCode) setState(() => _invalidCode = true);
   }
 
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    final value = _controller.value;
-    final error = value.error;
-    final ready = value.isInitialized && value.isRunning;
-
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: MobileScanner(
-              controller: _controller,
-              onDetect: _onDetect,
-              fit: BoxFit.cover,
-              placeholderBuilder: (context, child) => const SizedBox.expand(),
-              errorBuilder: (context, error, child) => const SizedBox.expand(),
-            ),
-          ),
-
-          // 取景框（相机没就绪时先不画，免得挖个洞却什么都看不到）
-          if (ready)
-            Positioned.fill(
-              child: CustomPaint(
-                painter: _ScanOverlayPainter(PB.colors(context).accentBright),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([_camera, _camera.controller]),
+        builder: (context, _) {
+          final ready = _camera.running;
+          final torch = _camera.controller.value.torchState;
+          // ★ Stack 默认会随唯一未定位的顶栏收缩到 56 像素，相机即便启动
+          // 成功也看不见。预览铺满屏幕，只对按钮和文字做安全区避让。
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              MobileScanner(
+                controller: _camera.controller,
+                onDetect: _onDetect,
+                placeholderBuilder: (_, _) => const SizedBox.expand(),
+                errorBuilder: (_, _, _) => const SizedBox.expand(),
               ),
-            ),
-
-          if (!ready)
-            Positioned.fill(
-              child: Container(
-                color: Colors.black,
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        // ★ 没给相机权限 —— 把话说清楚，并给两个出口
-                        if (_perm != null &&
-                            !_perm!.isGranted &&
-                            !_perm!.isLimited) ...[
-                          Icon(
-                            LucideIcons.cameraOff,
-                            size: 38,
-                            color: PB.textTertiary,
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            _perm!.isPermanentlyDenied
-                                ? s.t('scan.permPermanentlyDenied')
-                                : s.t('scan.permNeeded'),
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: PB.textSecondary,
-                              fontSize: PB.fsSm,
-                              height: 1.7,
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          FilledButton.icon(
-                            onPressed: _perm!.isPermanentlyDenied
-                                ? _openSettings
-                                : _askPermission,
-                            icon: Icon(
-                              _perm!.isPermanentlyDenied
-                                  ? LucideIcons.settings
-                                  : LucideIcons.camera,
-                              size: 18,
-                            ),
-                            label: Text(
-                              _perm!.isPermanentlyDenied
-                                  ? s.t('scan.openSettings')
-                                  : s.t('scan.allowCamera'),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          TextButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: Text(
-                              s.t('scan.manualInstead'),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: PB.fsSm,
-                              ),
-                            ),
-                          ),
-                        ] else if (error == null) ...[
-                          SizedBox(
-                            width: 26,
-                            height: 26,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.4,
-                              color: PB.colors(context).accentBright,
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          Text(
-                            _slow
-                                ? s.t('scan.cameraSlow')
-                                : s.t('scan.cameraStarting'),
-                            style: TextStyle(
-                              color: PB.textSecondary,
-                              fontSize: PB.fsBase,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            s.t('scan.firstUseHint'),
-                            style: TextStyle(
-                              color: PB.textQuaternary,
-                              fontSize: PB.fsXs,
-                            ),
-                          ),
-                        ] else ...[
-                          Icon(
-                            LucideIcons.cameraOff,
-                            size: 38,
-                            color: PB.textTertiary,
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            switch (error.errorCode) {
-                              MobileScannerErrorCode.permissionDenied => s.t(
-                                'scan.errorPermission',
-                              ),
-                              MobileScannerErrorCode.unsupported => s.t(
-                                'scan.errorUnsupported',
-                              ),
-                              _ => s.tf('scan.errorGeneric', {
-                                'error':
-                                    error.errorDetails?.message ??
-                                    error.errorCode.name,
-                              }),
-                            },
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: PB.textSecondary,
-                              fontSize: PB.fsSm,
-                              height: 1.7,
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-                          FilledButton.icon(
-                            onPressed: _retry,
-                            icon: const Icon(LucideIcons.refreshCw, size: 18),
-                            label: Text(s.t('common.retry')),
-                          ),
-                          const SizedBox(height: 10),
-                          // ★ 相机起不来时别把人堵死在这页上。
-                          //
-                          //   真机上见过这种：权限没给/相机被占，这页就只剩一个
-                          //   "重试"，点来点去还是黑屏；而手动填地址的入口写在
-                          //   底部提示里（"回上一页手动填"）—— 那句在真机上还可能
-                          //   被挤到屏幕顶部去。直接给一个按钮最实在。
-                          TextButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: Text(
-                              s.t('scan.manualInstead'),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: PB.fsSm,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-          // 顶部
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(
-                      LucideIcons.x,
-                      color: Colors.white,
-                      size: 22,
-                    ),
-                  ),
-                  const Spacer(),
-                  if (ready)
-                    IconButton(
-                      onPressed: () {
-                        _controller.toggleTorch();
-                        setState(() => _torch = !_torch);
-                      },
-                      icon: Icon(
-                        _torch
-                            ? LucideIcons.flashlight
-                            : LucideIcons.flashlightOff,
-                        color: _torch
-                            ? PB.colors(context).accentBright
-                            : Colors.white,
-                        size: 22,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-
-          // 底部提示
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SafeArea(
-              top: false,
-              // ★ 别用裸的 bottom:56 —— 真机上（手势条 / 不同长宽比）它会被
-              //   挤到错位的地方去，用户看到的是"提示跑到屏幕顶上了"。
-              //   包进 SafeArea 里让它自己老老实实待在底部。
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 28),
+              if (ready)
+                CustomPaint(
+                  painter: _ScanOverlayPainter(PB.colors(context).accentBright),
+                )
+              else
+                ColoredBox(color: Colors.black, child: _status(s)),
+              SafeArea(
                 child: Column(
                   children: [
-                    Text(
-                      s.t('scan.alignHint'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: PB.fsLg,
-                        fontWeight: FontWeight.w600,
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: MaterialLocalizations.of(context)
+                                .closeButtonTooltip,
+                            onPressed: () => _finish(),
+                            icon: const Icon(
+                              LucideIcons.x,
+                              color: Colors.white,
+                              size: 22,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (ready && torch != TorchState.unavailable)
+                            IconButton(
+                              tooltip: s.t('scan.flash'),
+                              onPressed: _camera.controller.toggleTorch,
+                              icon: Icon(
+                                torch == TorchState.on
+                                    ? LucideIcons.flashlight
+                                    : LucideIcons.flashlightOff,
+                                color: torch == TorchState.on
+                                    ? PB.colors(context).accentBright
+                                    : Colors.white,
+                                size: 22,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const Spacer(),
+                    if (ready)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: Text(
+                          s.t(
+                            _invalidCode
+                                ? 'scan.invalidCode'
+                                : 'scan.alignHint',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: PB.fsLg,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    // ★ 权限被拒、相机占用或原生通道迟迟不返回时，手动入口始终可用。
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Text(
-                        s.t('scan.manualHint'),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.6),
-                          fontSize: PB.fsXs,
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                      child: TextButton(
+                        onPressed: () => _finish(const PairPayload()),
+                        child: Text(
+                          s.t('scan.manualInstead'),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: PB.fsSm,
+                            fontFamilyFallback: PB.fontFallback,
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _status(AppStrings s) {
+    final permission = _camera.permission;
+    final denied =
+        permission != null && !permission.isGranted && !permission.isLimited;
+    final settings =
+        permission?.isPermanentlyDenied == true ||
+        permission?.isRestricted == true;
+    final failed = denied || _camera.error != null;
+    final message = switch (_camera.error) {
+      MobileScannerErrorCode.permissionDenied => s.t('scan.errorPermission'),
+      MobileScannerErrorCode.unsupported => s.t('scan.errorUnsupported'),
+      final code? => s.tf('scan.errorGeneric', {'error': code.name}),
+      null when denied => s.t(
+        settings ? 'scan.permPermanentlyDenied' : 'scan.permNeeded',
+      ),
+      _ => s.t(_camera.slow ? 'scan.cameraSlow' : 'scan.cameraStarting'),
+    };
+    return SafeArea(
+      minimum: const EdgeInsets.only(top: 64, bottom: 72),
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (failed)
+                const Icon(
+                  LucideIcons.cameraOff,
+                  size: 36,
+                  color: Colors.white70,
+                )
+              else
+                CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: PB.colors(context).accentBright,
+                ),
+              const SizedBox(height: 18),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: PB.fsLg,
+                  height: 1.6,
+                ),
+              ),
+              if (failed) ...[
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: settings ? _camera.openSettings : _camera.retry,
+                  child: Text(
+                    s.t(
+                      settings
+                          ? 'scan.openSettings'
+                          : denied
+                          ? 'scan.allowCamera'
+                          : 'common.retry',
+                    ),
+                    style: const TextStyle(fontFamilyFallback: PB.fontFallback),
+                  ),
+                ),
+              ],
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
