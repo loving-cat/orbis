@@ -19,6 +19,7 @@
  * 这里用**真** `PiRunner.init()`、真模型组、真 SDK 会话，对着本机一个假的
  * OpenAI 兼容流式端点（127.0.0.1，记录每个请求）把每条泳道真跑一遍 `prompt()`。
  */
+import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,9 +30,17 @@ const wsDir = path.join(root, 'workspace');
 const agentDir = path.join(root, 'agent');
 for (const d of [wsDir, agentDir]) fs.mkdirSync(d, { recursive: true });
 fs.writeFileSync(path.join(wsDir, 'deliverable.md'), '# 交付物\n验收内容 OK\n');
+// 本文件由 all.mjs 单独起进程。不要让开发机上的密钥、资源开关或路由影响真 SDK。
+for (const key of Object.keys(process.env)) {
+  if (!['PATH', 'TMPDIR', 'TMP', 'TEMP', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT'].includes(key.toUpperCase())) {
+    delete process.env[key];
+  }
+}
 Object.assign(process.env, {
   HOME: root,
   USERPROFILE: root,
+  LOCALAPPDATA: root,
+  APPDATA: root,
   PI_CODING_AGENT_DIR: agentDir,
   ORBIS_HOME: path.join(root, 'data'),
   ORBIS_WORKSPACE: wsDir,
@@ -44,6 +53,14 @@ Object.assign(process.env, {
 
 // ---------------------------------------------------------------- 假模型端点（只听 127.0.0.1）
 const requests = [];
+// 以收到请求为准再插话或中断；不靠 sleep 猜模型是否已经开始。
+const holds = new Map();
+function holdFirst(model) {
+  const arrived = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  holds.set(model, { arrived, resume });
+  return { started: arrived.promise, release: resume.resolve };
+}
 const systemOf = (body) => (body?.messages ?? [])
   .filter((m) => m.role === 'system' || m.role === 'developer')
   .map((m) => (typeof m.content === 'string' ? m.content : (m.content ?? []).map((c) => c.text ?? '').join('')))
@@ -60,7 +77,15 @@ const server = http.createServer(async (req, res) => {
   try { body = JSON.parse(raw); } catch {}
   const sys = systemOf(body);
   requests.push({ body, sys });
-  let reply = 'E2E-REPLY-OK';
+  const model = body.model;
+  const turn = requests.filter((item) => item.body.model === model).length;
+  const hold = holds.get(model);
+  if (turn === 1 && hold) {
+    hold.arrived.resolve();
+    await hold.resume.promise;
+    if (res.destroyed) return;
+  }
+  let reply = model === 'm1' ? 'E2E-REPLY-OK' : `${model}-${turn}`;
   if (sys.includes('独立评审（Critic）通道规则')) {
     reply = '{"verdict":"passed","summary":"产物齐全，验收条件满足","defects":[]}';
   } else if (sys.includes('只输出 JSON 的复盘工具')) {
@@ -68,38 +93,54 @@ const server = http.createServer(async (req, res) => {
   }
   const id = 'chatcmpl-e2e';
   const chunk = (delta, finish = null) => ({
-    id, object: 'chat.completion.chunk', created: 1, model: 'm1',
+    id, object: 'chat.completion.chunk', created: 1, model,
     choices: [{ index: 0, delta, finish_reason: finish }],
   });
   if (body.stream) {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-    res.write(`data: ${JSON.stringify(chunk({ role: 'assistant', content: reply }))}\n\n`);
-    res.write(`data: ${JSON.stringify(chunk({}, 'stop'))}\n\n`);
-    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: 'm1', choices: [], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } })}\n\n`);
+    const send = (delta, finish) => res.write(`data: ${JSON.stringify(chunk(delta, finish))}\n\n`);
+    if (reply === 'reader-1') {
+      send({ role: 'assistant', content: '先读取交付物。' });
+      send({ tool_calls: [{ index: 0, type: 'function', id: 'call_read', function: { name: 'read', arguments: '{"path":"' } }] });
+      send({ tool_calls: [{ index: 0, function: { arguments: 'deliverable.md"}' } }] });
+      send({}, 'tool_calls');
+    } else {
+      send({ role: 'assistant', content: reply });
+      send({}, 'stop');
+    }
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model, choices: [], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } })}\n\n`);
     res.end('data: [DONE]\n\n');
     return;
   }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({
-    id, object: 'chat.completion', created: 1, model: 'm1',
+    id, object: 'chat.completion', created: 1, model,
     choices: [{ index: 0, message: { role: 'assistant', content: reply }, finish_reason: 'stop' }],
     usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
   }));
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
+const origin = `http://127.0.0.1:${port}`;
+const fetchLocal = globalThis.fetch;
+globalThis.fetch = (input, options) => {
+  if (new URL(input?.url ?? input).origin !== origin) throw new Error('仅允许请求本地测试模型');
+  return fetchLocal(input, options);
+};
 
 // ---------------------------------------------------------------- 生产装配（真 PiRunner / 真 SDK）
 const { store } = await import('../src/store.js');
 const { createModelGroupStore } = await import('../src/model-groups.js');
 const { PiRunner } = await import('../src/pi-runner.js');
+const { withTimeout } = await import('../src/session-refresh.js');
 const { executeTalkItem } = await import('../src/runner/duplex-lane.js');
 const { createCriticReviewer, executorModelOf } = await import('../src/tasks/task-critic-runner.js');
 const { syncManagedTools, MANAGED_ONLY_TOOLS } = await import('../src/runner/turn-slicing.js');
 
 const modelGroups = createModelGroupStore({ memory: true });
 const upserted = modelGroups.upsert({
-  name: 'fake', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-e2e', api: 'openai-completions', models: ['m1'],
+  name: 'fake', baseUrl: `${origin}/v1`, apiKey: 'sk-e2e', api: 'openai-completions',
+  models: ['m1', 'reader', 'queue', 'lead', 'peer', 'abort'],
 });
 if (upserted.error) throw new Error(upserted.error);
 const slug = upserted.group.slugFor('m1');
@@ -109,14 +150,17 @@ if (!runner.model) runner.model = runner.resolveModel(slug);
 
 const results = [];
 async function test(name, fn) {
-  const before = requests.length;
+  requests.length = 0;
   try {
-    await fn(() => requests.slice(before));
+    await withTimeout(fn(() => requests.slice()), 30_000, name + ' 等待超时');
     results.push({ name, ok: true });
     console.log(`✓ ${name}`);
   } catch (err) {
     results.push({ name, ok: false, err });
     console.log(`✗ ${name}\n    ${err?.message ?? err}`);
+  } finally {
+    for (const hold of holds.values()) hold.resume.resolve();
+    holds.clear();
   }
 }
 const check = (cond, msg) => { if (!cond) throw new Error(msg); };
@@ -236,6 +280,113 @@ await test('RS-7 ★ 普通群聊经 setActiveToolsByName 真实摘掉 6 个受�
   }
 });
 
+const actor = (model) => store.createBot({ name: 'fixture-' + model, model: upserted.group.slugFor(model) });
+const replies = (roomId) => store.listMessages(roomId, { limit: 20 }).filter((m) => m.authorType === 'bot');
+function workFinished(roomId, botId) {
+  const done = Promise.withResolvers();
+  const onEvent = (ev) => {
+    if (ev.t !== 'typing' || ev.roomId !== roomId || ev.botId !== botId || ev.lane !== 'work' || ev.active) return;
+    runner.bus.off('event', onEvent);
+    done.resolve();
+  };
+  runner.bus.on('event', onEvent);
+  return done.promise;
+}
+
+await test('RS-8 工具分片参数真实执行，下一次请求带原调用结果，只落一条最终回复', async (got) => {
+  const reader = actor('reader');
+  const room = store.ensureDm(reader.id);
+  const out = await runner.run(room.id, reader.id, '读取 deliverable.md 并汇报', { noContinueGuard: true });
+  assert.equal(out.ok, true);
+  assert.equal(got().length, 2);
+  const result = got()[1].body.messages.find((m) => m.role === 'tool');
+  assert.equal(result?.tool_call_id, 'call_read');
+  assert.match(JSON.stringify(result.content), /验收内容 OK/);
+  const messages = replies(room.id);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].text, 'reader-2');
+  assert.deepEqual(messages[0].steps.map((step) => [step.tool, step.status]), [['read', 'done']]);
+});
+
+await test('RS-9 忙中后到的插话优先于追问，SDK 消费两条用户消息后队列归零', async (got) => {
+  const worker = actor('queue');
+  const room = store.ensureDm(worker.id);
+  const hold = holdFirst('queue');
+  const queues = [];
+  const starts = [];
+  const onEvent = (ev) => {
+    if (ev.t === 'queue' && ev.roomId === room.id) queues.push([ev.steering, ev.followUp]);
+  };
+  runner.bus.on('event', onEvent);
+  const work = runner.run(room.id, worker.id, '原始请求');
+  await hold.started;
+  const { session } = runner.sessions.get(`${room.id}:${worker.id}`);
+  const off = session.subscribe((ev) => {
+    if (ev.type === 'message_start' && ev.message.role === 'user') starts.push(ev.message.content[0].text);
+  });
+  try {
+    for (const [mode, text] of [['followUp', '追问乙'], ['steer', '插话甲']]) {
+      const sent = await runner.send(room.id, text, { mode, duplexMode: 'amend' });
+      assert.equal(sent.steered, mode);
+      assert.equal(sent.userMessage.meta.queuedState, 'queued');
+    }
+    assert.deepEqual(queues.at(-1), [['插话甲'], ['追问乙']]);
+    hold.release();
+    assert.equal((await work).ok, true);
+    assert.deepEqual(starts, ['插话甲', '追问乙']);
+    assert.deepEqual(queues.at(-1), [[], []]);
+    assert.equal(got().length, 3);
+    const latest = got().slice(1).map(({ body }) => body.messages.findLast((m) => m.role === 'user').content);
+    assert.match(JSON.stringify(latest[0]), /插话甲/);
+    assert.match(JSON.stringify(latest[1]), /追问乙/);
+    assert.match(replies(room.id).at(-1).text, /queue-3/);
+  } finally {
+    off();
+    runner.bus.off('event', onEvent);
+  }
+});
+
+await test('RS-10 全员群两名 Bot 并发，先完成的回复在前，模型和作者不串线', async () => {
+  const lead = actor('lead');
+  const peer = actor('peer');
+  const room = store.createGroup({ name: '并发群', botIds: [lead.id, peer.id], leadBotId: lead.id, chatMode: 'open' });
+  const text = '分别给出结论';
+  const user = store.appendMessage({ roomId: room.id, authorType: 'user', authorId: 'user', text, status: 'done' });
+  const a = holdFirst('lead');
+  const b = holdFirst('peer');
+  const done = workFinished(room.id, peer.id);
+  const round = runner.runRound(room.id, { openerText: text, openerMessageId: user.id });
+  await Promise.all([a.started, b.started]);
+  b.release();
+  await done;
+  a.release();
+  await round;
+  assert.deepEqual(replies(room.id).map((m) => [m.authorId, m.text, m.status]), [
+    [peer.id, 'peer-1', 'done'], [lead.id, 'lead-1', 'done'],
+  ]);
+  assert.equal(runner.isRoomBusy(room.id), false);
+});
+
+await test('RS-11 请求中止后无流式残留，再次发言可在原会话完成', async () => {
+  const worker = actor('abort');
+  const room = store.ensureDm(worker.id);
+  const hold = holdFirst('abort');
+  const first = runner.run(room.id, worker.id, '请等待');
+  await hold.started;
+  assert.equal((await runner.abort(room.id)).aborted, true);
+  await first;
+  hold.release();
+  assert.equal(runner.isBusy(room.id, worker.id), false);
+  assert.equal(replies(room.id).some((m) => m.status === 'streaming'), false);
+  const done = workFinished(room.id, worker.id);
+  await runner.send(room.id, '重新开始');
+  await done;
+  const last = replies(room.id).at(-1);
+  assert.equal(last.status, 'done');
+  assert.equal(last.text, 'abort-2');
+});
+
+runner.disposeAll();
 const failed = results.filter((r) => !r.ok);
 console.log(`\n真 SDK 端到端泳道：${results.length - failed.length}/${results.length} 通过`);
 try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
