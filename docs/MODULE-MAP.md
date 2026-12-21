@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（306 个文件）
+### 服务端 `server/src`（307 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -105,6 +105,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/jev-client.js` | TypeSafe / Jev 决策模型客户端 |
 | `server/src/lesson-reflect-prompt.js` | 复盘提示词与输出解析 —— **纯函数，不 import pi SDK** |
 | `server/src/lesson-reflect.js` | (无文件头说明) |
+| `server/src/lesson-signals.js` | RSI 确定性信号闸门、TaskRun 客观评估与陈旧候选过期判定（纯函数，无 IO / 无状态） |
 | `server/src/lessons.js` | 经验库（lessons）—— 从**实际执行**里长出来的「下次别这么做 / 就这么做」 |
 | `server/src/live-work-snapshot.js` | 实时工作台只读快照投影（纯逻辑、零 IO、不读全局时钟） |
 | `server/src/local-capabilities.js` | 扫描本机 pi 已装好的技能与 MCP，让用户能一键导入而不是重新手打 |

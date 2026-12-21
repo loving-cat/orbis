@@ -26,6 +26,7 @@ const TESTS = [
   'lessons-sim-lite',
   'lesson-injection',
   'lesson-reflect',
+  'lesson-signals',
   'lessons-invariants',
   'site-draft',
   'merge-messages',

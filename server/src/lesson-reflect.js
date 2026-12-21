@@ -46,6 +46,12 @@ import {
   buildOutcomeInput,
   parseOutcomeOutput,
 } from './lesson-reflect-prompt.js';
+import {
+  assessReflectSignal,
+  deriveObjectiveOutcomes,
+  shouldRunOutcomeModel,
+  staleCandidateIds,
+} from './lesson-signals.js';
 
 export {
   REFLECT_SYSTEM,
@@ -72,6 +78,25 @@ export const REFLECT_MIN_INTERVAL_MS = 10 * 60 * 1000;
  */
 export function edgeCatalogFor(store, options = {}) {
   return selectLessonCatalog(store?.lessonLibrary?.() ?? [], options);
+}
+
+function roomTaskRuns(store, roomId) {
+  if (!roomId || typeof store?.taskRuns?.listAll !== 'function') return [];
+  const scan = store.taskRuns.listAll();
+  const all = Array.isArray(scan?.taskRuns) ? scan.taskRuns : (Array.isArray(scan) ? scan : []);
+  return all.filter((t) => t?.origin?.roomId === roomId || t?.owner?.departmentId === roomId);
+}
+
+function pruneStaleCandidates(store, now = Date.now()) {
+  if (typeof store?.lessonLibrary !== 'function' || typeof store?.updateLesson !== 'function') return 0;
+  const stale = staleCandidateIds(store.lessonLibrary(), { now });
+  if (!stale.length) return 0;
+  let archived = 0;
+  for (const id of stale) {
+    const r = store.updateLesson(id, { status: 'archived' });
+    if (!r?.error) archived += 1;
+  }
+  return archived;
 }
 
 /** 复盘调用超时：超了就 abort，别让一个后台任务挂半小时 */
@@ -106,6 +131,15 @@ export function createLessonReflector({ runner, logFn = log, config: scopedConfi
       .filter((m) => m.status === 'done' && String(m.text ?? '').trim());
     if (!round.some((m) => m.authorType === 'user')) return { skipped: 'no-user' };
     if (round.length < 2) return { skipped: 'too-short' };
+
+    pruneStaleCandidates(store, now);
+    const signalGateOn =
+      readBrandEnv(process.env, 'LESSON_SIGNAL_GATE') !== '0' && config.lessonSignalGate !== false;
+    if (signalGateOn) {
+      const sinceAt = Number(round[0]?.createdAt) || 0;
+      const signal = assessReflectSignal({ round, taskRuns: roomTaskRuns(store, roomId), sinceAt, now });
+      if (!signal.shouldReflect) return { skipped: 'no-signal' };
+    }
 
     const lead = room.leadBotId ? store.getBot(room.leadBotId) : null;
     const model = runner.resolveModel(lead?.model || '') ?? runner.model;
@@ -286,20 +320,52 @@ export function createLessonReflector({ runner, logFn = log, config: scopedConfi
 
     const room = store.getRoom(roomId);
     const bot = botId ? store.getBot(botId) : null;
-    const model = runner.resolveModel(bot?.model || '') ?? runner.model;
-    if (!model) return { skipped: 'no-model' };
-    lastEvalAt.set(roomId, now);
 
     // ★ 只评估「这批经验被注入之后」发生的事。
     //   直接拉最近 40 条会把更早的无关轮次也喂进去，让评估模型张冠李戴。
     const all = store
       .listMessages(roomId, { limit: 100000 })
       .filter((m) => m.status === 'done' && String(m.text ?? '').trim());
-    const since = Number(injected.at || 0) - 5000; // 留 5 秒上文余量
+    const sinceAt = Number(injected.at || 0);
+    const since = sinceAt - 5000; // 留 5 秒上文余量
     const recent = since > 0 ? all.filter((m) => (Number(m.createdAt) || 0) >= since) : all.slice(-40);
     // 窗口太短时补上之前的 2 条消息当上下文（否则评估只看得到一两句）
     const before = recent.length < 4 ? all.slice(0, Math.max(0, all.length - recent.length)).slice(-2) : [];
     const round = [...before, ...recent];
+
+    const tasks = roomTaskRuns(store, roomId);
+    const objective = deriveObjectiveOutcomes({
+      lessons,
+      taskRuns: tasks,
+      sinceAt,
+      modelFamily: injected.modelFamily,
+      now,
+    });
+    if (objective.length) {
+      lastEvalAt.set(roomId, now);
+      const r = store.recordLessonOutcomes(objective);
+      logFn?.(
+        `【${room?.name ?? roomId}】经验评估（客观）：${r.applied} 条记账` +
+          (r.ignored.length ? `，${r.ignored.length} 条不记（confounded / 找不到）` : '') +
+          (r.decayed?.length
+            ? `，${r.decayed.length} 条自动降级（同族连续失败：${r.decayed
+                .map((d) => `${d.family} ${d.streak} 连败`)
+                .join('、')}）`
+            : ''),
+      );
+      return { applied: r.applied, ignored: r.ignored, decayed: r.decayed ?? [], source: 'objective' };
+    }
+
+    const signalGateOn =
+      readBrandEnv(process.env, 'LESSON_SIGNAL_GATE') !== '0' && config.lessonSignalGate !== false;
+    if (signalGateOn && !shouldRunOutcomeModel({ round: recent, taskRuns: tasks, sinceAt, now })) {
+      return { skipped: 'low-signal' };
+    }
+
+    const model = runner.resolveModel(bot?.model || '') ?? runner.model;
+    if (!model) return { skipped: 'no-model' };
+    lastEvalAt.set(roomId, now);
+
     if (!round.length) return { skipped: 'too-short' };
     const { text, ids: allowed } = buildOutcomeInput(round, { lessons });
 

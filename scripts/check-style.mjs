@@ -79,6 +79,8 @@ const PURE_MODULES = [
   // 加进名单才算真的“零 IO”，否则路线图 §5.8 I1 只是口号。
   'lessons.js',
   'lesson-reflect-prompt.js',
+  // RSI 确定性信号闸门、TaskRun 客观记账与陈旧候选过期判定
+  'lesson-signals.js',
   // 运行数据保留策略：只回答“哪些能删”，不读盘也不删东西
   'storage-retention.js',
   // 审计检索：过滤/排序/分页/汇总是纯算法，记录由 grant-gate 写

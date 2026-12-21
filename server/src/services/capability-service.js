@@ -5,6 +5,7 @@ import { parseSkillMarkdown } from '../skills.js';
 import { scanLocalCapabilities, localSkillToLibrary, localMcpToLibrary } from '../local-capabilities.js';
 import { publicMcpCredentials } from '../mcp-credentials.js';
 import { filterAudit, queryAudit, summarizeAudit } from '../audit-query.js';
+import { staleCandidateIds } from '../lesson-signals.js';
 
 export function createCapabilityService({ store, runner = null }) {
   function findMcp(selector) {
@@ -81,6 +82,10 @@ export function createCapabilityService({ store, runner = null }) {
 
     // ---- Lessons ----
     listLessons() {
+      const list = store.lessonLibrary();
+      const stale = staleCandidateIds(list);
+      if (!stale.length) return list;
+      for (const id of stale) store.updateLesson?.(id, { status: 'archived' });
       return store.lessonLibrary();
     },
 
