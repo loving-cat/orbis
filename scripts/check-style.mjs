@@ -111,6 +111,8 @@ const PURE_MODULES = [
   'raw-tool-call.js',
   // 上下文构成报告：只吃解析好的会话 entry、只吐聚合数（perf-report 负责读盘）
   'context-report.js',
+  // 上下文卫生：收起旧工具输出 / 注入数据去重 / 已结束回合思考裁剪（纯逻辑 + 具名扩展）
+  'context-hygiene.js',
 ];
 
 const TEST_OVERRIDES = new Map([

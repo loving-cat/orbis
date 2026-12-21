@@ -28,6 +28,31 @@ import { selectLessonsFor, lessonsPromptLines, resolveModelFamilyForModel } from
  * @param {string} [p.metaText] 触发这一轮的消息原文（参与相关度打分）
  * @param {(fp:string)=>void} [p.onAdded] 这一次新注入的指纹（失败回滚时要用）
  */
+const SKILL_HEADER = '【可用的做法（技能库）】';
+
+/** 扫描当前存活会话里的 user 消息，收集仍在上下文里的技能标题行（重启后防重发、压缩后自动重发）。 */
+function skillsPresentInSession(messages) {
+  const present = new Set();
+  if (!Array.isArray(messages)) return present;
+  for (const m of messages) {
+    if (m?.role !== 'user') continue;
+    const text = typeof m.content === 'string'
+      ? m.content
+      : (Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('\n') : '');
+    const start = text.indexOf(SKILL_HEADER);
+    if (start < 0) continue;
+    const lines = text.slice(start + SKILL_HEADER.length).split(/\r?\n/);
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      if (line.startsWith('【')) break;
+      const match = /^\d+\.\s+(.+)$/.exec(line);
+      if (match) present.add(match[1].trim());
+    }
+  }
+  return present;
+}
+
 export function createSkillSplicer({ runner, entry, metaText = '', onAdded = null } = {}) {
   return (text) => {
     try {
@@ -38,10 +63,27 @@ export function createSkillSplicer({ runner, entry, metaText = '', onAdded = nul
       const skillBudget = skillBudgetForContext(entry?.session?.model?.contextWindow);
       const picked = selectSkillsFor(library, task, { max: skillBudget.max });
       const already = entry.skillsInjected ?? null;
-      const { skills: fresh } = skillsToInject(picked, {
+      const afterCompaction = Boolean(entry.compactedSinceInjection);
+      const { skills: candidate } = skillsToInject(picked, {
         alreadyGiven: already,
-        afterCompaction: Boolean(entry.compactedSinceInjection),
+        afterCompaction,
       });
+      const present = afterCompaction ? null : skillsPresentInSession(entry?.session?.messages);
+      const fresh = present && present.size
+        ? candidate.filter((s) => {
+            const heading = s.summary ? `${s.title}（${s.summary}）` : s.title;
+            if (!present.has(heading)) return true;
+            // 若内存里记过同一 id 但 updatedAt 不同，说明技能改版了，不能按旧标题跳过
+            const prefix = `${s.id}@`;
+            const fp = skillFingerprint(s);
+            if (already) {
+              for (const given of already) {
+                if (given.startsWith(prefix) && given !== fp) return true;
+              }
+            }
+            return false;
+          })
+        : candidate;
       entry.compactedSinceInjection = false;
       if (!fresh.length) return text;
       const lines = skillsPromptLines(fresh, { maxChars: skillBudget.maxChars });

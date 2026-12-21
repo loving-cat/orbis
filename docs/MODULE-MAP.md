@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（302 个文件）
+### 服务端 `server/src`（303 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -39,6 +39,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/connections.js` | 应用连接目录、短期验证结果和 Bot 分配 |
 | `server/src/context-budget.js` | 上下文预算：模型容量覆盖 + 压缩参数 + 占用读数 |
 | `server/src/context-calibration.js` | 上下文分词校准：计算真实 token 与字符粗估之间的偏差系数 r |
+| `server/src/context-hygiene.js` | 上下文卫生：每次请求前，把发给模型的消息里「不必再带」的部分收起来（纯逻辑） |
 | `server/src/context-report.js` | 上下文构成报告：会话里到底塞了什么（纯逻辑，不读盘、不碰 store / config） |
 | `server/src/coordination/department-policy.js` | 接单路由的**纯判定**（无 IO、无时钟、无随机） |
 | `server/src/coordination/department-service.js` | 部门服务：**唯一的「建组 + 交接」操作服务** |

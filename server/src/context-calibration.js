@@ -6,7 +6,9 @@
  */
 import { calculateContextTokens, estimateTokens } from '@earendil-works/pi-coding-agent';
 
+import { config } from './config.js';
 import { estimateToolTokens } from './context-budget.js';
+import { applyContextHygiene, resolveHygiene } from './context-hygiene.js';
 
 /**
  * 校准系数 r：真实 token / estimateTokens 的估计值。
@@ -44,13 +46,17 @@ import { estimateToolTokens } from './context-budget.js';
  * ★ 回退：任一为 0/NaN、或 r 落在不合理区间，返回 null，调用方不动 keep 值。
  *   宁可保持原行为，也不要拿一个错系数把会话压垮。
  */
-export function estimateTokenRatio(session) {
+export function estimateTokenRatio(session, { hygiene = config.contextHygiene } = {}) {
   try {
     if (typeof estimateTokens !== 'function' || typeof calculateContextTokens !== 'function') {
       return null;
     }
-    const messages = session?.messages;
-    if (!Array.isArray(messages) || messages.length === 0) return null;
+    const rawMessages = session?.messages;
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0) return null;
+    const messages = applyContextHygiene(
+      rawMessages,
+      resolveHygiene(hygiene, session?.model ?? null),
+    ).messages;
 
     // 分母：system + 工具 + 全部消息（与真实 usage 的覆盖范围对齐）
     let estTokens = 0;

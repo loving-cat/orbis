@@ -13,6 +13,7 @@ import { estimateTokens } from '@earendil-works/pi-coding-agent';
 
 import { config } from './config.js';
 import { log } from './util.js';
+import { applyContextHygiene, resolveHygiene } from './context-hygiene.js';
 export { estimateTokenRatio } from './context-calibration.js';
 
 /** 正数才要，其他一律 null（和 store 里那个同名助手一个意思） */
@@ -305,12 +306,16 @@ function conservativeMessageTokens(message) {
   }
 }
 
-export function estimateUsagePercent(session) {
+export function estimateUsagePercent(session, { hygiene = config.contextHygiene } = {}) {
   try {
     const cw = Number(session?.model?.contextWindow ?? 0);
     if (!Number.isFinite(cw) || cw <= 0) return null;
     const overhead = fixedOverheadOf(session);
-    const messages = Array.isArray(session?.messages) ? session.messages : [];
+    const rawMessages = Array.isArray(session?.messages) ? session.messages : [];
+    const messages = applyContextHygiene(
+      rawMessages,
+      resolveHygiene(hygiene, session?.model ?? null),
+    ).messages;
     let tokens = overhead;
     for (const m of messages) {
       // system 已经在 fixedOverheadOf 里算过，不重复计

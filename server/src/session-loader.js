@@ -15,6 +15,7 @@ import { createPolicyExtension } from './policy-hook.js';
 import { sanitizeContextMessages } from './raw-tool-call.js';
 import { createMcpExtension } from './mcp-hook.js';
 import { isInside } from './data-migration.js';
+import { createContextHygieneExtension } from './context-hygiene.js';
 
 /**
  * 会话历史净化扩展（context 钩子）。
@@ -94,6 +95,7 @@ export function buildLoaderDefaults({
     // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
     extensionFactories: [
       DSML_CONTEXT_EXTENSION,
+      createContextHygieneExtension(() => config?.contextHygiene ?? {}),
       createPolicyExtension({
         roomId,
         bot,

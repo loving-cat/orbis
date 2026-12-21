@@ -280,6 +280,8 @@ const TESTS = [
   'session-loader',
   // 群聊团队记忆一群一份：共用 / 回退 / 一次性提升 / 全群重载 / 单飞
   'memory-team',
+  // 上下文卫生钩子：收起旧输出 / 数据块去重 / 思考裁剪 / 双口径估算 / 会话态技能去重
+  'context-hygiene',
   // Windows 桌面助手（SPEC-PERF-V1 P1-2 阶段 A）：契约 + 回退
   'desktop-helper-win',
   // 流式期间不重写 state.json（SPEC-PERF-V1 §8 / P2-4）
