@@ -110,6 +110,9 @@ export class Pairing {
    * 发给任何未鉴权的请求就等于配对机制白设。
    */
   snapshot({ withCode = true, qrOptions } = {}) {
+    // 只有有权读码的配对页需要即时补齐定时器两次检查之间的过期窗口。
+    // 不强制轮换，避免连续刷新让另一台手机正在扫描的码失效。
+    if (withCode && qrOptions && Number.isSafeInteger(this.expiresAt)) this.rotate();
     const snap = {
       code: this.code,
       expiresAt: this.expiresAt,

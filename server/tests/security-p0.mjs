@@ -404,14 +404,49 @@ await test('③ 成功兑换后才通知其他设备刷新，事件不携带任�
   }
 });
 
-await test('③ 固定 token 模式和已过期的配对码不出二维码', async () => {
+await test('③ 固定 token、无效凭据与普通状态读取都不会触发换码', async () => {
+  pairing.stop(); // 隔离周期定时器，以下只检查请求本身是否触发轮换。
+  const expiredAt = Date.now() - 1;
+  pairing.expiresAt = expiredAt;
+  pairing.attempts = 3;
   const staticToken = 'fixture-token';
   const fixed = await getPairing({ staticToken, token: staticToken });
   assert.deepEqual(fixed.body, { static: true });
+  for (const token of ['', 'invalid']) {
+    const { body } = await getPairing({ token });
+    assert.equal(body.qr, undefined);
+    assert.equal(body.code, undefined);
+  }
+  const anonymous = pairing.snapshot({ withCode: false, qrOptions: { tls: testTls } });
+  assert.equal(anonymous.code, undefined);
+  assert.equal(anonymous.qr, undefined);
+  await getPairing({ path: '/api/state' });
+  assert.equal(pairing.expiresAt, expiredAt);
+  assert.equal(pairing.attempts, 3);
+});
+
+await test('③ 配对页刷新时只轮换过期码，连续刷新保留同轮凭据及尝试次数', async () => {
+  pairing.stop();
   pairing.expiresAt = Date.now() - 1;
-  const expired = await getPairing();
-  assert.equal(expired.status, 200);
-  assert.equal(expired.body.qr, undefined);
+  pairing.attempts = 3;
+  let rotations = 0;
+  pairing.onRotate = () => { rotations++; };
+  try {
+    const fresh = await getPairing();
+    assert.equal(fresh.status, 200);
+    assert.ok(fresh.body.ttlMs > 0 && fresh.body.expiresAt > Date.now(), '应返回有剩余时效的新码');
+    assertQr(fresh.body, `https://${testLan}:9443`, testTls.fingerprint);
+    assert.equal(pairing.attempts, 0);
+    pairing.attempts = 1;
+    const repeat = await getPairing();
+    assert.equal(repeat.body.code, fresh.body.code);
+    assert.equal(repeat.body.expiresAt, fresh.body.expiresAt);
+    assert.deepEqual(repeat.body.qr, fresh.body.qr);
+    assert.equal(pairing.attempts, 1);
+    assert.equal(rotations, 1);
+  } finally {
+    pairing.onRotate = undefined;
+  }
 });
 
 pairing.stop();
