@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（300 个文件）
+### 服务端 `server/src`（301 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -231,6 +231,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/services/policy-service.js` | 策略与桌面设置领域服务（SDK / HTTP / Jarvis 工具三端共用） |
 | `server/src/services/summary-service.js` | 主控总汇总的领域服务（HTTP / SDK / 将来的界面共用这一份） |
 | `server/src/session-factory.js` | 建会话（执行层）：把一个 bot 在某房间里"跑起来"需要的全部准备工作 |
+| `server/src/session-loader.js` | 建会话时交给 pi 资源加载器的默认参数：扩展、扩展黑名单、附加系统提示与资源开关 |
 | `server/src/session-pool.js` | 会话池的**收尾动作**：释放一个会话条目、按条件作废、LRU 驱逐、全部释放 |
 | `server/src/session-refresh.js` | 按配置变化标记会话 |
 | `server/src/shell-policy.js` | 命令级策略：把「部门规矩」从"给不给 bash"细化到"哪些命令不许跑" |

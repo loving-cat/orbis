@@ -20,7 +20,7 @@ import {
   getAgentDir,
 } from '@earendil-works/pi-coding-agent';
 
-import { config as defaultConfig, resourceOptions } from './config.js';
+import { config as defaultConfig } from './config.js';
 import { readBrandEnv } from './brand.js';
 import { store as defaultStore } from './store.js';
 import { preferencesPromptLines } from './preferences.js';
@@ -40,10 +40,11 @@ import { buildBlackboardTool } from './tasks/task-blackboard-tool.js';
 import { buildGitTools } from './git-tools.js';
 import { buildExpertReviewTool } from './tasks/task-expert-tool.js';
 import { buildTaskInsightTools } from './coordination/task-insight-tool.js';
-import { createPolicyExtension } from './policy-hook.js';
+import { buildLoaderDefaults } from './session-loader.js';
 import { wrapModelRuntimeForDsml } from './dsml-stream-rescue.js';
-import { sanitizeContextMessages } from './raw-tool-call.js';
-import { createMcpExtension, mcpSectionForPrompt } from './mcp-hook.js';
+// 会话历史净化扩展搬到 session-loader.js；这里原样转出（既有测试从工厂导入它）
+export { DSML_CONTEXT_EXTENSION } from './session-loader.js';
+import { mcpSectionForPrompt } from './mcp-hook.js';
 import { capabilityGuideForPrompt } from './mcp-capability.js';
 import { log } from './util.js';
 import { sessionLaneKey } from './runner/session-lanes.js';
@@ -113,34 +114,6 @@ function buildTeamRosterSnapshot(store) {
     return '';
   }
 }
-
-/**
- * 会话历史净化扩展（context 钩子）。
- *
- * ★ 解决"自我模仿"：老 .jsonl 里那条带原始 `<｜DSML｜…` 的回复如果不清理，
- *   模型下一轮看见自己的上一轮就会照着再来一遍 —— 只改解析逻辑救不回来。
- *   这里每次请求前洗一遍（纯函数、无泄露时零拷贝）。
- *
- * ★ 必须是**命名扩展对象**（和 `createPolicyExtension(...)` 的返回值同形），
- *   不能写成 `() => ({ name, factory })`：DefaultResourceLoader 里是
- *   `const factory = isNamed ? input.factory : input;` —— 传函数时它把**那个函数
- *   本身**当 factory 调，我们返回的对象被整块丢掉，`pi.on('context')` 永远
- *   不注册（扩展变成死代码，历史清洗静默失效）。
- *
- * 提成常量而不是内联：这样它能被单测直接拿真 `DefaultResourceLoader` 加载验证。
- */
-export const DSML_CONTEXT_EXTENSION = Object.freeze({
-  name: 'dsml-context-sanitizer',
-  hidden: true,
-  factory: (pi) => {
-    pi.on('context', (event) => {
-      const messages = event?.messages;
-      if (!Array.isArray(messages)) return undefined;
-      const cleaned = sanitizeContextMessages(messages);
-      return cleaned === messages ? undefined : { messages: cleaned };
-    });
-  },
-});
 
 /**
  * 建会话的工厂：按房间/bot 组装模型、工具、扩展与资源加载器。
@@ -504,49 +477,11 @@ export function createSessionBuilder({
      *   · `(d) => new MyLoader({ ...d, additionalSkillPaths: [...] })` —— 只是加料；
      *   · `(d) => fakeLoader` —— 测试里彻底不读盘（reload 仍然会被调用）。
      */
-    const loaderDefaults = {
-      cwd: effectiveWorkDir,
-      agentDir: getAgentDir(),
-      // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
-      extensionFactories: [
-        DSML_CONTEXT_EXTENSION,
-        createPolicyExtension({
-          roomId,
-          bot,
-          grantGate: runner.grantGate ?? null,
-          mode: execMode,
-          // 这个会话这一版到底有没有沙箱命令工具：policy-hook 用它判断
-          // 「会话是没沙箱建的、但 Bot 现在挂了 MCP」这种后门场景（#1）。
-          sandboxedShell: shellTools.length > 0,
-          talkLane: isolatedLane,
-          config,
-          store,
-          bus,
-          managedContextOf: () => runner.currentTaskContext?.(roomId, bot.id, laneKey) ?? null,
-          onBlocked: (approval, info) => runner.notePolicyBlocked?.(roomId, bot.id, approval, info, laneKey),
-        }),
-        ...(isolatedLane ? [] : [createMcpExtension({ botId, roomId, store })]),
-      ],
-      extensionsOverride: (base) => {
-        const needles = (readBrandEnv(process.env, 'DISABLED_EXTENSIONS') ?? 'context-mode')
-          .split(',')
-          .map((x) => x.trim())
-          .filter(Boolean);
-        if (!needles.length) return base;
-        return {
-          ...base,
-          extensions: base.extensions.filter((ext) => {
-            const where = `${ext.path ?? ''} ${ext.resolvedPath ?? ''}`;
-            return !needles.some((needle) => where.includes(needle));
-          }),
-        };
-      },
-      appendSystemPrompt: criticAppendPrompt,
-      ...resourceOptions,
-      ...(isolatedLane || isDeptLead || isReadonlyPolicy(effectivePolicy)
-        ? { noExtensions: true, noMcp: true }
-        : {}),
-    };
+    const loaderDefaults = buildLoaderDefaults({
+      cwd: effectiveWorkDir, agentDir: getAgentDir(), roomId, botId, bot, runner, execMode,
+      sandboxedShell: shellTools.length > 0, isolatedLane, isDeptLead, effectivePolicy,
+      config, store, bus, laneKey, appendSystemPrompt: criticAppendPrompt,
+    });
 
     const resourceLoader = typeof resourceLoaderFactory === 'function'
       ? await resourceLoaderFactory(loaderDefaults)

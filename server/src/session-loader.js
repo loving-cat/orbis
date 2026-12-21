@@ -1,0 +1,114 @@
+/**
+ * 建会话时交给 pi 资源加载器的默认参数：扩展、扩展黑名单、附加系统提示与资源开关。
+ *
+ * 从 `session-factory.js` 原样搬出（建会话工厂是零净增长的历史大文件）：
+ * 「加载器读什么、挂哪些扩展」是会话装配里最常要改的一块，单独成文件以后，
+ * 改它不用再动工厂本体。
+ *
+ * 边界：这里只拼参数对象，不 new 加载器、不 reload —— 那一步留在工厂里，
+ * 因为宿主可以用 `resourceLoaderFactory` 拿同一份参数自己造（T2.3 注入点）。
+ */
+import { resourceOptions } from './config.js';
+import { readBrandEnv } from './brand.js';
+import { isReadonlyPolicy } from './role-tools.js';
+import { createPolicyExtension } from './policy-hook.js';
+import { sanitizeContextMessages } from './raw-tool-call.js';
+import { createMcpExtension } from './mcp-hook.js';
+
+/**
+ * 会话历史净化扩展（context 钩子）。
+ *
+ * ★ 解决"自我模仿"：老 .jsonl 里那条带原始 `<｜DSML｜…` 的回复如果不清理，
+ *   模型下一轮看见自己的上一轮就会照着再来一遍 —— 只改解析逻辑救不回来。
+ *   这里每次请求前洗一遍（纯函数、无泄露时零拷贝）。
+ *
+ * ★ 必须是**命名扩展对象**（和 `createPolicyExtension(...)` 的返回值同形），
+ *   不能写成 `() => ({ name, factory })`：DefaultResourceLoader 里是
+ *   `const factory = isNamed ? input.factory : input;` —— 传函数时它把**那个函数
+ *   本身**当 factory 调，我们返回的对象被整块丢掉，`pi.on('context')` 永远
+ *   不注册（扩展变成死代码，历史清洗静默失效）。
+ *
+ * 提成常量而不是内联：这样它能被单测直接拿真 `DefaultResourceLoader` 加载验证。
+ */
+export const DSML_CONTEXT_EXTENSION = Object.freeze({
+  name: 'dsml-context-sanitizer',
+  hidden: true,
+  factory: (pi) => {
+    pi.on('context', (event) => {
+      const messages = event?.messages;
+      if (!Array.isArray(messages)) return undefined;
+      const cleaned = sanitizeContextMessages(messages);
+      return cleaned === messages ? undefined : { messages: cleaned };
+    });
+  },
+});
+
+/**
+ * 资源加载器的全套默认参数。
+ *
+ * @param {object} p
+ * @param {string} p.cwd 这个会话的工作目录（worktree 子任务是它自己那棵树）
+ * @param {string} p.agentDir pi 的 agent 目录
+ * @param {string} p.roomId
+ * @param {string} p.botId
+ * @param {object} p.bot 合成覆盖之后的 bot 记录
+ * @param {object} p.runner
+ * @param {string} p.execMode 执行模式（规格 §8）
+ * @param {boolean} p.sandboxedShell 这一版会话有没有沙箱命令工具
+ * @param {boolean} p.isolatedLane 旁路 Talk / 独立评审这类只读隔离通道
+ * @param {boolean} p.isDeptLead
+ * @param {object} p.effectivePolicy
+ * @param {object} p.config
+ * @param {object} p.store
+ * @param {object|null} p.bus
+ * @param {string} p.laneKey
+ * @param {string[]} p.appendSystemPrompt
+ */
+export function buildLoaderDefaults({
+  cwd, agentDir, roomId, botId, bot, runner, execMode, sandboxedShell,
+  isolatedLane, isDeptLead, effectivePolicy, config, store, bus, laneKey, appendSystemPrompt,
+}) {
+  return {
+    cwd,
+    agentDir,
+    // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
+    extensionFactories: [
+      DSML_CONTEXT_EXTENSION,
+      createPolicyExtension({
+        roomId,
+        bot,
+        grantGate: runner.grantGate ?? null,
+        mode: execMode,
+        // 这个会话这一版到底有没有沙箱命令工具：policy-hook 用它判断
+        // 「会话是没沙箱建的、但 Bot 现在挂了 MCP」这种后门场景（#1）。
+        sandboxedShell,
+        talkLane: isolatedLane,
+        config,
+        store,
+        bus,
+        managedContextOf: () => runner.currentTaskContext?.(roomId, bot.id, laneKey) ?? null,
+        onBlocked: (approval, info) => runner.notePolicyBlocked?.(roomId, bot.id, approval, info, laneKey),
+      }),
+      ...(isolatedLane ? [] : [createMcpExtension({ botId, roomId, store })]),
+    ],
+    extensionsOverride: (base) => {
+      const needles = (readBrandEnv(process.env, 'DISABLED_EXTENSIONS') ?? 'context-mode')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (!needles.length) return base;
+      return {
+        ...base,
+        extensions: base.extensions.filter((ext) => {
+          const where = `${ext.path ?? ''} ${ext.resolvedPath ?? ''}`;
+          return !needles.some((needle) => where.includes(needle));
+        }),
+      };
+    },
+    appendSystemPrompt,
+    ...resourceOptions,
+    ...(isolatedLane || isDeptLead || isReadonlyPolicy(effectivePolicy)
+      ? { noExtensions: true, noMcp: true }
+      : {}),
+  };
+}
