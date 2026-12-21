@@ -8,27 +8,27 @@ import '../scope.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
 import 'app_logo.dart';
+import 'settings_navigation.dart';
 
-typedef SettingsDestination = ({IconData icon, String labelKey});
-
-/// 调整窗口时只切换 Flex 方向，不卸载仍在编辑的表单。
+/// 分区和页签固定在滚动内容之外，调整窗口时保留同一棵表单。
 class SettingsLayout extends StatelessWidget {
   const SettingsLayout({
     super.key,
-    required this.items,
-    required this.index,
-    required this.onChanged,
+    required this.page,
+    required this.selectGroup,
+    required this.select,
     required this.summary,
     required this.sections,
     required this.refresh,
+    required this.openSearch,
   });
-
-  final List<SettingsDestination> items;
-  final int index;
-  final ValueChanged<int> onChanged;
+  final SettingsPage page;
+  final ValueChanged<SettingsGroup> selectGroup;
+  final ValueChanged<SettingsPage> select;
   final String summary;
   final List<Widget> sections;
-  final VoidCallback refresh;
+  final VoidCallback? refresh;
+  final VoidCallback openSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -41,15 +41,16 @@ class SettingsLayout extends StatelessWidget {
           builder: (context, box) {
             final wide = box.maxWidth >= 880;
             final pad = wide ? 36.0 : (box.maxWidth >= 600 ? 24.0 : 14.0);
+            final compact = box.maxHeight < 600;
             return Flex(
               direction: wide ? Axis.horizontal : Axis.vertical,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _Navigation(
                   wide: wide,
-                  items: items,
-                  index: index,
-                  onChanged: onChanged,
+                  openSearch: openSearch,
+                  index: page.group.index,
+                  onChanged: (i) => selectGroup(SettingsGroup.values[i]),
                   refresh: refresh,
                 ),
                 Expanded(
@@ -63,65 +64,88 @@ class SettingsLayout extends StatelessWidget {
                         child: Center(
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxWidth: 940 + pad * 2,
+                              maxWidth: 1024 + pad * 2,
                             ),
-                            child: AnimatedSwitcher(
-                              duration: reduce ? Duration.zero : Motion.base,
-                              switchInCurve: Motion.inC,
-                              transitionBuilder: (child, animation) =>
-                                  FadeTransition(
-                                    opacity: animation,
-                                    child: SlideTransition(
-                                      position: Tween<Offset>(
-                                        begin: const Offset(0, .012),
-                                        end: Offset.zero,
-                                      ).animate(animation),
-                                      child: child,
-                                    ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    pad,
+                                    wide ? 6 : 4,
+                                    pad,
+                                    0,
                                   ),
-                              child: ListView(
-                                key: PageStorageKey(items[index].labelKey),
-                                primary: false,
-                                padding: EdgeInsets.fromLTRB(
-                                  pad,
-                                  wide ? 4 : 18,
-                                  pad,
-                                  44,
-                                ),
-                                children: [
-                                  Column(
+                                  child: Column(
                                     crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                                        CrossAxisAlignment.stretch,
                                     children: [
                                       if (wide) ...[
-                                        Semantics(
-                                          header: true,
+                                        Text(
+                                          s.t(page.group.labelKey),
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .displaySmall,
+                                        ),
+                                        const SizedBox(height: 6),
+                                      ],
+                                      if (!compact &&
+                                          (wide ||
+                                              page.group.pages.length == 1 ||
+                                              page == SettingsPage.connect))
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 4,
+                                            bottom: 8,
+                                          ),
                                           child: Text(
-                                            s.t(items[index].labelKey),
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .displaySmall,
+                                            summary,
+                                            style: TextStyle(
+                                              fontSize: wide
+                                                  ? PB.fsBase
+                                                  : PB.fsSm,
+                                              height: 1.45,
+                                              color: PB.textTertiary,
+                                            ),
                                           ),
                                         ),
-                                        const SizedBox(height: 7),
-                                      ],
-                                      Text(
-                                        summary,
-                                        style: TextStyle(
-                                          fontSize: wide ? PB.fsBase : PB.fsSm,
-                                          height: 1.55,
-                                          color: PB.textTertiary,
+                                      if (page.group.pages.length > 1)
+                                        SettingsSubnav(
+                                          viewportWidth: box.maxWidth,
+                                          page: page,
+                                          select: select,
                                         ),
-                                      ),
                                     ],
                                   ),
-                                  SizedBox(height: wide ? 24 : 16),
-                                  for (int i = 0; i < sections.length; i++) ...[
-                                    if (i > 0) const SizedBox(height: 16),
-                                    sections[i],
-                                  ],
-                                ],
-                              ),
+                                ),
+                                Expanded(
+                                  child: AnimatedSwitcher(
+                                    duration: reduce
+                                        ? Duration.zero
+                                        : Motion.fast,
+                                    switchInCurve: Motion.inC,
+                                    child: ListView(
+                                      key: PageStorageKey(
+                                        'settings.content.${page.name}',
+                                      ),
+                                      primary: false,
+                                      padding: EdgeInsets.fromLTRB(
+                                        pad,
+                                        wide ? 22 : 14,
+                                        pad,
+                                        44,
+                                      ),
+                                      children: [
+                                        for (final (i, section)
+                                            in sections.indexed) ...[
+                                          if (i > 0) const SizedBox(height: 16),
+                                          section,
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -141,17 +165,18 @@ class SettingsLayout extends StatelessWidget {
 class _Navigation extends StatelessWidget {
   const _Navigation({
     required this.wide,
-    required this.items,
+    required this.openSearch,
     required this.index,
     required this.onChanged,
     required this.refresh,
   });
 
   final bool wide;
-  final List<SettingsDestination> items;
+  final VoidCallback openSearch;
+  static const items = SettingsGroup.values;
   final int index;
   final ValueChanged<int> onChanged;
-  final VoidCallback refresh;
+  final VoidCallback? refresh;
 
   @override
   Widget build(BuildContext context) {
@@ -189,7 +214,7 @@ class _Navigation extends StatelessWidget {
               wide ? 16 : 6,
               0,
               wide ? 16 : insets.right + 6,
-              wide ? 22 : 0,
+              wide ? 14 : 0,
             ),
             child: SizedBox(
               height: wide ? 54 : 48,
@@ -217,12 +242,18 @@ class _Navigation extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (!wide)
+                    SettingsSearchButton(wide: false, onOpen: openSearch),
                   _Refresh(onTap: refresh),
                 ],
               ),
             ),
           ),
           if (wide) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              child: SettingsSearchButton(wide: true, onOpen: openSearch),
+            ),
             Expanded(
               child: SingleChildScrollView(
                 primary: false,
@@ -369,14 +400,19 @@ class _EntryState extends State<_Entry> {
 
 class _Refresh extends StatelessWidget {
   const _Refresh({required this.onTap});
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return IconButton(
       tooltip: L10n.s(context).t('common.refresh'),
       onPressed: onTap,
-      icon: const Icon(LucideIcons.refreshCw, size: 17),
+      icon: onTap == null
+          ? const SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(LucideIcons.refreshCw, size: 17),
       style: IconButton.styleFrom(
         backgroundColor: isLightMode ? PB.bgElevated : PB.bgPane,
         side: BorderSide(color: PB.borderSecondary),

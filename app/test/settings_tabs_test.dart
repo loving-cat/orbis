@@ -1,23 +1,54 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/l10n/l10n.dart';
 import 'package:pi_bot/models.dart';
+import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/screens/settings_screen.dart';
 import 'package:pi_bot/theme.dart';
+import 'package:pi_bot/widgets/decision_section.dart';
+import 'package:pi_bot/widgets/desktop_approval_section.dart';
+import 'package:pi_bot/widgets/grants_section.dart';
+import 'package:pi_bot/widgets/group_limits_section.dart';
+import 'package:pi_bot/widgets/lessons_section.dart';
+import 'package:pi_bot/widgets/mcp_section.dart';
+import 'package:pi_bot/widgets/model_group_editor.dart';
+import 'package:pi_bot/widgets/sites_section.dart';
+import 'package:pi_bot/widgets/skills_library.dart';
+import 'package:pi_bot/widgets/user_name_section.dart';
 
-/// 技能库与设置页标签的纯展示测试。
-///
-/// 不渲染整个 SettingsScreen：它依赖 AppScope、网络和路由，
-/// 在单元测试里搭那一整套容易变成"测了个假的"。
-/// 这里只验两件真正容易出错的事：
-///   1. [LibrarySkill] 的解析与搜索（标签页的搜索框靠它过滤）；
-///   2. 标签条在切换时确实重建内容（用 AnimatedSwitcher 的 key 变化）。
+class _State extends AppState {
+  final List<String> removed = [];
+  @override
+  Future<bool> revokeDevice(String id) async {
+    removed.add(id);
+    return true;
+  }
+
+  Completer<void>? waiting;
+  int requests = 0;
+  @override
+  Future<void> refresh() async {
+    requests++;
+    await waiting?.future;
+  }
+
+  int skillLoads = 0, lessonLoads = 0;
+  @override
+  Future<void> loadSkills() async {
+    skillLoads++;
+  }
+
+  @override
+  Future<void> loadLessons() async {
+    lessonLoads++;
+  }
+}
+
 void main() {
-  Widget host(Widget child) => MaterialApp(
-        theme: PB.theme(),
-        home: Scaffold(body: child),
-      );
-
   group('技能条目解析', () {
     test('完整字段', () {
       final s = LibrarySkill.fromJson({
@@ -78,75 +109,212 @@ void main() {
     });
   });
 
-  group('标签切换机制', () {
-    testWidgets('AnimatedSwitcher 在 key 变化时换内容', (tester) async {
-      // 复刻设置页的切换方式：key 随 _tab 变化 → 触发过渡动画
-      Widget build(int tab) => host(
-            Column(
-              children: [
-                Text('当前: $tab'),
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: Text(
-                      '页面 $tab',
-                      key: ValueKey<int>(tab),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
+  Future<_State> render(WidgetTester tester, {double width = 1280}) async {
+    final state = _State()
+      ..skillsLoaded = true
+      ..sitesLoaded = true
+      ..lessonsLoaded = true
+      ..grantsLoaded = true
+      ..grantAuditLoaded = true
+      ..userName = 'Alex';
+    final locale = LocaleController();
+    addTearDown(state.dispose);
+    addTearDown(locale.dispose);
+    await tester.binding.setSurfaceSize(Size(width, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: L10n(
+          controller: locale,
+          child: MaterialApp(theme: PB.theme(), home: const SettingsScreen()),
+        ),
+      ),
+    );
+    await tester.pump();
+    return state;
+  }
 
-      await tester.pumpWidget(build(0));
-      expect(find.text('页面 0'), findsOneWidget);
+  Future<void> select(WidgetTester tester, String id) async {
+    final node = find.byKey(ValueKey(id));
+    await tester.ensureVisible(node);
+    await tester.tap(node);
+    await tester.pumpAndSettle();
+  }
 
-      await tester.pumpWidget(build(1));
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('页面 1'), findsOneWidget);
-      // 切换完成后旧内容必须消失（否则会叠在一起）
-      expect(find.text('页面 0'), findsNothing);
-    });
+  testWidgets('六个一级入口与真实页面一一对应，服务端记住上次访问的子页', (tester) async {
+    await render(tester);
+    double previous = 0;
+    for (final tab in [
+      'connect',
+      'server',
+      'skills',
+      'sites',
+      'system',
+      'advanced',
+    ]) {
+      final key = find.byKey(ValueKey('settings.tab.$tab'));
+      expect(key, findsOneWidget);
+      final y = tester.getCenter(key).dy;
+      expect(y, greaterThan(previous));
+      previous = y;
+    }
+    await select(tester, 'settings.tab.server');
+    expect(find.byType(UserNameSection), findsOneWidget);
+    expect(find.byType(ModelGroupsSection), findsNothing);
+    await select(tester, 'settings.page.models');
+    expect(find.byType(ModelGroupsSection), findsOneWidget);
+    await select(tester, 'settings.page.limits');
+    expect(find.byType(GroupLimitsSection), findsOneWidget);
+    await select(tester, 'settings.page.decision');
+    expect(find.byType(DecisionSection), findsOneWidget);
+    await select(tester, 'settings.tab.advanced');
+    expect(find.text('简体中文'), findsOneWidget);
+    await select(tester, 'settings.tab.server');
+    expect(find.byType(DecisionSection), findsOneWidget);
   });
 
-  // 标签与内容错位过一次：四个 tab 的文案是 连接 / 服务端 / 技能 / 应用连接 /
-  // 系统 / 高级，而 switch 分支把"系统"接到了应用连接的内容上 —— 点开"系统"
-  // 看到的是网站集成，还以为是权限页坏了。所以这里直接钉接线。
-  group('标签与内容对齐', () {
-    late String source;
-    setUpAll(() {
-      source = File('lib/screens/settings_screen.dart').readAsStringSync();
-    });
+  testWidgets('系统只含批准、授权和审计，网站与 MCP 在应用连接', (tester) async {
+    await render(tester);
+    await select(tester, 'settings.tab.system');
+    expect(find.byType(DesktopApprovalSection), findsOneWidget);
+    expect(find.byType(SitesSection), findsNothing);
+    await select(tester, 'settings.page.grants');
+    expect(find.byType(GrantsSection), findsOneWidget);
+    await select(tester, 'settings.page.audit');
+    expect(find.byType(GrantAuditSection), findsOneWidget);
+    await select(tester, 'settings.tab.sites');
+    expect(find.byType(McpSection), findsOneWidget);
+    expect(find.byType(GrantsSection), findsNothing);
+    await select(tester, 'settings.page.sites');
+    expect(find.byType(SitesSection), findsOneWidget);
+  });
 
-    test('标签顺序固定（内容分支按下标取，顺序一变就全错位）', () {
-      final itemsStart = source.indexOf('static const _items');
-      final itemsEnd = source.indexOf('];', itemsStart);
-      final seg = source.substring(itemsStart, itemsEnd);
-      final keys = RegExp(r"labelKey: '([^']+)'")
-          .allMatches(seg)
-          .map((m) => m.group(1))
-          .toList();
-      expect(keys, [
-        'settings.tab.connect',
-        'settings.tab.server',
-        'settings.tab.skills',
-        'settings.tab.sites',
-        'settings.tab.system',
-        'settings.tab.advanced',
-      ]);
-    });
+  testWidgets('Ctrl+K 支持跨分区检索，回车直达，刷新只加载当前数据', (tester) async {
+    final state = await render(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('settings.search.input'));
+    expect(input, findsOneWidget);
+    await tester.enterText(input, '经验');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byType(LessonsSection), findsOneWidget);
+    expect(state.skillLoads, 0);
+    expect(state.lessonLoads, 1);
+    await tester.tap(find.byTooltip('刷新').first);
+    await tester.pumpAndSettle();
+    expect(state.lessonLoads, 2);
+    await select(tester, 'settings.page.skills');
+    expect(find.byType(SkillsLibrarySection), findsOneWidget);
+    expect(state.skillLoads, 1);
+  });
 
-    test('「系统」页给的是权限那几块（不是网站集成）', () {
-      expect(source.contains('4 => const ['), isTrue);
-      final branch = source.substring(source.indexOf('4 => const ['));
-      final body = branch.substring(0, branch.indexOf('],') + 2);
-      expect(body, contains('DesktopApprovalSection'));
-      expect(body, contains('GrantsSection'));
-      expect(body, isNot(contains('SitesSection')), reason: '网站集成不属于系统页');
-    });
+  testWidgets('切换标签和搜索跳转后仍能用 Ctrl+K，方向键与回车定位', (tester) async {
+    await render(tester);
+    await select(tester, 'settings.tab.server');
+    for (final key in ['授权', 'api key']) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      final input = find.byKey(const ValueKey('settings.search.input'));
+      expect(input, findsOneWidget);
+      await tester.enterText(input, key);
+      await tester.pump();
+      if (key == '授权') await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(key == '授权' ? GrantAuditSection : ModelGroupsSection),
+        findsOneWidget,
+      );
+    }
+  });
 
-    test('网站集成归到「应用连接」页（和 MCP 一起）', () {
-      expect(source, contains('3 => const [McpSection(), SitesSection()]'));
-    });
+  testWidgets('缩窄后保持当前子页入口可见', (tester) async {
+    await render(tester);
+    await select(tester, 'settings.tab.server');
+    await select(tester, 'settings.page.info');
+    await tester.binding.setSurfaceSize(const Size(320, 700));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('settings.page.info')).hitTestable(),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('连续点击刷新只发起一次未完成的请求', (tester) async {
+    final state = await render(tester);
+    state.waiting = Completer<void>();
+    await select(tester, 'settings.tab.server');
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pump();
+    expect(state.requests, 1);
+    state.waiting!.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(state.requests, 2);
+  });
+
+  testWidgets('移除已连接设备需要确认，取消后不发送请求', (tester) async {
+    final state = await render(tester);
+    state.devices = [
+      {'name': 'Phone', 'id': 'device-12', 'lastSeenAt': 1.5},
+    ];
+    await select(tester, 'settings.page.devices');
+    await tester.tap(find.text('移除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Phone'), findsWidgets);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(state.removed, isEmpty);
+    await tester.tap(find.text('移除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移除').last);
+    await tester.pumpAndSettle();
+    expect(state.removed, ['device-12']);
+  });
+
+  testWidgets('未保存修改时切换子页可取消，确认后才丢弃', (tester) async {
+    await render(tester);
+    await select(tester, 'settings.tab.server');
+    final field = find.descendant(
+      of: find.byType(UserNameSection),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(field, 'Nova');
+    await tester.pump();
+    await select(tester, 'settings.page.models');
+    expect(find.text('继续编辑'), findsOneWidget);
+    await tester.tap(find.text('继续编辑'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nova'), findsOneWidget);
+    await select(tester, 'settings.page.models');
+    await tester.tap(find.text('放弃修改'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ModelGroupsSection), findsOneWidget);
+    await select(tester, 'settings.page.overview');
+    expect(find.text('Alex'), findsOneWidget);
+  });
+
+  testWidgets('窄屏搜索可用，清空无结果查询，英文关键词可定位模型', (tester) async {
+    await render(tester, width: 360);
+    await select(tester, 'settings.search.open');
+    final input = find.byKey(const ValueKey('settings.search.input'));
+    await tester.enterText(input, 'unrecognized-word');
+    await tester.pump();
+    expect(find.text('没有找到相关设置'), findsOneWidget);
+    await select(tester, 'settings.search.clear');
+    await tester.enterText(input, 'api key');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byType(ModelGroupsSection), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

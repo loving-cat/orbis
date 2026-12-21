@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../desktop_shortcuts.dart';
+import '../connections_controller.dart';
 import '../platform.dart';
 import '../native.dart';
 import '../notify.dart';
@@ -9,6 +12,8 @@ import '../theme.dart';
 import '../l10n/l10n.dart';
 import '../widgets/language_card.dart';
 import '../widgets/settings_layout.dart';
+import '../widgets/settings_navigation.dart';
+import '../widgets/settings_devices.dart';
 import '../widgets/settings_pairing_panel.dart';
 import '../widgets/settings_panel.dart';
 import '../widgets/toast.dart';
@@ -39,17 +44,21 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  int _tab = 0;
+  SettingsPage _page = SettingsPage.connect;
+  final _last = <SettingsGroup, SettingsPage>{};
+  final _shortcutFocus = FocusNode();
+  bool _dirty = false;
+  bool _refreshing = false;
+  late final _connections = ConnectionsController(
+    apiProvider: () => mounted ? AppScope.read(context).api : null,
+  );
 
-  /// 标签图标与文案 key，顺序与 _SettingsScreenState._tab 一致。
-  static const _items = <SettingsDestination>[
-    (icon: LucideIcons.smartphone, labelKey: 'settings.tab.connect'),
-    (icon: LucideIcons.server, labelKey: 'settings.tab.server'),
-    (icon: LucideIcons.sparkles, labelKey: 'settings.tab.skills'),
-    (icon: LucideIcons.plug, labelKey: 'settings.tab.sites'),
-    (icon: LucideIcons.shieldCheck, labelKey: 'settings.tab.system'),
-    (icon: LucideIcons.slidersHorizontal, labelKey: 'settings.tab.advanced'),
-  ];
+  @override
+  void dispose() {
+    _shortcutFocus.dispose();
+    _connections.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -59,45 +68,108 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
+  Future<bool> _leave() async {
+    if (!_dirty) return true;
+    final s = L10n.s(context);
+    return confirmSettingsAction(
+      context,
+      title: s.t('model.discardTitle'),
+      body: s.t('settings.unsaved'),
+      action: s.t('model.discard'),
+      cancel: s.t('model.keepEditing'),
+    );
+  }
+
+  Future<void> _select(SettingsPage next) async {
+    if (next == _page || (_dirty && !await _leave()) || !mounted) return;
+    _shortcutFocus.requestFocus();
+    setState(() {
+      _last[next.group] = next;
+      _page = next;
+      _dirty = false;
+    });
+  }
+
+  Future<void> _search() async {
+    final target = await showDialog<SettingsPage>(
+      context: context,
+      builder: (_) => const SettingsSearchDialog(),
+    );
+    if (target != null && mounted) await _select(target);
+  }
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final app = AppScope.read(context);
+    try {
+      await switch (_page) {
+        SettingsPage.connect || SettingsPage.devices => app.loadPairingInfo(),
+        SettingsPage.skills => app.loadSkills(),
+        SettingsPage.lessons => app.loadLessons(),
+        SettingsPage.mcp => _connections.load(),
+        SettingsPage.sites => app.loadSites(),
+        SettingsPage.approvals => app.loadDesktopSettings(),
+        SettingsPage.grants => app.loadGrants(),
+        SettingsPage.audit => app.loadGrantAudit(),
+        _ => app.refresh(),
+      };
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    AppScope.of(context);
     final s = L10n.s(context);
-    return SettingsLayout(
-      items: _items,
-      index: _tab,
-      onChanged: (i) => setState(() => _tab = i),
-      refresh: () {
-        state.loadPairingInfo();
-        state.refresh();
+    final active = _page;
+    void edited(bool value) {
+      if (mounted && active == _page && _dirty != value)
+        setState(() => _dirty = value);
+    }
+
+    return PopScope<void>(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (!didPop && _dirty && await _leave() && context.mounted)
+          Navigator.pop(context);
       },
-      summary: s.t(switch (_tab) {
-        0 =>
-          isHostPlatform
-              ? 'settings.connect.subtitleHost'
-              : 'settings.connect.subtitleRemote',
-        1 => 'settings.server.summary',
-        2 => 'settings.skills.summary',
-        3 => 'settings.sites.summary',
-        4 => 'settings.system.summary',
-        _ =>
-          isMobilePlatform
-              ? 'settings.advanced.mobileSummary'
-              : 'settings.advanced.summary',
-      }),
-      sections: switch (_tab) {
-        0 => _connectTab,
-        1 => _serverTab,
-        2 => const [SkillsLibrarySection(), LessonsSection()],
-        // 网站集成和 MCP 同属应用连接。系统只展示权限和审计。
-        3 => const [McpSection(), SitesSection()],
-        4 => const [
-          DesktopApprovalSection(),
-          GrantsSection(),
-          GrantAuditSection(),
-        ],
-        _ => _advancedTab,
-      },
+      child: CallbackShortcuts(
+        bindings: {withModifier(LogicalKeyboardKey.keyK): _search},
+        child: Focus(
+          focusNode: _shortcutFocus,
+          autofocus: true,
+          child: SettingsLayout(
+            page: _page,
+            select: _select,
+            selectGroup: (group) => _select(_last[group] ?? group.pages.first),
+            openSearch: _search,
+            refresh: _refreshing ? null : _refresh,
+            summary: s.t(_page.summaryKey),
+            sections: switch (_page) {
+              SettingsPage.connect => _connectTab,
+              SettingsPage.devices => const [SettingsDevices()],
+              SettingsPage.overview => [
+                if (isHostPlatform) const ServerConfigSection(),
+                _ServerTools(onDirty: edited),
+              ],
+              SettingsPage.models => const [ModelGroupsSection()],
+              SettingsPage.limits => [GroupLimitsSection(onDirty: edited)],
+              SettingsPage.decision => [DecisionSection(onDirty: edited)],
+              SettingsPage.info => [_serverInfo],
+              SettingsPage.skills => const [SkillsLibrarySection()],
+              SettingsPage.lessons => const [LessonsSection()],
+              SettingsPage.mcp => [McpSection(controller: _connections)],
+              SettingsPage.sites => const [SitesSection()],
+              SettingsPage.approvals => const [DesktopApprovalSection()],
+              SettingsPage.grants => const [GrantsSection()],
+              SettingsPage.audit => const [GrantAuditSection()],
+              SettingsPage.advanced => _advancedTab,
+            },
+          ),
+        ),
+      ),
     );
   }
 
@@ -122,110 +194,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 
-  List<Widget> get _serverTab {
+  Widget get _serverInfo {
     final s = L10n.s(context);
     final state = AppScope.read(context);
     final info = state.serverInfo;
-    return [
-      if (isHostPlatform) const ServerConfigSection(),
-      const _ServerTools(),
-      const ModelGroupsSection(),
-      const GroupLimitsSection(),
-      const DecisionSection(),
-      SettingsPanel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SettingsHeading(
-              icon: LucideIcons.monitorSmartphone,
-              title: s.t('settings.server.devices'),
-            ),
-            const SizedBox(height: 14),
-            if (state.devices.isEmpty) _Hint(s.t('settings.server.noDevices')),
-            for (final d in state.devices)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Icon(
-                      LucideIcons.smartphone,
-                      size: 16,
-                      color: PB.textTertiary,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${d['name']}',
-                            style: TextStyle(
-                              fontSize: PB.fsSm,
-                              color: PB.textPrimary,
-                            ),
-                          ),
-                          Text(
-                            s.tf('settings.server.lastSeen', {
-                              'time': formatTime(switch (d['lastSeenAt']) {
-                                num time when time.isFinite => time.toInt(),
-                                _ => 0,
-                              }),
-                            }),
-                            style: TextStyle(
-                              fontSize: PB.fsSm,
-                              color: PB.textQuaternary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    TextButton(
-                      // 撤销走设备 id：接口不下发 token（那是设备的凭证）
-                      onPressed: () => state.revokeDevice('${d['id']}'),
-                      child: Text(
-                        s.t('common.remove'),
-                        style: TextStyle(color: PB.danger, fontSize: PB.fsXs),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
+    return SettingsPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SettingsHeading(
+            icon: LucideIcons.server,
+            title: s.t('settings.server.info'),
+            actions: [_UpdateRow(state: state)],
+          ),
+          const SizedBox(height: 14),
+          _InfoRow(
+            s.t('settings.server.mode'),
+            state.localMode
+                ? s.t('settings.server.modeLocal')
+                : s.t('settings.server.modeRemote'),
+          ),
+          _InfoRow(s.t('settings.server.address'), state.serverUrl ?? '-'),
+          _InfoRow(s.t('settings.server.hostname'), info?.hostname ?? '-'),
+          _InfoRow(s.t('settings.server.model'), info?.model ?? '-'),
+          _InfoRow(s.t('settings.server.tools'), info?.tools.join(', ') ?? '-'),
+          _InfoRow(s.t('settings.server.workspace'), info?.workspace ?? '-'),
+          // ★ 数据目录要显式给用户看：房间/会话/上传/附件都在这儿。
+          //   它不能跟着安装目录跑，否则换个安装位置就变成“数据没了”。
+          _InfoRow(s.t('settings.server.dataDir'), info?.dataDir ?? '-'),
+          _InfoRow(s.t('settings.server.version'), info?.version ?? '-'),
+          _InfoRow(s.t('settings.server.deviceName'), state.deviceName),
+        ],
       ),
-      SettingsPanel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SettingsHeading(
-              icon: LucideIcons.server,
-              title: s.t('settings.server.info'),
-              actions: [_UpdateRow(state: state)],
-            ),
-            const SizedBox(height: 14),
-            _InfoRow(
-              s.t('settings.server.mode'),
-              state.localMode
-                  ? s.t('settings.server.modeLocal')
-                  : s.t('settings.server.modeRemote'),
-            ),
-            _InfoRow(s.t('settings.server.address'), state.serverUrl ?? '-'),
-            _InfoRow(s.t('settings.server.hostname'), info?.hostname ?? '-'),
-            _InfoRow(s.t('settings.server.model'), info?.model ?? '-'),
-            _InfoRow(
-              s.t('settings.server.tools'),
-              info?.tools.join(', ') ?? '-',
-            ),
-            _InfoRow(s.t('settings.server.workspace'), info?.workspace ?? '-'),
-            // ★ 数据目录要显式给用户看：房间/会话/上传/附件都在这儿。
-            //   它不能跟着安装目录跑，否则换个安装位置就变成“数据没了”。
-            _InfoRow(s.t('settings.server.dataDir'), info?.dataDir ?? '-'),
-            _InfoRow(s.t('settings.server.version'), info?.version ?? '-'),
-            _InfoRow(s.t('settings.server.deviceName'), state.deviceName),
-          ],
-        ),
-      ),
-    ];
+    );
   }
 
   List<Widget> get _advancedTab {
@@ -244,7 +245,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: s.t('settings.notify.subtitle'),
               ),
               const SizedBox(height: 14),
-              _Hint(s.t('settings.notify.hint')),
+              Text(
+                s.t('settings.notify.hint'),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: PB.textTertiary),
+              ),
               const SizedBox(height: 14),
               SizedBox(
                 width: double.infinity,
@@ -336,6 +341,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: PB.fsBase, color: PB.danger),
               ),
               onTap: () async {
+                final confirmed = await confirmSettingsAction(
+                  context,
+                  title: s.t('settings.reconnectConfirm'),
+                  body: s.t('settings.reconnectBody'),
+                  action: s.t('common.confirm'),
+                );
+                if (!confirmed || !mounted) return;
                 await state.signOut();
                 if (mounted) Navigator.pop(context);
               },
@@ -349,7 +361,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 /// 桌面按面板实际高度对齐，手机让两个面板各自排版。
 class _ServerTools extends StatefulWidget {
-  const _ServerTools();
+  const _ServerTools({required this.onDirty});
+  final ValueChanged<bool> onDirty;
 
   @override
   State<_ServerTools> createState() => _ServerToolsState();
@@ -363,7 +376,7 @@ class _ServerToolsState extends State<_ServerTools> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final name = UserNameSection(key: _name);
+        final name = UserNameSection(key: _name, onDirty: widget.onDirty);
         if (constraints.maxWidth < 720 ||
             MediaQuery.textScalerOf(context).scale(13) >= 16) {
           return Column(spacing: 16, children: [const LogSection(), name]);
@@ -382,25 +395,6 @@ class _ServerToolsState extends State<_ServerTools> {
           ],
         );
       },
-    );
-  }
-}
-
-class _Hint extends StatelessWidget {
-  const _Hint(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      textAlign: TextAlign.start,
-      style: TextStyle(
-        fontSize: PB.fsSm,
-        color: PB.textQuaternary,
-        height: 1.7,
-      ),
     );
   }
 }

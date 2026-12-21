@@ -323,7 +323,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（242 个文件）
+### 客户端 `app/lib`（244 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -533,8 +533,10 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/room_pending_banner.dart` | 检测单个会话是否存在待用户确认 / 审批 / 回复的阻塞项 |
 | `app/lib/widgets/room_task_panel.dart` | 右侧面板里的任务区：这个会话当前的根任务与跟进情况 |
 | `app/lib/widgets/server_config_section.dart` | 设置里的「本机服务端」：查看并修改启动配置 |
+| `app/lib/widgets/settings_devices.dart` | 退出连接、移除设备、丢弃草稿都需要明确选择，返回或点遮罩保留现状 |
 | `app/lib/widgets/settings_form_actions.dart` | 表单和快捷键共用相同的保存入口 |
-| `app/lib/widgets/settings_layout.dart` | 调整窗口时只切换 Flex 方向，不卸载仍在编辑的表单 |
+| `app/lib/widgets/settings_layout.dart` | 分区和页签固定在滚动内容之外，调整窗口时保留同一棵表单 |
+| `app/lib/widgets/settings_navigation.dart` | 一处声明分区与可直接访问的页面，侧栏、子导航和搜索使用同一份入口 |
 | `app/lib/widgets/settings_pairing_panel.dart` | 设置连接页的宿主配对面板，展示局域网地址和有效期内的六位码 |
 | `app/lib/widgets/settings_panel.dart` | 设置区块的公共表面 |
 | `app/lib/widgets/settings_server_art.dart` | 服务端概览的装饰插画 |
