@@ -223,7 +223,7 @@ export function createGrantGate({
    * @param {string|null} [p.grantId] 指定用哪条授权（不传则自动挑）
    * @returns {{ok:true, grant:object, audit:object}|{ok:false, code:string, text:string, audit?:object}}
    */
-  function check({ subject, action, targets = [], params = {}, mode = null, taskId = null, grantId = null, roomId = null } = {}) {
+  function check({ subject, action, targets = [], params = {}, mode = null, taskId = null, grantId = null, roomId = null } = {}, record = audit) {
     const now = Date.now();
     // ★ 风险档按**动作**查。
     //
@@ -234,7 +234,7 @@ export function createGrantGate({
     const cleanTargets = (Array.isArray(targets) ? targets : []).map(normalizeResource).filter(Boolean);
 
     if (!subject?.botId) {
-      const a = audit({ subject, action, targets: cleanTargets, result: false, code: DENY.invalid, detail: '缺少主体', roomId });
+      const a = record({ subject, action, targets: cleanTargets, result: false, code: DENY.invalid, detail: '缺少主体', roomId });
       return { ok: false, code: DENY.invalid, text: '动作必须绑定到具体 Bot', audit: a };
     }
 
@@ -243,14 +243,14 @@ export function createGrantGate({
 
     const picked = candidatesFor({ subject, action, taskId, mode, grantId });
     if (!picked.ok) {
-      const a = audit({
+      const a = record({
         grantId, subject, action, targets: cleanTargets,
         result: false, code: picked.code, detail: picked.text, risk, roomId,
       });
       return { ok: false, code: picked.code, text: picked.text, audit: a };
     }
     if (!picked.list.length) {
-      const a = audit({ subject, action, targets: cleanTargets, result: false, code: DENY.noGrant, risk, roomId });
+      const a = record({ subject, action, targets: cleanTargets, result: false, code: DENY.noGrant, risk, roomId });
       return { ok: false, code: DENY.noGrant, text: `没有覆盖「${action}」的有效授权`, audit: a };
     }
 
@@ -260,7 +260,7 @@ export function createGrantGate({
     for (const grant of picked.list) {
       const verdict = verdictFor(grant, { action, targets: cleanTargets, params, now, policyRevision, generation });
       if (!verdict.ok) { failures.push({ grant, verdict }); continue; }
-      const a = audit({ grantId: grant.id, subject, action, targets: cleanTargets, result: true, risk, roomId });
+      const a = record({ grantId: grant.id, subject, action, targets: cleanTargets, result: true, risk, roomId });
       return { ok: true, grant, audit: a };
     }
 
@@ -278,7 +278,7 @@ export function createGrantGate({
       ?? live[0]
       ?? failures[0];
     const preferredVerdict = preferred?.verdict ?? { ok: false, code: DENY.noGrant, text: '没有可用授权' };
-    const a = audit({
+    const a = record({
       subject, action, targets: cleanTargets, result: false,
       code: preferredVerdict.code, detail: preferredVerdict.text, risk, roomId,
     });
@@ -286,9 +286,7 @@ export function createGrantGate({
   }
 
   /** 这条动作在网关上要不要判（工具名映射）。实现在 action-catalog。 */
-  function actionForTool(toolName) {
-    return catalogActionForTool(toolName);
-  }
+  const actionForTool = catalogActionForTool;
 
   /**
    * 从工具入参里推断目标资源。实现在 action-catalog 的规则表里。
@@ -297,13 +295,9 @@ export function createGrantGate({
    * 认法（读哪个字段）不再散在这里，加工具时改一处就够。
    */
   /** 当前实例世代（只读，给界面对账用：任务级授权跨重启就失效）。 */
-  function currentGenerationId() {
-    return typeof currentGeneration === 'function' ? (currentGeneration() ?? null) : (currentGeneration ?? null);
-  }
+  const currentGenerationId = () => (typeof currentGeneration === 'function' ? currentGeneration() : currentGeneration) ?? null;
 
-  function targetsForTool(toolName, input = {}) {
-    return catalogTargetsForTool(toolName, input);
-  }
+  const targetsForTool = catalogTargetsForTool;
 
   /**
    * 消费一次授权（`maxUses` 计数）。
@@ -484,6 +478,8 @@ export function createGrantGate({
 
   return {
     check: checkAndCatchUp,
+    // 预检不消费权限、不补登，也不把尚未执行的动作写成“已放行”。
+    permits: args => check(args, () => null).ok,
     consume, add, revoke, list, recentAudit, actionForTool, targetsForTool, lookup,
     currentGeneration: currentGenerationId,
     ensureForBots, start, stop, setSyncGrants,

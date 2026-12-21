@@ -12,7 +12,7 @@ import { sessionKey } from './runner/session-keys.js';
 const lifetime = 5 * 60_000;
 const pending = new WeakMap();
 
-function loginPage(value) {
+export function loginPage(value) {
   if (typeof value !== 'string' || !value || value.length > 512 || /[\s\\?#@\x00-\x1f\x7f]/u.test(value)) return '';
   let page;
   try { page = new URL(value); } catch { return ''; }

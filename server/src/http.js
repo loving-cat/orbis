@@ -37,7 +37,7 @@ import { currentMemory, memoryInput, MEMORY_WINDOW, reloadMemorySessions } from 
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
 import { planAdminRoute } from './http-admin.js';
-import { handlePrivateLogin } from './http-private-login.js';
+import { checkLoginRequest, handlePrivateLogin, loginTransportAllowed } from './http-private-login.js';
 import { createPairRequests } from './pair-requests.js';
 import { activeTls } from './tls.js';
 import { describeConfirmation } from './confirm.js';
@@ -818,10 +818,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       }
       if (pathname === '/api/desktop-settings' && req.method === 'GET') {
         let environment = null;
-        try {
-          environment = (await desktopInputSession().inputEnvironment?.()) ?? null;
-        } catch { /* 探针没装配时就是 null，不影响读设置 */ }
-        return send(res, 200, { settings: store.desktopSettings(), environment });
+        try { environment = (await desktopInputSession().inputEnvironment?.()) ?? null; }
+        catch { /* 探针没装配时就是 null，不影响读设置 */ }
+        return send(res, 200, { settings: store.desktopSettings(), environment,
+          privateLoginTransportAllowed: loginTransportAllowed(req, isLoopback(req, config)) });
       }
       if (pathname === '/api/desktop-settings' && req.method === 'PATCH') {
         const body = await readBody(req);
@@ -1748,10 +1748,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       if (pathname === '/api/local-nonce' && req.method === 'POST') {
         const body = await readBody(req);
         const purpose = String(body?.purpose ?? '');
-        if (!Object.values(NONCE_PURPOSE).includes(purpose)) {
-          return send(res, 400, { error: 'unknown_purpose' });
-        }
-        return send(res, 200, issueNonce(purpose));
+        if (!Object.values(NONCE_PURPOSE).includes(purpose)) return send(res, 400, { error: 'unknown_purpose' });
+        if (purpose !== 'policy' || !body.privateLogin) return send(res, 200, issueNonce(purpose));
+        const error = checkLoginRequest(req,isLoopback(req,config),store,runner,body.privateLogin);
+        return error ? fail(res,...error) : send(res, 200, { ...issueNonce(purpose), privateLoginAllowed:true });
       }
 
       if (pathname === '/api/policy' && req.method === 'PATCH') {

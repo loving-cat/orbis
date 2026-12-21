@@ -56,7 +56,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const PORT = server.address().port;
 const { token: TOKEN } = store.addDevice('测试机');
 
-function req(method, pathname, { body = null, nonce = null } = {}) {
+function req(method, pathname, { body = null, nonce = null, relay = false } = {}) {
   return new Promise((resolve, reject) => {
     const payload = body ? JSON.stringify(body) : null;
     const headers = { authorization: 'Bearer ' + TOKEN, 'x-orbis-client': 'test' };
@@ -65,6 +65,7 @@ function req(method, pathname, { body = null, nonce = null } = {}) {
       headers['content-length'] = Buffer.byteLength(payload);
     }
     if (nonce) headers['x-orbis-nonce'] = nonce;
+    if (relay) headers['x-pi-relay'] = '1';
     const r = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, headers }, (res) => {
       let t = '';
       res.on('data', (c) => { t += c; });
@@ -253,9 +254,61 @@ await test('主控 set_policy 不能借其他桌面设置修改隐私开关', as
   assert.equal(settings.privacyPersonal, true);
 });
 
+await test('登录通道能力按连接返回，WS 和存储不共享；中转不能领取登录预检凭据', async () => {
+  const get = async relay => (await req('GET','/api/desktop-settings',{relay})).json;
+  assert.equal((await get(true)).privateLoginTransportAllowed,false);
+  assert.equal((await get(false)).privateLoginTransportAllowed,true);
+  assert.ok(!('privateLoginTransportAllowed' in store.desktopSettings()));
+  const privateLogin={botId:store.mainBot().id,url:'https://accounts.example.org'};
+  const check=await req('POST','/api/local-nonce',{relay:true,body:{purpose:'policy',privateLogin}});
+  assert.equal(check.status,403);
+  assert.equal(check.json.code,'LOGIN_TRANSPORT');
+  assert.ok(!check.json.nonce);
+});
+
+await test('MCP 成员登录按实际执行模式、授权目标和发送权限预检，未授权时不能发往 Bot', async () => {
+  const member=store.createBot({name:'mcp-test'});
+  const saved=store.mcpServersFor;
+  const config=runner.config;
+  let sent=0;
+  const prev=runner.send;
+  try {
+    runner.config={...store.config,tools:['bash']};
+    store.mcpServersFor=()=>[{name:'attached'}];
+    runner.send=async()=>{sent++;};
+    const privateLogin={botId:member.id,url:'https://accounts.example.org'};
+    const preflight=()=>req('POST','/api/local-nonce',{body:{purpose:'policy',privateLogin}});
+    const grant=(mode,actions)=>runner.grantGate.add({
+      source:'user',subject:{botId:member.id},mode,actions,risk:'high',
+      resources:[{kind:'host',ref:'accounts.example.org'}],
+    });
+    assert.ok(grant('project',['net.fetch','net.send']).ok);
+    const denied=await preflight();
+    assert.equal(denied.status,403);
+    assert.equal(denied.json.code,'LOGIN_NETWORK');
+    const nonce=(await req('POST','/api/local-nonce',{body:{purpose:'policy'}})).json.nonce;
+    const res=await req('POST','/api/private-login',{nonce,body:{...privateLogin,account:'sample',password:['fixture','only'].join('-')}});
+    assert.equal(res.status,403);
+    assert.equal(res.json.code,'LOGIN_NETWORK');
+    assert.equal(sent,0);
+    assert.ok(grant('isolated',['net.fetch']).ok);
+    assert.equal((await preflight()).status,403);
+    assert.ok(grant('isolated',['net.send']).ok);
+    assert.equal((await preflight()).json.privateLoginAllowed,true);
+    privateLogin.url='https://else.example.org';
+    assert.equal((await preflight()).status,403);
+  } finally {
+    runner.config=config;
+    runner.send=prev;
+    store.mcpServersFor=saved;
+  }
+});
+
 await test('专用登录需明确开启、合法目标、空闲私聊与单次授权，凭据不回显', async () => {
   const path = '/api/private-login';
   const model = store.mainBot();
+  assert.ok(runner.grantGate.add({source:'user',subject:{botId:model.id},mode:'host',
+    risk:'high',actions:['net.fetch','net.send'],resources:[]}).ok);
   const account = 'reader@example.invalid';
   const value = ['fake',Date.now().toString(36)].join('-');
   const form = { botId:model.id, url:'https://accounts.example.org/login', account, password:value };

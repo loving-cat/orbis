@@ -1,8 +1,46 @@
 /** 私聊登录表单入口。上游已认证并消费一次性 policy nonce；原值不经过发件箱或任务信封。 */
-import { issuePrivateLogin, cancelPrivateLogin } from './private-login.js';
+import { issuePrivateLogin, cancelPrivateLogin, loginPage } from './private-login.js';
+import { sandboxedShellNames } from './sandboxed-shell.js';
+import { executionModeOf } from './exec-mode.js';
+import { toolsForRole } from './role-tools.js';
+import { ACTION } from './grants.js';
+
+export function loginTransportAllowed(req, local) {
+  return !Object.hasOwn(req.headers, 'x-pi-relay') && (local || req.socket?.encrypted === true);
+}
+
+// 只按实际可用网络授权预检。正式请求、审批恢复及凭据释放仍分别重新判定。
+function eligibility(store, runner, botId, url) {
+  const bot = typeof botId === 'string' ? store.getBot(botId) : null;
+  const policy = store.policy();
+  if (!store.desktopSettings().privacyMasking || policy.dangerous === 'deny' ||
+      !bot?.enabled || !['main','member'].includes(bot.role)) {
+    return [403, 'LOGIN_NOT_ALLOWED', '请确认已开启脱敏、目标 Bot 可用且未启用只读模式'];
+  }
+  const page = loginPage(url);
+  if (!page) return [400, 'LOGIN_INPUT', '请检查登录地址'];
+  const config = runner.config ?? store.config;
+  const tools = toolsForRole({isChief:bot.role === 'main',chiefTools:config.chiefTools,
+    memberTools:config.tools,policy});
+  const names = sandboxedShellNames(bot, config, [...tools, ...(runner.extraToolNames ?? [])],
+    store.mcpServersFor(botId).length);
+  const mode = executionModeOf({bot, sandboxedToolNames:names});
+  const subject = {botId,role:bot.role,instanceId:''};
+  const targets = [{kind:'host',ref:new URL(page).hostname}];
+  if (![ACTION.netFetch, ACTION.netSend].every(action =>
+      runner.grantGate?.permits?.({subject,mode,targets,action}) === true)) {
+    return [403, 'LOGIN_NETWORK', '该 Bot 在当前执行模式下缺少目标站点的网络访问或发送授权'];
+  }
+  return null;
+}
+
+export function checkLoginRequest(req,local,store,runner,data) {
+  if (!loginTransportAllowed(req,local)) return [403,'LOGIN_TRANSPORT','请使用本机连接或直接 HTTPS 连接'];
+  return eligibility(store,runner,data?.botId,data?.url);
+}
 
 export async function handlePrivateLogin({ req, res, store, runner, local, readBody, fail, send }) {
-  if (req.headers['x-pi-relay'] || (!local && req.socket?.encrypted !== true)) {
+  if (!loginTransportAllowed(req,local)) {
     return fail(res, 403, 'LOGIN_TRANSPORT', '请使用本机连接或直接 HTTPS 连接');
   }
   const data = await readBody(req, 16 * 1024);
@@ -12,11 +50,8 @@ export async function handlePrivateLogin({ req, res, store, runner, local, readB
     return fail(res, 400, 'LOGIN_FIELDS', '登录字段无效');
   }
   const {botId,url,account,password} = data;
-  const bot = store.getBot(botId);
-  if (!store.desktopSettings().privacyMasking || store.policy().dangerous === 'deny' ||
-      !bot?.enabled || !['main','member'].includes(bot.role)) {
-    return fail(res, 403, 'LOGIN_NOT_ALLOWED', '请确认已开启脱敏、目标 Bot 可用且未启用只读模式');
-  }
+  const error = eligibility(store,runner,botId,url);
+  if (error) return fail(res,...error);
   const roomId = store.ensureDm(botId)?.id;
   if (!roomId || runner.isBusy(roomId,botId) || runner.mergeQueue?.hasPending(roomId)) {
     return fail(res, 409, 'LOGIN_BUSY', '请等待目标私聊空闲后再试');

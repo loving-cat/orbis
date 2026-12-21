@@ -163,6 +163,13 @@ export function createSandboxedOperations({ workDir, instanceDir, dataDir }) {
   };
 }
 
+/** 登录资格预检与建会话共用同一规则，预检无需启动沙箱。 */
+export function sandboxedShellNames(bot, config, tools, mcpCount) {
+  if (bot?.role === 'main' && config.jarvisMode !== false) return [];
+  if (!(mcpCount > 0) || !Array.isArray(tools)) return [];
+  return tools.filter(name => name === 'bash' || name === 'powershell');
+}
+
 /**
  * 需要时造出沙箱版 shell 工具；不需要时返回空数组。
  *
@@ -185,22 +192,14 @@ export function createSandboxedOperations({ workDir, instanceDir, dataDir }) {
 export function buildSandboxedShellTools({
   bot, workDir, dataDir, tools, pi, mcpCount = null, config: scopedConfig = null,
 }) {
-  const cfg = scopedConfig ?? defaultConfig;
-  // 主控（贾维斯）恒保持可信宿主模式（MODE.host），挂了 MCP 也不降入沙箱
-  if (bot?.role === 'main' && cfg.jarvisMode !== false) return [];
-  const wantsBash = Array.isArray(tools) && tools.includes('bash');
-  const wantsPowerShell = Array.isArray(tools) && tools.includes('powershell');
-  if (!wantsBash && !wantsPowerShell) return [];
-
-  // 没挂 MCP → 不改变任何行为
-  let hasMcp = false;
-  try {
-    const count = typeof mcpCount === 'number' ? mcpCount : storeMcpCount(bot?.id);
-    hasMcp = count > 0;
-  } catch {
-    hasMcp = false;
+  let count = mcpCount;
+  if (typeof count !== 'number') {
+    try { count = storeMcpCount(bot?.id); } catch { return []; }
   }
-  if (!hasMcp) return [];
+  const names = sandboxedShellNames(bot, scopedConfig ?? defaultConfig, tools, count);
+  if (!names.length) return [];
+  const wantsBash = names.includes('bash');
+  const wantsPowerShell = names.includes('powershell');
 
   const instanceDir = path.join(
     dataDir || os.tmpdir(),
