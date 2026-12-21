@@ -290,6 +290,8 @@ const TESTS = [
   'desktop-helper-win',
   // 流式期间不重写 state.json（SPEC-PERF-V1 §8 / P2-4）
   'store-state-dirty',
+  // 模型组探测：三协议 / /v1 自动补全 / 1-token 真鉴权 / SSRF 拦截
+  'model-probe',
   'write-json-atomic',
 ];
 

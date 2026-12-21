@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（305 个文件）
+### 服务端 `server/src`（306 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -144,6 +144,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/model-groups.js` | 模型组：用户自己加的一套 `baseUrl + key + 一组 modelId` |
 | `server/src/model-health.js` | 模型探活 |
 | `server/src/model-menu.js` | 模型菜单：内容来自用户启用的模型组（见 model-groups.js） |
+| `server/src/model-probe.js` | 模型组连通性探测：支持三协议（OpenAI Completions / OpenAI Responses / Anthropic Messages）、 |
 | `server/src/model-recommend.js` | 用决策模型给"这个活该配哪个模型"出主意 |
 | `server/src/model-registry.js` | 模型这一层的接线：认 slug、报标签、把用户配的模型组注册进 pi |
 | `server/src/model-reply.js` | 模型失败分类、可展示错误与空回复恢复 |

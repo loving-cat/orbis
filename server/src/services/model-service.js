@@ -98,6 +98,8 @@ export function createModelService({ store, runner = null, modelGroups = default
         apiKey: input.apiKey || (sameTarget ? saved?.apiKey : ''),
         api: input.api || saved?.api,
         model,
+        verifyKey: Boolean(input.verifyKey),
+        preferredModels: Array.isArray(input.preferredModels) ? input.preferredModels : undefined,
       });
       // 「测试连接」失败也要进诊断日志：用户看到的那句话通常只有"HTTP 502"，
       // 真正的原因（中转站挂了 / 模型名错）在 detail 里（Mac 实机 UX-4）。
