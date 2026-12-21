@@ -306,5 +306,24 @@ await test('合成用户上下文不具备回填权限，私聊也只还原本�
   }
 });
 
+await test('回填的邮箱含 www. 或 DSML 也只按原始回复决定一次，各分片与终态相同',async()=>{
+  for (const contact of ['www.name@example.invalid','dsml@example.invalid']) {
+    const store={desktopSettings:()=>({privacyMasking:true}),listMessages:()=>[{authorType:'user',text:contact}]};
+    const runtime={streamSimple:(_,c)=>stream(output('发送给 '+c.messages[0].content))};
+    const api=withRequestPrivacy(runtime,store,{directRoom:'r',sessionManager:{getSessionId:()=> 'real'}});
+    const s=api.streamSimple({},ctx(contact),{sessionId:'real'});
+    const result=await s.result();
+    const want='发送给 '+contact;
+    assert.equal(result.content[0].text,want);
+    let deltas='',end,done;
+    for await(const ev of s) {
+      if(ev.type==='text_delta') deltas+=ev.delta;
+      if(ev.type==='text_end') end=ev.content;
+      if(ev.type==='done') done=ev.message.content[0].text;
+    }
+    assert.deepEqual([deltas,end,done],[want,want,want]);
+  }
+});
+
 console.log('模型请求脱敏 '+pass+'/'+(pass+fail));
 if(fail)process.exitCode=1;

@@ -201,8 +201,11 @@ function canRestore(message) {
 function localReplyStream(stream, restore) {
   const substitute = (text) => text.replace(contactCode, (code) => restore.get(code) ?? code);
   let final;
+  let allow = false;
   const result = () => final ??= Promise.resolve(stream.result()).then((message) => {
-    if (!canRestore(message)) return message;
+    // 回填的邮箱本身可能包含 www. 或 dsml，必须以同一份原始消息判定所有事件。
+    allow = canRestore(message);
+    if (!allow) return message;
     return { ...message, content: message.content.map((p) =>
       p.type === 'text' ? { ...p, text: substitute(p.text) } : p) };
   });
@@ -226,7 +229,7 @@ function localReplyStream(stream, restore) {
       for await (const ev of stream) {
         if (ev.type === 'done') {
           const message = await result();
-          yield* flush(canRestore(message), message);
+          yield* flush(allow, message);
           yield { ...ev, message };
           continue;
         }
