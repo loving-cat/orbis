@@ -150,7 +150,7 @@ export async function probeLogin({
  * @returns {Promise<{ok:boolean, token?:string, tokenPath?:string, sample?:object,
  *                    reason:string, status:number}>}
  */
-async function tryLogin({ base, path, body, fetchImpl, timeoutMs }) {
+async function tryLogin({ base, path, body, fetchImpl, timeoutMs, tokenPath }) {
   const target = siteLoginTarget(base, path);
   if (!target) return { ok: false, status: 0, reason: '拒绝访问：站点地址或登录路径无效' };
   const controller = new AbortController();
@@ -192,8 +192,10 @@ async function tryLogin({ base, path, body, fetchImpl, timeoutMs }) {
       };
     }
 
-    // 成功：按常见位置找 token
-    for (const tp of TOKEN_PATHS) {
+    // 先在原始响应里找已配置的字段路径，再按兼容规则探测。不要查询探测结果的元数据。
+    const paths = typeof tokenPath === 'string' && tokenPath && tokenPath.length <= SITE_LIMITS.tokenPath
+      ? [tokenPath, ...TOKEN_PATHS] : TOKEN_PATHS;
+    for (const tp of paths) {
       const token = pickToken(json, tp);
       if (token) {
         return {
@@ -262,6 +264,7 @@ export async function loginSite(site, { fetchImpl = null, timeoutMs = TIMEOUT_MS
   const result = await tryLogin({
     base: site?.baseUrl,
     path: auth.loginPath,
+    tokenPath: auth.tokenPath,
     body: {
       [auth.accountField ?? 'account']: site?.account ?? '',
       [auth.passwordField ?? 'password']: site?.password ?? '',
@@ -272,9 +275,7 @@ export async function loginSite(site, { fetchImpl = null, timeoutMs = TIMEOUT_MS
   if (!result.ok) {
     return { ok: false, reason: result.reason };
   }
-  // 已保存的站点记录了 tokenPath，优先按它取
-  const token = pickToken({ ...result }, auth.tokenPath ?? '') || result.token;
-  return { ok: true, token, reason: '' };
+  return { ok: true, token: result.token, reason: '' };
 }
 
 /**

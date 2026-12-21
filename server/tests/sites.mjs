@@ -277,6 +277,21 @@ await test('登录（非探测）：用站点保存的配置', async () => {
   assert.equal(r.token, token);
 });
 
+await test('已配置的自定义 token 路径优先从原始响应读取，无可用值时兼容候选路径', async () => {
+  const site = normalizeSite({
+    baseUrl: 'https://192.0.2.11', account: 'u', auth: { tokenPath: 'session.credentials.ticket' },
+  });
+  const read = json => loginSite(site, {fetchImpl:fakeFetch(async () => jsonResponse(json))});
+  const pathOnly = await read({session:{credentials:{ticket:'preferred'}}});
+  assert.equal(pathOnly.ok, true);
+  assert.equal(pathOnly.token, 'preferred');
+  assert.equal((await read({session:{credentials:{ticket:'preferred'}}, accessToken:'other'})).token, 'preferred');
+  assert.equal((await read({session:{credentials:{ticket:42}}, data:{token:'fallback'}})).token, 'fallback');
+  assert.equal((await read({session:{credentials:{ticket:{value:'bad'}}}})).ok, false);
+  site.auth.tokenPath = 'tokenPath';
+  assert.equal((await read({accessToken:'actual'})).token, 'actual');
+});
+
 await test('站点保存、设置验证、自动探测与旧记录重登共用登录地址校验', async () => {
   const base = 'https://192.0.2.11';
   const variants = [
