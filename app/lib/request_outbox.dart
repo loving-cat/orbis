@@ -9,20 +9,50 @@ import 'package:shared_preferences/shared_preferences.dart';
 // 这里只决定恢复策略，不改发送文本或签发授权，登录指令仍由服务端解析。
 const _label =
     r'(?:密码|密碼|口令|パスワード|비밀번호|пароль|كلمة المرور|'
-    r'\b(?:password|passwd|pwd|passphrase|passwort|contraseña|senha|mot de passe)\b)';
-const _value = r'''(?:["'“‘]\s*)?(?!\[PASSWORD_[a-f0-9]{8}_\d+\])[^\s"'“‘，,；;。]''';
+    r'(?:password|passwd|pwd|passphrase|passwort|contraseña|senha|mot de passe)\b)';
+const _quoted = r'''["'“‘`「『]''';
+const _value = '(?:$_quoted' r'''\s*)?'''
+    r'''(?!\[(?:PASSWORD|API_KEY|PRIVATE_KEY|TOKEN)_[a-f0-9]{8}_\d+\](?:["'”’`」』\s,;，；。]|$))'''
+    r'''[^\s"'“‘`「『，,；;。]''';
 final _assigned = RegExp(_label + r'''["']?\s*(?:[:=：]|是|为|為|\bis\b)\s*''' + _value, caseSensitive: false);
 final _spoken = RegExp(
   _label + r'(?:\s+|[,，]\s*)(?!(?:reset|recovery|manager|field|input|page|form)(?=\s|$|[.。]))' + _value,
   caseSensitive: false,
 );
 final _login = RegExp(r'登[录陸陆入]|ログイン|로그인|\b(?:log|sign)[ -]*in(?:to)?\b|https?://', caseSensitive: false);
-final _adjacent = RegExp(r'''(?:用|输入|輸入)(?:密码|密碼|口令)[\w"'“「『]''');
+final _adjacent = RegExp(r'''(?:用|输入|輸入)(?:密码|密碼|口令)[\w"'“‘`「『]''');
 final _urlCredential = RegExp(r'\b[a-z][a-z0-9+.-]{0,15}://[^/\s:@]*:[^/\s@]+@', caseSensitive: false);
+
+// 已知提供方格式不依赖上下文；私钥从头部起就停止持久化，避免逐字输入时落盘。
+final _credential = RegExp(
+  r'\b(?:sk-[A-Za-z0-9_-]{16,}|(?:sk_(?:live_|test_)?|gsk_|xai-)[A-Za-z0-9_-]{20,}|'
+  r'nvapi-[A-Za-z0-9_-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30,}|'
+  r'gh[pousr]_[A-Za-z0-9]{20,}|(?:github_pat_|glpat-|hf_|npm_)[A-Za-z0-9_-]{16,}|'
+  r'xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,})|'
+  r'-----BEGIN (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|PGP|ED25519) )?PRIVATE KEY(?: BLOCK)?-----',
+);
+final _bearer = RegExp(r'\bBearer[ \t]+[a-z0-9_~+/=-][a-z0-9_.~+/=-]{6,}[a-z0-9_~+/=-]', caseSensitive: false);
+const _keyLabel = r'(?:api[-_ ]?key|private[-_ ]?key|secret(?:[-_ ]?(?:access[-_ ]?)?key)?|'
+    r'access[-_ ]?key(?:[-_ ]?id)?|authorization|\b[\w-]{0,80}token)\b|[密秘]钥|私钥|令牌';
+final _keyAssignment = RegExp(
+  '(?:$_keyLabel)' r'''["']?\s*(?:[:=：]|是|为|為|\bis\b)\s*''' '$_value',
+  caseSensitive: false,
+);
+final _usage = RegExp(
+  r'(?:max|total|count|budget|input|output|prompt|completion)[_-]token\b|'
+  r'token\s*[:=：]\s*\d+(?:\.\d+)?[kmb]?(?=$|[\s,;，；。])',
+  caseSensitive: false,
+);
+
+bool _hasAssignedCredential(String text) =>
+    _keyAssignment.allMatches(text).any((hit) => _usage.matchAsPrefix(text, hit.start) == null);
 
 bool keepCredentialInMemory(String text, Object? masking) =>
     masking != false &&
-    (_assigned.hasMatch(text) ||
+    (_credential.hasMatch(text) ||
+        _bearer.hasMatch(text) ||
+        _hasAssignedCredential(text) ||
+        _assigned.hasMatch(text) ||
         _adjacent.hasMatch(text) ||
         _urlCredential.hasMatch(text) ||
         (_login.hasMatch(text) && _spoken.hasMatch(text)));

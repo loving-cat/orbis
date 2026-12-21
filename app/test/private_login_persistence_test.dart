@@ -81,6 +81,46 @@ void main() {
     }
   });
 
+  test('非口令凭据、环境变量和带引号的登录值只进内存，仍可在当前进程重试', () async {
+    final token = ['Ax', '0Y'].join() * 9;
+    final pem = ['-' * 5, 'BEGIN', ' PRIVATE KEY', '-' * 5].join();
+    final samples = [
+      for (final provider in ['sk-', 'ghp_', 'AIza', 'github_pat_', 'sk_live_', 'hf_', 'npm_', 'glpat-', 'xoxb-'])
+        provider + token,
+      ['AKIA', 'A3' * 8].join(),
+      'Bearer $token',
+      ['eyJ$token', token, token].join('.'),
+      '$pem\n$token',
+      for (final label in [
+        'api_key', 'apiKey', 'token', 'access_token', 'Authorization', 'secret', 'clientSecret',
+        'private_key', 'DB_PASSWORD', 'newPassword', 'loginPassword', 'MY_APP_KEY_TOKEN', 'X-Api-Key',
+        '密钥', '访问令牌', '私钥',
+      ]) '$label=$secret',
+      '密码：\u0060   $secret\u0060',
+      '密码=‘   $secret’',
+      '输入密码\u0060$secret\u0060',
+      '请用密码‘$secret’登录',
+    ];
+    for (final masking in [true, null]) {
+      final state = await start(masking: masking);
+      for (var i = 0; i < samples.length; i++) {
+        final text = samples[i];
+        final id = 'case-$i';
+        state.setDraft(id, text);
+        await state.sendMessageTracked(id, text, requestId: id);
+        expect(state.draftFor(id), text);
+        expect(state.outbox.entry(id)?.text, text);
+        expect(state.outbox.snapshot.containsKey(id), isFalse, reason: 'case $i');
+      }
+      await state.outbox.persist();
+      final restored = await start(masking: masking);
+      expect(restored.outbox.entries, isEmpty);
+      for (var i = 0; i < samples.length; i++) {
+        expect(restored.draftFor('case-$i'), isEmpty, reason: 'draft $i');
+      }
+    }
+  });
+
   test('正常草稿、普通登录讨论和明确关闭时的文本仍可恢复', () async {
     final state = await start(masking: true);
     final ordinary = [
@@ -94,6 +134,12 @@ void main() {
       '用户说过密码这个词',
       '密码=[PASSWORD_1234abcd_1]',
       'reset_password_docs = true',
+      'token budget 5000, max_token=3000',
+      'token: 1000000',
+      'api_key=[API_KEY_1234abcd_1]',
+      'token=[TOKEN_1234abcd_1]',
+      'a passwordHint = hint',
+      'password: [PASSWORD_1234abcd_1]',
     ];
     for (var i = 0; i < ordinary.length; i++) {
       state.setDraft('room$i', ordinary[i]);
