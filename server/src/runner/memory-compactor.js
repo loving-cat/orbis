@@ -22,6 +22,7 @@ import {
 import { buildMemoryDigestResult, buildSummarizePrompt, checkpointForDigest } from '../memory-digest.js';
 import { currentMemory, memoryInput, memoryKeyFor, MEMORY_WINDOW, reloadMemorySessions } from '../memory-persistence.js';
 import { sanitizeMemoryText } from '../memory-sanitize.js';
+import { withRequestPrivacy } from '../privacy-runtime.js';
 import { shouldAutoSummarize } from '../memory-policy.js';
 import {
   COMPACT_COOLDOWN_MS,
@@ -226,7 +227,7 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
     90_000,
   );
   try {
-    const reply = await runner.modelRuntime.completeSimple(
+    const reply = await withRequestPrivacy(runner.modelRuntime, store).completeSimple(
       model,
       {
         systemPrompt: '你是一个记忆整理器，只输出整理后的记忆摘要。',

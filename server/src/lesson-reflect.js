@@ -37,6 +37,7 @@ import { store as defaultStore } from './store.js';
 import { log } from './util.js';
 import { resolveModelFamilyForModel, selectLessonCatalog } from './lessons.js';
 import { MODEL_IDENTITY_EXTENSION } from './session-loader.js';
+import { withRequestPrivacy } from './privacy-runtime.js';
 import {
   REFLECT_SYSTEM,
   REFLECT_MAX_CHARS,
@@ -246,7 +247,7 @@ export function createLessonReflector({ runner, logFn = log, config: scopedConfi
       ({ session } = await createAgentSession({
         cwd: config.workspace,
         agentDir: getAgentDir(),
-        modelRuntime: runner.modelRuntime,
+        modelRuntime: withRequestPrivacy(runner.modelRuntime, store),
         model,
         thinkingLevel: 'off',
         noTools: 'all',

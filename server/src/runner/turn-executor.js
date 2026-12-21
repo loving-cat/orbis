@@ -49,7 +49,7 @@ import { recoverFromLengthTruncation } from './turn-length-recovery.js';
 import { releaseTurnLane, sessionLaneKey } from './session-lanes.js';
 import { handleTurnFailure } from './turn-failure.js';
 import { isGroupInternalReply } from '../unread.js';
-
+import { withRequestPrivacy } from '../privacy-runtime.js';
 /** 执行一次 bot 会话回合（带 provider 配置更新租约与受管报告通道作用域） */
 export async function executeTurn(runner, roomId, botId, prompt, options = {}) {
   runner.flushProviderUpdates();
@@ -919,7 +919,7 @@ async function runWithLease(
           : fallbackModels(entry.session.model, fallbackModel),
         complete: async (model, signal) => {
           try {
-            const reply = await withTimeout(runner.modelRuntime.completeSimple(
+            const reply = await withTimeout(withRequestPrivacy(runner.modelRuntime, runner.store).completeSimple(
               model,
               {
                 systemPrompt: `${bot.persona ?? ''}\n\n你是「${bot.name}」。直接给结论，不要客套。`,

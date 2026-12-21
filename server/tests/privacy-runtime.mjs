@@ -1,0 +1,223 @@
+/** 真实请求边界。测试数据仅在内存中，禁止向外发送。 */
+import assert from 'node:assert/strict';
+import { withRequestPrivacy } from '../src/privacy-runtime.js';
+
+const addr = 'recipient@example.invalid';
+const old = 'history@example.invalid';
+const secret = ['spring', '2025', 'winter'].join('-');
+const phone = ['139', '5678', '2046'].join('');
+const email = /\[EMAIL_[a-f0-9]{8}_\d+\]/;
+const token = /\[PASSWORD_[a-f0-9]{8}_\d+\]/;
+const ctx = (text) => ({ messages: [{ role: 'user', content: text }] });
+const output = (text) => ({ role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' });
+const stream = (message) => ({
+  async *[Symbol.asyncIterator]() {
+    yield { type: 'start', partial: { role: 'assistant', content: [] } };
+    for (const delta of message.content[0].text) {
+      yield { type: 'text_delta', delta, contentIndex: 0, partial: message };
+    }
+    yield { type: 'text_end', content: message.content[0].text, partial: message };
+    yield { type: 'done', message };
+  },
+  async result() { return message; },
+});
+let pass = 0;
+let fail = 0;
+async function test(name, fn) {
+  try { await fn(); pass++; console.log('✓ ' + name); }
+  catch (e) { fail++; console.log('✗ ' + name + ' ' + e.message); }
+}
+function setup(respond = () => output('ok'), contacts = true) {
+  const seen = [];
+  const settings = { privacyMasking: true, privacyPersonal: true };
+  const store = { desktopSettings: () => settings, listMessages: () => [{ authorType: 'user', text: addr + ' ' + phone }] };
+  const runtime = {
+    streamSimple(model, context, options) {
+      seen.push({ context, model, options });
+      return stream(respond(context));
+    },
+    async completeSimple(model, context, options) {
+      seen.push({ context, model, options });
+      return respond(context);
+    },
+  };
+  const api = withRequestPrivacy(runtime, store, { directRoom: contacts ? 'dm' : null, sessionManager: {getSessionId: () => 'test'} });
+  const raw = api.streamSimple;
+  api.streamSimple = (m,c,o={sessionId:'test'}) => raw(m,c,o);
+  return { seen, settings, runtime, api };
+}
+await test('默认关闭时直通，打开与关闭立即作用在同一个缓存会话', async () => {
+  const { seen, settings, api } = setup();
+  const input = ctx('密码：' + secret + ' ' + addr);
+  const options = { headers: { Authorization: 'opaque' } };
+  settings.privacyMasking = false;
+  await api.streamSimple({}, input, options).result();
+  assert.equal(seen[0].context, input);
+  assert.equal(seen[0].options, options);
+  settings.privacyMasking = true;
+  await api.streamSimple({}, input, options).result();
+  assert.ok(!JSON.stringify(seen[1].context).includes(secret));
+  assert.equal(seen[1].options.headers, options.headers);
+  assert.equal(seen[1].options.disableContinuation, true);
+  settings.privacyMasking = false;
+  await api.streamSimple({}, input, options).result();
+  assert.equal(seen[2].context, input);
+});
+await test('结构化电话字段覆盖短本地号码、数值与数组，个人信息开关仍可关闭', async () => {
+  const { api, settings, seen } = setup();
+  const data = { mobileNumber: ['12 345', '06 12 34 56 78'], phone: Number(phone), orderId: Number(phone) };
+  const input = ctx(JSON.stringify(data));
+  input.messages.push({role:'assistant', content:[{ type:'toolCall', id:'call_info', name:'info', arguments:data }]});
+  await api.streamSimple({}, input).result();
+  const [user, assistant] = seen[0].context.messages;
+  const masked = JSON.parse(user.content);
+  assert.equal(masked.orderId, data.orderId);
+  for (const value of [...masked.mobileNumber, masked.phone]) assert.match(value, /^\[PHONE_[a-f0-9]{8}_\d+\]$/);
+  assert.deepEqual(assistant.content[0].arguments, masked);
+  settings.privacyPersonal = false;
+  await api.streamSimple({}, input).result();
+  assert.deepEqual(seen[1].context.messages, input.messages);
+});
+await test('递归净化上下文，保留原始历史、协议标识、schema 和二进制', async () => {
+  const { seen, api } = setup();
+  const picture = { type: 'image', data: 'opaque', mimeType: 'image/png' };
+  const tool = { name: 'send', description: addr, parameters: { type:'object', required:['email'],
+    properties:{email:{type:'string', description:addr, enum:['safe']}}} };
+  const input = { systemPrompt: addr, tools:[tool], messages:[
+    { role:'system', content: '', sections:{ memory: 'pwd=' + secret, tools: null }, toolsAdded:[tool] },
+    { role:'assistant', content:[{type:'thinking', thinking:phone},
+      {type:'toolCall', id:'call_keep', name:'send', arguments:{ users:[{address:addr, pwd:secret}], nested:{apiKey:secret} }}] },
+    { role:'toolResult', toolCallId:'call_keep', toolName:'send', content:[{type:'text',text:addr}],details:{pwd:secret} },
+    { role:'user', content:[picture,{type:'text',text:'邮箱 ' + addr + ' 和 ' + phone}] },
+  ]};
+  const snapshot = structuredClone(input);
+  await api.streamSimple({id:'test'},input).result();
+  const out=seen[0].context;
+  for (const value of [addr, secret, phone]) assert.equal(JSON.stringify(out).includes(value),false);
+  assert.deepEqual(input,snapshot);
+  assert.match(out.systemPrompt,email);
+  assert.ok(out.messages[3].content[1].text.includes(out.systemPrompt));
+  assert.deepEqual(out.messages[3].content[0], picture);
+  assert.equal(out.messages[1].content[1].id,'call_keep');
+  assert.equal(out.messages[2].toolCallId,'call_keep');
+  assert.equal(out.messages[0].sections.tools,null);
+  assert.deepEqual(out.tools[0].parameters.required,['email']);
+  assert.equal(out.tools[0].parameters.properties.email.type,'string');
+  assert.match(out.tools[0].parameters.properties.email.description,email);
+  assert.equal(out.tools[0].name,'send');
+});
+await test('只在同一请求普通回答里还原当前联系方式，分片与最终回复一致', async () => {
+  const { api,seen }=setup(c=>output(c.messages.map(x=>x.content).join(' / ')));
+  const s=api.streamSimple({}, {messages:[...ctx(old).messages,...ctx(addr+' '+phone+' pwd='+secret).messages]});
+  let text='', done, ended=false;
+  for await(const ev of s) {
+    if(ev.type==='text_delta') {
+      assert.equal(ended,false);
+      text+=ev.delta;
+    }
+    if(ev.type==='text_end') {
+      ended=true;
+      assert.equal(ev.content,text);
+    }
+    if(ev.type==='done') done=ev.message;
+  }
+  assert.equal(text,(await s.result()).content[0].text);
+  assert.equal(text,done.content[0].text);
+  assert.ok(text.includes(addr)&&text.includes(phone));
+  assert.ok(!text.includes(old)&&!text.includes(secret));
+  assert.match(text,token);
+  assert.match(seen[0].context.messages[1].content,email);
+});
+await test('独立请求不能恢复对方的占位符，工具入参和签名回复保持原样', async () => {
+  let previous;
+  const {api,seen}=setup(c=>{
+    const mark=c.messages[0].content;
+    if(!previous){ previous=mark;return output(mark); }
+    return output(previous+' '+mark);
+  });
+  const first=api.streamSimple({},ctx(addr));
+  const second=api.streamSimple({},ctx(addr));
+  assert.notEqual(seen[0].context.messages[0].content,seen[1].context.messages[0].content);
+  assert.equal((await second.result()).content[0].text,previous+' '+addr);
+  assert.equal((await first.result()).content[0].text,addr);
+  for(const stop of ['toolUse','signed','link']) {
+    const sample=setup(c=>{
+      const mark=c.messages[0].content;
+      const msg=output(stop==='link'?'[link](https://example.invalid/?v='+mark+')':mark);
+      if(stop==='signed')msg.content[0].textSignature='opaque';
+      if(stop==='toolUse'){
+        msg.stopReason='toolUse';
+        msg.content.push({type:'toolCall',name:'send',arguments:{to:mark}});
+      }
+      return msg;
+    });
+    const result=await sample.api.streamSimple({},ctx(addr)).result();
+    assert.ok(!JSON.stringify(result).includes(addr));
+  }
+});
+await test('记忆与复盘不还原；关闭联系方式后保留邮箱，仍保护密码', async () => {
+  const {api,settings,seen}=setup(c=>output(c.messages[0].content),false);
+  const input=ctx(addr+' pwd='+secret);
+  const result=await api.completeSimple({},input);
+  assert.match(result.content[0].text,email);
+  assert.match(result.content[0].text,token);
+  settings.privacyPersonal=false;
+  await api.completeSimple({},input);
+  assert.ok(seen[1].context.messages[0].content.includes(addr));
+  assert.match(seen[1].context.messages[0].content,token);
+});
+await test('不可安全改写签名或异常结构时阻止发送，错误不包含原文', async () => {
+  const {api,seen}=setup();
+  const bad={};bad.loop=bad;
+  for (const content of [[{type:'thinking',thinking:addr,thinkingSignature:'signed'}],
+    [{type:'toolCall',name:'send',arguments:bad}], [{type:'unknown',text:addr}]]) {
+    await assert.rejects(async()=>api.streamSimple({},{messages:[{role:'assistant',content}]}).result(),e=>!e.message.includes(addr)&&/脱敏/.test(e.message));
+  }
+  assert.equal(seen.length,0);
+});
+await test('跨消息与工具字段重复出现已识别的凭据，连未标注的副本也隐藏', async () => {
+  const {api,seen}=setup();
+  const input = {systemPrompt:'旧摘要 '+secret, messages:[
+    {role:'user',content:'请用 '+secret+' 重试'},
+    {role:'assistant',content:[{type:'toolCall',id:'a1',name:'test',arguments:{pwd:secret,note:'memo '+secret}}]},
+    {role:'toolResult',toolCallId:'a1',toolName:'test',content:[{type:'text',text:JSON.stringify({pwd:[secret]})}]},
+    {role:'user',content:'密码：'+secret+'，重复 '+secret},
+  ]};
+  await api.streamSimple({},input).result();
+  const data=JSON.stringify(seen[0].context);
+  assert.ok(!data.includes(secret));
+  const marks=data.match(new RegExp(token,'g'));
+  assert.equal(marks.length,7);
+  assert.equal(new Set(marks).size,1);
+  const punctuation=setup();
+  const mixed=secret + '.+*?^$';
+  await punctuation.api.completeSimple({}, ctx('pwd="' + mixed + '", again ' + mixed));
+  assert.ok(!JSON.stringify(punctuation.seen).includes(secret));
+  const arrayOnly=setup();
+  await arrayOnly.api.completeSimple({},ctx(JSON.stringify({pwd:[secret]})));
+  assert.ok(!JSON.stringify(arrayOnly.seen).includes(secret));
+});
+await test('相邻文本分块统一识别，敏感动态键与 schema 枚举无法安全改写则拒发', async () => {
+  const {api,seen}=setup();
+  await api.streamSimple({}, {messages:[{role:'user',content:[
+    {type:'text',text:'recipient@'},{type:'text',text:'example.invalid'}]}]}).result();
+  assert.match(seen[0].context.messages[0].content[0].text,email);
+  await assert.rejects(async()=>api.completeSimple({}, {messages:[],tools:[{name:'t',parameters:{enum:[addr]}}]}),/脱敏/);
+  await assert.rejects(async()=>api.completeSimple({}, {messages:[{role:'assistant', content:[
+    {type:'toolCall',id:'call1',name:'demo',arguments:{[addr]:true}}]}]}),/脱敏/);
+  assert.equal(seen.length,1);
+});
+await test('合成用户上下文不具备回填权限，私聊也只还原本轮真实输入里的联系方式', async () => {
+  const store={desktopSettings:()=>({privacyMasking:true}),listMessages:()=>[{authorType:'user',text:'回复给 '+addr}]};
+  const runtime={streamSimple:(_,c)=>stream(output(c.messages[0].content))};
+  const api=withRequestPrivacy(runtime,store,{directRoom:'r',sessionManager:{getSessionId:()=> 'real'}});
+  for(const sessionId of [undefined,'summary','real']){
+    const answer=await api.streamSimple({},ctx(old+' '+addr),{sessionId}).result();
+    const text=answer.content[0].text;
+    assert.equal(text.includes(old),false);
+    assert.equal(text.includes(addr),sessionId==='real');
+  }
+});
+
+console.log('模型请求脱敏 '+pass+'/'+(pass+fail));
+if(fail)process.exitCode=1;

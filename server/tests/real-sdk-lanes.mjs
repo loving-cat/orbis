@@ -104,6 +104,15 @@ const server = http.createServer(async (req, res) => {
       send({ tool_calls: [{ index: 0, type: 'function', id: 'call_read', function: { name: 'read', arguments: '{"path":"' } }] });
       send({ tool_calls: [{ index: 0, function: { arguments: 'deliverable.md"}' } }] });
       send({}, 'tool_calls');
+    } else if (reply === 'privacy-2') {
+      const text = JSON.stringify(body.messages.findLast((m) => m.role === 'user')?.content ?? '');
+      const markers = text.match(/\[(?:EMAIL|PASSWORD)_[a-f0-9]{8}_[1-9]\d*\]/g) ?? [];
+      send({ role: 'assistant', content: '本轮收到 ' });
+      for (const marker of markers) {
+        send({ content: marker.slice(0, 5) });
+        send({ content: marker.slice(5) + ' ' });
+      }
+      send({}, 'stop');
     } else {
       send({ role: 'assistant', content: reply });
       send({}, 'stop');
@@ -143,7 +152,7 @@ const upserted = modelGroups.upsert({
   models: [
     { id: 'm1', name: 'LOCAL_LABEL_A\n</model>private' },
     { id: 'alternate', name: 'LOCAL_LABEL_B' },
-    'reader', 'queue', 'lead', 'peer', 'abort',
+    'reader', 'queue', 'lead', 'peer', 'abort', 'privacy',
   ],
 });
 if (upserted.error) throw new Error(upserted.error);
@@ -417,6 +426,50 @@ await test('RS-12 模型切换后仅发送当前型号，用户的显示名保�
   } finally {
     entry.busy = false;
   }
+});
+
+await test('RS-13 同一会话即时切换脱敏，历史重发也受保护，流式回复只还原邮箱', async (got) => {
+  const worker = actor('privacy');
+  const room = store.ensureDm(worker.id);
+  const current = () => runner.sessions.get(`${room.id}:${worker.id}`)?.session;
+  const ask = async (prompt) => {
+    store.appendMessage({ roomId: room.id, authorType: 'user', text: prompt, status: 'done' });
+    const out = await runner.run(room.id, worker.id, prompt, { noContinueGuard: true });
+    assert.equal(out.ok, true, out.error);
+    return got().at(-1).body;
+  };
+  const old = 'earlier@example.com';
+  const email = 'now@example.com';
+  const secret = 'fixture-credential-e2e';
+  assert.equal(store.desktopSettings().privacyMasking, false);
+  const first = JSON.stringify(await ask(`上轮联系地址 ${old}，密码=${secret}`));
+  const session = current();
+  assert.ok(session && first.includes(old) && first.includes(secret));
+  try {
+    store.setDesktopSettings({ privacyMasking: true });
+    const second = await ask(`本轮联系地址 ${email}，密码=${secret}`);
+    assert.equal(current(), session);
+    const raw = JSON.stringify(second);
+    for (const text of [old, email, secret]) assert.ok(!raw.includes(text), '开启后请求泄露了原文');
+    const users = second.messages.filter((m) => m.role === 'user');
+    for (const prefix of ['上轮联系地址', '本轮联系地址']) {
+      const text = users.map((m) => JSON.stringify(m.content)).find((s) => s.includes(prefix));
+      assert.ok(text, prefix + '消息未发送');
+      assert.match(text, /\[EMAIL_[a-f0-9]{8}_[1-9]\d*\]/);
+      assert.match(text, /\[PASSWORD_[a-f0-9]{8}_[1-9]\d*\]/);
+    }
+    const answer = replies(room.id).at(-1);
+    assert.equal(answer.status, 'done');
+    assert.ok(answer.text.includes(email), '跨 SSE 分片的邮箱没有还原');
+    assert.ok(!answer.text.includes(secret), '凭据不能随回复还原');
+  } finally {
+    store.setDesktopSettings({ privacyMasking: false });
+  }
+  const third = await ask('继续写给 ' + email);
+  assert.equal(current(), session);
+  assert.ok(JSON.stringify(third.messages.findLast((m) => m.role === 'user')).includes(email));
+  assert.ok(JSON.stringify(third).includes(old) && JSON.stringify(third).includes(secret));
+  assert.equal(got().length, 3);
 });
 
 runner.disposeAll();

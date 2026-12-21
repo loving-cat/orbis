@@ -42,6 +42,7 @@ import { buildExpertReviewTool } from './tasks/task-expert-tool.js';
 import { buildTaskInsightTools } from './coordination/task-insight-tool.js';
 import { buildLoaderDefaults } from './session-loader.js';
 import { wrapModelRuntimeForDsml } from './dsml-stream-rescue.js';
+import { withRequestPrivacy } from './privacy-runtime.js';
 // 会话历史净化扩展搬到 session-loader.js；这里原样转出（既有测试从工厂导入它）
 export { DSML_CONTEXT_EXTENSION } from './session-loader.js';
 import { mcpSectionForPrompt } from './mcp-hook.js';
@@ -516,13 +517,12 @@ export function createSessionBuilder({
       // 沙箱版 shell 工具与内置同名，放在后面即可覆盖
       tools: [...baseTools, ...customTools.map((t) => t.name), ...shellTools.map((t) => t.name)],
       customTools: [...customTools, ...shellTools],
-      // ★★★ 把 runner 的 model runtime 传进去。
-      //
+      // ★★★ 保留 runner 的 model runtime，先处理 DSML，再决定能否还原普通回复。
       // ★ DSML 挽救：有些上游把工具调用当正文吐出来（`<｜DSML｜...`）。
       //   包一层 streamSimple 之后，这种回复会被改写成标准 toolCall，
       //   从而**照常走** policy-hook / grant-gate / 沙箱 shell —— 不是绕过，
       //   而是把"模型其实想调工具"这件事还原成框架能理解的形式。
-      modelRuntime: wrapModelRuntimeForDsml(runner.modelRuntime, {
+      modelRuntime: withRequestPrivacy(wrapModelRuntimeForDsml(runner.modelRuntime, {
         getAllowedTools: () => (activeSession?.getActiveToolNames?.() ?? []),
         onRescued: (calls) => {
           log(
@@ -535,7 +535,7 @@ export function createSessionBuilder({
             log(`[${bot.name}] 无法挽救的原始工具标记已剥离：${names.join('、')}`);
           }
         },
-      }),
+      }), store, { sessionManager, directRoom: !isolatedLane && !opts.cloneId && !opts.modelOverride && room?.kind === 'dm' ? roomId : null }),
     };
     // 容量覆盖：bot 上设过的 contextWindow / maxTokens 盖在模型自带值之上
     if (picked.model) options.model = withCapacity(picked.model, bot);
