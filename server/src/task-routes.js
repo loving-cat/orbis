@@ -5,6 +5,7 @@
  * 这里只解析 HTTP、调用已通过服务并翻译结果。
  */
 import { config } from './config.js';
+import { newId } from './util.js';
 import { projectTaskRun } from './tasks/task-transport.js';
 import { scanIssueText, scanMeta, taskQuery } from './tasks/task-run-query.js';
 import { createTaskCommands } from './tasks/task-commands.js';
@@ -51,8 +52,31 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
       });
     };
 
+    const withTasks = async call => {
+      // 身份只来自 HTTP 鉴权。权限校验、去重和可见范围都由任务服务处理。
+      if (!device?.id) return respond(send, res, 401, { error: 'unauthorized', code: 'E_TOKEN', retryable: false });
+      const tasks = runner.taskRuntime?.tasks;
+      if (!tasks) return respond(send, res, 503, { error: '任务运行时未启用', code: 'TASK_RUNTIME_OFF' });
+      try {
+        const body = await call(tasks, { requesterId: device.id, source: { kind: 'client' } });
+        return respond(send, res, 200, body);
+      } catch (err) {
+        if (!Number.isInteger(err?.status) || err.status < 400 || err.status > 599 || !err.code) {
+          return respond(send, res, 500, { error: '任务服务暂时不可用', code: 'E_INTERNAL', retryable: true });
+        }
+        return respond(send, res, err.status, { error: err.message, code: err.code, retryable: err.retryable === true });
+      }
+    };
+
     // ---- 列表：活跃/历史/全部；根预算统一由 rootOf -> projectTaskRun 解析
     if (pathname === '/api/task-runs' && req.method === 'GET') {
+      if (url.searchParams.get('view') === '1') {
+        const limit = url.searchParams.get('limit');
+        return withTasks((tasks, caller) => ({
+          tasks: tasks.list(caller, { open: url.searchParams.get('open') === '1',
+            ...(limit === null ? {} : { limit: Number(limit) }) }),
+        }));
+      }
       const scope = url.searchParams.get('scope') ?? 'all';
       const limit = Math.max(1, Math.min(Math.trunc(Number(url.searchParams.get('limit'))) || 200, 500));
       const encodeCursor = (item) => Buffer.from(JSON.stringify({ t: item.updatedAt ?? 0, id: item.id })).toString('base64url');
@@ -98,39 +122,24 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
     //     和 TaskRun 执行引擎没有任何关系，所以用户加的任务永远不会被执行。
     //     用户的原话：「待办进了 但是也没有真实去执行」。
     //
-    //   这里直接把用户输入建成一个真实 TaskRun，并走准入（direct 路由：
-    //   不另建部门，交给主控在该会话里执行），之后由推进器正常调度。
+    //   这里仅兼容旧字段与旧响应，统一走任务服务，绝不直接派发。
     if (pathname === '/api/task-runs' && req.method === 'POST') {
       const body = await readBody(req);
-      const title = String(body?.title ?? '').trim();
-      if (!title) return fail(res, 400, 'TITLE_REQUIRED', '任务需要一个标题');
-      const roomId = String(body?.roomId ?? '').trim();
-      const room = roomId ? store.getRoom(roomId) : null;
-      if (!room) return fail(res, 400, 'ROOM_REQUIRED', '任务必须属于一个会话');
-
-      const requesterId = device?.id ?? 'device_unknown';
-      const requestId = String(body?.requestId ?? '').trim()
-        || ('user_task_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10));
-      const goal = {
-        requirement: title,
-        scope: String(body?.scope ?? '').trim(),
-        deliverables: Array.isArray(body?.deliverables) ? body.deliverables.slice(0, 20) : [],
-        // 用户手写的任务没有专家复核流程，默认按「交付物存在 + 负责人确认」验收。
-        // 没有验收条件任务无法完成，这是硬要求。
-        verification: [{ id: 'done', kind: 'expert', description: '负责人确认已按要求交付', required: true }],
-      };
-      const fingerprint = 'user_' + String(roomId) + '_' + title.slice(0, 120);
-
-      const out = await runner.taskRuntime?.onUserCreate?.({
-        requesterId, requestId, roomId, goal, fingerprint, title,
-      });
-      if (!out) return fail(res, 503, 'TASK_RUNTIME_OFF', '任务运行时未启用');
-      if (!out.ok) return fail(res, 400, out.code ?? 'CREATE_FAILED', out.text ?? '建任务失败');
-      const created = findRun(out.taskRunId);
-      const idx = scanIndex();
-      return respond(send, res, 200, {
-        task: created ? snapshotOf(created, idx) : null, taskRunId: out.taskRunId,
-        ...scanMeta(created ? idx.within(created) : idx),
+      const key = body?.key === undefined ? body?.requestId || newId('user_task_') : body.key;
+      const detail = body?.detail === undefined ? body?.scope : body.detail;
+      return withTasks(async (tasks, caller) => {
+        const view = await tasks.submit(caller, {
+          key, roomId: body?.roomId, title: body?.title,
+          ...(detail === undefined ? {} : { detail }),
+          ...(body?.deliverables === undefined ? {} : { deliverables: body.deliverables }),
+          ...(body?.acceptance === undefined ? {} : { acceptance: body.acceptance }),
+        });
+        const created = findRun(view.id);
+        const idx = scanIndex();
+        return {
+          task: created ? snapshotOf(created, idx) : null, taskRunId: view.id, view,
+          ...scanMeta(created ? idx.within(created) : idx),
+        };
       });
     }
 
@@ -138,6 +147,10 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
     if (!match) return respond(send, res, 404, { error: 'not found' });
     const taskRunId = decodeURIComponent(match[1]);
     const suffix = match[2] ?? '';
+
+    if (!suffix && req.method === 'GET' && url.searchParams.get('view') === '1') {
+      return withTasks((tasks, caller) => tasks.get(caller, taskRunId));
+    }
 
     // ---- 权威快照 / 事件游标
     if ((suffix === '' || suffix === '/events') && req.method === 'GET') {

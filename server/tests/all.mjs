@@ -243,6 +243,7 @@ const TESTS = [
   'task-chat-restart',
   'task-result',
   'task-service',
+  'task-http',
   'sdk-task-lifecycle',
   'task-run-store',
   'task-run-query',

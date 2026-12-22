@@ -143,6 +143,38 @@ import type { OrbisRuntime, OrbisRuntimeOptions } from 'orbis-agent/sdk';
 
 ---
 
+### 任务提交与恢复（2.2）
+
+创建嵌入式运行时时传入 `taskIntake: true`。未开启时调用 `runtime.tasks` 的方法会抛出 `E_CONFIG_INVALID`。同一个数据目录只能交给一个活动的服务端或嵌入运行时写入。
+
+```js
+// runtime 由 createOrbisRuntime({ taskIntake: true, ... }) 创建，roomId 来自 runtime.tasks.rooms()。
+const unsubscribe = runtime.tasks.onChange(({ id, key, phase, state }) => {
+  if (state === 'completed') {
+    const { result } = runtime.tasks.get(id);
+    console.log(key, result.summary, result.files.filter(f => !f.missing));
+  }
+});
+await runtime.tasks.recover();
+const task = await runtime.tasks.submit({
+  key: 'feedback_week_52', roomId, title: '整理本周用户反馈',
+  detail: '只用已授权的本周材料', deliverables: ['反馈摘要.md'],
+  acceptance: ['按问题类型归类', '每类列出来源'],
+});
+// 进程保留运行直至需要停止，已结束的重复提交也可直接查询。
+const current = runtime.tasks.get(task.id);
+const open = runtime.tasks.list({ open: true, limit: 10 });
+// 不再需要通知时调用 unsubscribe()。宿主关闭时 await runtime.dispose()。
+```
+
+- `rooms()` 返回可用会话的 `roomId`、名称和 `leadBotId`。私聊交给该 Bot，群聊交给负责人。关闭独立评审时不接受新的私聊任务。
+- `submit(input)`、`cancel(id, reason?)`、`recover()` 返回 Promise。读取 `get(id)`、`list(options?)` 和 `rooms()` 是同步操作。`onChange(fn)` 同步返回取消订阅函数，只通知任务阶段或终态的变化。
+- 同一调用方重试同一内容须使用相同 `key`。同号改内容报 `E_KEY_CONFLICT`。发生可重试的写盘错误时保留原编号，以便补齐交接。重复取消返回原取消状态，不能取消已完成的任务。
+- `list` 只列出本调用方的根任务，最新创建的在前，最多 50 条，不返回成果。完成后用 `get` 读取负责人最后一次申请完成的原话与获准交付的附件。嵌入接口可读取存档路径 `path`，文件已删除时检查 `missing`。
+- 重建运行时后由宿主明确调用 `recover()`，创建时不会自动推进旧任务。它只恢复本 SDK 的任务树，先补交接，再核对未结算执行。评审中断只重启评审，结果未知且无法验证时需要人工处理。成功返回 `{ok:true, already:false}`，再次调用返回 `already:true`。目录读取或交接写盘失败时报 `E_INTERNAL`，修复后可重试。关闭时阻断该运行时的新写入及迟到的回调，宿主提供的 Store 仍归宿主管理。
+- 需要文件交付时请配置独立的 `dataDir` 和工作目录。受管任务的点名文件、自动附件与手动发图存入本实例。内存模式没有持久附件库，只适合文字交付，自动附件不落盘，受管发图会提示需要存储。
+- 参数错误为 `E_INVALID_ARGUMENT`，无可用会话、编号冲突、当前状态不允许、达到限额分别为 `E_ROOM`、`E_KEY_CONFLICT`、`E_STATE`、`E_LIMIT`。其他主体的任务返回 `E_NOT_FOUND`。
+
 ## 三、远程调用已运行的 Orbis 服务端（`orbis-agent/client`）
 
 如果桌面端或常驻服务已经在后台运行，可以通过 HTTP + WebSocket 客户端连过去，服务端管理员接口所需的一次性 `nonce` 会自动向 `/api/local-nonce` 申请。
@@ -167,6 +199,22 @@ await conn.close();
 ```
 
 ---
+
+### 从远端操作任务
+
+使用支持任务视图的 2.2 服务端。请先升级服务端，再使用新版 `client.tasks`。远程提交和取消前会先用一次只读请求检查任务视图。响应可追加未知字段，客户端只提取约定字段。列表仍会拒绝旧版分页结构、非法状态和不应出现的交付正文，避免发出无法可靠去重的写请求。远程 SDK 作为配对用户操作，能查看全部任务，返回值不含本机文件路径。
+
+```js
+const queued = await client.tasks.submit({
+  key: 'review_52', roomId: dm.id, title: '总结本周反馈', acceptance: ['提供三条可核对的结论'],
+});
+const view = await client.tasks.get(queued.id);
+const pending = await client.tasks.list({ open: true });
+if (view.state === 'completed') console.log(view.result.summary);
+// 需要取消时调用 await client.tasks.cancel(queued.id, '需求变更')。
+```
+
+远程方法均为异步。取消前由客户端读取任务版本，复用控制命令接口。服务端报错沿用 `E_HTTP`，可读 `error.details.serverCode`、`error.details.status` 和 `error.details.payload.retryable`。字段、阶段和兼容约定见[任务协议](TASK-RUN-PROTOCOL.md#task-service)。
 
 ## 四、扩展能力（单一事实源）
 
