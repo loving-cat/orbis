@@ -13,7 +13,8 @@ const { createActionLedger } = await import('../src/extensions/action-ledger.js'
   return {};
 });
 const id = 'demo';
-const root = process.argv[2] === 'child' ? process.argv[3] : fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-action-'));
+const root = process.argv[2] === 'child' ? process.argv[3]
+  : fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-action-')));
 const input = { key: 'post', type: 'share', target: '官方账号', summary: '分享新品', payload: { text: '发布这个版本' } };
 const options = { extensionId: id, actions: { share: { timeoutSec: 2 } }, revision: 'r1' };
 const phone = { channel: 'device' };
@@ -116,6 +117,23 @@ if (process.argv[2] === 'child') {
     assert.equal(l.get(item.id).approvedBy, 'user');
     assert.equal(l.get(item.id).url, done.url);
     assert.throws(() => l.cancel(item.id), { code: 'E_STATE' });
+  });
+
+  await test('数据目录经过链接、短路径或大小写不同的写法时，交给扩展的副本仍是真实路径', async () => {
+    // 扩展的读取权限按真实路径放行。给它别的写法，附件就打不开，动作会停在结果不明。
+    const real = path.join(root, 'real-home'), alias = path.join(root, 'alias-home');
+    fs.mkdirSync(path.join(real, 'own'), { recursive: true });
+    fs.symlinkSync(real, alias, 'junction');
+    fs.writeFileSync(path.join(real, 'own', 'cover.png'), 'image');
+    const received = [];
+    const ledger = createActionLedger({ dataDir: alias, ...options, readRoots: [path.join(real, 'own')],
+      execute: async action => { received.push(...action.files); return done; } });
+    const item = ledger.submit({ ...input, files: [path.join(real, 'own', 'cover.png')] });
+    ledger.decide(item.id, 'approve', phone);
+    ledger.start(); await ledger.tick(); ledger.stop();
+    assert.equal(received.length, 1);
+    assert.equal(received[0], fs.realpathSync.native(received[0]));
+    assert.equal(ledger.get(item.id).status, 'done');
   });
 
   await test('过期、停用与换版不会偷偷补发。多个并发 tick 也只能串行执行', async () => {

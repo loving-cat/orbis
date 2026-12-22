@@ -74,7 +74,10 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     try { return { declared, actual: fs.realpathSync.native(dir) }; }
     catch { return { declared, actual: declared }; }
   });
-  const parent = path.join(dataDir, 'extension-actions');
+  // 附件副本由扩展自己打开，而它的读取权限按真实路径放行。数据目录可能写成短路径、大小写不同或经过系统别名。
+  let home = dataDir;
+  try { home = fs.realpathSync.native(dataDir); } catch { /* 目录还没有，提交时才建。 */ }
+  const parent = path.join(home, 'extension-actions');
   const base = path.join(parent, extensionId);
   const snapshots = path.join(base, 'snapshots');
   function scopedDir(item, create = false) {
