@@ -176,6 +176,7 @@ export function createActionLedger(options) {
   /** 用户的决定对应的状态变化。每种停下来等人的状态，都要有能走通的选择。 */
   function verdict(item, decision) {
     if (item.status === 'pending' && decision === 'deny') return { status: 'denied' };
+    if (item.status === 'approved' && decision === 'deny') return { status: 'cancelled', nextAt: null };
     if (item.status === 'pending' && decision === 'approve') {
       if (!supported(item)) invalidState(REPLACED + '，请拒绝');
       paths(item);

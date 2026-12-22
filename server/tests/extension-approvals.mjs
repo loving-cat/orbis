@@ -30,6 +30,24 @@ function fixture(extra = {}) {
     record: id => path.join(dataDir, 'extension-actions', 'demo', id, 'record.json') };
 }
 
+await test('排期批准后可以反悔，已取消的动作到期或重启都不能发出', async () => {
+  const f = fixture(), ledger = f.open();
+  const item = ledger.submit({ ...input, runAt: f.now + 1000 });
+  ledger.decide(item.id, 'approve', phone);
+  const cancelled = ledger.decide(item.id, 'deny', { channel: 'local' });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.approvedBy, 'user', '保留原先批准事实');
+  assert.equal(ledger.list({ open: true }).length, 0);
+  assert.equal(f.cards.at(-1)[1], 'cancelled');
+  assert.throws(() => ledger.decide(item.id, 'approve', phone), { code: 'E_STATE' });
+  f.advance(2000);
+  await f.run(ledger);
+  const reopened = f.open();
+  await f.run(reopened);
+  assert.equal(reopened.get(item.id).status, 'cancelled');
+  assert.deepEqual(f.sent, []);
+});
+
 await test('账号或权限变了，已批准的排期退回待批准并说明原因，重新批准后用原来的副本只发一次', async () => {
   const f = fixture();
   const file = path.join(f.own, 'cover.txt');

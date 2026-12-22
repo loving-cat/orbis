@@ -30,7 +30,7 @@
 | `DELETE /api/extensions/:id` | 本机卸载包，保留业务数据和动作记录 |
 | `GET /api/extensions/:id/actions` | 列表返回 `{actions}`。可传 `open=1` |
 | `GET /api/extensions/:id/actions/:actionId` | 查看冻结的动作详情。追加 `/files/:index` 下载编号从 0 开始的审批副本，禁止内联执行 |
-| `POST /api/extensions/:id/actions/:actionId/decide` | 传入 `decision`。批准、拒绝分别用 `approve` 和 `deny`。人工核对或记录损坏时用 `done` 或 `not_done`。仅限手机时须由已配对设备经 device 通道确认 |
+| `POST /api/extensions/:id/actions/:actionId/decide` | 传入 `decision`。批准用 approve，拒绝用 deny。对已批准但尚未执行的动作使用 deny 会取消排期，开始执行后不可撤回。人工核对或记录损坏时用 `done` 或 `not_done`。仅限手机时须由已配对设备经 device 通道确认 |
 
 扩展进程仅能通过本次启动的回连 URL 访问第 6 节接口，不使用上表的管理凭据。启动函数可查询既有记录和报告状态，只有完成握手与安装登记后才允许提交或取消。任务详情只复制本扩展获准的验收文件，核心不向扩展返回原件位置。审批附件按安装分目录，卸载重装后的扩展读不到之前的内容。批准什么时候失效，见[第 8 节](#actions)。
 
