@@ -192,8 +192,11 @@ export function defineExtension(definition) {
       else return send({ id, error: { code: -32601, message: '未支持的方法' } });
       if (!controller.signal.aborted) send({ id, result });
     } catch (err) {
+      if (controller.signal.aborted) return;
+      // 调用方只拿到一句原因。出错位置写进日志，作者才查得到。
+      logger.error(String(err?.stack ?? err).split('\n').slice(0, 5).join('\n'));
       // 执行动作抛错不能被翻译成 failed（平台可能已经收到），留给核心按 unknown 核对。
-      if (!controller.signal.aborted) send({ id, error: { code: -32603, message: String(err?.message ?? '扩展执行异常') } });
+      send({ id, error: { code: -32603, message: String(err?.message || '扩展执行异常') } });
     } finally { running.delete(id); }
   }
 

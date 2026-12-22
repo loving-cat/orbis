@@ -99,6 +99,15 @@ await test('只读只给 read，ask 写入须逐次批准，outbound 只提交�
   assert.ok((await active.invoke('edit', 'e3', input)).block);
   assert.equal((await active.invoke('send','s1')).content[0].text, a.name);
 });
+await test('工具报错时 Bot 看得到具体原因，能据此换个查法', async () => {
+  const original = host.call;
+  host.call = async () => { throw Error('没有找到「新品海报」，可用分类：海报、短视频'); };
+  try {
+    const reply = await session(a, rooms[0]).invoke('find', 'lost');
+    assert.equal(reply.isError, true);
+    assert.equal(reply.content[0].text, '没有找到「新品海报」，可用分类：海报、短视频');
+  } finally { host.call = original; }
+});
 await test('扩展根目录临时不可读时已有句柄失效，普通会话仍能建立并继续对话', () => {
   const first = session(a, rooms[0]);
   const offline = () => { throw Object.assign(Error('unavailable'), { code: 'EACCES' }); };

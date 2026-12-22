@@ -27,6 +27,9 @@ function safeError(err) {
   rejectExtension('扩展文件或配置无法访问，请检查目录和权限', 'E_INTERNAL');
 }
 
+/** rejectExtension 给出的说法都能公开，其他异常只说大概。 */
+const publicReason = err => err?.status ? err.message : '扩展启动失败，请检查安装包和配置';
+
 export function createExtensionRegistry({
   dataDir, workspace, version = VERSION, secretsKey,
   start = async () => {}, stop = async () => {}, onChange = () => {},
@@ -142,10 +145,11 @@ export function createExtensionRegistry({
       const status = await start(cfg);
       if (status?.ok === false) throw Error();
       errors.delete(id);
-    } catch {
-      try { await stop(id); } catch { /* 启动错误与凭据绝不透传。 */ }
+    } catch (err) {
+      try { await stop(id); } catch { /* 停止失败不能盖过启动失败的原因。 */ }
       running.delete(id);
-      rejectExtension('扩展启动失败，请检查配置和扩展日志', 'E_STATE');
+      // 只放行宿主打过码的原因。其他异常可能带着凭据，绝不透传。
+      rejectExtension(err?.redacted ? err.message : '扩展启动失败，请检查配置和扩展日志', 'E_STATE');
     }
   }
 
@@ -199,7 +203,7 @@ export function createExtensionRegistry({
       if (previous?.previous) persist(original);
       if (wasRunning && original?.enabled) {
         try { await launch(original, runtime(original)); }
-        catch { errors.set(id, '旧版重新启动失败，请检查设置'); }
+        catch (e) { errors.set(id, '旧版重新启动失败：' + publicReason(e)); }
       }
       // 旧进程恢复后必须重新订阅任务，继续调度仍然有效的已批动作。
       notify(id);
@@ -283,7 +287,7 @@ export function createExtensionRegistry({
       const item = records.get(id);
       if (!item?.enabled || running.has(id)) return;
       try { await launch(item, runtime(item)); }
-      catch { errors.set(id, '扩展启动失败，请检查安装包和配置'); }
+      catch (err) { errors.set(id, publicReason(err)); }
       notify(id);
     })));
   }

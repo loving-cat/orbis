@@ -184,6 +184,23 @@ await test('升级失败回滚数据、配置与启用版本，卸载不删除�
   assert.equal(fs.readFileSync(action, 'utf8'), 'kept');
 });
 
+await test('启动失败的原因交给用户，只放行宿主打过码的说法', async () => {
+  const f = make();
+  const { registry, id, cfg } = f;
+  const fail = extra => f.hook(() => { throw Object.assign(Error('平台没连上'), extra); });
+  fail({ redacted: true });
+  await assert.rejects(registry.install(f.writePack('1.0.0'), cfg), /平台没连上/);
+  fail();
+  await assert.rejects(registry.install(f.writePack('1.0.1'), cfg), err => !err.message.includes('平台没连上'));
+  f.hook(null);
+  await registry.install(f.writePack('1.0.2'), cfg);
+  await registry.close();
+  const reopened = f.reopen();
+  fail({ redacted: true });
+  await reopened.startAll();
+  assert.match(reopened.get(id).error, /平台没连上/);
+});
+
 await test('一个已安装包损坏时仍能启动其它扩展，不启用篡改后的清单', async () => {
   const f = make();
   const { registry, writePack, id, cfg } = f;

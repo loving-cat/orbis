@@ -69,7 +69,8 @@ export function createExtensionTools({ registry, host, store }) {
         if (!valid()) return failure('调用期间扩展授权已改变');
         return { ...result, details: {} };
       } catch (err) {
-        return failure(err?.message === '扩展正在重启' ? err.message : '扩展调用失败，请在扩展日志查看原因');
+        // 宿主给出的原因已经打码。Bot 看得到为什么失败，才能换个查法或如实转告用户。
+        return failure(err?.message || '扩展调用失败');
       } finally { calls.delete(callId); }
     }
 

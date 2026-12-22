@@ -2,7 +2,9 @@
  * 每个启用的扩展一个 MCP 进程。由启动代次持有令牌和连接，崩溃、换配置和停止
  * 只回收自己的代次，旧连接的迟到事件不能注销新实例。
  */
-import { McpTimeoutError } from '@earendil-works/pi-mcp';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { McpAbortError, McpConnectionClosedError, McpError, McpTimeoutError } from '@earendil-works/pi-mcp';
 import { currentProxy as systemProxy } from '../http-client.js';
 import { createWire } from './mcp-wire.js';
 
@@ -13,6 +15,19 @@ const timeout = (requested, seconds) => {
   const ms = Number.isFinite(requested) && requested > 0 ? requested : (seconds ?? 60) * 1000;
   return Math.min(ms, (seconds ?? 600) * 1000, 600_000);
 };
+
+/** 协议库的英文错误换成用户和 Bot 看得懂的说法，扩展自己抛的原样保留。 */
+function explain(err) {
+  if (err instanceof McpTimeoutError) return '超过 ' + err.timeoutMs / 1000 + ' 秒没有返回';
+  if (err instanceof McpConnectionClosedError) return '扩展进程意外退出';
+  if (err instanceof McpAbortError) return '调用已取消';
+  return String(err?.message || '扩展调用失败');
+}
+
+/** 安装目录通常在用户的个人目录里，原因只留包内的相对位置。 */
+function withoutHome(text, packageDir) {
+  return [pathToFileURL(packageDir).href + '/', packageDir + path.sep].reduce((out, part) => out.replaceAll(part, ''), text);
+}
 
 /**
  * @param {object} options
@@ -95,7 +110,7 @@ export function createExtensionHost({
   async function launch(slot) {
     const cfg = slot.cfg;
     if (disposed || slots.get(cfg.id) !== slot) throw Error('扩展已停止');
-    const instance = { controller: new AbortController(), started: false, wire: null, api: null };
+    const instance = { controller: new AbortController(), started: false, wire: null, api: null, cause: '' };
     slot.current = instance;
     const alarm = setTimeout(() => instance.controller.abort(), STARTUP_MS);
     const signal = instance.controller.signal;
@@ -108,7 +123,12 @@ export function createExtensionHost({
           throw Error('扩展接口未就绪');
         }
         instance.wire = createWire(cfg, instance.api, proxy, {
-          log: line => log(slot, line), onClose: () => disconnected(slot, instance),
+          log: line => {
+            // 入口加载失败时进程直接退出，真正的原因只出现在错误输出里。
+            if (!instance.started && /^\w*Error\b/.test(line)) instance.cause = line;
+            log(slot, line);
+          },
+          onClose: () => disconnected(slot, instance),
         });
         return instance.wire.open(signal);
       };
@@ -122,10 +142,12 @@ export function createExtensionHost({
       state(slot, 'running');
       return get(cfg.id);
     } catch (error) {
-      const detail = instance.wire?.redact(String(error?.message ?? '')) ?? '';
-      const reason = signal.aborted ? '扩展启动超时或已停止' : '扩展未能启动' + (detail ? '：' + detail.slice(0, 300) : '');
+      const died = error instanceof McpConnectionClosedError;
+      const detail = (died && instance.cause) || (instance.wire?.redact(explain(error)) ?? '');
+      const reason = signal.aborted ? '扩展启动超时或已停止'
+        : '扩展未能启动' + (detail ? '：' + withoutHome(detail, cfg.packageDir).slice(0, 300) : '');
       await release(slot, instance);
-      throw Error(reason);
+      throw Object.assign(Error(reason), { redacted: true });
     } finally { clearTimeout(alarm); }
   }
 
@@ -157,7 +179,7 @@ export function createExtensionHost({
     return slot;
   }
 
-  async function perform(slot, fn) {
+  async function perform(slot, label, fn) {
     const instance = slot.current;
     try {
       const result = await fn(instance.wire);
@@ -165,7 +187,10 @@ export function createExtensionHost({
       return result;
     } catch (err) {
       // 只传公开的异常文字。错误本身可能附带 stderr、原始响应与请求参数。
-      throw Error(instance.wire.redact(String(err?.message ?? '扩展调用失败')).slice(0, 500));
+      const text = instance.wire.redact(explain(err)).slice(0, 500);
+      // 扩展自己抛的错由作者 SDK 写日志。超时、断开和返回格式不对只有这里知道。
+      if (!(err instanceof McpError || err instanceof McpAbortError)) log(slot, label + '：' + text);
+      throw Error(text);
     }
   }
 
@@ -176,7 +201,7 @@ export function createExtensionHost({
       throw Error('当前 Bot 没有此扩展的使用权');
     }
     const { botId, botName, roomId, taskRunId = null, callId } = caller;
-    return perform(slot, wire => wire.call(name, args, {
+    return perform(slot, name, wire => wire.call(name, args, {
       signal, timeoutMs: timeout(timeoutMs, slot.cfg.manifest.tools[name].timeoutSec),
     }, { botId, botName, roomId, taskRunId, callId }));
   }
@@ -201,7 +226,7 @@ export function createExtensionHost({
     };
     signal?.addEventListener('abort', interrupt, { once: true });
     try {
-      return await perform(slot, async wire => {
+      return await perform(slot, (check ? '核对 ' : '执行 ') + value.type, async wire => {
         try { return await wire.action(value, check, { signal, timeoutMs: limit }); }
         catch (err) {
           if (err instanceof McpTimeoutError || signal?.aborted) interrupt();
@@ -218,7 +243,7 @@ export function createExtensionHost({
   async function event(id, value) {
     const slot = slots.get(id);
     if (!slot?.current?.started || !['task.changed', 'action.changed'].includes(value?.type)) return;
-    await perform(slot, wire => wire.event(value)).catch(() => {});
+    await perform(slot, '事件 ' + value.type, wire => wire.event(value)).catch(() => {});
   }
 
   return {

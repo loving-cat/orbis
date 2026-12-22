@@ -83,6 +83,7 @@ const TESTS = [
   'extension-actions',
   'extension-approvals',
   'extension-host',
+  'extension-lifecycle',
   'extension-timeout',
   'extension-tools',
   'extension-api',
