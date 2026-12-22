@@ -280,6 +280,13 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 3. 执行期间同 Bot、同房间放行过不可逆动作（`capabilities.isIrreversible`）时，需要人工确认。老审计记录缺少 `roomId` 时按可能命中处理。
 4. 证明没做过不可逆的事后，结算成 `stop:'yielded'` 并标注「服务重启，执行被中断」，推进器按让出续跑。
 
+### 任务文件读不出来
+
+- 只停它所在的那棵任务树，其他任务照常推进、取消、新建。归属先看读坏之前的记录，没有就看文件名：子任务的文件名带着父任务 ID。
+- 5 秒后复查仍读不出来，才在根任务上写 `scanIssue: { file, at }`，任务卡据此说明原因。根任务自己读不出来时，`hello.taskRunMeta.unreadable` 列出它的 ID，任务板上显示一行提示。
+- 文件恢复后，被停下的任务自动继续（`task-scan-guard.js`）。
+- 不是任务的 JSON 文件忽略。任务目录本身列不出来时，全部停下。
+
 ## 客户端协议
 
 | 项 | 规则 |

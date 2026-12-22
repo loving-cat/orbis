@@ -45,6 +45,7 @@ import path from 'node:path';
 
 import { writeJsonAtomic, now } from '../util.js';
 import { scanTaskRuns, taskSnapshot, TaskRunQuery } from './task-run-query.js';
+import { RequestOwners } from './task-request-owner.js';
 import { validateTaskRun } from './task-reduce.js';
 import {
   PHASE as ATTEMPT_PHASE,
@@ -58,8 +59,6 @@ import {
 
 /** 记录格式版本。 */
 export const TASKRUN_STORE_VERSION = 2;
-
-
 
 /**
  * 执行占位的阶段。
@@ -147,6 +146,7 @@ export class StaleWriteError extends Error {
  */
 export class TaskRunStore {
   #query = new TaskRunQuery();
+  #owners = new RequestOwners();
 
   constructor({ dir, memory = false }) {
     if (!dir) throw new Error('TaskRunStore 需要 dir');
@@ -275,6 +275,7 @@ export class TaskRunStore {
       };
     }
 
+    this.#owners.remember(this, record.taskRun);
     return { status: LOAD_RESULT.found, taskRun: record.taskRun };
   }
 
@@ -332,12 +333,8 @@ export class TaskRunStore {
 
     // 请求身份必须自洽
     const req = taskRun.request;
-    if (!req || !isAnyId(req.requesterId) || !isAnyId(req.requestId)) {
-      return { ok: false, code: 'bad_record', text: '记录缺少请求身份（requesterId/requestId）' };
-    }
-    if (typeof req.fingerprint !== 'string' || !req.fingerprint) {
-      return { ok: false, code: 'bad_record', text: '记录缺少请求内容指纹' };
-    }
+    const identity = this.#assertRequestIdentity(taskRun);
+    if (!identity.ok) return { ...identity, code: 'bad_record' };
 
     // ★ 复用批次 01 契约
     const contract = validateTaskRun(taskRun);
@@ -472,6 +469,7 @@ export class TaskRunStore {
     const record = { ...taskRun, storeVersion: nextVersion };
     try {
       const snapshot = taskSnapshot(record);
+      if (!previousVersion) this.#owners.remember(this, snapshot, true);
       if (!this.memory) writeJsonAtomic(this.#fileOf(record.id), {
         version: TASKRUN_STORE_VERSION,
         taskRun: snapshot,
@@ -761,7 +759,7 @@ export class TaskRunStore {
    *   此时**不能**据此宣称「没有重复任务」—— 去重必须保守失败。
    */
   listAll() {
-    return scanTaskRuns(this);
+    return scanTaskRuns(this, this.#query.lastKnown);
   }
 
   /** 同步查询视图。独立操作默认核对目录与每个文件的身份和变更时间。 */
@@ -772,9 +770,9 @@ export class TaskRunStore {
   /**
    * 按请求身份查找已有任务。
    *
-   * ★ B02（第二轮）：**扫描不完整时必须报告，不能静默返回「没找到」**。
-   *   原来只取 `taskRuns`、丢掉 `problems`，于是 acceptRequest 把
-   *   「无法判断是否存在」当成「确认不存在」，直接新建记录覆盖旧的已取消任务。
+   * ★ B02（第二轮）：**可能就是它的那个文件读不出来时必须报告，不能静默返回「没找到」**。
+   *   否则 acceptRequest 会把「无法判断」当成「确认不存在」，重复建出一份已受理过的任务。
+   *   只看有嫌疑的文件（见 `mayHold`）：以前有任何一个坏文件就一律报告，所有新任务都建不了。
    *
    * @returns {{status:'found'|'absent'|'indeterminate', taskRun?:object, problems?:object[]}}
    */
@@ -787,10 +785,9 @@ export class TaskRunStore {
       (r) => r.request?.requesterId === requesterId && r.request?.requestId === requestId,
     );
     if (hit) return { status: 'found', taskRun: hit };
-    // ★ 扫描不完整：无法断言「没有重复任务」
-    if (!scan.complete) {
-      return { status: 'indeterminate', problems: scan.problems };
-    }
+    // ★ 有嫌疑的文件读不出来：无法断言「没有重复任务」
+    const suspects = scan.problems.filter((issue) => this.#owners.mayHold(this, issue, requesterId, requestId));
+    if (suspects.length) return { status: 'indeterminate', problems: suspects };
     return { status: 'absent' };
   }
 
@@ -802,10 +799,10 @@ export class TaskRunStore {
    * 幂等接单。
    *
    * ★ 三轮修复的要点：
-   *   1. 去重事实写在任务记录里（无独立索引可丢）；
+   *   1. 去重事实写在任务记录里，归属副本只在坏文件排查时使用；
    *   2. 整个「查重 → 建记录 → 落盘」在同一个事务里，并发同请求只成功一次；
-   *   3. **查重不确定时必须失败**（B02 第二轮）：目录扫描不完整、
-   *      旧记录读不出来时，不能宣称没重复、不能新建或覆盖旧记录。
+   *   3. **查重不确定时必须失败**（B02 第二轮）：目录列不出来、或者可能就是
+   *      这个请求的旧记录读不出来时，不能宣称没重复、不能新建或覆盖旧记录。
    *   4. 落盘失败就完全不算接单。
    */
   async acceptRequest({ requesterId, requestId, fingerprint, build, at = now() }) {
@@ -828,8 +825,8 @@ export class TaskRunStore {
           ok: false,
           code: 'lookup_indeterminate',
           text:
-            '无法确认这个请求是否已经受理过（有记录读不出来），' +
-            '为避免重复接单，本次不建新任务；请先修复可读性再重试',
+            '这个请求可能已经受理过，但它的任务文件读不出来；' +
+            '为避免重复接单，本次不建新任务，请先修好文件再重试',
           problems: lookup.problems ?? [],
         };
       }
@@ -859,7 +856,7 @@ export class TaskRunStore {
 
       const check = this.#assertWritable(record, { expectedId: record.id });
       if (!check.ok) return check;
-
+      if (this.read(record.id).status !== LOAD_RESULT.missing) return { ok: false, code: 'id_taken', text: `任务文件 ${record.id}.json 已经存在，不能覆盖` };
       const written = await this.#write(record, { previousVersion: 0 });
       if (!written.ok) {
         return { ok: false, code: 'write_failed', text: `接单失败（未能落盘）：${written.text}` };

@@ -8,6 +8,7 @@ import {
   budgetTokensView, buildTaskWaterfall, projectBlackboard, telemetrySummaryOf,
 } from './task-waterfall.js';
 import { planStepBindings } from './task-dag.js';
+import { scanIssueText } from './task-run-query.js';
 
 const TRANSPORT_STATE_TEXT = Object.freeze({
   queued: '准备中', running: '执行中', verifying: '验收中',
@@ -115,6 +116,9 @@ export function projectTaskRun(taskRun, {
   // 计划条目 → 已派出的子任务（与调度同一份认领规则）；没传子任务（列表接口）时为 null
   const planSteps = Array.isArray(taskRun.plan?.steps) ? taskRun.plan.steps : [];
   const planBound = planSteps.length && Array.isArray(children) ? planStepBindings(planSteps, children) : null;
+  // 停在读不出来的文件上：任务自己的状态没变，但界面要显示受阻并说清原因（见 task-scan-guard.js）
+  const issue = userPhaseOf(taskRun.state) === USER_PHASE.active ? taskRun.scanIssue ?? null : null;
+  const state = issue ? 'blocked' : userStateOf(taskRun);
   return {
     id: taskRun.id,
     roomId: taskRun.origin?.roomId ?? taskRun.request?.roomId ?? null,
@@ -126,17 +130,17 @@ export function projectTaskRun(taskRun, {
     revision: taskRun.revision,
     sequence: taskRun.sequence,
     storeVersion: taskRun.storeVersion ?? 0,
-    state: userStateOf(taskRun),
+    state,
     // 对外四类阶段：客户端用它决定显示什么、给哪些按钮。
-    phase: userPhaseOf(taskRun.state),
-    stateText: TRANSPORT_STATE_TEXT[taskRun.state] ?? taskRun.state,
+    phase: userPhaseOf(state),
+    stateText: TRANSPORT_STATE_TEXT[state] ?? taskRun.state,
     title: taskRun.goal?.requirement ?? '',
     scope: taskRun.goal?.scope ?? '',
     deliverables: (taskRun.goal?.deliverables ?? []).slice(0, 20),
     verificationCount: (taskRun.goal?.verification ?? []).length,
     unmet: (taskRun.progress?.unmet ?? []).slice(0, 20),
     // 受阻原因要给人看：用户得知道为什么停了、能不能解除。
-    blockedReason: taskRun.state === 'blocked' ? String(taskRun.flags?.blockedReason ?? '') : '',
+    blockedReason: issue ? scanIssueText(issue.file) : state === 'blocked' ? String(taskRun.flags?.blockedReason ?? '') : '',
     waiting: gate ? { kind: gate.kind, ref: gate.ref, describe: gate.describe ?? '' } : null,
     // 自主推进（做完为止、不停下来问）：以根任务为准，任务卡上的开关读它
     autonomous: ((root ?? (taskRun.rootTaskId && taskRun.rootTaskId !== taskRun.id ? null : taskRun)) ?? taskRun)
@@ -250,7 +254,7 @@ export function projectTaskRunList(
     .map((run) => projectTaskRun(run, {
       root: typeof rootOf === 'function' ? rootOf(run) : null,
       children: typeof childrenOf === 'function' ? childrenOf(run) : null,
-      childrenComplete, nameOf,
+      childrenComplete: typeof childrenComplete === 'function' ? childrenComplete(run) : childrenComplete, nameOf,
     }))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   const visible = includeDone ? list : list.filter((t) => t.state !== 'completed' && t.state !== 'cancelled');

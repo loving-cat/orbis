@@ -24,6 +24,7 @@ import '../task_run_models.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
 import 'kanban_lessons_strip.dart';
+import 'kanban_unreadable_strip.dart';
 import 'task_run_card.dart';
 import 'task_run_sheet.dart';
 
@@ -91,9 +92,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
                 _onlyMine ? LucideIcons.filterX : LucideIcons.funnel,
                 size: 18,
               ),
-              color: _onlyMine
-                  ? PB.colors(context).accentBright
-                  : PB.textTertiary,
+              color: _onlyMine ? PB.colors(context).accentBright : PB.textTertiary,
               onPressed: () => setState(() => _onlyMine = !_onlyMine),
             ),
             const SizedBox(width: 6),
@@ -117,8 +116,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
           }.toList()..sort();
           // ★ 选中的成员被改名/删除后，_lead 会永远匹配不到任何卡；
           //   按「未选中」处理，避免看板突然变空。
-          final selectedLead =
-              _lead != null && leads.contains(_lead) ? _lead : null;
+          final selectedLead = leads.contains(_lead) ? _lead : null;
           // 两个过滤是**合取**关系：只看等我的、按负责人，同时开也要一起生效。
           // 原来写成三元二选一，开了“只看等我的”再点成员胶囊就没反应了。
           final cards = allCards
@@ -131,6 +129,7 @@ class _TaskKanbanPageState extends State<TaskKanbanPage> {
           return Column(
             children: [
               _SummaryLine(stats: stats),
+              KanbanUnreadableStrip(ids: widget.state.taskRuns.unreadable),
               KanbanLessonsStrip(state: widget.state),
               if (leads.isNotEmpty)
                 _LeadFilter(

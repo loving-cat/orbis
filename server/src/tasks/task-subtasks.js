@@ -518,10 +518,10 @@ async function mergeClaims(childId, files, taskRuns, clock) {
 
 /** 父任务当前那版目标下的子任务（按持久 parentRevision 判定）。 */
 export function childrenOf(taskRuns, parentTaskRun, view = taskQuery(taskRuns)) {
-  return queryList(view.childrenOf(parentTaskRun), view);
+  return queryList(view.childrenOf(parentTaskRun), view.within(parentTaskRun));
 }
 
 /** 任意版本（用于取消传播/诊断）。 */
 export function allChildrenOf(taskRuns, parentTaskRun, view = taskQuery(taskRuns)) {
-  return queryList(view.byParent.get(parentTaskRun.id) ?? [], view);
+  return queryList(view.byParent.get(parentTaskRun.id) ?? [], view.within(parentTaskRun));
 }

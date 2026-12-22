@@ -182,7 +182,9 @@ try {
   assert.equal(damaged.problems[0].status, 'corrupt');
   assert.ok(!damaged.byId.has(probe));
   assert.equal(taskRuns.listAll().complete, false);
-  assert.equal(taskRuns.findByRequest('fixture', 'new_id').status, 'indeterminate');
+  assert.equal(taskRuns.findByRequest('fixture', 'new_id').status, 'absent', '坏的是别人的任务，新请求照常受理');
+  const itself = JSON.parse(before).taskRun.request;
+  assert.equal(taskRuns.findByRequest(itself.requesterId, itself.requestId).status, 'indeterminate', '坏的可能就是它，不能当成没受理过');
   assert.equal((await taskRuns.save(build(probe))).code, 'corrupt');
   fs.writeFileSync(file(probe), before);
   assert.equal(taskRuns.queryView().complete, true);

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（318 个文件）
+### 服务端 `server/src`（320 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -302,12 +302,14 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-reduce.js` | TaskRun 的**归约器**（纯函数：无 IO、无时钟、无随机） |
 | `server/src/tasks/task-report-tool.js` | 受管执行的**阶段报告工具**（真正注册给 SDK 的那一个） |
 | `server/src/tasks/task-report.js` | 受管阶段的**报告收集**（不完成任务） |
+| `server/src/tasks/task-request-owner.js` | 任务文件损坏后的请求归属 |
 | `server/src/tasks/task-request-receipts.js` | 任务请求回执：首次接单前的持久去重、并发预约与崩溃恢复 |
 | `server/src/tasks/task-request-result.js` | 请求终态权威读取与发布：query、lifecycle close、publisher 共用 |
 | `server/src/tasks/task-run-factory.js` | TaskRun 的工厂与接单意图解析（纯逻辑） |
 | `server/src/tasks/task-run-query.js` | TaskRun 的同步查询索引，磁盘是事实源，内存只复用已校验的记录 |
 | `server/src/tasks/task-run-store.js` | TaskRun **独立持久存储** |
 | `server/src/tasks/task-runtime.js` | 推进器的运行器接线：把 PiRunner 的受管执行接到推进器上 |
+| `server/src/tasks/task-scan-guard.js` | 有文件读不出来的任务：停住它自己，文件恢复后自动接着跑 |
 | `server/src/tasks/task-subtasks.js` | 子任务：负责人把工作派给成员时创建的持久 TaskRun |
 | `server/src/tasks/task-supervisor.js` | 负责人持续推进器：事件驱动的内部推进、子任务调度与恢复 |
 | `server/src/tasks/task-transport.js` | TaskRun 传输 DTO（只做形状转换，不持状态机） |
@@ -334,7 +336,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（263 个文件）
+### 客户端 `app/lib`（264 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -521,6 +523,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/group_limits_section.dart` | 设置里的「群聊轮次」区块 |
 | `app/lib/widgets/html_attachment_preview.dart` | HTML 附件的加载、预览和源码切换 |
 | `app/lib/widgets/kanban_lessons_strip.dart` | 任务看板顶部的待确认经验折叠审阅条（默认收起为 1 行，0 条时占 0 像素） |
+| `app/lib/widgets/kanban_unreadable_strip.dart` | 任务看板顶部的提示：有任务自己的文件读不出来，没有卡片可以写原因（没有时占 0 像素） |
 | `app/lib/widgets/language_card.dart` | 设置页的语言切换：点一下立即生效并落盘 |
 | `app/lib/widgets/lesson_actions_dialog.dart` | 经验编辑与「转为技能」共用对话框（看板折叠条与设置页经验中心复用） |
 | `app/lib/widgets/lesson_adoption_banner.dart` | 候选经验「一键采纳」卡（C5） |

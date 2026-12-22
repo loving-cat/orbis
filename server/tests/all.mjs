@@ -239,6 +239,7 @@ const TESTS = [
   'task-run-store',
   'task-run-query',
   'task-scan-integrity',
+  'task-scan-guard',
   'task-transport',
   'task-intake-e2e',
   // 长任务：分段续跑、续跑守卫、两档停滞、默认自主

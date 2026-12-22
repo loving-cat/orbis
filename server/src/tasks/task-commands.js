@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import { writeJsonAtomic } from '../util.js';
+import { scanIssueText } from './task-run-query.js';
 
 export const COMMAND_ID = /^[A-Za-z0-9_-]{6,128}$/;
 // autonomy：任务卡上的「自主推进」开关，decision = 'on' | 'off'
@@ -156,7 +157,9 @@ export function createTaskCommands({ store, runner, taskRuns = null, commandDir 
       }
 
       const run = runNow();
-      if (!run) return fail(404, 'TASK_RUN_NOT_FOUND', '任务不存在');
+      const found = run ? 'found' : store.taskRuns?.read?.(taskRunId)?.status ?? 'missing';
+      if (found === 'missing') return fail(404, 'TASK_RUN_NOT_FOUND', '任务不存在');
+      if (!run) return fail(503, 'TASK_RUN_UNREADABLE', scanIssueText(taskRunId + '.json'));
       if (run.revision !== expectedRevision) return fail(409, 'STALE_REVISION', '命令针对的目标版本已过期');
 
       // ---------- 副作用前：作用域校验 ----------

@@ -1,12 +1,26 @@
 /** TaskRun 的同步查询索引，磁盘是事实源，内存只复用已校验的记录。 */
 import fs from 'node:fs';
 import path from 'node:path';
+import { readRequestOwner } from './task-request-owner.js';
 
 const stateIsActive = (run) => run.state !== 'completed' && run.state !== 'cancelled';
 const problem = (status, id = null) => ({ id, status });
 
+const TASK_FILE = /^[A-Za-z0-9_-]{1,80}$/;
+/** 子任务的文件名是「父任务 id + `_c<目标版本>_<派工指纹>`」（见 task-subtasks），内容坏了也认得出归属。 */
+const CHILD_SUFFIX = /(?:_c\d+_[0-9a-f]{8})+$/;
+export const rootOf = (issue) => issue.rootId ?? issue.id?.replace(CHILD_SUFFIX, '') ?? null;
+const isUnder = (id, parent) => id !== parent && id.startsWith(parent) && !id.slice(parent.length).replace(CHILD_SUFFIX, '');
+
+/** 目录里可能混进别的 JSON（笔记、系统做的副本）。任务都叫 `tr_…`，别的名字要内容像任务才算。 */
+function isTaskFile(store, id) {
+  if (id.startsWith('tr_') || readRequestOwner(store.dir, id)) return true;
+  try { return /"taskRun"\s*:/.test(fs.readFileSync(path.join(store.dir, id + '.json'), 'utf8')); } catch { return false; }
+}
+
 // 存储的直接扫描与增量查询共享目录读取及异常口径。仅直接扫描收集完整数组。
-function scanDirectory(store, visit) {
+// `lastKnown(id)` = 读坏之前的记录，归属以它为准，没有才看文件名。
+function scanDirectory(store, visit, lastKnown) {
   let names;
   try {
     names = fs.readdirSync(store.dir);
@@ -18,15 +32,17 @@ function scanDirectory(store, visit) {
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const id = name.slice(0, -5);
+    if (!TASK_FILE.test(id)) continue;
     const result = visit(id);
+    const known = result && lastKnown(id);
     // 枚举之后文件消失也不能把此次扫描标为完整。下一轮再确认是否已删除。
-    if (result) problems.push({ id, status: result.status, detail: result.detail });
+    if (known || (result && isTaskFile(store, id))) problems.push({ id, status: result.status, detail: result.detail, rootId: rootOf({ id, rootId: known?.rootTaskId }) });
   }
   return { skipped: problems.length, problems, complete: !problems.length };
 }
 
 /** listAll 仍逐条读盘，去重与事务检查不经查询缓存。 */
-export function scanTaskRuns(store) {
+export function scanTaskRuns(store, lastKnown = () => null) {
   if (store.memory) {
     return { taskRuns: [...store.cache.values()].map((r) => structuredClone(r)), skipped: 0, problems: [], complete: true };
   }
@@ -35,7 +51,7 @@ export function scanTaskRuns(store) {
     const result = store.read(id);
     if (result.status !== 'found') return result;
     taskRuns.push(result.taskRun);
-  });
+  }, lastKnown);
   return { taskRuns, ...status };
 }
 
@@ -110,8 +126,12 @@ class RunIndex {
   byClaim = new Buckets();
   claimants = new Map();
   complete = true;
+  /** 目录本身列得出来。只有它不成立时才是「谁都不能动」，单个坏文件只影响自己那棵树。 */
+  listed = true;
   skipped = 0;
   problems = Object.freeze([]);
+  /** 读坏之前最后一次的记录：靠它认归属、请求和文件占用，不参与调度。 */
+  lost = new Map();
   #all = null;
 
   constructor() {
@@ -121,8 +141,11 @@ class RunIndex {
       byRoot: lookup(this.byRoot), byDepartment: lookup(this.byDepartment), activeDepartments: lookup(this.activeDepartments),
       byClaim: lookup(this.byClaim), claimants: lookup(this.claimants),
       childrenOf: (parent) => index.childrenOf(parent), descendantsOf: (id) => index.descendantsOf(id),
+      within: (run) => index.within(run), damagedUnder: (id) => index.damagedUnder(id),
+      get lost() { return [...index.lost.values()]; },
       get taskRuns() { return index.taskRuns; },
       get complete() { return index.complete; },
+      get listed() { return index.listed; },
       get skipped() { return index.skipped; },
       get problems() { return index.problems; },
     });
@@ -154,16 +177,32 @@ class RunIndex {
     this.problems = Object.freeze((scan.problems ?? []).map((issue) => Object.freeze({ ...issue })));
     this.skipped = scan.skipped ?? this.problems.length;
     this.complete = scan.complete !== false && !this.problems.length && this.skipped === 0;
+    this.listed = this.complete || (this.problems.length > 0 && this.problems.every((issue) => issue.id != null));
     return this.view;
+  }
+
+  /** 只看一棵任务树有没有读全。目录列不出来、或者说不清坏的是谁时，谁都不算读全。 */
+  within(run) {
+    if (this.complete || !this.listed) return this.view;
+    const problems = this.problems.filter((issue) => rootOf(issue) === (run.rootTaskId ?? run.id));
+    return Object.create(this.view, {
+      problems: { value: Object.freeze(problems) }, skipped: { value: problems.length }, complete: { value: !problems.length },
+    });
   }
 
   childrenOf(parent) {
     return this.byParentRevision.get(parentKey(parent.id, parent.revision)) ?? [];
   }
 
+  /** 这个任务下面读不出来的子任务 id：取消时照样要停掉它们的执行。 */
+  damagedUnder(id) {
+    return this.problems.map((issue) => issue.id).filter((bad) => bad && isUnder(bad, id));
+  }
+
   descendantsOf(id) {
-    const seen = new Set([id]);
-    const stack = [id];
+    // 中间一层读不出来，也要走到它下面的
+    const stack = [id, ...this.damagedUnder(id)];
+    const seen = new Set(stack);
     const result = [];
     while (stack.length) {
       for (const kid of this.byParent.get(stack.pop()) ?? []) {
@@ -182,6 +221,8 @@ export class TaskRunQuery {
   #stamps = new Map();
   #round = null;
 
+  lastKnown = (id) => this.#index.byId.get(id) ?? this.#index.lost.get(id);
+
   // 仅在原子替换成功后发布。文件元数据取不到就留给下一次查询重读。
   saved(store, record) {
     if (store.memory) store.cache.set(record.id, record);
@@ -190,7 +231,7 @@ export class TaskRunQuery {
   }
 
   view(store, { reuse = false } = {}) {
-    if (store.memory || (reuse && this.#round && this.#index.complete)) return this.#index.view;
+    if (store.memory || (reuse && this.#round && this.#index.listed)) return this.#index.view;
     const seen = new Set();
     const scan = scanDirectory(store, (id) => {
       const stamp = fileStamp(store, id);
@@ -203,20 +244,33 @@ export class TaskRunQuery {
       seen.add(id);
       this.#stamps.set(id, stamp);
       this.#index.replace(id, freezeRecord(loaded.taskRun));
-    });
-    for (const id of this.#index.byId.keys()) {
+    }, this.lastKnown);
+    for (const [id, run] of this.#index.byId) {
       if (seen.has(id)) continue;
+      this.#index.lost.set(id, run);
       this.#index.replace(id, null);
       this.#stamps.delete(id);
     }
+    // 修好了、或者文件已被删掉：不再需要旧记录。目录列不出来时先留着。
+    const bad = new Set(scan.problems.map((issue) => issue.id));
+    if (!bad.has(null)) for (const id of this.#index.lost.keys()) if (!bad.has(id)) this.#index.lost.delete(id);
     // 仅显式选择复用的内部通知/并发估算可共享本轮。HTTP、恢复和准入默认重新核对。
     this.#round ??= setImmediate(() => { this.#round = null; }).unref();
     return this.#index.status(scan);
   }
 }
 
-/** 兼容旧宿主的裸数组和带元数据的 listAll，无数据源或抛错都不能假定为空。 */
-export function taskQuery(taskRuns, options) {
+/**
+ * 兼容旧宿主的裸数组和带元数据的 listAll，无数据源或抛错都不能假定为空。
+ *
+ * 只关心某个任务时传 `of: 任务`：`complete` 只反映它所在的那棵树，别的坏文件不影响它。
+ */
+export function taskQuery(taskRuns, { of = null, ...options } = {}) {
+  const view = openView(taskRuns, options);
+  return of ? view.within(of) : view;
+}
+
+function openView(taskRuns, options) {
   try {
     if (typeof taskRuns?.queryView === 'function') return taskRuns.queryView(options);
     const scan = taskRuns?.listAll?.();
@@ -238,11 +292,21 @@ export function queryList(items, source) {
 }
 
 export function incompleteScan(source) {
+  const file = source.problems?.find((issue) => issue.id)?.id;
   return { ok: false, code: 'scan_incomplete', retryable: true, skipped: source.skipped,
-    text: '部分任务记录无法读取，请修复后重试。' };
+    text: file ? scanIssueText(file + '.json') : '部分任务记录无法读取，请修复后重试。' };
 }
 
-/** 对外只返回问题类别和数量，避免暴露任务文件名、磁盘路径和解析错误上下文。 */
+/** 停在坏文件上时给人看的原因：说清是哪个文件、修好以后会怎样。 */
+export function scanIssueText(file) {
+  return `任务文件 ${file} 读不出来，这个任务先停在这里。修好或删掉数据目录 taskruns 里的这个文件，就会自动继续。`;
+}
+
+/**
+ * 对外只返回问题类别和数量，避免暴露磁盘路径和解析错误上下文。
+ *
+ * `unreadable` 是例外：根任务的文件坏了就没有卡片可以写原因，只能把文件名（也就是任务 id）给界面。
+ */
 export function scanMeta(view) {
   const counts = new Map();
   for (const issue of view.problems) {
@@ -250,6 +314,7 @@ export function scanMeta(view) {
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
   return { sourceComplete: view.complete, skipped: view.skipped,
+    unreadable: view.problems.filter((issue) => issue.id && rootOf(issue) === issue.id).map((issue) => issue.id).slice(0, 20),
     problems: [...counts].map(([status, count]) => ({ status, count })) };
 }
 const SAFE_STATUSES = new Set(['missing', 'dir_read_failed', 'corrupt', 'unsupported_version', 'identity_mismatch', 'read_failed']);

@@ -6,7 +6,7 @@
  */
 import { config } from './config.js';
 import { projectTaskRun } from './tasks/task-transport.js';
-import { scanMeta, taskQuery } from './tasks/task-run-query.js';
+import { scanIssueText, scanMeta, taskQuery } from './tasks/task-run-query.js';
 import { createTaskCommands } from './tasks/task-commands.js';
 import { createRequestReceipts } from './tasks/task-request-receipts.js';
 import { createRequestResultService } from './tasks/task-request-result.js';
@@ -43,7 +43,7 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
       const rootId = run.rootTaskId ?? run.id;
       const root = rootId === run.id ? run : idx.byId.get(rootId) ?? null;
       return projectTaskRun(run, {
-        root, nameOf, children: idx.childrenOf(run), childrenComplete: idx.complete,
+        root, nameOf, children: idx.childrenOf(run), childrenComplete: idx.within(run).complete,
         // ★ C5：只有单条详情接口才投影 waterfall / telemetry / blackboard，
         //   列表接口保持轻量（否则每次列表都要把整棵树算一遍）。
         includeDetail: detail,
@@ -129,7 +129,8 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
       const created = findRun(out.taskRunId);
       const idx = scanIndex();
       return respond(send, res, 200, {
-        task: created ? snapshotOf(created, idx) : null, taskRunId: out.taskRunId, ...scanMeta(idx),
+        task: created ? snapshotOf(created, idx) : null, taskRunId: out.taskRunId,
+        ...scanMeta(created ? idx.within(created) : idx),
       });
     }
 
@@ -142,9 +143,10 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
     if ((suffix === '' || suffix === '/events') && req.method === 'GET') {
       const loaded = store.taskRuns.read(taskRunId);
       if (loaded.status === 'missing') return fail(res, 404, 'TASK_RUN_NOT_FOUND', '任务不存在');
-      if (loaded.status !== 'found') return fail(res, 503, 'TASK_RUN_UNREADABLE', '任务记录无法读取');
+      if (loaded.status !== 'found') return fail(res, 503, 'TASK_RUN_UNREADABLE', scanIssueText(taskRunId + '.json'));
       const since = Number(url.searchParams.get('since') ?? '0') || 0;
-      const idx = scanIndex();
+      // 单个任务的完整性只看它自己那棵树，别的坏文件不影响它
+      const idx = scanIndex().within(loaded.taskRun);
       const snapshot = snapshotOf(loaded.taskRun, idx, { detail: true });
       const gap = since > 0 && Number(snapshot.storeVersion) - since > 1;
       return respond(send, res, 200, {
@@ -161,7 +163,7 @@ export function createTaskRunRoutes({ store, runner, commandDir = null }) {
       let idx;
       const out = await commands.handle({
         taskRunId, body, device, findRun,
-        snapshotOf: (run) => snapshotOf(run, idx ??= scanIndex()),
+        snapshotOf: (run) => snapshotOf(run, idx ??= scanIndex().within(run)),
       });
       if (out.status >= 400) {
         const status = out.body.code === 'scan_incomplete' ? 503 : out.status;

@@ -87,7 +87,7 @@ export async function approveCheckpointsOf({
   const loaded = parentTaskRunId ? taskRuns.read(parentTaskRunId) : null;
   const parent = loaded?.status === 'found' ? loaded.taskRun : null;
   if (!parent) return { ok: false, approved: [], code: 'not_found', text: '找不到这个任务。' };
-  const view = taskQuery(taskRuns);
+  const view = taskQuery(taskRuns, { of: parent });
   if (!view.complete) return { ...incompleteScan(view), approved: [] };
   const targets = pendingCheckpointKids(view.childrenOf(parent));
   const approved = [];

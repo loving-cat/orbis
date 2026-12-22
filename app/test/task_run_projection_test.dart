@@ -198,6 +198,22 @@ void main() {
       expect(merge.byId('root')!.childrenSummary!.running, 1);
     });
 
+    test('列表里别的任务有坏文件，不影响自己标了完整的任务更新分工', () {
+      final merge = TaskRunMerge();
+      merge.applySnapshot({'tasks': [_frame('running')]});
+      expect(merge.byId('root')!.childrenSummary!.running, 1);
+      merge.applySnapshot({
+        'sourceComplete': false,
+        'tasks': [_frame('paused')],
+      });
+      expect(merge.byId('root')!.childrenSummary!.waiting, 1);
+      merge.applySnapshot({
+        'sourceComplete': false,
+        'tasks': [_frame('resumed')..remove('childrenComplete')],
+      });
+      expect(merge.byId('root')!.childrenSummary!.waiting, 1, reason: '没标完整的仍按整个目录算');
+    });
+
     test('坏扫描的明细不能混入新父记录，同一父版本也不能改版', () {
       final merge = TaskRunMerge();
       merge.applyEvent({'taskRun': _frame('mixed')});

@@ -80,7 +80,8 @@ export function createClaimAdmission({ scope, worktreeActive, worktreeSetting, r
         entries.push({ id: owner.id, state: STATE.running, files: owner.files, botId: owner.botId });
       }
       // 即使已有令牌，仍须检查重启前留下的持有记录和派工后追加的声明。
-      for (const other of view.claimants?.values() ?? view.taskRuns) {
+      // 别的任务文件坏了不影响本任务，除非它读坏之前正占着同样的文件（view.lost）。
+      for (const other of [...(view.claimants?.values() ?? view.taskRuns), ...(view.lost ?? [])]) {
         if (other.id === run.id || !HOLDING.has(other.state) || separate(tree, treeOf(other))) continue;
         entries.push({ id: other.id, files: filesOf(other), state: other.state, botId: other.owner?.leadBotId });
       }

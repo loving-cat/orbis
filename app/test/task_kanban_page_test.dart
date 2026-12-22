@@ -229,6 +229,25 @@ void main() {
     expect(find.text('乙的任务'), findsNothing);
   });
 
+  testWidgets('任务自己的文件读不出来时没有卡片可写原因，看板顶部要说清是哪个文件', (tester) async {
+    final state = await pumpBoard(tester, [taskJson(id: 'a', state: 'running', title: '好的任务')]);
+    expect(find.byKey(const ValueKey('kanban-unreadable')), findsNothing);
+
+    Map<String, dynamic> hello(List<String> unreadable) => {
+      'taskRuns': [taskJson(id: 'a', state: 'running', title: '好的任务')],
+      'taskRunMeta': {'activeCount': 1, 'activeComplete': false, 'hasMore': false, 'unreadable': unreadable},
+    };
+    state.taskRuns.applyHello(hello(['tr_bad']));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('kanban-unreadable')), findsOneWidget);
+    expect(find.textContaining('tr_bad.json'), findsOneWidget);
+    expect(find.text('好的任务'), findsOneWidget, reason: '别的任务照常显示');
+
+    state.taskRuns.applyHello(hello([]));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('kanban-unreadable')), findsNothing, reason: '修好后提示消失');
+  });
+
   testWidgets('窄屏退化成横向滚动，四列仍都在', (tester) async {
     await pumpBoard(
       tester,

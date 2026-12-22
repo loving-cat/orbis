@@ -805,7 +805,7 @@ export function createWorktreeManager({
     const report = { pruned: [], kept: [], unmerged: [], errors: [] };
     if (!taskRuns || !gitFile.ok) return report;
     const view = taskQuery(taskRuns);
-    if (!view.complete) return { ...report, ...incompleteScan(view) };
+    if (!view.listed) return { ...report, ...incompleteScan(view) };
     for (const run of view.taskRuns) {
       const note = run?.worktree;
       if (!note?.worktreePath || note.status !== 'active') continue;

@@ -35,6 +35,7 @@ class TaskRunController extends ChangeNotifier {
   bool _lastReplay = false;
   int _activeCount = 0;
   bool _activeComplete = true;
+  List<String> _unreadable = const [];
   Map<String, dynamic>? _pendingCommand;
 
   TaskRunMerge get merge => _merge;
@@ -46,6 +47,9 @@ class TaskRunController extends ChangeNotifier {
   bool get lastReplay => _lastReplay;
   int get activeCount => _activeCount;
   bool get activeComplete => _activeComplete;
+
+  /// 自己的文件读不出来的任务（id）。它们没有卡片可以写原因，由看板顶部单独提示。
+  List<String> get unreadable => _unreadable;
 
   List<TaskRun> forRoom(String roomId, {bool includeDone = false}) =>
       _merge.forRoom(roomId, includeDone: includeDone);
@@ -69,7 +73,13 @@ class TaskRunController extends ChangeNotifier {
     _pendingCommand = null;
     _activeCount = 0;
     _activeComplete = true;
+    _unreadable = const [];
     notifyListeners();
+  }
+
+  void _readUnreadable(Map body) {
+    final ids = body['unreadable'];
+    _unreadable = ids is List ? ids.whereType<String>().toList(growable: false) : const [];
   }
 
   /// 服务端 hello：权威活跃快照 + 最近终态 + 完整性元信息。
@@ -94,6 +104,7 @@ class TaskRunController extends ChangeNotifier {
     if (meta is Map) {
       _activeCount = meta['activeCount'] is num ? (meta['activeCount'] as num).toInt() : _activeCount;
       _activeComplete = meta['sourceComplete'] != false && meta['hasMore'] != true && meta['activeComplete'] == true;
+      _readUnreadable(meta);
     }
     _error = null;
     notifyListeners();
@@ -149,6 +160,7 @@ class TaskRunController extends ChangeNotifier {
       for (var page = 0; page < 10; page += 1) {
         final body = await client.page(scope: 'active', limit: 200, cursor: cursor);
         if (request != _refreshId) return;
+        _readUnreadable(body);
         // 原始 Map 直接进入合并器，手工重建会丢掉阶段、阻塞原因和子任务版本等字段。
         final raws = ((body['tasks'] as List?) ?? const []).whereType<Map>();
         for (final raw in raws) {

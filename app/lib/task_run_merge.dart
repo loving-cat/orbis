@@ -73,11 +73,9 @@ class TaskRunMerge {
     return incoming == null ? TaskRunChildrenOrder.same : TaskRunChildrenOrder.newer;
   }
 
-  TaskRun _decode(Map raw, Map<String, dynamic> envelope) {
+  TaskRun _decode(Map raw, {required bool partial}) {
     final json = raw.cast<String, dynamic>();
-    return TaskRun.fromJson(envelope['sourceComplete'] == false
-        ? {...json, 'childrenComplete': false}
-        : json);
+    return TaskRun.fromJson(partial ? {...json, 'childrenComplete': false} : json);
   }
 
   void clear() {
@@ -90,7 +88,9 @@ class TaskRunMerge {
     final list = (json['tasks'] as List?) ?? const [];
     var changed = false;
     for (final raw in list.whereType<Map>()) {
-      if (_apply(_decode(raw, json)).changed) changed = true;
+      // 列表的 sourceComplete 说的是整个目录。任务自己标了完整就以它为准：别的任务的坏文件与它无关。
+      final partial = json['sourceComplete'] == false && raw['childrenComplete'] != true;
+      if (_apply(_decode(raw, partial: partial)).changed) changed = true;
     }
     final cursor = json['cursor'];
     if (cursor is num && cursor.toInt() > _cursor) _cursor = cursor.toInt();
@@ -101,7 +101,7 @@ class TaskRunMerge {
   TaskRunMergeResult applyEvent(Map<String, dynamic> json) {
     final raw = json['taskRun'];
     if (raw is! Map) return const TaskRunMergeResult();
-    return _apply(_decode(raw, json));
+    return _apply(_decode(raw, partial: json['sourceComplete'] == false));
   }
 
   /// 某房间活跃任务（子任务默认折叠在根任务上）。

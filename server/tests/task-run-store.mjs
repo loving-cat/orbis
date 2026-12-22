@@ -180,10 +180,10 @@ await test('3. expectSequence 不符、旧 storeVersion 与终态回退均被拒
   assert.equal(hijack.code, 'identity_mismatch');
 });
 
-await test('4. ★ 目录存在损坏记录时 listAll().complete=false，acceptRequest fail-closed 返回 lookup_indeterminate', async () => {
+await test('4. ★ 损坏记录让 listAll().complete=false；坏的可能就是这个请求时 acceptRequest 返回 lookup_indeterminate，别的请求照常受理', async () => {
   const store = makeStore();
   fs.mkdirSync(store.dir, { recursive: true });
-  fs.writeFileSync(path.join(store.dir, 'tr_corrupt.json'), '{not json');
+  fs.writeFileSync(path.join(store.dir, 'tr_corrupt.json'), '{"taskRun":{"request":{"requestId":"req_new_on_corrupt"');
 
   const scan = store.listAll();
   assert.equal(scan.complete, false);
@@ -197,6 +197,14 @@ await test('4. ★ 目录存在损坏记录时 listAll().complete=false，accept
   });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'lookup_indeterminate');
+
+  const other = await store.acceptRequest({
+    requesterId: 'u1',
+    requestId: 'req_unrelated',
+    fingerprint: 'fp_2',
+    build: () => buildRoot('tr_ok_2', 'req_unrelated'),
+  });
+  assert.equal(other.ok, true, other.text);
 });
 
 // ---------------------------------------------------------------------------

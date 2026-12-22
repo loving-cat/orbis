@@ -194,7 +194,7 @@ export function attachWs(server, { runner }) {
     const recent = sorted.slice(0, 500).filter((r) => r.state === 'completed' || r.state === 'cancelled');
     const activeLimit = 200;
     const hasMore = active.length > activeLimit;
-    const projection = { rootOf, nameOf, childrenOf, childrenComplete: view.complete };
+    const projection = { rootOf, nameOf, childrenOf, childrenComplete: (run) => view.within(run).complete };
     const snap = {
       taskRuns: projectTaskRunList(active.slice(0, activeLimit), { ...projection, includeDone: false, limit: activeLimit }),
       taskRunMeta: {

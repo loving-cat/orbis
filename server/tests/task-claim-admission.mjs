@@ -269,17 +269,25 @@ await test('准备阶段异常释放自己的声明，后续任务仍可进入',
   assert.equal(fx.read(b).attempts.length, 1);
 });
 
-await test('临时账本损坏不能漏掉占用，修复后允许重试', async (t) => {
+await test('账本读坏之前正占着文件的，别的任务照样要等；没占着的不影响别人', async (t) => {
   const fx = fixture(t);
-  const a = await fx.child(await fx.root(), 'src');
-  const b = await fx.child(await fx.root(), 'src/b.js');
+  const [a, idle] = [await fx.child(await fx.root(), 'src'), await fx.child(await fx.root(), 'docs')];
+  const [b, c] = [await fx.child(await fx.root(), 'src/b.js'), await fx.child(await fx.root(), 'docs/c.md')];
+  await fx.holding(a);
   const file = path.join(fx.taskRuns.dir, a + '.json');
   const saved = fs.readFileSync(file);
-  fs.writeFileSync(file, '{');
+  for (const id of [a, idle]) fs.writeFileSync(path.join(fx.taskRuns.dir, id + '.json'), '{');
   const sup = fx.supervisor(async () => yielded());
-  await sup.runTask(b);
+  await sup.runTask(c);
+  assert.equal(fx.read(c).attempts.length, 1, '读坏之前还没开工的任务没有占用');
+  const out = await sup.runTask(b);
+  assert.equal(out.blockedByFile?.taskRunId, a);
+  await sup.idle();
   assert.equal(fx.read(b).attempts.length, 0);
+  assert.ok(Number.isFinite(fx.read(b).retryAt), '等占用要排期重试，不能原地空转');
+
   fs.writeFileSync(file, saved);
+  await fx.change(a, { state: 'queued', flags: { ...fx.read(a).flags, verifyingAt: null } });
   fx.advance();
   await sup.runTask(b);
   assert.equal(fx.read(b).attempts.length, 1);
@@ -307,14 +315,15 @@ await test('损坏记录阻止恢复、改版和追加额度，重试不会重�
   const fx = fixture(t);
   const p = await fx.root();
   const a = await fx.child(p, 'src');
+  await fx.change(p, { resumeIntent: 'reserved_released' });
   const sup = fx.supervisor(async () => yielded());
   const file = path.join(fx.taskRuns.dir, a + '.json');
   const saved = fs.readFileSync(file);
   const version = fx.read(p).storeVersion;
   fs.writeFileSync(file, '{');
-  assert.equal((await sup.recover()).code, 'scan_incomplete');
+  assert.deepEqual((await sup.recover()).resumed, [], '读不全的任务树不能按重启恢复往下跑');
   assert.equal((await sup.onBudgetExtended(p, { extraRuns: 1 })).code, 'scan_incomplete');
-  assert.equal(fx.read(p).storeVersion, version, '拒绝扩额之前不能写入根账本');
+  assert.equal(fx.read(p).storeVersion, version, '拒绝恢复和扩额之前不能写入根账本');
   assert.equal((await sup.bumpRevision(p, { goal: goal('替换目标') })).code, 'scan_incomplete');
   assert.equal(fx.read(p).storeVersion, version);
   fs.writeFileSync(file, saved);

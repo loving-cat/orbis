@@ -151,12 +151,12 @@ export function criticResetFields(taskRun, now = Date.now()) {
  * 现在是不是「受阻」（非终态 + state=blocked 或带 blockedAt 事实）。
  *
  * 只有 state 不够：级联取消/受阻时 state 可能先退回 queued，事实仍在
- * flags.blockedAt 上；两处都认才不会漏放行。
+ * flags.blockedAt 上；两处都认才不会漏放行。停在坏文件上（scanIssue）界面同样显示受阻。
  */
 export function isBlockedNow(run) {
   if (!run) return false;
   if (run.state === STATE.completed || run.state === STATE.cancelled) return false;
-  return run.state === STATE.blocked || Boolean(run.flags?.blockedAt);
+  return run.state === STATE.blocked || Boolean(run.flags?.blockedAt) || Boolean(run.scanIssue);
 }
 
 /**
@@ -176,7 +176,7 @@ export function blockedDescendantsOf(taskRuns, taskRun, view = taskQuery(taskRun
       if (!seen.has(run.id) && run.id !== taskRun.id) out.push(run);
     }
   }
-  return queryList(out.filter(isBlockedNow), view);
+  return queryList(out.filter(isBlockedNow), view.within(taskRun));
 }
 
 /**
@@ -239,7 +239,7 @@ export async function applyControl({
   }
 
   // 外部控制可能紧跟在同一轮 HTTP/WS 查询之后。先核对一次磁盘，后续子树与通知共用。
-  const view = taskQuery(taskRuns);
+  const view = taskQuery(taskRuns, { of: taskRun });
   if (control.type === CONTROL.cancel) return cancelTask({ taskRuns, taskRunId, control, settle, patch, clock, view });
   if (control.type === CONTROL.pause) {
     if (taskRun.state === STATE.cancelled || taskRun.state === STATE.completed) {
@@ -431,9 +431,8 @@ export async function cancelTask({ taskRuns, taskRunId, control, settle, patch, 
   if (taskRun.state === STATE.completed) return { ok: true, already: true };
   // 上次可能只提交了父记录。重试必须补齐仍活跃的后代，但不能重复写父取消事件。
   const already = taskRun.state === STATE.cancelled;
-  const source = view ?? taskQuery(taskRuns);
-  if (!source.complete) return incompleteScan(source);
-  const children = source.descendantsOf(taskRunId);
+  // 读得出来的全部收口。读不出来的由推进器盯着，文件恢复后按「祖先已取消」一起取消。
+  const children = (view ?? taskQuery(taskRuns)).descendantsOf(taskRunId);
   if (!already) {
     const cancelled = await settle(taskRunId, {
       type: EVENT.cancelled, revision: taskRun.revision, at: clock(), reason: String(control.reason ?? '用户取消'),
@@ -442,7 +441,7 @@ export async function cancelTask({ taskRuns, taskRunId, control, settle, patch, 
   }
   for (const target of children) {
     const child = taskRuns.read(target.id);
-    if (child?.status !== 'found') return incompleteScan({ skipped: 1 });
+    if (child?.status !== 'found') continue;
     const run = child.taskRun;
     if (run.state === STATE.completed || run.state === STATE.cancelled) continue;
     if (run.parentTaskId !== target.parentTaskId || run.revision !== target.revision) {
@@ -498,7 +497,7 @@ export async function bumpRevision({
   return { ok: true, revision: bumped.taskRun.revision };
 }
 
-/** 直接子任务与更深层（按 parentTaskId）。 */
+/** 直接子任务与更深层（按 parentTaskId），含文件读不出来的：取消时也要停掉它们的执行。 */
 export function descendants(taskRuns, rootId, view = taskQuery(taskRuns)) {
-  return queryList(view.descendantsOf(rootId).map((run) => run.id), view);
+  return queryList([...view.descendantsOf(rootId).map((run) => run.id), ...view.damagedUnder(rootId)], view);
 }

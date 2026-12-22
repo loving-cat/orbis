@@ -19,6 +19,7 @@ const { createChildTask, childrenOf } = await import('../src/tasks/task-subtasks
 const { approveCheckpointsOf } = await import('../src/tasks/task-checkpoint.js');
 const { verifyTaskRun } = await import('../src/tasks/task-verification.js');
 const { createTaskRunRoutes } = await import('../src/task-routes.js');
+const { taskQuery } = await import('../src/tasks/task-run-query.js');
 const { createTaskRuntime } = await import('../src/tasks/task-runtime.js');
 const { attachWs } = await import('../src/ws.js');
 const { config } = await import('../src/config.js');
@@ -153,8 +154,18 @@ try {
   assert.equal(verified.passed, false);
   assert.equal(verified.code, 'scan_incomplete');
   assert.ok(verified.blocked.length);
-  assert.equal((await runtime.onCancel({ taskRunId: root.id })).code, 'scan_incomplete');
-  assert.equal(taskRuns.read(root.id).taskRun.state, 'queued');
+  // 别的任务不受影响：新建、列出、放行都按各自的任务树判断
+  const spare = createTaskRun({ id: 'spare', requestId: 'rq_spare', requesterId: 'fixture', at: 1700000000000, goal });
+  const accepted = await taskRuns.acceptRequest({ requesterId: 'fixture', requestId: 'rq_spare', fingerprint: 'spare', build: () => spare.taskRun });
+  assert.ok(accepted.ok, accepted.text);
+  const mixed = await get('?scope=active');
+  const cards = new Map(mixed.tasks.map((task) => [task.id, task]));
+  assert.equal(cards.get('spare').childrenComplete, true, '坏文件只算在自己的任务上');
+  assert.equal(cards.get('root').childrenComplete, false);
+  assert.deepEqual(mixed.unreadable, [], '子任务坏了由父任务的卡片说明，不用再单独提示');
+  assert.equal((await runtime.onSetAutonomy({ taskRunId: 'spare', autonomous: true })).ok, true);
+  assert.equal((await runtime.onCancel({ taskRunId: 'spare' })).ok, true);
+  assert.equal(taskRuns.read('spare').taskRun.state, 'cancelled');
 
   fs.writeFileSync(file, original);
   await checkDuplicateAmend();
@@ -221,7 +232,7 @@ try {
   assert.equal(incomplete.taskRuns[0].childrenComplete, false);
   assert.equal(detail.taskRun.childrenComplete, false);
 
-  // 父已提交，继续取消子树之前损坏子文件。不得假报全树取消成功，修复重试也不能漏掉它。
+  // 父已提交，继续取消子树之前损坏子文件。取消照样生效，读得出来的全部收口；坏的那个修好后跟着收口。
   afterUpdate = (event) => {
     if (event.taskRun?.id === root.id && event.taskRun.state === 'cancelled') {
       afterUpdate = null;
@@ -229,24 +240,28 @@ try {
     }
   };
   const commandRoute = createTaskRunRoutes({ store, runner: { taskRuntime: runtime }, commandDir: path.join(tmp, 'cancel') });
-  const cancelThroughHttp = async (overrides = {}) => {
+  const cancelThroughHttp = async ({ id = 'root', ...overrides } = {}) => {
     let result;
-    await commandRoute({ req: { method: 'POST' }, res: {}, pathname: '/api/task-runs/root/control',
+    await commandRoute({ req: { method: 'POST' }, res: {}, pathname: `/api/task-runs/${id}/control`,
       readBody: () => ({ type: 'cancel', commandId: 'cmd_cancel', expectedRevision: root.revision, ...overrides }),
       send: (_, status, body) => { result = { status, ...body }; },
-      fail: (_, status, code) => { result = { status, code }; },
+      fail: (_, status, code, text) => { result = { status, code, text }; },
     });
     return result;
   };
   const partialCancel = await cancelThroughHttp();
-  assert.equal(partialCancel.status, 503, '父任务已取消但子记录损坏，HTTP 不能写入成功回执');
-  assert.equal(partialCancel.code, 'scan_incomplete', '取消途中子记录不可读必须能重试');
+  assert.equal(partialCancel.status, 200, '有文件坏了也要能取消');
   assert.equal(taskRuns.read(root.id).taskRun.state, 'cancelled');
+  assert.equal(taskRuns.read(grand.child.id).taskRun.state, 'cancelled', '坏文件下面的子任务也要收口');
+  assert.ok(runtime.supervisor.descendants(root.id).includes(child.id), '正在执行的坏子任务也要能中止');
+  assert.equal(taskQuery(taskRuns).descendantsOf(root.id).length, 1, '中间一层坏了，仍能走到它下面');
+  const direct = await cancelThroughHttp({ id: child.id, commandId: 'cmd_child' });
+  assert.equal(direct.code, 'TASK_RUN_UNREADABLE', '文件还在，不能说成任务不存在');
+  assert.match(direct.text, new RegExp(child.id + '\\.json'));
   fs.writeFileSync(file, original);
   assert.equal((await cancelThroughHttp({ reason: '另一个请求' })).code, 'COMMAND_CONFLICT');
-  assert.equal((await cancelThroughHttp()).status, 200);
-  assert.equal(taskRuns.read(child.id).taskRun.state, 'cancelled');
-  assert.equal(taskRuns.read(grand.child.id).taskRun.state, 'cancelled');
+  await runtime.supervisor.runTask(child.id);
+  assert.equal(taskRuns.read(child.id).taskRun.state, 'cancelled', '修好后跟着父任务一起取消');
   assert.equal((await cancelThroughHttp()).replayed, true);
   console.log('✓ 部分扫描、分页、控制、验收、恢复、父级通知、WS 截断和回执重放');
 } finally {
