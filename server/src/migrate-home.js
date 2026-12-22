@@ -25,6 +25,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { checkState } from './state-guard.js';
+
 import {
   ENTRIES, MIGRATION_MARKER, NEEDS_MIGRATION_MARKER, isInside, repairSessionRefs,
 } from './data-migration.js';
@@ -69,7 +71,7 @@ function writeJsonAtomic(file, data) {
 export function isPristineTarget(dir) {
   if (fs.existsSync(path.join(dir, MIGRATION_REPORT))) return false;
   const state = readJson(path.join(dir, 'state.json'));
-  if (!state) return true; // 连状态都没有：顶多有几个空目录，随便动
+  if (!state) return checkState(dir).kind === 'empty'; // 顶多有几个空目录才能动；有记录却读不出来的，不能当空的
   const bots = Object.values(state.bots ?? {});
   if (bots.some((b) => b && b.role !== 'main')) return false;
   if (Object.keys(state.devices ?? {}).length > 0) return false;

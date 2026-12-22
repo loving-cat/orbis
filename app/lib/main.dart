@@ -20,6 +20,7 @@ import 'widgets/avatar_life.dart';
 import 'notify.dart';
 import 'scope.dart';
 import 'screens/migration_gate.dart';
+import 'screens/state_recovery_screen.dart';
 import 'screens/pair_screen.dart';
 import 'platform.dart';
 import 'widgets/desktop_window_frame.dart';
@@ -798,9 +799,8 @@ class _Root extends StatelessWidget {
     if (!state.ready) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    // ★ 服务端只以「待迁移模式」在跑时，进去只会看到一页空聊天。
-    //   必须先说清楚：数据在旧目录里、这是迁移命令（见 MigrationGateScreen）。
-    if (state.migrationNeeded) return const MigrationGateScreen();
+    // ★ 服务端停在启动前（旧数据没迁移，或者数据文件用不了）时，进去只会看到一页空聊天：必须先说清楚原因和办法。
+    if (state.migrationNeeded) return state.migrationStatus.problem == null ? const MigrationGateScreen() : const StateRecoveryScreen();
     // 桌面端是宿主：永远不显示手机那套配对界面。
     //
     // ★ "本机服务端" 这条路要有三个状态：

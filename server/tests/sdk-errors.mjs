@@ -471,6 +471,26 @@ await test('静态：server/src/sdk/ 里没有裸字符串抛错（throw new Err
   assert.deepEqual(offenders, [], `这些地方还在裸抛，宿主拿不到 code：\n${offenders.join('\n')}`);
 });
 
+await test('E_DATA_UNUSABLE：数据目录用过但 state.json 用不了 → 构造时就报，一个文件都不写', async () => {
+  const dir = path.join(root, 'unusable');
+  fs.mkdirSync(path.join(dir, 'rooms'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rooms', 'r1.json'), '[]');
+  const files = () => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort();
+  for (const [problem, text] of [['missing', null], ['damaged', '{'], ['newer', '{"version":3}']]) {
+    if (text != null) fs.writeFileSync(path.join(dir, 'state.json'), text);
+    const before = files();
+    await assert.rejects(sdk.createOrbisRuntime({ dataDir: dir }), (err) => {
+      assert.ok(isOrbisError(err));
+      assert.equal(err.code, 'E_DATA_UNUSABLE');
+      assert.equal(err.details.problem, problem);
+      assert.ok(!JSON.stringify(err).includes(path.basename(root)), '错误里不带本机路径');
+      return true;
+    });
+    assert.deepEqual(files(), before, '连密钥都不能先生成');
+    if (text != null) assert.equal(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), text);
+  }
+});
+
 await test('静态：ORBIS_ERROR_CODES 的每个 code 在本文件里都有断言', () => {
   const self = fs.readFileSync(import.meta.filename, 'utf8');
   // 认两种写法：`CODE.E_XXX` 与字面量 `'E_XXX'`（断言里常用后者）

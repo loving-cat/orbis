@@ -908,10 +908,10 @@ class AppState extends ChangeNotifier {
   /// 已配对的远程设备（设置页用）
   List<Map<String, dynamic>> devices = const [];
 
-  /// 服务端的「待迁移」状态（`/health` 的 `needsMigration`）。
+  /// 服务端停在启动前的原因：旧数据还没迁移，或者数据文件用不了（`/health`）。
   ///
-  /// true 时服务端只以「待迁移模式」在跑：它不建库、不签证书，进去只会看到一页空。
-  /// 界面据此**阻断**并给出 `orbis migrate` 命令（见 _Root 的 MigrationGateScreen）。
+  /// 这时它不建库、不签证书，进去只会看到一页空。
+  /// 界面据此**阻断**并说明怎么办（见 _Root 的 MigrationGateScreen / StateRecoveryScreen）。
   MigrationStatus migrationStatus = MigrationStatus.none;
   bool get migrationNeeded => migrationStatus.needed;
   Map<String, dynamic>? pairing;
@@ -1138,9 +1138,8 @@ class AppState extends ChangeNotifier {
     if (!status.needed) return '';
     if (!(localMode && isHostPlatform)) return '只有桌面本机模式可以一键迁移';
     try {
-      final result = await serverLauncher.runMigration(
-        from: status.legacyDataDir,
-        to: status.targetDataDir,
+      final result = await serverLauncher.runCommand(
+        ['migrate', '--from', status.legacyDataDir, '--to', status.targetDataDir],
       );
       if (!result.ok) {
         final tail = result.output.trim();

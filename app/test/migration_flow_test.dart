@@ -54,6 +54,26 @@ void main() {
     // MissingPluginException（SharedPreferences 没有实现）。
   });
 
+  test('★ connectLocal 遇到恢复模式 → 同样早退，不去读令牌和数据', () async {
+    final server = await _serve(() => {
+      'ok': true,
+      'serverName': 'Orbis',
+      'version': '2.2.0',
+      'auth': 'local',
+      'stateProblem': 'missing',
+      'dataDir': '/data',
+    });
+    addTearDown(server.close);
+    final state = _State();
+    addTearDown(state.dispose);
+
+    await state.connectLocal(url: 'http://127.0.0.1:${server.port}');
+
+    expect(state.migrationStatus.problem?.kind, 'missing');
+    expect(state.link, LinkState.offline);
+    expect(state.rooms, isEmpty);
+  });
+
   test('★ recheckMigration（远程）：needsMigration 变 false → 返回 true', () async {
     var needed = true;
     final server = await _serve(() => _health(needed: needed, auth: 'token'));

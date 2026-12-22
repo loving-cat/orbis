@@ -13,6 +13,7 @@ import {
   NEEDS_MIGRATION_MARKER, migrateLegacyData, migratedWorkspace, repairSessionRefs, SERVER_BOOT,
 } from './data-migration.js';
 import { buildMigrateCommand } from './migrate-command.js';
+import { stateProblem as stateProblemOf } from './state-guard.js';
 
 const pkgRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -151,7 +152,9 @@ export function createConfig(overrides = {}) {
   /** 旧数据目录里发现真实数据、但新目录还没有（启动护栏会大声提示） */
   let legacyDataDir = null;
   const warn = (msg) => console.warn(msg);
-  if (serverBoot === true && !overrideDataDir) {
+  // 目录里有数据、但 state.json 用不了：迁移和修复都不能碰它，先停在恢复模式（见 state-recovery.js）
+  const stateProblem = serverBoot === true ? stateProblemOf(home) : null;
+  if (serverBoot === true && !overrideDataDir && !stateProblem) {
     try {
       // ★ 只有“没显式指定 ORBIS_HOME”时才算“默认安装位置”：
       //   用户自己指了一个目录（多实例 / 诊断 / 容器）时，旧目录跟这次启动**无关** ——
@@ -204,6 +207,8 @@ export function createConfig(overrides = {}) {
      *   漏写一行字段，`/health` 的 `needsMigration` 就永远是 false，界面也就永远不会提醒。
      */
     legacyDataDir,
+    /** state.json 用不了时的原因（damaged / missing / newer / locked），正常为 null */
+    stateProblem,
     host: readBrandEnv(env, 'HOST') || '0.0.0.0',
     port: Number(readBrandEnv(env, 'PORT') || 8787),
     serverName: readBrandEnv(env, 'NAME') || BRAND_NAME,

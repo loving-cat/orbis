@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'state_problem.dart';
+
 /// 健康响应正文的原始字节上限。
 const maxHealthResponseBytes = 64 * 1024;
 
@@ -187,7 +189,7 @@ String? defaultLocalDataDir() {
   };
 }
 
-/// 服务端的「待迁移」状态（`/health` 的 `needsMigration` / 两个目录）。
+/// 服务端停在启动前的原因（`/health`）：1.7 的数据还没迁移，或者数据文件用不了（[problem]）。
 ///
 /// 服务端发现「1.7 旧目录有数据、新目录还没有」时会以**待迁移模式**启动：
 /// 它只回 `/health`，不建空库、不生成密钥与证书。这时 App 不该让用户进到
@@ -198,8 +200,10 @@ class MigrationStatus {
     this.legacyDataDir = '',
     this.targetDataDir = '',
     this.command = '',
+    this.problem,
   });
 
+  /// 现在进不去，要先处理数据。
   final bool needed;
   final String legacyDataDir;
   final String targetDataDir;
@@ -209,6 +213,9 @@ class MigrationStatus {
   /// ★ 桌面安装包没有把 `orbis` 放进 PATH，旧的回退拼接在桌面端**跑不了** ——
   ///   服务端从 `/health` 里把真实命令带下来，App 只负责展示/执行它。
   final String command;
+
+  /// 数据文件用不了时的说明；null = 要做的是迁移。
+  final StateProblem? problem;
 
   static const none = MigrationStatus(needed: false);
 
@@ -227,6 +234,8 @@ class MigrationStatus {
     try {
       final value = jsonDecode(body);
       if (value is! Map<String, dynamic>) return none;
+      final problem = StateProblem.fromHealth(value);
+      if (problem != null) return MigrationStatus(needed: true, problem: problem);
       final needed = value['needsMigration'] == true;
       if (!needed) return none;
       final legacy = value['legacyDataDir'];

@@ -171,6 +171,7 @@ npm publish --tag alpha      # 预发布一律用 dist-tag，不要抢 latest
 ```bash
 orbis migrate --dry-run   # 只报告会搬什么；旧目录迁移，幂等、只复制不删除
 orbis prune-orphans --older-than 7d --apply   # 孤儿房间/会话挪到 orphans-backup-<时间戳>/
+orbis restore-state       # state.json 用不了时，用上次正常的备份恢复；原来的文件挪进 state-backup/
 ```
 
 删除数据必须由用户显式触发：启动时只做「把卡在 streaming 的消息改成已中断」的收尾，**不删文件**。

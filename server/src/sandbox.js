@@ -283,7 +283,7 @@ export function seatbeltProfile({ workDir, tmpDir, denyPaths = [], instanceDir =
     pushDenyReadWrite(path.join(dataDirReal, 'local-token'), true);
     pushDenyReadWrite(path.join(dataDirReal, 'secret.key'), true);
     // 会话 / 房间 / 上传记录（bot 不该从文件系统读别人的对话）
-    for (const sub of ['rooms', 'sessions', 'taskruns', 'uploads', 'task-requests', 'task-commands']) {
+    for (const sub of ['rooms', 'sessions', 'taskruns', 'uploads', 'task-requests', 'task-commands', 'state-backup']) {
       pushDenyReadWrite(path.join(dataDirReal, sub));
     }
     // 其它 bot 的实例目录：本实例已 allow，其余的显式拒。

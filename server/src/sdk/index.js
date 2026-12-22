@@ -252,11 +252,11 @@ async function buildRuntime(options, cleanup) {
   // 自己建的那条才清全部监听；沿用宿主的总线时只摘本 runtime 自己挂的（见 dispose）
   if (!inheritedBus) cleanup.push(() => bus.removeAllListeners());
 
-  const secretsKey = injectedStore
-    ? null
-    : (options.secretsKey ?? (memory ? null : loadOrCreateKey(cfg.dataDir)));
-  const store = injectedStore ?? createStore({ config: cfg, bus, dataDir: cfg.dataDir, secretsKey, memory });
+  // 先开 store 再要密钥：数据目录用不了时在这里就抛错，一个文件都还没写
+  const store = injectedStore ?? createStore({ config: cfg, bus, dataDir: cfg.dataDir, memory });
   if (!injectedStore) cleanup.push(() => store.dispose());
+  const secretsKey = injectedStore ? null : (options.secretsKey ?? (memory ? null : loadOrCreateKey(cfg.dataDir)));
+  if (secretsKey) store.useSecretsKey(secretsKey);
 
   const injectedGroups = options.modelGroupStore ?? null;
   const modelGroups = injectedGroups ?? createModelGroupStore({ dataDir: cfg.dataDir, memory });

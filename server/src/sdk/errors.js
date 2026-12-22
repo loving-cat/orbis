@@ -29,6 +29,8 @@ export const ORBIS_ERROR_CODES = Object.freeze({
   E_DISPOSED: 'E_DISPOSED',
   /** 构造参数不合法（模型组、policy 等） */
   E_CONFIG_INVALID: 'E_CONFIG_INVALID',
+  /** 数据目录里有数据但 state.json 用不了（`details.problem`：damaged / missing / newer / locked）；什么都没写 */
+  E_DATA_UNUSABLE: 'E_DATA_UNUSABLE',
   /** 指定的模型 / 模型组不可用 */
   E_MODEL_UNAVAILABLE: 'E_MODEL_UNAVAILABLE',
   /** 库里没有主控 bot（初始化异常或被人删了） */
@@ -101,6 +103,7 @@ const LEGACY_CODE_MAP = Object.freeze({
   REQUEST_GROUP_UNSUPPORTED: ORBIS_ERROR_CODES.E_INVALID_ARGUMENT,
   GRANT_DENIED: ORBIS_ERROR_CODES.E_GRANT_DENIED,
   no_grant: ORBIS_ERROR_CODES.E_GRANT_DENIED,
+  STATE_UNUSABLE: ORBIS_ERROR_CODES.E_DATA_UNUSABLE,
 });
 
 /**

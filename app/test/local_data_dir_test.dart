@@ -64,29 +64,28 @@ void main() {
       return;
     }
     final tokenFile = File('$serverDir/local-token');
-    final existed = tokenFile.existsSync();
-    final previous = existed ? tokenFile.readAsStringSync() : null;
-    final probe = 'desktop-token-probe-${DateTime.now().microsecondsSinceEpoch}';
-    Directory(serverDir).createSync(recursive: true);
-    tokenFile.writeAsStringSync(probe);
-    addTearDown(() {
-      try {
-        if (previous != null) {
-          tokenFile.writeAsStringSync(previous);
-        } else if (tokenFile.existsSync()) {
+    // ★ 开发机上，这个文件可能正被开发者自己的 Orbis 用着：已经有就直接拿它比，绝不改写。
+    //   先改写再还原的话，测试半路崩掉，正在用的 App 重连时就会一直 401。
+    if (!tokenFile.existsSync()) {
+      Directory(serverDir).createSync(recursive: true);
+      tokenFile.writeAsStringSync('desktop-token-probe-${DateTime.now().microsecondsSinceEpoch}');
+      addTearDown(() {
+        try {
           tokenFile.deleteSync();
-        }
-      } catch (_) {}
-    });
+        } catch (_) {}
+      });
+    }
+    final expected = tokenFile.readAsStringSync().trim();
 
     // connectLocal 会先问 /health（拿不到就当"本机信任模式"），
     // 然后去候选目录里找 token。这里不打网络，直接看它有没有把
     // localToken 填上 —— 用不到服务的接口。
     await state.connectLocal(url: 'http://127.0.0.1:1');
     expect(state.requested, isTrue);
+    // 不直接比两个字符串：失败时会把真实令牌打进日志
     expect(
-      state.localToken,
-      probe,
+      state.localToken == expected,
+      isTrue,
       reason: '桌面端读不到服务端写的 local-token：两边默认数据目录不一致 '
           '（Windows 上是 LOCALAPPDATA vs APPDATA）',
     );

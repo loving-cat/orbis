@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（315 个文件）
+### 服务端 `server/src`（318 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -193,6 +193,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/repo-lock.js` | 同一个仓库共享元数据的**写锁**（规格 §7.3） |
 | `server/src/repo-trust.js` | Git 目标的**信任域判定**（规格 §7.3） |
 | `server/src/research-browser-tools.js` | 「后台浏览器」工具：调研专用（规格 `spec-intent-and-habits-v1.md` §1） |
+| `server/src/restore-state-cli.js` | `orbis restore-state` 的命令行外壳（只有参数解析与输出，干活在 state-guard.js） |
 | `server/src/retry-messages.js` | 调度者决定下一步后结清重试占位，不让已结束的尝试永久显示等待 |
 | `server/src/retry-policy.js` | 成员任务失败后的**重试决策**（纯函数：只回答"该怎么办"，不执行任何动作） |
 | `server/src/role-tools.js` | 角色能力判定、工具白名单与会话配置签名，不读取持久化状态 |
@@ -256,6 +257,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/sites.js` | 外部 Web 系统的接入配置（纯逻辑：规范化、登录请求构造、token 提取） |
 | `server/src/skills.js` | 技能库（skill library）的规范化与匹配 —— 纯函数，无 IO |
 | `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
+| `server/src/state-guard.js` | state.json 的读写关口：只有数据目录真的是空的，才允许新建一份空白数据 |
+| `server/src/state-recovery.js` | 启动前的关口：数据还不能用时停在这里，只说明原因，不碰任何持久化状态 |
 | `server/src/storage-housekeeping.js` | 运行数据的**执行**层：真正删文件（路线图之外的运维需求） |
 | `server/src/storage-retention.js` | 运行数据的保留策略（**纯逻辑**，零 IO |
 | `server/src/store.js` | 内存态 + 落盘持久化 |
@@ -331,7 +334,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（260 个文件）
+### 客户端 `app/lib`（263 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -431,6 +434,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/screens/scan_camera.dart` | 扫码页传入外部控制器时，mobile_scanner 不负责监听应用生命周期 |
 | `app/lib/screens/scan_screen.dart` | 扫出来的配对信息 |
 | `app/lib/screens/settings_screen.dart` | 设置页 |
+| `app/lib/screens/state_recovery_screen.dart` | 「数据文件用不了」的说明页 |
 | `app/lib/server_connection.dart` | 换机只在目标 /api/state 认证和结构验证完成后切换，不提前覆盖旧连接 |
 | `app/lib/server_socket.dart` | 每次建立实时连接只使用当前服务的证书和凭据 |
 | `app/lib/server/health_client.dart` | 启动器和端口探测共用的健康检查请求，统一超时、正文上限和连接清理 |
@@ -442,6 +446,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/server/port_picker.dart` | 偏好端口被占用时，桌面端自己挑一个空闲端口 |
 | `app/lib/server/server_log.dart` | 服务端日志文件的读写封装 |
 | `app/lib/server/spawn_posix.dart` | POSIX 服务端启动脚本：独立进程组运行，日志直连文件后释放辅助进程 |
+| `app/lib/server/state_problem.dart` | 恢复模式：数据目录里有东西，但 `state.json` 用不了（`/health` 的 `stateProblem`） |
 | `app/lib/server/supervisor.dart` | 启动本机服务端，并让它独立于 App 运行 |
 | `app/lib/settings_writer.dart` | 设置请求只接收当前主机的应答，写入确认后直接更新相应字段 |
 | `app/lib/task_bot_name.dart` | 任务面板里的「这是谁」统一从这一处解析 |
@@ -510,6 +515,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/desktop_window_frame.dart` | 页面保持全尺寸，只在控制角绘制窗口操作 |
 | `app/lib/widgets/diagnostics_sheet.dart` | 后台诊断日志面板（Mac 实机 UX-4） |
 | `app/lib/widgets/floating_menu.dart` | 悬浮菜单里的一项 |
+| `app/lib/widgets/gate_page.dart` | 进主界面之前的说明页骨架：图标 + 标题，下面是各页自己的内容（迁移、数据恢复共用） |
 | `app/lib/widgets/grant_audit_table.dart` | 判定记录表 |
 | `app/lib/widgets/grants_section.dart` | 授权面板（设置在「系统」标签页里） |
 | `app/lib/widgets/group_limits_section.dart` | 设置里的「群聊轮次」区块 |

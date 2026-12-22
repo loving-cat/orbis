@@ -212,6 +212,8 @@ const TESTS = [
   'department-preview',
   'migrate-home',
   'pending-migration',
+  'state-guard',
+  'state-recovery',
   'config-no-dirs',
   'turn-step-settle',
   'group-round-dispatch',

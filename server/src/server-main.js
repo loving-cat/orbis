@@ -16,7 +16,7 @@ import { stopMacDesktopHelper } from './desktop-helper-mac.js';
 import { markRetiredPresets } from './mcp-presets.js';
 import { attachWs } from './ws.js';
 import { log } from './util.js';
-import { servePendingMigrationMode } from './pending-migration.js';
+import { backupState, holdStartup } from './state-recovery.js';
 import { installChildEnvScrub } from './child-env.js';
 import { shells } from './shells.js';
 import { disposeExtractPool } from './extract-pool.js';
@@ -110,11 +110,9 @@ async function main() {
   // 子进程环境白名单：SDK 不再 import 即生效（见 child-env.js），服务端自己显式装上。
   installChildEnvScrub();
 
-  // ★ 待迁移模式：必须在碰任何持久化状态之前返回（见 servePendingMigrationMode）。
-  if (config.legacyDataDir) {
-    await servePendingMigrationMode(config);
-    return;
-  }
+  // ★ 数据用不了 / 还没迁移：必须在碰任何持久化状态之前停下（见 state-recovery.js）。
+  const freePort = await holdStartup(config);
+  if (!freePort) return;
 
   // 默认导出的 config 不再建目录（T2.3：只 import SDK 不该在用户家目录里写东西），
   // 真正起服务时在这里补上。store 自己会建 dataDir / rooms / sessions。
@@ -398,8 +396,10 @@ async function main() {
   /** 发现应答里要告诉手机的加密信息：{port, fingerprint}；null = 明文 */
   let tlsInfo = null;
 
+  await freePort();
   server.listen(config.port, config.host, async () => {
     await banner(pairing, runner);
+    store.saveNow(); backupState(config.dataDir);
 
     // ★ 加密监听：手机连的是这条。证书是本机自签的（局域网里没有可信 CA），
     //   身份靠客户端固定指纹 + 6 位校验码人眼比对，见 docs/ANDROID.md。

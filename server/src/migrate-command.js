@@ -12,6 +12,7 @@
  *   "C:\…\orbis.exe" "C:\…\resources\server\src\index.js" migrate --from "…" --to "…"
  *
  * CLI / npm 安装的用户仍然可以直接 `orbis migrate`（文档里两种都写）。
+ * 恢复模式的 `restore-state` 命令同理，两条共用一个拼法。
  */
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +20,14 @@ import { fileURLToPath } from 'node:url';
 export const MIGRATE_ENTRY = fileURLToPath(new URL('./index.js', import.meta.url));
 
 const quote = (value) => `"${String(value ?? '').replace(/"/g, '\\"')}"`;
+
+/** 实在定位不到内置 node（例如被裁过的第三方安装）时，退回 CLI 形态。 */
+const launcher = (execPath, entryPath) => (execPath && entryPath ? [quote(execPath), quote(entryPath)] : ['orbis']);
+
+/** 用上次正常的备份恢复 state.json 的命令。 */
+export function buildRestoreCommand({ dataDir, execPath = process.execPath, entryPath = MIGRATE_ENTRY }) {
+  return [...launcher(execPath, entryPath), 'restore-state', '--data', quote(dataDir)].join(' ');
+}
 
 /**
  * @param {{legacy?:string, target?:string, execPath?:string, entryPath?:string}} [opts]
@@ -32,14 +41,7 @@ export function buildMigrateCommand({
 } = {}) {
   const from = String(legacy ?? '').trim();
   const to = String(target ?? '').trim();
-  const parts = [];
-  if (execPath && entryPath) {
-    parts.push(quote(execPath), quote(entryPath));
-  } else {
-    // 实在定位不到内置 node（例如被裁过的第三方安装）：退回 CLI 形态
-    parts.push('orbis');
-  }
-  parts.push('migrate');
+  const parts = [...launcher(execPath, entryPath), 'migrate'];
   if (from) parts.push('--from', quote(from));
   if (to) parts.push('--to', quote(to));
   return parts.join(' ');

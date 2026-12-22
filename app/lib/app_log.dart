@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'open_file.dart';
 import 'server/launcher.dart';
 
 /// 应用自身的错误日志。
@@ -106,16 +107,7 @@ void installAppErrorLogging() {
 /// 打开日志所在目录（设置页按钮用）
 Future<void> openLogFolder() async {
   _flush();
-  final dir = appLogDir;
-  try {
-    if (Platform.isWindows) {
-      await Process.run('explorer', [dir]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', [dir]);
-    } else {
-      await Process.run('xdg-open', [dir]);
-    }
-  } catch (_) {}
+  await openFolder(appLogDir);
 }
 
 /// 测试用：立刻把缓冲写下去

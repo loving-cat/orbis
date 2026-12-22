@@ -8,7 +8,7 @@
  *   devices 手机端配对出来的 token
  *
  * 落盘：
- *   state.json        设备 / bot / 房间 / 每个会话的 sessionFile
+ *   state.json        设备 / bot / 房间 / 每个会话的 sessionFile（读写与备份见 state-guard.js）
  *   rooms/<id>.json   房间消息
  */
 import crypto from 'node:crypto';
@@ -18,6 +18,7 @@ import { config as defaultConfig } from './config.js';
 import { bus as defaultBus } from './bus.js';
 import { DEFAULT_MAIN_BOT_EMOJI, DEFAULT_MAIN_BOT_NAME } from './brand.js';
 import { newId, now, readJson, writeJsonAtomic, insertionPoint, log } from './util.js';
+import { loadState, saveState, STATE_VERSION } from './state-guard.js';
 import { normalizeReactionsMap, applyReactionToggle, isUserActor } from './reactions.js';
 import { MAX_ADMIN_AUDIT } from './grant-audit.js';
 import { isCountableUnreadMessage, computeRoomUnread } from './unread.js';
@@ -35,8 +36,6 @@ import { channelSuffices, channelSufficesFor } from './confirm.js';
 import { normalizeOverride, checkOverrideBounds, resolve as resolveOverride } from './overrides.js';
 import { defaultWindowsInstanceDir, teardownWindowsInstance } from './sandbox-win.js';
 import { defaultInstanceDir } from './child-env-typed.js';
-const STATE_VERSION = 2;
-
 /** 正整数字符串/数字 → 正整数；其他（含空、null、负数、小数）→ null（= 用上层默认） */
 /**
  * 群聊的"轮次预算"默认值。
@@ -487,18 +486,16 @@ export class Store {
      */
     this.memory = opts.memory === true;
     this.dataDir = opts.dataDir ? path.resolve(opts.dataDir) : this.config.dataDir;
-    this.stateFile = path.join(this.dataDir, 'state.json');
     this.roomsDir = path.join(this.dataDir, 'rooms');
     // ★ 持续任务独立存放：与任务板隔离，不受 500 条裁剪影响（批次 02）
     this.taskRunsDir = path.join(this.dataDir, 'taskruns');
+    // 用不了就在这里抛错：建目录、写文件都必须在它之后（见 state-guard.js）。只有空目录才新建。
+    this.state = (this.memory ? null : loadState(this.dataDir)) ?? this.#seed();
     if (!this.memory) {
       for (const dir of [this.dataDir, this.roomsDir, path.join(this.dataDir, 'sessions')]) {
         fs.mkdirSync(dir, { recursive: true });
       }
     }
-
-    const saved = this.memory ? null : readJson(this.stateFile, null);
-    this.state = saved?.version === STATE_VERSION ? saved : this.#seed();
     if (!this.state.sessions) this.state.sessions = {};
     if (!Array.isArray(this.state.tasks)) this.state.tasks = [];
     if (!Array.isArray(this.state.automations)) this.state.automations = [];
@@ -654,7 +651,7 @@ export class Store {
     if (this.memory) return { ok: true };
     try {
       assertMcpCredentialsSealed(this.state.mcpServers ?? []);
-      writeJsonAtomic(this.stateFile, this.state);
+      saveState(this.dataDir, this.state);
       // 只有**写成功之后**才清 dirty：先清再写的话，一次失败就把整份状态
       // 永久留在内存里（下次也不会再写），直到进程退出。
       this.stateDirty = false;
@@ -688,7 +685,7 @@ export class Store {
     if (this.stateDirty) {
       try {
         assertMcpCredentialsSealed(this.state.mcpServers ?? []);
-        writeJsonAtomic(this.stateFile, this.state);
+        saveState(this.dataDir, this.state);
         this.stateDirty = false;
       } catch (err) {
         // 写失败保持 dirty：下次 saveNow 重试，不能把状态永久留在内存里

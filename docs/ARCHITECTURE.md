@@ -188,6 +188,9 @@ GET    /api/devices                  已配对设备
 `server/src/store.js` 是唯一的内存态 + 落盘入口，约定：
 
 - `state.json` 存设备 / bot / 房间 / 会话文件映射；`rooms/<id>.json` 存消息；
+- `state.json` 的读写都经过 `state-guard.js`：只有数据目录真的是空的才新建。损坏、丢失、被占用、
+  被更新的版本写过，都停在恢复模式（`state-recovery.js`），一个文件都不写。服务端启动成功后留一份
+  `state-backup/state.v2.json`，之后最多每小时更新一次；
 - 只写 dirty 集合里的房间，空房间不生成文件；
 - 删除房间 / 删除 bot 的私聊时，同步 `unlink` 消息文件与会话文件，并从 dirty 摘除；
 - 写入逐房间独立兜底：单个房间失败不影响其他房间，失败的留待下次重试。

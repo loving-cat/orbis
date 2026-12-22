@@ -79,7 +79,7 @@ await runtime.dispose(); // 清空会话、停掉定时器与总线监听，事�
 | 字段 | 传什么 | 默认 |
 |---|---|---|
 | `config` | `createConfig({...})` 的**整份配置**，或普通对象（按字段覆盖） | 由 `createConfig` 按 `dataDir` / `workspace` / 环境变量算 |
-| `store` | `createStore({ memory: true })` 或任何 Store 实现 | 建一个真实的 `Store`（会写 `state.json`） |
+| `store` | `createStore({ memory: true })` 或任何 Store 实现 | 建一个真实的 `Store`（会写 `state.json`）。数据目录里有数据但 `state.json` 用不了时抛 `E_DATA_UNUSABLE`（原因在 `details.problem`），什么都不写 |
 | `bus` | `createBus()` 或共享总线 | 新建一条总线 |
 | `modelRuntime` | 已建好的模型运行时**实例**（可与别人共用） | 调 `modelRuntimeFactory` / `ModelRuntime.create()` |
 | `resourceLoader` | 工厂函数 `(defaults) => loader`，每次建会话调一次 | `new sessionApi.DefaultResourceLoader(defaults)` |

@@ -251,7 +251,7 @@ function stateWithOutsideRef() {
   const { legacy, target } = fresh();
   const old = path.join(legacy, 'sessions', 'e.jsonl');
   write(old, '{"type":"session"}\n');
-  const text = JSON.stringify({ version: 2, rooms: {}, sessions: { 'r7:b7': old } });
+  const text = JSON.stringify({ version: 2, bots: {}, rooms: {}, sessions: { 'r7:b7': old } });
   write(path.join(target, 'state.json'), text);
   return { target, text };
 }

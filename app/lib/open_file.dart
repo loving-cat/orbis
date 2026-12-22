@@ -112,6 +112,14 @@ String _ext(String name) {
   return i >= 0 && i < name.length - 1 ? name.substring(i + 1) : '(未知)';
 }
 
+/// 在系统的文件管理器里打开一个文件夹（桌面端）。打不开不报错：它只是个方便的入口。
+Future<void> openFolder(String dir) async {
+  final opener = Platform.isWindows ? 'explorer' : Platform.isMacOS ? 'open' : 'xdg-open';
+  try {
+    await Process.run(opener, [dir]);
+  } catch (_) {}
+}
+
 /// 临时目录按"这次会话"分开放，避免不同附件的同名文件互相覆盖。
 String attachmentTempDir({String? base}) {
   final root = base ?? Directory.systemTemp.path;

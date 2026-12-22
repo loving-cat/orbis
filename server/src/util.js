@@ -13,7 +13,7 @@ const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
  *
  * @param {number} ms
  */
-function sleepSync(ms) {
+export function sleepSync(ms) {
   if (!(ms > 0)) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -51,8 +51,17 @@ export function renameWithRetry(from, to, { attempts = 5, baseDelayMs = 10 } = {
   throw lastError;
 }
 
+/** 读过、但内容认不出来的文件：覆盖之前先留一份，里面可能还有能救回来的东西。 */
+const unreadable = new Set();
+
 export function writeJsonAtomic(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (unreadable.has(file) && fs.existsSync(file)) {
+    const kept = `${file}.bad-${Date.now()}`;
+    fs.copyFileSync(file, kept);
+    log(`⚠️  ${path.basename(file)} 之前读不出来，覆盖前留了一份：${kept}`);
+  }
+  unreadable.delete(file);
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
   // ★ 失败时不删 tmp：数据还在里面，留着比丢掉好排查；但别静默吞掉错误
@@ -62,7 +71,8 @@ export function writeJsonAtomic(file, obj) {
 export function readJson(file, fallback = null) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT') unreadable.add(file);
     return fallback;
   }
 }

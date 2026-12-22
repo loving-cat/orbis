@@ -52,6 +52,28 @@ const areaOnboarding = StringArea(
     'migrate.stillNeeded': '服务端还在待迁移状态：先停掉它、跑完迁移命令，再启动一次。',
     'migrate.workspace': '迁移不复制 workspace：旧目录里的 workspace 会继续被使用，'
         '所以迁移完成后旧目录仍然不能删。',
+    // ---- 数据文件用不了（恢复模式）----
+    'recover.title': '数据需要处理，Orbis 没有继续启动',
+    'recover.damaged': '数据文件 state.json 坏了，读不出内容。原来的文件没有动过。',
+    'recover.missing': '数据目录里有以前的记录，但 state.json 不见了：可能被移走、误删，或者被杀毒软件隔离了。',
+    'recover.newer': '这份数据是更新版本的 Orbis 写的，这个版本打不开。请先把 Orbis 更新到最新版。原来的文件没有动过。',
+    'recover.locked': '数据文件 state.json 现在读不了：可能被别的程序（同步盘、杀毒软件、编辑器）占用，或者没有权限。'
+        '能读了以后，Orbis 会自己接着启动。',
+    'recover.dataDir': '数据目录',
+    'recover.backup': '正常的备份',
+    'recover.noBackup': '没有',
+    'recover.backupNote': '用备份恢复后，Bot、会话列表、已配对的手机和设置会回到那个时间的样子，聊天记录不受影响。'
+        '现在的文件会挪进数据目录的 state-backup 文件夹，不会删除。',
+    'recover.noBackupNote': '把正常的 state.json 放回数据目录，Orbis 会自己接着启动。'
+        '如果这些数据不要了，把数据目录改个名字再点「重试」，就会从空白开始。',
+    'recover.restore': '用上次正常的备份',
+    'recover.restoring': '正在恢复…',
+    'recover.restored': '已经恢复，正在接着启动…',
+    'recover.failed': '恢复没有成功：',
+    'recover.openDir': '打开数据目录',
+    'recover.retry': '重试',
+    'recover.checking': '正在检查…',
+    'recover.still': '刚刚又检查了一次，还是用不了。',
     'perm.title': '先划定它能碰到的范围',
     'perm.project': '负责人项目',
     'perm.gitScope': '普通 Git 动作范围',
@@ -111,6 +133,30 @@ const areaOnboarding = StringArea(
     'migrate.stillNeeded': 'The server is still in migrate-first mode: stop it, run the command, then start it again.',
     'migrate.workspace': 'Migration does not copy the workspace: the old one keeps being used, '
         'so the old directory still cannot be deleted afterwards.',
+    // ---- data file unusable (recovery mode) ----
+    'recover.title': 'Your data needs attention before Orbis can start',
+    'recover.damaged': 'The data file state.json is damaged and cannot be read. The original file has not been touched.',
+    'recover.missing': 'The data folder has earlier records, but state.json is gone. '
+        'It may have been moved, deleted, or quarantined by antivirus software.',
+    'recover.newer': 'This data was written by a newer version of Orbis and cannot be opened here. '
+        'Update Orbis to the latest version first. The original file has not been touched.',
+    'recover.locked': 'The data file state.json cannot be read right now. Another program (cloud sync, antivirus, an editor) '
+        'may be using it, or permission is missing. Orbis continues by itself once the file is readable.',
+    'recover.dataDir': 'Data folder',
+    'recover.backup': 'Good backup',
+    'recover.noBackup': 'None',
+    'recover.backupNote': 'Restoring brings bots, the chat list, paired phones and settings back to that time. '
+        'Chat messages are not affected. The current file is moved to the state-backup folder, not deleted.',
+    'recover.noBackupNote': 'Put a good state.json back into the data folder and Orbis continues by itself. '
+        'If you no longer need this data, rename the data folder and press Try again to start blank.',
+    'recover.restore': 'Use the last good backup',
+    'recover.restoring': 'Restoring…',
+    'recover.restored': 'Restored. Orbis is starting…',
+    'recover.failed': 'Restore failed:',
+    'recover.openDir': 'Open data folder',
+    'recover.retry': 'Try again',
+    'recover.checking': 'Checking…',
+    'recover.still': 'Checked again just now. It still cannot be used.',
     'perm.title': 'Set the bounds it can reach',
     'perm.project': 'Owning project',
     'perm.gitScope': 'Ordinary Git actions',

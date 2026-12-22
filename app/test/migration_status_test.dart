@@ -61,6 +61,30 @@ void main() {
     expect(s.migrateCommand, 'orbis migrate --from "/old" --to "/new"');
   });
 
+  test('★ 恢复模式：原因、目录、备份时间都解析出来，和迁移分得开', () {
+    final at = DateTime(2026, 12, 22, 9, 30);
+    final s = MigrationStatus.fromHealth(jsonEncode({
+      'ok': true,
+      'stateProblem': 'damaged',
+      'dataDir': r'C:\Users\A B\AppData\Local\orbis\data',
+      'backupAt': at.millisecondsSinceEpoch,
+      'hint': '数据文件坏了',
+    }));
+    expect(s.needed, isTrue, reason: '进不去，要先处理');
+    expect(s.problem!.kind, 'damaged');
+    expect(s.problem!.dataDir, r'C:\Users\A B\AppData\Local\orbis\data');
+    expect(s.problem!.backupAt, at);
+    expect(s.problem!.hint, '数据文件坏了');
+
+    // 没有备份；从别的机器访问时，服务端不给目录
+    final remote = MigrationStatus.fromHealth('{"ok":true,"stateProblem":"locked","backupAt":null,"hint":"去电脑上处理"}');
+    expect(remote.problem!.backupAt, isNull);
+    expect(remote.problem!.dataDir, isEmpty);
+
+    expect(MigrationStatus.fromHealth('{"ok":true,"needsMigration":true}').problem, isNull);
+    expect(MigrationStatus.fromHealth('{"ok":true,"stateProblem":null}').needed, isFalse);
+  });
+
   test('缺路径时不拼出半条命令（宁可不给，也不给错的）', () {
     const onlyFrom = MigrationStatus(needed: true, legacyDataDir: '/old');
     expect(onlyFrom.migrateCommand, 'orbis migrate --from "/old"');

@@ -9,7 +9,7 @@ Orbis 会在数据目录里留下几类**自己的运行产物**。它们不像�
 
 | # | 红线 | 为什么 |
 |---|---|---|
-| 1 | **绝不触碰用户产出与核心账本**：`workspace/`、`state.json`、`rooms/`、`sessions/` | 那是用户的东西。清理工具只处理"程序自己跑出来的垃圾" |
+| 1 | **绝不触碰用户产出与核心账本**：`workspace/`、`state.json`、`state-backup/`、`rooms/`、`sessions/` | 那是用户的东西。清理工具只处理"程序自己跑出来的垃圾" |
 | 2 | **TaskRun 按整棵根任务树裁剪**（`rootTaskId ?? id` 分组） | 树里只要还有一个非终态节点，删任何一个文件都会拆散封口判定、预算结算与 `rootOf` |
 | 3 | **孤儿附件只能走 `attachments.js` 的 `deleteAttachments()`** | 裸 `fs.unlink` 会绕掉墓碑、`attachmentDeletionRevision()` 和 `attachments.deleted` 广播，已删附件会"复活"在客户端缓存里 |
 | 4 | **定时自动清理不删附件** | 附件被老消息引用是常态；按年龄删等于删用户看得见的数据。孤儿附件只在**显式**请求时回收 |

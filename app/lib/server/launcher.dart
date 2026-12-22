@@ -141,17 +141,16 @@ class LocalServerLauncher {
     return resolved.isEmpty ? raw.trim() : resolved;
   }
 
-  /// 一键迁移：用内置 node 跑 `server/src/index.js migrate --from … --to …`。
+  /// 用内置 node 跑服务端自己的一条命令：`migrate --from … --to …`、`restore-state --data …`。
   ///
   /// ★ 为什么不能指望 `orbis migrate`：Windows 安装包与 macOS `.app` 都没把
   ///   `orbis` 放进 PATH，桌面老用户根本敲不了（P0-1）。
   ///
-  /// 待迁移模式下服务端不占目标目录里的任何文件，所以**不需要先停它**。
+  /// 服务端停在启动前时不占数据目录里的任何文件，所以**不需要先停它**。
   ///
-  /// @returns `{ok, output, error}`；`output` 是 migrate 的完整 stdout/stderr。
-  Future<({bool ok, String output, String error})> runMigration({
-    required String from,
-    required String to,
+  /// @returns `{ok, output, error}`；`output` 是命令的完整 stdout/stderr。
+  Future<({bool ok, String output, String error})> runCommand(
+    List<String> args, {
     Duration timeout = const Duration(minutes: 10),
   }) async {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
@@ -171,7 +170,7 @@ class LocalServerLauncher {
     try {
       final result = await Process.run(
         node,
-        [entry, 'migrate', '--from', from, '--to', to],
+        [entry, ...args],
         workingDirectory: serverDir,
         stdoutEncoding: utf8,
         stderrEncoding: utf8,
@@ -181,10 +180,10 @@ class LocalServerLauncher {
       return (
         ok: ok,
         output: output,
-        error: ok ? '' : (output.isEmpty ? '迁移失败（退出码 ${result.exitCode}）' : output),
+        error: ok ? '' : (output.isEmpty ? '命令没有成功（退出码 ${result.exitCode}）' : output),
       );
     } catch (err) {
-      return (ok: false, output: '', error: '迁移没跑起来：$err');
+      return (ok: false, output: '', error: '命令没跑起来：$err');
     }
   }
 

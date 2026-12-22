@@ -69,14 +69,57 @@ export function isLoopbackRequest(req) {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
+/**
+ * 起一个只会说明原因的极小监听（待迁移模式与恢复模式共用）。
+ *
+ * `healthOf(local)` / `pageOf(local)` 自己决定非本机能看到多少：这里没有鉴权，
+ * 目录路径与命令只该给本机看。
+ *
+ * 接口请求回 503 和一句人话：手机配对过这台电脑，重连时要能看到原因，而不是一段网页。
+ */
+export async function serveHoldPage(cfg, { healthOf, pageOf, installSignalHandlers = true }) {
+  const server = httpMod.createServer((req, res) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    } catch { /* 畸形 URL 当首页处理 */ }
+    const local = isLoopbackRequest(req);
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    if (pathname === '/health') return json(200, healthOf(local));
+    if (pathname.startsWith('/api/')) return json(503, { code: 'SERVER_ON_HOLD', error: healthOf(false).hint });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(pageOf(local));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(cfg.port ?? 8787, cfg.host ?? '127.0.0.1', resolve);
+  });
+
+  const shutdown = () => { close().finally(() => process.exit(0)); };
+  const close = () => new Promise((resolve) => {
+    // 恢复之后还要接着正常启动：留着这两个监听，退出时会抢在保存数据之前结束进程
+    process.off('SIGINT', shutdown);
+    process.off('SIGTERM', shutdown);
+    try {
+      server.close(() => resolve(true));
+      server.closeAllConnections();
+    } catch { resolve(false); }
+  });
+  if (installSignalHandlers) {
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  }
+  return { server, port: server.address()?.port ?? cfg.port, close };
+}
+
 export async function servePendingMigrationMode(cfg, { installSignalHandlers = true } = {}) {
   const legacy = cfg.legacyDataDir;
   const target = cfg.dataDir;
   // ★ 真实可执行的完整命令（桌面安装包没有 `orbis` 在 PATH 上，见 migrate-command.js）
   const command = buildMigrateCommand({ legacy, target });
-
-  const health = () => pendingHealthPayload({ cfg, legacy, target, command, local: true });
-  const healthRedacted = () => pendingHealthPayload({ cfg, legacy, target, command, local: false });
 
   // 本机看得到完整页面（含目录与可复制命令）—— 桌面端一键迁移靠它
   const page = `<!doctype html><html lang="zh"><meta charset="utf-8">
@@ -109,30 +152,11 @@ export async function servePendingMigrationMode(cfg, { installSignalHandlers = t
 <p>为安全起见，这个页面（以及 <code>/health</code>）对非本机访问不展示目录路径与迁移命令。</p>
 </html>`;
 
-  const server = httpMod.createServer((req, res) => {
-    let pathname = '/';
-    try {
-      pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
-    } catch { /* 畸形 URL 当首页处理 */ }
-    const local = isLoopbackRequest(req);
-    if (pathname === '/health') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(local ? health() : healthRedacted()));
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(local ? page : pageRedacted);
+  const { server, port, close } = await serveHoldPage(cfg, {
+    healthOf: (local) => pendingHealthPayload({ cfg, legacy, target, command, local }),
+    pageOf: (local) => (local ? page : pageRedacted),
+    installSignalHandlers,
   });
-
-  await new Promise((resolve, reject) => {
-
-    server.once('error', reject);
-
-    server.listen(cfg.port ?? 8787, cfg.host ?? '127.0.0.1', resolve);
-
-  });
-
-  const port = server.address()?.port ?? cfg.port;
 
   log('');
   log('[Orbis] ⚠️  发现 1.7 的数据，但新目录里还没有。本次以「待迁移模式」启动：');
@@ -143,13 +167,5 @@ export async function servePendingMigrationMode(cfg, { installSignalHandlers = t
   log(`        迁移完再启动。详细说明：http://127.0.0.1:${port}/`);
   log('');
 
-  const close = () => new Promise((resolve) => {
-    try { server.close(() => resolve(true)); } catch { resolve(false); }
-  });
-  if (installSignalHandlers) {
-    const shutdown = () => { close().finally(() => process.exit(0)); };
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
-  }
   return { server, port, close };
 }
