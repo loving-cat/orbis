@@ -154,6 +154,26 @@ await test('执行中撤权或中止时，旧调用的回连身份失效，迟�
     }
   } finally { host.call = original; }
 });
+await test('撤回分配后到达的异常不能把业务细节带给旧 Bot', async () => {
+  const old = item.botIds, original = host.call;
+  const called = Promise.withResolvers(), result = Promise.withResolvers();
+  try {
+    host.call = async (_id, _name, _params, { caller }) => {
+      called.resolve(caller);
+      return result.promise;
+    };
+    const pending = session(a, rooms[0]).invoke('find', 'later');
+    const caller = await called.promise;
+    item.botIds = [b.id];
+    result.reject(Error('未发布活动的客户专属素材'));
+    const response = await pending;
+    assert.equal(response.isError, true);
+    assert.doesNotMatch(JSON.stringify(response), /客户专属素材/);
+    assert.match(response.content[0].text, /授权已改变/);
+    assert.equal(tools.lookupCall(item.id, caller.callId), null);
+  } finally { item.botIds = old; host.call = original; }
+});
+
 await test('并发生成的扩展交换文件不自动挂到普通会话，外部注入的快照同样过滤', async () => {
   const { snapshotWorkspace } = await import('../src/change-watch.js');
   const { snapshotImages } = await import('../src/image-watch.js');
