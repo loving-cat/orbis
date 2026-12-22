@@ -69,7 +69,7 @@ function safeUrl(value) {
   return null;
 }
 
-/** 仅使用校验后的字段，绝不将工具错误、原始响应或调试信息原样存入卡片。 */
+/** 仅使用校验后的字段。文字都要打码，格式不对的回执不能当作确定结果。 */
 export function actionOutcome(raw, mode, redact = s => s) {
   if (mode === 'check' && typeof raw === 'string') raw = { status: raw };
   const unknown = { status: 'unknown' };
@@ -92,7 +92,7 @@ export function applyOutcome(run, outcome, now) {
   if (outcome.status === 'unknown') {
     const checks = run.status === 'executing' ? 0 : run.checks + 1;
     const delay = checks === 0 ? 0 : RECHECK[checks - 1];
-    return { ...base, status: 'unknown', checks,
+    return { ...base, status: 'unknown', message: outcome.message || run.message || '', checks,
       manual: delay == null, nextAt: delay == null ? null : now + delay };
   }
   // 已明确未发出。这里的“可重试”不是通用网络重试，错误回执必须明确给出这条保证。

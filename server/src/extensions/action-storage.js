@@ -1,6 +1,7 @@
 /**
  * 一个动作一个不可复用的目录。只把 snapshots 子目录授给扩展只读访问。
- * 先建目录，再写副本和带完整性校验的记录。中途断电时残留目录也不能当成新动作。
+ * 副本和带完整性校验的记录先在旁边写好，再整体改名到位。目录在就说明提交成功过，
+ * 读不出内容时不能当成新动作；没改名成功的不占用编号，可以用同一编号重试。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { sha256File } from '../claimed-archive.js';
 import { canonicalActionJson, rejectAction } from './action-contract.js';
 
 const ID = /^xa_[0-9a-f]{64}$/;
+const SCOPE = /^[0-9a-f]{64}$/;
 const digest = value => createHash('sha256').update(canonicalActionJson(value)).digest('hex');
 const inside = (file, dir) => {
   const rel = path.relative(dir, file);
@@ -74,8 +76,8 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
   const snapshots = path.join(base, 'snapshots');
   function scopedDir(item, create = false) {
     plainDir(snapshots);
-    // registry 授权的子目录以 grantRevision 命名，旧安装的副本只允许核心读取。
-    const segment = /^[0-9a-f]{64}$/.test(item.revision) ? item.revision : digest(item.revision);
+    // 目录名和 registry 授给扩展的一致，每次安装一个。之前安装留下的副本只允许核心读取。
+    const segment = SCOPE.test(item.scope) ? item.scope : digest(item.scope ?? '');
     return plainDir(path.join(snapshots, segment), create);
   }
 
@@ -99,8 +101,7 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     return { files, fingerprint, sources };
   }
 
-  function write(item) {
-    const dir = plainDir(pathOf(item.id));
+  function write(item, dir = plainDir(pathOf(item.id))) {
     const tmp = path.join(dir, 'tmp-' + randomUUID());
     const record = { version: 1, item, checksum: digest(item) };
     fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true });
@@ -108,34 +109,55 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     syncDir(dir);
   }
 
+  function copyFiles(copyRoot, sources) {
+    fs.mkdirSync(copyRoot, { mode: 0o700 });
+    syncDir(path.dirname(copyRoot));
+    for (const [i, { real, meta }] of sources.entries()) {
+      const dest = path.join(copyRoot, String(i), meta.name);
+      const sub = path.dirname(dest);
+      fs.mkdirSync(sub, { mode: 0o700 });
+      fs.copyFileSync(real, dest, fs.constants.COPYFILE_EXCL);
+      // 复制会带上原件的只读属性，不去掉就无法落盘，以后也清理不掉。
+      fs.chmodSync(dest, 0o600);
+      if (sha256File(dest) !== meta.sha256) rejectAction('E_INTERNAL', '提交期间附件内容已变化');
+      const fd = fs.openSync(dest, 'r+');
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      syncDir(sub);
+    }
+    syncDir(copyRoot);
+  }
+
   function reserve(item, sources) {
     ensureDirs();
     const dir = pathOf(item.id);
-    try { fs.mkdirSync(dir, { mode: 0o700 }); }
-    catch (err) {
-      if (err.code === 'EEXIST') return false;
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })) return false;
+    const draft = path.join(base, 'tmp-' + randomUUID());
+    const copyRoot = sources.length ? path.join(scopedDir(item, true), item.id) : null;
+    const discard = target => fs.rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+    try {
+      if (copyRoot) {
+        // 记录还不存在，说明这个编号从未提交成功。上次中断留下的副本可以重做。
+        discard(copyRoot);
+        copyFiles(copyRoot, sources);
+      }
+      fs.mkdirSync(draft, { mode: 0o700 });
+      write(item, draft);
+      renameWithRetry(draft, dir);
+    } catch (err) {
+      discard(draft);
+      if (copyRoot) discard(copyRoot);
       throw err;
     }
     syncDir(base);
-    if (sources.length) {
-      const scope = scopedDir(item, true);
-      const copyRoot = path.join(scope, item.id);
-      fs.mkdirSync(copyRoot, { mode: 0o700 });
-      syncDir(scope);
-      for (const [i, { real, meta }] of sources.entries()) {
-        const dest = path.join(copyRoot, String(i), meta.name);
-        const sub = path.dirname(dest);
-        fs.mkdirSync(sub, { mode: 0o700 });
-        fs.copyFileSync(real, dest, fs.constants.COPYFILE_EXCL);
-        if (sha256File(dest) !== meta.sha256) rejectAction('E_INTERNAL', '提交期间附件内容已变化');
-        const fd = fs.openSync(dest, 'r+');
-        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-        syncDir(sub);
-      }
-      syncDir(copyRoot);
-    }
-    write(item);
     return true;
+  }
+
+  /** 损坏的记录由用户据实结案。原文件改名留在旁边备查，编号继续占用。 */
+  function close(item) {
+    const dir = plainDir(pathOf(item.id));
+    const file = path.join(dir, 'record.json');
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) renameWithRetry(file, path.join(dir, 'damaged-' + randomUUID()));
+    write(item, dir);
   }
 
   function file(item, i) {
@@ -162,16 +184,17 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
       const p = path.join(plainDir(dir), 'record.json');
       if (!fs.lstatSync(p).isFile()) throw Error('record');
       const { version, item, checksum } = JSON.parse(fs.readFileSync(p, 'utf8'));
-      if (version === 1 && item.id === id && item.extensionId === extensionId
-          && actionId(extensionId, item.key) === id && checksum === digest(item)) return item;
+      const sound = version === 1 && item.id === id && item.extensionId === extensionId && checksum === digest(item);
+      // 用户结案的损坏记录没有留下原来的编号，不用再核对。
+      if (sound && (item.corrupt === true || actionId(extensionId, item.key) === id)) return item;
     } catch { /* 不能靠坏文件重建批准和载荷 */ }
     return { id, extensionId, status: 'unknown', manual: true, corrupt: true,
-      message: '动作记录无法核验，请检查平台记录并恢复副本' };
+      message: '动作记录已损坏，请到平台确认后选择是否已经发出' };
   }
 
   function records() {
     try { return fs.readdirSync(base).filter(name => ID.test(name)).map(read).filter(Boolean); }
     catch (err) { if (err.code === 'ENOENT') return []; throw err; }
   }
-  return { prepare, reserve, read, records, file, write };
+  return { prepare, reserve, read, records, file, write, close };
 }

@@ -65,7 +65,7 @@ await test('默认停用，授权快照与回调生命周期一致，公开数�
   assert.equal(run.settings.source, fs.realpathSync.native(folder));
   assert.ok(run.readRoots.includes(run.settings.source));
   assert.ok(!run.writeRoots.includes(run.settings.source));
-  assert.ok(run.permissionArgs.includes('--allow-fs-read=' + path.join(fs.realpathSync.native(dataDir), 'extension-actions', id, 'snapshots', run.grantRevision)));
+  assert.ok(run.permissionArgs.includes('--allow-fs-read=' + path.join(fs.realpathSync.native(dataDir), 'extension-actions', id, 'snapshots', run.installScope)));
   assert.ok(!run.readRoots.some(r => r.includes('snapshots')));
   assert.ok(run.writeRoots.includes(run.exchangeDir));
   assert.ok(fs.existsSync(path.join(run.exchangeDir, '.gitignore')));
@@ -80,8 +80,8 @@ await test('默认停用，授权快照与回调生命周期一致，公开数�
   const updated = registry.resolve(id);
   assert.equal(updated.settings.code, secret);
   assert.notEqual(updated.grantRevision, run.grantRevision);
-  assert.notEqual(updated.snapshotDir, run.snapshotDir);
-  assert.ok(!updated.permissionArgs.some(p => p.includes(run.snapshotDir)));
+  assert.notEqual(updated.approvalRevision, run.approvalRevision);
+  assert.equal(updated.snapshotDir, run.snapshotDir);
   await registry.disable(id);
   assert.equal(registry.get(id).enabled, false);
   await registry.enable(id);
@@ -94,6 +94,41 @@ await test('默认停用，授权快照与回调生命周期一致，公开数�
   assert.ok(!JSON.stringify(wrongKey.list()).includes(secret));
   await assert.rejects(wrongKey.configure(id, { settings: { visible: true } }), /密钥|解密/);
   assert.equal(f.reopen().resolve(id).settings.code, secret);
+});
+
+await test('加 Bot、换会话、调额度和权限没变的更新沿用批准，设置、密钥、权限和重装都不沿用', async () => {
+  const f = make();
+  const { registry, id, writePack } = f;
+  await registry.install(writePack('1.0.0'), f.cfg);
+  const first = registry.resolve(id);
+  const keep = async change => { await change(); assert.equal(registry.resolve(id).approvalRevision, first.approvalRevision); };
+  await keep(() => registry.configure(id, { botIds: ['a', 'b'] }));
+  await keep(() => registry.configure(id, { rooms: ['dm_b'], maxOpen: 5 }));
+  await keep(() => registry.install(writePack('1.0.1')));
+  await keep(async () => { await registry.disable(id); await registry.enable(id); });
+  assert.notEqual(registry.resolve(id).grantRevision, first.grantRevision);
+  assert.equal(registry.resolve(id).snapshotDir, first.snapshotDir);
+
+  const seen = new Set([first.approvalRevision]);
+  for (const change of [
+    () => registry.configure(id, { settings: { count: 7 } }),
+    () => registry.configure(id, { settings: { code: crypto.randomUUID() } }),
+    () => registry.install(writePack('1.1.0', { actions: { share: { title: '发文' } } }), { confirm: true }),
+    () => registry.install(writePack('1.2.0', { permissions: ['tasks', 'workspace'], actions: { share: { title: '发文' } } }),
+      { confirm: true }),
+  ]) {
+    await change();
+    const { approvalRevision, installScope } = registry.resolve(id);
+    assert.ok(!seen.has(approvalRevision));
+    assert.equal(installScope, first.installScope);
+    seen.add(approvalRevision);
+  }
+  await registry.uninstall(id);
+  await registry.install(writePack('1.0.2'), f.cfg);
+  const fresh = registry.resolve(id);
+  assert.ok(!seen.has(fresh.approvalRevision));
+  assert.notEqual(fresh.snapshotDir, first.snapshotDir);
+  assert.ok(!fresh.permissionArgs.some(p => p.includes(first.snapshotDir)));
 });
 
 await test('错误设置、未声明权限、危险授权目录与链接均拒绝，不干扰原实例', async () => {

@@ -85,6 +85,15 @@ export function grantRevision(item) {
   return hash([item.installId, item.manifest, item.settings, item.sealed, item.botIds, item.rooms, item.maxOpen]);
 }
 
+/**
+ * 批准只跟“发什么、以谁的身份发”绑定，即权限、动作定义、设置和密钥。
+ * 加 Bot、调任务上限、装权限没变的更新都不算，已批准的排期照常执行。
+ */
+function approvalRevision(item) {
+  const { permissions, actions } = item.manifest;
+  return hash([item.installId, permissions, actions, item.settings, item.sealed]);
+}
+
 /** 配置变化时保留未提交密钥。更新不能自动把原密钥降级成公开文本。 */
 export function nextEntry(previous, manifest, patch, roots) {
   if (!record(patch) || (patch.settings !== undefined && !record(patch.settings))) rejectExtension('扩展配置格式无效');
@@ -137,7 +146,9 @@ export function runtimeEntry(item, roots, packageDir) {
   }, {}, item.enabled, roots);
   const storage = realDir(path.join(dataDir, 'extension-data', id), true);
   const exchangeDir = realDir(path.join(workspace, '_extensions', id), true);
-  const snapshotDir = realDir(path.join(dataDir, 'extension-actions', id, 'snapshots', item.grantRevision), true);
+  // 审批副本按安装分目录。换版本后仍读得到已批准的附件，重装后的同名扩展读不到。
+  const installScope = hash([item.installId]);
+  const snapshotDir = realDir(path.join(dataDir, 'extension-actions', id, 'snapshots', installScope), true);
   const ignore = path.join(exchangeDir, '.gitignore');
   if (!fs.lstatSync(ignore, { throwIfNoEntry: false })) fs.writeFileSync(ignore, '*\r\n', { flag: 'wx' });
   const reads = new Set([packageDir, storage, exchangeDir]), writes = new Set([storage, exchangeDir]);
@@ -149,7 +160,8 @@ export function runtimeEntry(item, roots, packageDir) {
   }
   const unrestricted = manifest.permissions.includes('files');
   const runtime = {
-    ...publicEntry(item), packageDir, workspace, dataDir: storage, exchangeDir, snapshotDir,
+    ...publicEntry(item), approvalRevision: approvalRevision(item), installScope,
+    packageDir, workspace, dataDir: storage, exchangeDir, snapshotDir,
     settings: { ...settings, ...secrets },
     readRoots: unrestricted ? ['*'] : [...reads], writeRoots: unrestricted ? ['*'] : [...writes],
   };

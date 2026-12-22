@@ -81,6 +81,7 @@ const TESTS = [
   'extensions/registry',
   'action-contract',
   'extension-actions',
+  'extension-approvals',
   'extension-host',
   'extension-timeout',
   'extension-tools',

@@ -16,11 +16,12 @@ function unavailable(message) {
 
 /** 聊天仍用兼容旧版的文字消息。卡片只带定位字段，正文与附件通过鉴权后的详情接口读取。 */
 function actionMessage(store, action) {
-  const { id, extensionId, roomId, status, summary } = action;
+  const { id, extensionId, roomId, status, summary, message } = action;
   if (!roomId || !store.getRoom(roomId)) return;
   const key = 'ext_' + id;
   const current = store.getMessage(roomId, key);
-  const text = '扩展动作 · ' + (STATUS[status] || '等待确认') + '\n' + String(summary || '').slice(0, 250);
+  const text = ['扩展动作 · ' + (STATUS[status] || '等待确认'), String(summary || '').slice(0, 250),
+    String(message || '').slice(0, 300)].filter(Boolean).join('\n');
   const meta = { extensionActionId: id, extensionId, status };
   if (current) store.updateMessage(roomId, key, { text, meta });
   else if (status === 'pending') store.appendMessage({ id: key, roomId, authorType: 'system', text, meta });
@@ -47,11 +48,11 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   };
 
   function actionChanged(action) {
-    const { id, status, extensionId } = action;
-    if (closing || action.corrupt) return;
-    actionMessage(store, action);
+    const { id, status, extensionId, corrupt, stale } = action;
+    if (closing) return;
+    if (!corrupt) actionMessage(store, action); // 损坏的记录里没有会话，找不到原来的卡片。
     store.bus?.emit('event', { t: 'extension.action', extensionId, id, status });
-    if (!action.stale) void host.event(extensionId, { type: 'action.changed', id, status });
+    if (!corrupt && !stale) void host.event(extensionId, { type: 'action.changed', id, status });
   }
 
   function ledger(id) {
@@ -61,7 +62,8 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     if (cached) stopLedger(id);
     if (!cfg) return unavailable('扩展不可用');
     const entry = createActionLedger({
-      dataDir, extensionId: id, actions: cfg.manifest.actions, revision: cfg.grantRevision,
+      dataDir, extensionId: id, actions: cfg.manifest.actions,
+      revision: cfg.approvalRevision, scope: cfg.installScope,
       readRoots: cfg.readRoots, allowLocal: () => store.desktopSettings().allowLocalApproval === true,
       execute: (action, opts) => host.execute(id, action, opts),
       check: host.get(id).canCheck ? (action, opts) => host.check(id, action, opts) : null,

@@ -349,37 +349,40 @@ if (process.argv[2] === 'child') {
     assert.equal(calls, 1);
   });
 
-  await test('新版本、重装、授权变化不能继承旧批准，原版回滚只能执行一次', async () => {
+  await test('账号、设置或权限变化不能继承旧批准，换回原设置也要重新批准，之后只执行一次', async () => {
     const f = fixture();
     const item = f.ledger.submit(input);
     f.ledger.decide(item.id, 'approve', phone);
-    for (const revision of ['new-version', 'reinstalled', 'revoked']) {
+    for (const revision of ['new-account', 'revoked', options.revision]) {
       const next = createActionLedger({ ...f.config, revision });
       next.start(); await next.tick(); next.stop();
-      assert.equal(next.get(item.id).stale, true);
+      assert.equal(next.get(item.id).status, 'pending');
       assert.equal(f.calls, 0);
     }
+    f.ledger.decide(item.id, 'approve', phone);
     for (let i = 0; i < 2; i++) {
-      const rollback = createActionLedger(f.config);
-      rollback.start(); await rollback.tick(); rollback.stop();
-      assert.equal(rollback.get(item.id).status, 'done');
+      const again = createActionLedger(f.config);
+      again.start(); await again.tick(); again.stop();
+      assert.equal(again.get(item.id).status, 'done');
       assert.equal(f.calls, 1);
     }
   });
 
-  await test('扩展只见当前安装与授权版本。相同编号也不能读取、修改或重交旧动作', () => {
+  await test('扩展只见本次安装的动作。重装后不能读取、修改旧动作，用旧编号重交只得到状态', () => {
     const f = fixture();
     const first = f.ledger.forCaller();
     const item = first.submit(input, { roomId: 'r' });
     assert.deepEqual(Object.keys(first).sort(), ['cancel', 'get', 'list', 'submit']);
     assert.equal(first.get(item.id).roomId, 'r');
     assert.deepEqual(first.list({ open: true }), [item]);
-    const core = createActionLedger({ ...f.config, revision: 'new' });
+    const core = createActionLedger({ ...f.config, scope: 'reinstalled' });
     const fresh = core.forCaller();
     assert.deepEqual(fresh.list(), []);
-    for (const attempt of [() => fresh.get(item.id), () => fresh.cancel(item.id),
-      () => fresh.submit(input), () => fresh.submit({ ...input, payload: {} })]) {
+    for (const attempt of [() => fresh.get(item.id), () => fresh.cancel(item.id)]) {
       assert.throws(attempt, { code: 'E_NOT_FOUND' });
+    }
+    for (const body of [input, { ...input, payload: {} }]) {
+      assert.deepEqual(fresh.submit(body), { id: item.id, key: input.key, type: input.type, status: 'pending' });
     }
     const next = fresh.submit({ ...input, key: 'new-key' });
     assert.equal(fresh.list().length, 1);
@@ -393,12 +396,12 @@ if (process.argv[2] === 'child') {
     assert.deepEqual(fresh.list(), []);
   });
 
-  await test('快照在专属授权版本目录，核心仍能按旧审批阅读旧版本副本', () => {
-    const f = fixture({ revision: 'a'.repeat(64) });
+  await test('快照在每次安装的专属目录，核心仍能阅读之前安装留下的副本', () => {
+    const f = fixture({ scope: 'a'.repeat(64) });
     const source = path.join(f.own, 'proof.txt');
     fs.writeFileSync(source, 'a');
     const first = f.ledger.submit({ ...input, files: [source] });
-    const next = createActionLedger({ ...f.config, revision: 'b'.repeat(64) });
+    const next = createActionLedger({ ...f.config, scope: 'b'.repeat(64) });
     fs.writeFileSync(source, 'b');
     const second = next.submit({ ...input, files: [source], key: 'another' });
     for (const [item, expected] of [[first, 'a'], [second, 'b']]) {

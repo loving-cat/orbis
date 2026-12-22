@@ -130,6 +130,7 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   records.decide(future.id, 'approve', { channel: 'device' });
   const manifestPath = path.join(dir, 'orbis-extension.json');
   const updated = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const working = fs.readFileSync(path.join(dir, 'main.js'), 'utf8');
   fs.writeFileSync(manifestPath, JSON.stringify({ ...updated, version: '1.0.1' }));
   fs.writeFileSync(path.join(dir, 'main.js'), 'throw Error("upgrade intentionally failed");');
   await assert.rejects(host.install(dir));
@@ -144,12 +145,36 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   assert.equal(host.ledger('demo').get(actionId).status, 'done');
   await host.disable('demo');
   assert.equal(host.ledger('demo').get(actionId).status, 'done');
-  await host.configure('demo', { settings: { secret: randomUUID() } });
   await host.enable('demo');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'seen.json'), 'utf8')), [],
-    '新授权启动时不能通过停用期间打开的台账读取旧版动作');
+
+  // 加额度、装权限没变的更新都不影响已批准的排期。换凭据后要重新确认，不会用新账号直接发出。
+  const plan = (key, wait) => {
+    const item = host.ledger('demo').submit({ type: 'share', key, target: '本机', summary: '排期 ' + key,
+      payload: { body: key }, runAt: Date.now() + wait, files: [path.join(workspace, '_extensions', 'demo', 'cover.txt')] },
+    { roomId: room.id });
+    return host.ledger('demo').decide(item.id, 'approve', { channel: 'device' }).id;
+  };
+  const kept = plan('kept', 1500), rotated = plan('rotated', 4000);
+  await host.configure('demo', { maxOpen: 5 });
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...updated, version: '1.0.2' }));
+  fs.writeFileSync(path.join(dir, 'main.js'), working);
+  await host.install(dir);
+  assert.equal(host.get('demo').version, '1.0.2');
+  await eventually(() => host.ledger('demo').get(kept).status === 'done');
+  assert.ok(fs.readFileSync(sent, 'utf8').endsWith('kept/after-approval'));
+  await host.configure('demo', { settings: { secret: randomUUID() } });
+  await eventually(() => host.ledger('demo').get(rotated).status === 'pending');
+  const card = store.listMessages(room.id).find(m => m.meta?.extensionActionId === rotated);
+  assert.equal(card.meta.status, 'pending');
+  assert.match(card.text, /待批准[\s\S]*重新确认/);
+  const seen = () => JSON.parse(fs.readFileSync(path.join(data, 'seen.json'), 'utf8')).map(a => a.key).sort();
+  assert.deepEqual(seen(), ['kept', 'out-1', 'out-2', 'rotated'], '改设置后仍能查到自己提交过的动作');
+  const before = fs.readFileSync(sent, 'utf8');
   await host.uninstall('demo');
-  assert.equal(fs.readFileSync(sent,'utf8'), 'original/before-approvalresumed/after-approval');
+  await host.install(dir, { enabled: true, botIds: [main.id], settings: { secret } });
+  assert.deepEqual(seen(), [], '重装后的扩展不能读取之前安装的动作');
+  await host.uninstall('demo');
+  assert.equal(fs.readFileSync(sent, 'utf8'), before);
   assert.equal(host.list().length, 0);
 }).finally(async () => {
   await host.close();
