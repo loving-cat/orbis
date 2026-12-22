@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { rejectExtension, validPart, validateManifest } from './manifest.js';
 
@@ -115,9 +116,26 @@ function directoryOffset(zip) {
   rejectExtension('找不到 ZIP 目录');
 }
 
+// 中文 Windows 的显示语言与系统代码页可以不同，不能用界面语言推断 ZIP 编码。
+// 只在未标 UTF-8 且不能按 UTF-8 解码时查一次。解压在安装工作线程中执行。
+function legacyEncoding() {
+  if (process.platform !== 'win32') {
+    const locale = process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || '';
+    return /\.([^@]+)/.exec(locale)?.[1] || 'utf-8';
+  }
+  const system = process.env.SYSTEMROOT || 'C:\\Windows';
+  const info = execFileSync(path.join(system, 'System32', 'reg.exe'),
+    ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'],
+    { encoding: 'utf8', windowsHide: true, timeout: 1500, env: { SYSTEMROOT: system, WINDIR: system } });
+  const page = /\bACP\s+REG_SZ\s+(\d+)/i.exec(info)?.[1];
+  const names = { 932: 'shift_jis', 936: 'gbk', 949: 'euc-kr', 950: 'big5', 65001: 'utf-8' };
+  return names[page] ?? 'windows-' + page;
+}
+
 function readEntries(zip) {
   const { count, start, end } = directoryOffset(zip);
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let fallback;
   const entries = [], names = new Set();
   let at = start, total = 0;
   for (let i = 0; i < count; i++) {
@@ -129,7 +147,15 @@ function readEntries(zip) {
     check((flags & ~0x080e) === 0 && (method === 0 || method === 8) && !zip.readUInt16LE(at + 34));
     check(length && at + 46 + length + extra + comment <= end);
     const bytes = zip.subarray(at + 46, at + 46 + length);
-    const name = decoder.decode(bytes);
+    let decoded;
+    try { decoded = decoder.decode(bytes); }
+    catch {
+      check(!(flags & 0x800));
+      fallback ??= new TextDecoder(legacyEncoding(), { fatal: true, ignoreBOM: true });
+      decoded = fallback.decode(bytes);
+    }
+    // 先解码再处理分隔符。GBK、Shift-JIS 等编码的字符内部也可能有 0x5c。
+    const name = decoded.replaceAll('\\', '/');
     const directory = name.endsWith('/');
     const type = attrs >>> 28;
     check(!type || type === (directory ? 4 : 8));
@@ -164,15 +190,17 @@ function unpack(file, folder) {
   const entries = readEntries(zip);
   for (const entry of entries) {
     const { parts, directory, method, crc, packed, size, offset } = entry;
+    const skip = parts.includes('__MACOSX') || parts.includes('.DS_Store');
     const target = path.join(folder, ...parts);
     if (!contains(folder, target)) rejectExtension('ZIP 文件超出目录');
     if (directory) {
-      fs.mkdirSync(target, { recursive: true });
+      if (!skip) fs.mkdirSync(target, { recursive: true });
       continue;
     }
     const contents = zip.subarray(offset, offset + packed);
     const bytes = method === 0 ? contents : inflateRawSync(contents, { maxOutputLength: Math.max(1, size) });
     check(bytes.length === size && crc32(bytes) === crc);
+    if (skip) continue; // 忽略的条目仍须通过路径、体积、类型与内容校验。
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, bytes, { flag: 'wx' });
   }

@@ -1,6 +1,7 @@
 /** 构造本地 ZIP 和文件夹，不含可执行测试包的安装脚本。 */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +34,7 @@ function zip(file, contents) {
     const header = Buffer.alloc(30);
     header.writeUInt32LE(0x04034b50);
     header.writeUInt16LE(20, 4);
-    header.writeUInt16LE(0x800, 6);
+    header.writeUInt16LE(flags.utf8 === false ? 0 : 0x800, 6);
     header.writeUInt16LE(flags.store ? 0 : 8, 8);
     header.writeUInt32LE(flags.crc ?? crc32(original), 14);
     header.writeUInt32LE(packed.length, 18);
@@ -44,7 +45,7 @@ function zip(file, contents) {
     record.writeUInt32LE(0x02014b50);
     record.writeUInt16LE(0x0314, 4);
     header.copy(record, 6, 4, 30);
-    record.writeUInt32LE(flags.link ? 0xa1ff0000 : 0x81a40000, 38);
+    record.writeUInt32LE(flags.link ? 0xa1ff0000 : flags.directory ? 0x41ed0000 : 0x81a40000, 38);
     record.writeUInt32LE(offset, 42);
     central.push(record, filename);
     offset += header.length + filename.length + packed.length;
@@ -77,6 +78,54 @@ await test('允许完整文件夹、包根 ZIP 和仅包一层的 ZIP，安装�
   }
 });
 
+await test('PowerShell 和 .NET 的反斜杠目录分隔符与未标记的 UTF-8 中文入口', async () => {
+  const { registry, dir, dataDir } = setup();
+  const file = path.join(dir, 'dotnet.zip');
+  zip(file, [['包\\src\\', '', { directory: true, store: true }],
+    ...base.map(([name, text]) => ['包\\' + name.replaceAll('/', '\\'), text, { utf8: false }])]);
+  await registry.install(file);
+  assert.equal(fs.readFileSync(path.join(dataDir, 'extensions', 'sample', '1.0.0', manifest.main), 'utf8'), '/* 原文 */');
+});
+
+await test('访达的 __MACOSX 和 .DS_Store 不遮挡单层包，不写入安装目录', async () => {
+  const { registry, dir, dataDir } = setup();
+  const file = path.join(dir, 'finder.zip');
+  zip(file, [['__MACOSX/', '', { directory: true, store: true }],
+    ['__MACOSX/包/._main.js', 'extra'], ['.DS_Store', 'root'], ['包/src/.DS_Store', 'inner'],
+    ...base.map(([name, text]) => ['包/' + name, text])]);
+  await registry.install(file);
+  const folder = path.join(dataDir, 'extensions', 'sample', '1.0.0');
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['orbis-extension.json', 'src']);
+  assert.deepEqual(fs.readdirSync(path.join(folder, 'src')), ['入口.js']);
+});
+
+await test('无标记且不是 UTF-8 的文件名按系统编码读取，显式 UTF-8 错误不准回退', async () => {
+  const { registry, dir, dataDir } = setup();
+  const file = path.join(dir, 'local.zip');
+  const previous = process.env.LC_ALL;
+  const raw = Buffer.concat([Buffer.from('src/'), Buffer.from('c8ebbfda', 'hex'), Buffer.from('.js')]);
+  try {
+    // Windows 按这台机器的实际 ANSI 代码页，Unix 进程在隔离测试里指定编码。
+    const win = process.platform === 'win32';
+    const code = win ? execFileSync(path.join(process.env.SYSTEMROOT, 'System32', 'reg.exe'),
+      ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'],
+      { windowsHide: true, encoding: 'utf8' }).match(/\bACP\s+REG_SZ\s+(\d+)/i)?.[1] : null;
+    if (!win) process.env.LC_ALL = 'zh_CN.GBK';
+    zip(file, [base[0], [raw, 'opaque']]);
+    await assert.rejects(registry.install(file), err => Boolean(err.code));
+    zip(file, [base[0], [raw, 'opaque', { utf8: false }]]);
+    if (!win || code === '936') {
+      await registry.install(file);
+      assert.equal(fs.readFileSync(path.join(dataDir, 'extensions', 'sample', '1.0.0', manifest.main), 'utf8'), 'opaque');
+    } else {
+      await assert.rejects(registry.install(file), err => Boolean(err.code));
+    }
+  } finally {
+    if (previous === undefined) delete process.env.LC_ALL;
+    else process.env.LC_ALL = previous;
+  }
+});
+
 await test('ZIP 严格校验真实长度、CRC、目录边界、软链接和同名路径冲突', async () => {
   const { registry, dir, dataDir } = setup();
   const file = path.join(dir, 'sample.zip');
@@ -85,6 +134,9 @@ await test('ZIP 严格校验真实长度、CRC、目录边界、软链接和同�
     ['C:/escaped.txt', 'no'], ['/escape', 'no'], ['file:stream', 'no'], ['nul.txt', 'no'],
     ['ORBiS-extension.json', 'shadow'], ['src/入口.js', 'duplicate'],
     ['link', '../other', { link: true }], ['big', 'x', { size: 200 * 1024 * 1024 }],
+    ['src\\入口.js', 'separator collision'], ['src\\..\\escape', 'traversal'],
+    ['__MACOSX\\..\\escape', 'hidden traversal'], ['__MACOSX/._link', 'hidden link', { link: true }],
+    ['.DS_Store', 'corrupt hidden file', { crc: 0 }],
     ['bad', 'abc', { crc: 0 }], ['liar', 'x'.repeat(1024 * 32), { size: 1 }],
   ]) {
     zip(file, [...base, extra]);
