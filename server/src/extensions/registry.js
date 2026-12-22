@@ -16,6 +16,8 @@ import { damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } fr
 const RECORD = 'registry.json';
 const RECOVERY_ERROR = '无法还原升级前的数据。请关闭占用文件的程序并重启 Orbis，再尝试更新。';
 const REVISION = /^[a-zA-Z0-9-]{1,80}$/;
+const SLOT = /^\.slot-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const slotOf = item => item.packageSlot ?? item.version;
 
 function readRecord(directory) {
   const file = path.join(directory, RECORD);
@@ -85,28 +87,36 @@ export function createExtensionRegistry({
     return path.join(packageHome(id), value);
   }
 
+  function activeDir(id, item) {
+    const canonical = versionPath(id, item.version);
+    if (item.packageSlot == null) return realDir(canonical);
+    if (typeof item.packageSlot !== 'string' || !SLOT.test(item.packageSlot)) rejectExtension('包目录标识无效', 'E_STATE');
+    return realDir(path.join(packageHome(id), item.packageSlot));
+  }
+
   function loadedItem(id, raw) {
-    const folder = realDir(versionPath(id, raw.version));
+    const folder = activeDir(id, raw);
     const checked = validateRecord(raw, manifestAt(folder, version, { installed: true }));
     if (checked.id !== id) rejectExtension('扩展目录与清单不符', 'E_STATE');
-    if (typeof raw.retainedVersion === 'string' && raw.retainedVersion !== checked.version) {
-      checked.retainedVersion = raw.retainedVersion;
-    }
+    if (raw.packageSlot) checked.packageSlot = raw.packageSlot;
+    if (typeof raw.retainedVersion === 'string') checked.retainedVersion = raw.retainedVersion;
+    if (typeof raw.retainedSlot === 'string' && SLOT.test(raw.retainedSlot)) checked.retainedSlot = raw.retainedSlot;
     return checked;
   }
 
   // 只清理能通过清单核验的本扩展版本目录。不依据版本号大小猜测上一次实际安装。
   function pruneVersions(item, folder) {
-    const keep = item.previous?.version ?? item.retainedVersion;
-    if (!keep) return;
+    const keep = item.previous ? slotOf(item.previous) : item.retainedSlot ?? item.retainedVersion;
     let names;
     try { names = fs.readdirSync(folder); } catch { return; }
     for (const name of names) {
-      if (name === keep || name === item.version || !/^\d[\da-z.+-]{0,99}$/i.test(name)) continue;
+      if (name === keep || name === slotOf(item)) continue;
+      const side = SLOT.test(name);
+      if (!side && (!keep || !/^\d[\da-z.+-]{0,99}$/i.test(name))) continue;
       try {
         const dir = realDir(path.join(folder, name));
         const manifest = manifestAt(dir, version, { installed: true });
-        if (manifest.id === item.id && manifest.version === name) removeChild(folder, dir);
+        if (manifest.id === item.id && (side || manifest.version === name)) removeChild(folder, dir);
       } catch { /* 无法确认归属或目录被占用时保留，留待下次重试。 */ }
     }
   }
@@ -158,7 +168,7 @@ export function createExtensionRegistry({
   }
 
   function runtime(item) {
-    const folder = realDir(versionPath(item.id, item.version));
+    const folder = activeDir(item.id, item);
     validateRecord(item, manifestAt(folder, version));
     return runtimeEntry(item, roots(), folder);
   }
@@ -255,17 +265,20 @@ export function createExtensionRegistry({
     }
   }
 
-  async function apply(next, previous) {
+  async function apply(next, previous, replacing = false) {
     const { id } = next;
     const wasRunning = running.has(id);
     const previousError = errors.get(id);
+    if (!replacing && previous?.packageSlot) next.packageSlot = previous.packageSlot;
     const cfg = next.enabled ? runtime(next) : null;
-    const upgrading = previous && previous.version !== next.version;
+    const upgrading = previous && replacing;
     const fallback = previous?.previous ?? (upgrading ? previous : null);
     if (!cfg && fallback) next.previous = fallback;
     // previous 是停用期间待迁移的完整记录。retainedVersion 只标识应保留的历史程序包。
     const keep = fallback?.version ?? previous?.retainedVersion;
-    if (keep && keep !== next.version) next.retainedVersion = keep;
+    if (keep) next.retainedVersion = keep;
+    const priorSlot = fallback ? fallback.packageSlot : previous?.retainedSlot;
+    if (priorSlot) next.retainedSlot = priorSlot;
     await halt(id);
     let snapshot;
     try {
@@ -328,7 +341,8 @@ export function createExtensionRegistry({
     const { id } = manifest;
     return serialize(id, async () => {
       const old = records.get(id);
-      if (old && old.manifest.dataVersion > manifest.dataVersion) rejectExtension('不能降级已使用的数据版本', 'E_STATE');
+      const used = old?.previous ?? old;
+      if (used && used.manifest.dataVersion > manifest.dataVersion) rejectExtension('不能降级已使用的数据版本', 'E_STATE');
       if (old && authorizationChanged(old.manifest, manifest) && options.confirm !== true) {
         rejectExtension('扩展权限、工具或动作已变化，请重新确认', 'E_PERMISSION');
       }
@@ -337,13 +351,15 @@ export function createExtensionRegistry({
       const damaged = !old && errors.has(id) ? path.join(packages(), '.damaged-' + id + '-' + randomUUID()) : null;
       if (damaged) renameWithRetry(packageHome(id), damaged);
       const home = packageHome(id, true);
-      const destination = versionPath(id, manifest.version);
-      if ([old?.version, old?.previous?.version].includes(manifest.version)) rejectExtension('此版本已经安装', 'E_STATE');
-      // 上次没装完，或很早以前用过的同一版本留下的。
-      if (fs.lstatSync(destination, { throwIfNoEntry: false })) removeChild(home, destination);
+      // 绝不原地改写当前包或历史包。新目录只有在安装记录原子替换后才成为启动目标。
+      let destination = versionPath(id, manifest.version);
+      if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+        next.packageSlot = '.slot-' + randomUUID();
+        destination = path.join(home, next.packageSlot);
+      }
       try {
         renameWithRetry(staged.root, destination);
-        return await apply(next, old);
+        return await apply(next, old, true);
       } catch (err) {
         if (damaged) {
           // writeJsonAtomic 失败时会在新目录下留下临时文件，必须先移走新目录才能换回旧版。
