@@ -114,11 +114,11 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   });
   const registry = createExtensionRegistry({
     dataDir, workspace, version, secretsKey,
-    async start(cfg) {
+    async start(cfg, options) {
       if (closing) unavailable('扩展服务正在关闭');
       opening ??= api.start().catch(err => { opening = null; throw err; });
       await opening;
-      await host.start(cfg);
+      await host.start(cfg, options);
     },
     async stop(id) {
       ready.delete(id);

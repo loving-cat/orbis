@@ -159,11 +159,11 @@ export function createExtensionRegistry({
     try { Promise.resolve(onChange(id)).catch(() => {}); } catch { /* 监听方不能改变已完成的事务。 */ }
   }
 
-  async function launch(item, cfg) {
+  async function launch(item, cfg, options) {
     const { id } = item;
     running.set(id, cfg);
     try {
-      const status = await start(cfg);
+      const status = await start(cfg, options);
       if (status?.ok === false) throw Error();
       errors.delete(id);
     } catch (err) {
@@ -357,7 +357,7 @@ export function createExtensionRegistry({
     return Promise.all([...records.keys()].filter(id => !blocked.has(id)).map(id => serialize(id, async () => {
       const item = records.get(id);
       if (!item?.enabled || running.has(id)) return;
-      try { await launch(item, runtime(item)); }
+      try { await launch(item, runtime(item), { boot: true }); }
       catch (err) { errors.set(id, publicReason(err)); }
       notify(id);
     })));

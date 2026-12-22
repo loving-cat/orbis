@@ -161,7 +161,7 @@ export function createExtensionHost({
     await ended;
   }
 
-  async function start(cfg) {
+  async function start(cfg, { boot = false } = {}) {
     if (disposed || !cfg?.enabled || !cfg.id || cfg.id !== cfg.manifest?.id) throw Error('扩展未启用');
     const previous = stop(cfg.id);
     const slot = { cfg, current: null, tools: [], status: 'starting', crashes: [], timer: null };
@@ -169,7 +169,15 @@ export function createExtensionHost({
     await previous;
     state(slot, 'starting');
     try { return await launch(slot); }
-    catch (err) { state(slot, 'error', err.message); throw err; }
+    catch (err) {
+      // 安装和配置变更要让调用方回滚。仅开机恢复已提交的版本才复用崩溃退避。
+      if (boot && !disposed && slots.get(cfg.id) === slot) {
+        restart(slot, err.message);
+        return get(cfg.id);
+      }
+      state(slot, 'error', err.message);
+      throw err;
+    }
   }
 
   function ready(id) {
