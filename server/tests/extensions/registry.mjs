@@ -466,3 +466,29 @@ await test('还原被占用时禁止运行、改配置、重装和卸载，释�
   await f.reopen().startAll();
   assert.equal(f.content(), 'old');
 });
+
+await test('损坏扩展重装已握手但安装记录落盘失败，原目录和当前占位仍可见', async () => {
+  const f = make();
+  await f.registry.install(f.writePack('1.0.0'), f.cfg);
+  await f.registry.close();
+  const home = path.join(f.dataDir, 'extensions', f.id);
+  const record = path.join(home, 'registry.json');
+  fs.writeFileSync(record, '{');
+  const fresh = f.reopen();
+  const old = fresh.get(f.id);
+  assert.equal(old.damaged, true);
+  const source = f.writePack('1.1.0');
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (a, b) => {
+      if (b === record) throw Object.assign(Error('write failed'), { code: 'EIO' });
+      return rename(a, b);
+    };
+    await assert.rejects(fresh.install(source, f.cfg), { code: 'E_INTERNAL' });
+  } finally { fs.renameSync = rename; }
+  assert.deepEqual(fresh.list(), [old]);
+  assert.equal(fs.readFileSync(record, 'utf8'), '{');
+  assert.ok(fs.existsSync(path.join(home, '1.0.0', 'main.js')));
+  assert.equal((await fresh.install(source, f.cfg)).version, '1.1.0');
+  await fresh.close();
+});

@@ -230,6 +230,7 @@ export function createExtensionRegistry({
   async function apply(next, previous) {
     const { id } = next;
     const wasRunning = running.has(id);
+    const previousError = errors.get(id);
     const cfg = next.enabled ? runtime(next) : null;
     const upgrading = previous && previous.version !== next.version;
     const fallback = previous?.previous ?? (upgrading ? previous : null);
@@ -244,6 +245,8 @@ export function createExtensionRegistry({
       persist(next);
     } catch (err) {
       await halt(id);
+      // 握手成功后写盘仍可能失败，保留旧记录在本次进程中的损坏或不兼容提示。
+      if (previousError) errors.set(id, previousError);
       const original = fallback ?? previous;
       if (original) records.set(id, original);
       else records.delete(id);
@@ -304,9 +307,16 @@ export function createExtensionRegistry({
         renameWithRetry(staged.root, destination);
         return await apply(next, old);
       } catch (err) {
-        removeChild(home, destination);
-        if (!old && !fs.readdirSync(home).length) fs.rmdirSync(home);
-        if (damaged) renameWithRetry(damaged, home);
+        if (damaged) {
+          // writeJsonAtomic 失败时会在新目录下留下临时文件，必须先移走新目录才能换回旧版。
+          const failed = path.join(packages(), '.failed-' + id + '-' + randomUUID());
+          renameWithRetry(home, failed);
+          renameWithRetry(damaged, home);
+          try { removeChild(packages(), failed); } catch { /* 清理不能盖过原始错误。 */ }
+        } else {
+          removeChild(home, destination);
+          if (!old && !fs.readdirSync(home).length) fs.rmdirSync(home);
+        }
         throw err;
       }
     }).finally(() => removeChild(packageRoot, staged.temp));
