@@ -372,7 +372,7 @@ for (const memory of [false, true]) {
 }
 
 for (const child of [false, true]) {
-  test('受管 send_image 只允许主动发送所属扩展交换目录的文件' + (child ? '（子任务 worktree）' : '（根任务）'), async () => {
+  test('受管 send_image 能发 Bot 分到的扩展交换目录里的文件，不看任务从哪来' + (child ? '（子任务 worktree）' : '（根任务）'), async () => {
     const { createStore } = await import('../src/store.js');
     const { PiRunner } = await import('../src/pi-runner.js');
     const { buildCommonTools } = await import('../src/tools.js');
@@ -385,8 +385,7 @@ for (const child of [false, true]) {
     const workDir = child ? path.join(workspace, '.orbis-worktrees', 'tr_exchange') : workspace;
     const context = { taskRunId: child ? 'tr_exchange' : 'tr_root', attemptId: 'at_03', revision: 1, botId };
     const root = {
-      id: 'tr_root', state: 'running', revision: 1, origin: { roomId }, request: { requesterId: 'ext_asset' },
-      source: { kind: 'extension', id: 'asset', name: '素材库' },
+      id: 'tr_root', state: 'running', revision: 1, origin: { roomId }, request: { requesterId: 'user' },
       attemptSlots: { one: { ...context, phase: 'started' } },
     };
     const run = child ? {
@@ -397,6 +396,8 @@ for (const child of [false, true]) {
     store.taskRuns.read = id => ({ status: 'found', taskRun: id === run.id ? run : root });
     const entry = { managedContext: context, execMode: 'project' };
     runner.sessions.set(laneKey, entry);
+    let assigned = ['asset'];
+    runner.extensions = { canUse: (id, bot) => bot === botId && assigned.includes(id) };
     const tool = buildCommonTools({ runner, roomId, botId, isMain: true, laneKey, workDir })
       .find(t => t.name === 'send_image');
     const send = p => tool.execute('image', { path: p });
@@ -410,9 +411,16 @@ for (const child of [false, true]) {
     try {
       const before = store.listMessages(roomId).length;
       const first = await send(shot);
-      assert.ok(!first.isError, first.content[0].text);
+      assert.ok(!first.isError, '聊天派的任务：' + first.content[0].text);
       assert.equal(entry.sentMetas[0].relPath, '_extensions/asset/renders/cover.png');
       assert.equal(fs.readFileSync(pathFor(entry.sentMetas[0].id), 'utf8'), 'new cover');
+      const origins = [['asset', 'ext_asset'], ['campaign', 'ext_campaign']];
+      for (const [id, requesterId] of origins) {
+        root.source = { kind: 'extension', id };
+        root.request.requesterId = requesterId;
+        const reply = await send(file('_extensions/asset/renders/for-' + id + '.png', 'for ' + id, workDir));
+        assert.ok(!reply.isError, id + ' 提交的任务：' + reply.content[0].text);
+      }
       for (const target of [foreign, '_extensions/asset/foreign/cover.png', '_extensions/asset/escape/cover.png',
         'exchange_alias/cover.png', file('_extensions/asset/.git/cover.png', 'private', workDir)]) {
         assert.equal((await send(target)).isError, true, target);
@@ -422,16 +430,13 @@ for (const child of [false, true]) {
       runner.grantGate = { permits: () => false };
       assert.equal((await send(shot)).isError, true, '收回读取权限');
       runner.grantGate = null;
-      root.request.requesterId = 'ext_other';
-      assert.equal((await send(shot)).isError, true, '来源与请求身份不一致');
-      root.request.requesterId = 'ext_asset';
-      root.source = { kind: 'sdk' };
-      assert.equal((await send(shot)).isError, true, '无扩展身份');
-      root.source = { kind: 'extension', id: 'asset' };
+      assigned = [];
+      assert.equal((await send(shot)).isError, true, '扩展停用或不再分给这个 Bot');
+      assigned = ['asset'];
       root.attemptSlots.one.phase = 'settled';
       assert.equal((await send(shot)).isError, true, '已结算尝试');
-      assert.equal(store.listMessages(roomId).length, before + 1);
-      assert.equal(entry.sentMetas.length, 1);
+      assert.equal(store.listMessages(roomId).length, before + 1 + origins.length);
+      assert.equal(entry.sentMetas.length, 1 + origins.length);
     } finally { store.dispose(); }
   });
 }

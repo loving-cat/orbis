@@ -90,6 +90,7 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   assert.ok(!JSON.stringify(host.get('demo')).includes(secret));
   const active = host.bind({ roomId: room.id, botId: main.id, isChief: true });
   assert.equal(active.tools.length, 3);
+  assert.deepEqual([main.id, 'bot_other'].map(id => host.canUse('demo', id)), [true, false]);
   const use = (name, params = {}) => active.tools.find(t => t.name === 'ext__demo__' + name).execute(name, params);
   store.updatePolicy({ dangerous: 'allow' });
   const task = await use('submit');
@@ -139,6 +140,7 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   await eventually(() => host.ledger('demo').get(future.id).status === 'done');
   assert.equal(fs.readFileSync(sent, 'utf8'), 'original/before-approvalresumed/after-approval');
   await host.disable('demo');
+  assert.equal(host.canUse('demo', main.id), false);
   assert.equal(active.current(), false);
   assert.ok((await use('share')).isError);
   await host.enable('demo');

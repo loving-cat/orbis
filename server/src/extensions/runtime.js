@@ -161,8 +161,17 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     if (Array.isArray(options.rooms) && options.rooms.some(id => !store.getRoom(id))) unavailable('授权会话不存在');
     return options;
   }
+
+  /** 扩展已启用并且分给了这个 Bot。受管任务里发图时，据此放行它的交换目录。 */
+  function canUse(id, botId) {
+    try {
+      const item = registry.get(id);
+      return Boolean(item?.enabled && item.botIds.includes(botId));
+    } catch { return false; } // 扩展目录不可读时按没有处理，不影响发送其他文件。
+  }
+
   return {
-    bind: tools.bind, ledger, get, list: () => registry.list().map(item => get(item.id)),
+    bind: tools.bind, ledger, get, canUse, list: () => registry.list().map(item => get(item.id)),
     start: () => registry.startAll(),
     install: (source, options = {}) => registry.install(source, validateAssignments(options)),
     configure: (id, patch) => registry.configure(id, validateAssignments(patch)),

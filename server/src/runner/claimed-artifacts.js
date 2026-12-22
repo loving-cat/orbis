@@ -37,24 +37,24 @@ function deliveryPath(root, realRoot, scope, ref, extension = null) {
   return { file, relPath: relative.split(path.sep).join('/') };
 }
 
-/** 只有显式发图才核对交换目录。来源取自活跃尝试的根任务，不能信任模型声明或目录名。 */
+/**
+ * 只有显式发图才核对交换目录。能不能发，看目录所属的扩展现在有没有分给这个 Bot，不看任务从哪来。
+ * 用户在聊天里派的任务、别的扩展提交的任务，都可能要用它找到的图。
+ */
 function exchangeImage(runner, context, sender, roomId, root, realRoot, ref) {
   if (!sender || runner.taskSignal?.aborted || !ref || INVALID_REF.test(ref)) return null;
-  const relative = path.relative(root, path.resolve(root, ref));
-  if (relative.split(path.sep)[0] !== '_extensions') return null;
+  const [top, id] = path.relative(root, path.resolve(root, ref)).split(path.sep);
+  if (top !== '_extensions' || !runner.extensions?.canUse(id, sender.botId)) return null;
   let task, parent;
   const checked = resolveManagedContext(context, {
     actualRoomId: roomId, actualBotId: sender.botId,
-    loadTaskRun: id => (task = runner.store.taskRuns.read(id)),
-    loadRootTaskRun: id => (parent = runner.store.taskRuns.read(id)),
+    loadTaskRun: taskId => (task = runner.store.taskRuns.read(taskId)),
+    loadRootTaskRun: taskId => (parent = runner.store.taskRuns.read(taskId)),
   });
   if (checked.kind !== MANAGED.managed) return null;
   const run = task.taskRun;
   const owner = parent.taskRun;
-  const id = owner.source?.id;
-  if (owner.id !== checked.context.rootTaskId || owner.parentTaskId || owner.source?.kind !== 'extension'
-      || typeof id !== 'string' || !/^[a-z][a-z\d-]{1,23}$/.test(id)
-      || owner.request?.requesterId !== 'ext_' + id || run.request?.requesterId !== owner.request.requesterId) return null;
+  if (owner.id !== checked.context.rootTaskId || owner.parentTaskId) return null;
   if (run.worktree?.worktreePath && fs.realpathSync.native(run.worktree.worktreePath) !== realRoot) return null;
   const source = deliveryPath(root, realRoot, null, ref, id);
   if (!source) return null;
