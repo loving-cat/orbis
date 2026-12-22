@@ -47,7 +47,9 @@
 
 | 文件 | 讲什么 |
 |---|---|
-| [`SPEC-2.2.md`](SPEC-2.2.md) | **2.2.0 规格评审稿** · 工作区、MainBot 与 Bot 复用、扩展 SDK、Social 自动化运营、旧数据保护和分阶段验收 |
+| [`SPEC-2.2.md`](SPEC-2.2.md) | **2.2 规格评审稿** · 先修三个 bug，再做任务接口、扩展底座、扩展中心和最小版空间，含顺序与验收 |
+| [`SPEC-2.2-TASKS.md`](SPEC-2.2-TASKS.md) | **2.2 第 2 步规格** · 先让任务做得完，再开放任务接口，含现状、做法、测试和审核清单 |
+| [`EXTENSION-PROTOCOL.md`](EXTENSION-PROTOCOL.md) | **扩展协议 v1 评审稿** · 清单、权限、工具、任务、对外动作的批准与防重复、作者 SDK |
 | [`COMPACTION-AND-BUDGET.md`](COMPACTION-AND-BUDGET.md) | 上下文压缩与预算 |
 | [`AGENT-MODEL.md`](AGENT-MODEL.md) | 模型角色与分工 |
 | [`AGENT-PATTERNS.md`](AGENT-PATTERNS.md) | 派活 / 协作的既有模式 |

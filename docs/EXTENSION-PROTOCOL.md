@@ -1,0 +1,398 @@
+# Orbis 扩展协议 v1
+
+> **状态：评审稿，未开始实现。** 写扩展的人照它开发，写核心的人照它实现。
+> 2.2 的整体安排见 [SPEC-2.2.md](SPEC-2.2.md)。
+
+扩展是一个文件夹：一份清单，加一段 Node 程序。装进 Orbis 后，它作为独立进程运行，能做三件事：
+
+1. **给 Bot 加工具**，例如查素材、读报表。
+2. **把任务交给 Bot 团队**，带上自己的验收条件，做完拿回结果。
+3. **对外发布内容**，每一条都先由用户批准，再由核心安排执行。
+
+核心不给它三样东西：模型密钥，批准自己动作的权力，修改现有 Bot 人设、记忆和会话的接口。
+
+[通道](#channels) · [包和清单](#manifest) · [权限](#permissions) · [生命周期](#lifecycle) · [工具](#tools) · [接口](#api) · [任务](#tasks) · [对外动作](#actions) · [隐藏工具](#hooks) · [作者 SDK](#sdk) · [兼容](#versioning) · [v1 不做](#later)
+
+<a id="channels"></a>
+
+## 1. 两条通道
+
+```text
+                MCP（标准输入输出）
+             握手、工具调用、执行动作、事件
+  Orbis 核心 ───────────────────────────▶ 扩展进程
+             ◀───────────────────────────
+              HTTP（只在本机，带临时令牌）
+             提交任务、提交动作、报告状态
+```
+
+- **核心调用扩展**用 MCP，走标准输入输出。版本是 `2025-11-25`。协议库是已有依赖 `@earendil-works/pi-mcp`，核心是唯一的客户端。
+- **扩展调用核心**用 HTTP。新版 MCP 取消了服务器主动请求客户端，所以反方向不走 MCP。
+- 这个 HTTP 接口单独监听 `127.0.0.1` 的随机端口，不经过主服务端口。局域网和中继都访问不到它。
+
+<a id="manifest"></a>
+
+## 2. 包和清单
+
+```text
+asset-library/
+  orbis-extension.json   清单
+  main.js                入口
+  node_modules/          依赖随包带齐
+```
+
+```json
+{
+  "protocol": 1,
+  "id": "asset-library",
+  "name": "素材库",
+  "version": "1.0.0",
+  "publisher": "Orbis",
+  "description": "登记图片和文案，Bot 按关键词查找和取用",
+  "engines": { "orbis": ">=2.2.0" },
+  "main": "main.js",
+  "permissions": ["tasks"],
+  "tools": {
+    "search": { "title": "查素材", "effect": "read" },
+    "add": { "title": "登记素材", "effect": "write" },
+    "share": { "title": "分享素材", "effect": "outbound" }
+  },
+  "actions": {
+    "share": { "title": "把素材分享到外部平台", "timeoutSec": 300 }
+  },
+  "settings": {
+    "folder": { "type": "folder", "title": "素材目录", "required": true },
+    "shareToken": { "type": "string", "title": "分享平台的令牌", "secret": true }
+  },
+  "dataVersion": 1
+}
+```
+
+| 字段 | 规则 |
+|---|---|
+| `protocol` | 协议版本，整数。高于核心支持的版本就拒绝启用，并提示升级 Orbis |
+| `id` | 2–24 个字符，小写字母开头，只用小写字母、数字和 `-`。发布后不能改 |
+| `engines.orbis` | 需要的 Orbis 版本，不满足就拒绝启用 |
+| `main` | 入口文件，必须在包内。用 Orbis 自带的 Node 运行，用户不用另装环境 |
+| `permissions` | 见第 3 节。出现不认识的权限就拒绝启用 |
+| `tools` | 给 Bot 用的工具。代码里有、清单里没写的，不会给 Bot |
+| `actions` | 会对外做的事。清单里没写的动作提交不了 |
+| `settings` | 设置表单。类型有 `string`、`number`、`boolean`、`select`、`folder`。`secret` 加密保存，界面只显示“已填写” |
+| `dataVersion` | 数据格式版本。更新后升高时，核心先备份数据目录，再启动新版 |
+
+从文件夹或 zip 安装。安装时不执行包里的脚本，也不联网下载依赖。包里有符号链接、有指向包外的路径，或者解压后超过 200 MB，一律拒绝。
+
+<a id="permissions"></a>
+
+## 3. 权限
+
+**能强制的才叫权限。** 核心用 Node 自带的权限模型（`--permission`）启动扩展，没声明的访问直接报 `ERR_ACCESS_DENIED`。
+
+| 声明 | 能做什么 | 由谁拦截 |
+|---|---|---|
+| 不用声明 | 读自己的包，读写自己的数据目录和交换目录，访问网络 | 启动参数 |
+| `folder` 类型的设置 | 读用户选中的文件夹，选择本身就是授权。加 `"write": true` 才能写 | 启动参数 |
+| `tasks` | 在用户选定的会话里建任务 | 接口检查 |
+| `workspace` | 读整个工作目录 | 启动参数 |
+| `files` | 读写这台电脑上的任意文件 | 启动参数 |
+| `processes` | 启动其他程序。被启动的程序不受以上限制，界面按“不受限制”提示 | 启动参数 |
+
+工作目录或用户选中的文件夹如果包含 Orbis 的数据目录，就拒绝启用，否则扩展能顺带读到本机令牌。
+
+**这些限制防的是误操作，防不住恶意代码。** 两点要在安装界面写明：
+
+- 声明了 `files` 或 `processes` 的扩展能读到本机令牌，理论上可以冒充用户点批准。这类扩展只装自己写的，或者完全信得过的。
+- 网络访问限制不了。
+
+所以 v1 只支持在本机安装，不做公开市场。
+
+<a id="lifecycle"></a>
+
+## 4. 生命周期
+
+安装 → 填设置 → 选给谁用 → 启用 → 运行。
+
+**启动。** 服务端就绪后再启动扩展。先完成 MCP 握手，再调用 `orbis_start`，15 秒内没成功就算启动失败。
+
+```json
+{
+  "protocol": 1,
+  "extension": { "id": "asset-library", "version": "1.0.0" },
+  "api": { "url": "http://127.0.0.1:51234/api/ext/v1", "token": "本次启动的令牌" },
+  "dataDir": "扩展自己的数据目录",
+  "exchangeDir": "与 Bot 共用的交换目录",
+  "settings": { "folder": "D:/素材", "shareToken": "用户填写的值" }
+}
+```
+
+令牌和密钥只在这里传一次，不放进环境变量，出现在日志里时打码。每次启动都换新令牌，旧令牌立即失效。
+
+| 情况 | 核心怎么做 |
+|---|---|
+| 改了设置 | 重启扩展，用新设置再调一次 `orbis_start` |
+| 崩溃 | 隔 1 秒、5 秒、30 秒各重启一次。10 分钟内第四次崩溃就停下，标为“异常”并显示最后的日志 |
+| 重启期间被调用 | 工具返回“扩展正在重启”。其他扩展和 Bot 不受影响 |
+| 停止 | 关闭标准输入，等 0.5 秒收尾，再结束整个进程树。核心被强制结束时，扩展读到输入关闭也会退出 |
+| 更新 | 新版装到新目录。权限、工具或动作有变化要重新确认。新版启动失败就换回旧版和备份数据 |
+| 停用 | 撤下工具，作废令牌，暂停已批准的动作 |
+| 卸载 | 删除包。数据目录和动作记录默认保留 |
+
+| 内容 | 位置 |
+|---|---|
+| 包 | `<数据目录>/extensions/<id>/<版本>/` |
+| 扩展的数据 | `<数据目录>/extension-data/<id>/` |
+| 动作记录 | `<数据目录>/extension-actions/<id>/` |
+| 交换目录 | `<工作目录>/_extensions/<id>/` |
+
+<a id="tools"></a>
+
+## 5. 工具
+
+**名字。** Bot 看到的是 `ext__<扩展>__<工具>`，例如 `ext__asset-library__search`。工具名最长 32 个字符，`orbis_` 开头的保留给核心。
+
+**effect 决定要不要批准。** 三列对应设置里「修改文件和执行命令」的三档，主控沿用自己现有的规则。
+
+| `effect` | 含义 | 允许 | 需批准 | 只读 |
+|---|---|---|---|---|
+| `read` | 只查询 | 直接用 | 直接用 | 直接用 |
+| `write` | 改扩展自己的数据 | 直接用 | 每次批准 | 不提供 |
+| `outbound` | 提交对外动作，自己不发布 | 直接用 | 直接用，动作另行批准 | 不提供 |
+
+`effect` 是作者的声明，核心无法验证真假。
+
+**谁能用。** 默认谁都不能用，由用户在扩展中心选择 Bot。主控的提示里会多一行“谁有哪个扩展”，方便派活。Talk 旁路和独立评审不带扩展工具。
+
+**调用者。** 每次调用都在 `_meta["orbis/caller"]` 里带上身份，由核心填写，模型改不了。
+
+```json
+{ "botId": "bot_1", "botName": "小美", "roomId": "dm_1", "taskRunId": null, "callId": "call_9f2c" }
+```
+
+一个进程同时服务多个 Bot，工具要能并发调用。
+
+**结果和文件。**
+
+- 返回文字或图片。文字超过 20 KB 时，核心把全文存进交换目录，只给模型开头、结尾和文件路径。
+- 文件传绝对路径，不传内容。交换目录 Bot 和扩展都能读写，Bot 可以用 `send_image` 把里面的文件发给用户。
+- 受管任务通过 `send_image` 主动发图时，按根任务的可信扩展身份、执行授权及文件实际路径核对所属交换目录。其他扩展的文件和越界链接不能作为本任务的交付。自动附件与点名归档不会抓取交换目录。
+- 交换目录不算 Bot 的产出，不会自动附到消息上。里面放一份 `.gitignore`，不会被提交进用户的仓库。
+
+**上限。** 默认 60 秒超时，清单里用 `timeoutSec` 最多调到 600。用户停止 Bot 时，扩展会收到 MCP 的取消通知。每个扩展最多 20 个工具，每个工具的说明和参数合计不超过 4 KB。工具说明每轮都会发给模型，扩展中心显示它占多少上下文。
+
+<a id="api"></a>
+
+## 6. 扩展调用核心的接口
+
+地址是 `orbis_start` 给的 `api.url`，请求头带 `Authorization: Bearer <令牌>`。
+
+| 请求 | 需要 | 作用 |
+|---|---|---|
+| `GET /rooms` | `tasks` | 列出可以建任务的会话，带 `roomId`、名字和负责的 Bot |
+| `POST /tasks` | `tasks` | 提交任务 |
+| `GET /tasks`、`GET /tasks/{id}` | `tasks` | 查自己的任务。列表最多 50 个，不带 `result`，`?open=1` 只列没结束的 |
+| `POST /tasks/{id}/cancel` | `tasks` | 取消任务 |
+| `POST /actions` | 清单里有 `actions` | 提交对外动作 |
+| `GET /actions`、`GET /actions/{id}` | 清单里有 `actions` | 查自己的动作，`?open=1` 只列没结束的 |
+| `POST /actions/{id}/cancel` | 清单里有 `actions` | 撤回还没执行的动作 |
+| `PUT /status` | 无 | 报告自身状态，例如 `{ "state": "attention", "message": "账号登录已过期" }`，恢复后报 `ok` |
+
+没有批准接口，也没有读取聊天记录、记忆和密钥的接口。
+
+**`key` 防重复。** 提交任务和动作都要带 `key`：1–80 个字符，只用字母、数字、`-`、`_`。同一个 `key` 重复提交，返回原来那一条，已经结束的也一样。内容变了会报冲突，要换新的 `key`。
+
+出错时返回 `{ "error": "说明", "code": "E_KEY_CONFLICT", "retryable": false }`。
+
+| `code` | HTTP | 含义 |
+|---|---|---|
+| `E_INVALID` | 400 | 字段缺失或格式不对 |
+| `E_TOKEN` | 401 | 令牌无效或已更换 |
+| `E_PERMISSION` | 403 | 清单里没有声明 |
+| `E_ROOM` | 403 | 用户没有允许在这个会话建任务 |
+| `E_NOT_FOUND` | 404 | 不存在，或者不是这个扩展提交的 |
+| `E_KEY_CONFLICT` | 409 | 同一个 `key`，内容不同 |
+| `E_STATE` | 409 | 当前状态不能这样操作 |
+| `E_LIMIT` | 429 | 超过上限，稍后可重试 |
+| `E_INTERNAL` | 500 | 核心出错，稍后可重试 |
+
+上限：请求体 1 MB，每个扩展同时 3 个未完成任务（扩展中心可调），等待批准的动作 100 条。
+
+<a id="tasks"></a>
+
+## 7. 任务
+
+```json
+{
+  "key": "week-52-copy",
+  "roomId": "room_1",
+  "title": "写三条新品文案",
+  "detail": "语气轻松，突出新配色",
+  "deliverables": ["drafts/week-52.json"],
+  "acceptance": ["正好三条", "每条不超过 80 字"]
+}
+```
+
+- 任务进入现有的[任务引擎](TASK-RUN-PROTOCOL.md)。在群里交给负责人，在私聊里交给那个 Bot。任务卡标明“来自扩展：素材库”。
+- 每个任务最多执行 30 次，用完就停下，由用户决定要不要追加。
+- `title` 一行，最长 200 字。`detail` 最长 2000 字，更长的资料放进交换目录，在 `detail` 里写路径。
+- `deliverables` 最多 20 条，每条 300 字。`acceptance` 最多 20 条，每条 500 字，由独立评审逐条核对，不写就按“已按要求交付”验收。
+- 进度看 `phase`：`active` 进行中，`needs_user` 等用户处理，`paused` 已暂停，`done` 已结束。等用户处理或已取消时，`reason` 写明原因。
+- 结束后 `state` 是 `completed` 或 `cancelled`，没结束时为空。
+- 完成后 `result.summary` 是负责人交付时的原话，最长 8000 字。`result.files` 是通过验收的文件，会复制一份到交换目录，扩展不用额外权限就能读。
+
+```json
+{
+  "id": "tr_8c1f", "key": "week-52-copy", "roomId": "room_1", "title": "写三条新品文案",
+  "phase": "done", "state": "completed", "reason": "",
+  "result": {
+    "summary": "三条文案写好了，第二条用了新配色的名字。",
+    "files": [{ "name": "week-52.json", "path": "<交换目录>/tasks/tr_8c1f/week-52.json", "mime": "application/json", "size": 412 }]
+  }
+}
+```
+
+扩展需要模型时也走这里，由 Bot 来做。v1 没有直接调用模型的接口。
+
+<a id="actions"></a>
+
+## 8. 对外动作
+
+发帖、发邮件、改外部系统的数据都算对外动作。扩展负责提交和执行，批准由用户做，什么时候执行由核心决定。
+
+```text
+提交 → pending ──批准──▶ approved ──到时间──▶ executing ──▶ done / failed
+          │                 ▲                     │
+          ├─ denied         │ 确认没发出          │ 超时、崩溃、断电
+          ├─ expired        │                     ▼
+          └─ cancelled      └────────────────  unknown ──确认已发出──▶ done
+```
+
+```json
+{
+  "key": "post-1042",
+  "type": "share",
+  "target": "示例平台 / 官方号",
+  "summary": "分享新品图",
+  "preview": "**新配色上架**，周五开售",
+  "payload": { "text": "新配色上架，周五开售" },
+  "files": ["<交换目录>/new.png"],
+  "runAt": 1798160400000,
+  "expiresAt": 1798164000000
+}
+```
+
+`preview`、`files`、`runAt`、`expiresAt` 可以不写，时间是毫秒时间戳。
+
+1. **批准什么就发什么。** 提交时核心把内容和附件存一份副本，批准卡显示副本，执行也用副本。卡片可以展开，查看完整的 `payload` 和附件。附件必须来自扩展自己能读的目录。
+2. **批准只对这一条有效。** 由用户在界面上批准，没有给扩展和 Bot 的批准接口。沿用「仅限手机确认」设置，打开后电脑上的批准不算数。
+3. **卡片发到相关的会话。** 在工具调用里提交时，把 `callId` 放进请求头 `X-Orbis-Call`，卡片就发到那个会话。后台提交可以带 `taskId`，卡片发到那个任务所在的会话。都没有就只出现在扩展中心。
+4. **先记录，再执行。** 核心把 `executing` 写盘后才调用扩展。中途断电，重启后是 `unknown`，不会直接再发一次。
+5. **不明就先核对。** 核心让扩展去平台查。确认已发出就收口，确认没发出才重新执行。查不出来，隔 1 分钟、10 分钟、1 小时再查，仍然不行就请用户选择“已经发出”或“没发出，重新发送”。
+6. **记录损坏也不会重发。** 动作 ID 由扩展和 `key` 算出，每个动作一个目录。目录在就说明提交过，读不出内容时停在 `unknown` 等用户处理。
+7. **过期不补发。** 没写 `runAt` 的 7 天内有效。写了的默认到点后 1 小时内有效，电脑关机错过时间就标为过期，不会开机后突然发出去。
+8. **一次一个。** 同一个扩展同时只执行一个动作。
+
+扩展执行后要说清结果：
+
+| 扩展的返回 | 含义 | 核心怎么做 |
+|---|---|---|
+| `{ "status": "done", "url": "…" }` | 已发出 | 标为完成，卡片显示链接 |
+| `{ "status": "failed", "message": "…" }` | 确定没发出 | 标为失败 |
+| `{ "status": "failed", "retryable": true }` | 确定没发出，可以再试 | 有效期内自动再试，最多 3 次 |
+| 抛错、超时、进程退出 | 不知道发没发 | 标为不明，开始核对 |
+
+记录里的 `approvedBy` 目前只会是 `user`。以后增加自动批准，只改“谁来批准”，其余步骤不变。
+
+<a id="hooks"></a>
+
+## 9. 隐藏工具
+
+核心通过这几个 MCP 工具通知扩展，它们不会出现在 Bot 的工具里。
+
+| 名字 | 什么时候调用 | 返回 | 要不要实现 |
+|---|---|---|---|
+| `orbis_start` | 每次启动 | `{ "protocol": 1 }` | 必须 |
+| `orbis_action_execute` | 执行已批准的动作 | 见第 8 节 | 有 `actions` 时必须 |
+| `orbis_action_check` | 核对结果不明的动作 | `done`、`not_done` 或 `unknown` | 强烈建议。没有它，不明的动作都要用户判断 |
+| `orbis_event` | 任务或动作的状态变化 | 忽略 | 可选 |
+
+事件只有 `task.changed` 和 `action.changed`，带 `id` 和新状态。它只是提醒，不落盘也不重放。扩展启动时用 `?open=1` 查一遍，补上错过的变化。
+
+<a id="sdk"></a>
+
+## 10. 作者 SDK
+
+`orbis-agent/extension` 由核心提供，不用安装。协议不依赖它，它只是把上面这些包成一个函数。
+
+```js
+import { defineExtension } from 'orbis-agent/extension';
+
+defineExtension({
+  async start(ctx) {
+    // 打开数据，补上停机期间错过的变化
+  },
+
+  tools: {
+    share: {
+      description: '把素材分享到外部平台，会先请用户批准',
+      input: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      async run({ id }, ctx) {
+        const asset = await findAsset(id);
+        const action = await ctx.actions.submit({
+          key: `share-${id}`,
+          type: 'share',
+          target: '示例平台 / 官方号',
+          summary: `分享 ${asset.title}`,
+          payload: { title: asset.title },
+          files: [asset.path],
+        });
+        return `已提交，等用户批准（${action.id}）`;
+      },
+    },
+  },
+
+  actions: {
+    share: {
+      async execute(action, ctx) {
+        const post = await publish(action.payload, action.files, ctx.settings.shareToken);
+        return { status: 'done', url: post.url };
+      },
+      async check(action, ctx) {
+        const post = await findPost(action.key, ctx.settings.shareToken);
+        return post ? { status: 'done', url: post.url } : { status: 'not_done' };
+      },
+    },
+  },
+});
+```
+
+- `ctx` 里有 `caller`、`signal`、`settings`、`dataDir`、`exchangeDir`、`log`、`tasks`、`actions`、`status`。
+- `console.log` 自动写进扩展日志，不会弄坏协议。
+- 访问外网自动走用户的代理设置，回连核心始终直连。
+- 发布时尽量把 `key` 带给平台，核对时才查得到。
+- `check` 拿不准就返回 `unknown`。平台上暂时查不到，不等于没发出。
+
+| 开发命令 | 作用 |
+|---|---|
+| `orbis ext check <目录>` | 检查清单，试启动一次，列出工具和实际生效的权限 |
+| `orbis ext call <目录> <工具> '<JSON>'` | 不开界面，直接调用一次工具 |
+
+开发时在扩展中心选“从文件夹加载”，改完代码点“重新加载”。
+
+<a id="versioning"></a>
+
+## 11. 兼容
+
+- 增加字段、接口或事件不升协议版本。扩展遇到不认识的字段要忽略。
+- 改变含义或删除内容才升版本。核心同时支持上一版，至少一个中版本。
+- 现有的 MCP 服务照旧，每次调用都要批准。扩展是另一条路，两者互不影响。
+- 嵌入用的 `orbis-agent/sdk` 和远程用的 `orbis-agent/client` 不变，只增加同一套任务方法。
+
+<a id="later"></a>
+
+## 12. v1 不做
+
+- 扩展自带的页面。清单保留 `ui` 字段，v1 只有设置表单、批准卡和状态。
+- 自动批准、直接调用模型、扩展之间互相调用。
+- Node 以外的语言。
+- 拦截或改写现有 Bot 的提示词和工具调用。
+- 公开市场和自动更新。
