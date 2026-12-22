@@ -271,3 +271,22 @@ await test('停用期间换账号又换回，哪怕中间重启也不能复活�
   assert.deepEqual(f.sent, ['post']);
   await restored.close();
 });
+
+await test('素材目录从只读改成可写时，原批准必须退回待确认', async () => {
+  const f = await assignedExtension();
+  f.manifest.version = '1.0.1';
+  f.manifest.settings.folder.write = true;
+  f.pack();
+  await f.registry.install(f.source, { confirm: true });
+  const live = f.registry.resolve('demo');
+  assert.ok(live.writeRoots.includes(fs.realpathSync.native(f.own)));
+  const ledger = f.ledger(f.registry);
+  f.advance(2000);
+  await f.run(ledger);
+  assert.equal(ledger.get(f.planned.id).status, 'pending');
+  assert.deepEqual(f.sent, []);
+  ledger.decide(f.planned.id, 'approve', phone);
+  await f.run(ledger);
+  assert.deepEqual(f.sent, ['post']);
+  await f.registry.close();
+});

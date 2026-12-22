@@ -104,7 +104,12 @@ export function grantRevision(item) {
  */
 function approvalFields(item) {
   const { permissions, actions } = item.manifest;
-  return [item.installId, permissions, actions, item.settings, item.sealed];
+  const fields = [item.installId, permissions, actions, item.settings, item.sealed];
+  const writable = Object.entries(item.manifest.settings)
+    .filter(([key, spec]) => spec.type === 'folder' && spec.write && item.settings[key])
+    .map(([key]) => key).sort();
+  if (writable.length) fields.push(writable);
+  return fields;
 }
 
 /** 配置变化时保留未提交密钥。更新不能自动把原密钥降级成公开文本。 */
@@ -143,7 +148,7 @@ export function nextEntry(previous, manifest, patch, roots) {
 export function validateRecord(item, manifest) {
   if (!record(item) || item.id !== manifest.id || item.version !== manifest.version
       || typeof item.installId !== 'string' || !item.installId || typeof item.revision !== 'string'
-      || (item.approvalEpoch !== undefined && !ID.test(item.approvalEpoch))
+      || (item.approvalEpoch !== undefined && (typeof item.approvalEpoch !== 'string' || !ID.test(item.approvalEpoch)))
       || typeof item.sealed !== 'string' || !record(item.settings) || !Array.isArray(item.secretKeys)
       || item.secretKeys.some(k => !manifest.settings[k]?.secret)
       || Object.keys(item.settings).some(k => !manifest.settings[k] || manifest.settings[k].secret)
