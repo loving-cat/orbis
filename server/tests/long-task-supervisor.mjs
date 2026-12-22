@@ -457,6 +457,23 @@ await test('任务卡开关：从任意一层切换都落在根上，整棵任�
   }
 });
 
+await test('已有文件却不申请验收时及时停止，保留待补项并取消续行', async () => {
+  const id = await makeTask();
+  let calls = 0;
+  const sup = makeSupervisor({ execute: async () => ({
+    ok: true, stop: 'returned', text: '还在做', artifacts: ++calls === 1 ? ['doc_1'] : [],
+  }) });
+  try {
+    await taskRuns.mutate(id, { mutate: (run) => ({ ...run, progress: { ...run.progress, unmet: ['补充对照表'] } }) });
+    sup.notify(id);
+    const run = await drive(sup, id, (r) => r.state === 'blocked' || calls > 4);
+    assert.equal(run.state, 'blocked', '不应持续重排，已执行 ' + calls + ' 次');
+    assert.ok(calls > 1 && calls <= 4);
+    assert.equal(run.retryAt, null);
+    assert.match(run.flags.blockedReason, /已.*交付.*连续.*没有申请验收.*补充对照表/);
+  } finally { sup.dispose(); }
+});
+
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
 }

@@ -86,7 +86,10 @@ export function normalizePhase(phase) {
       }
       const ref = String(item.ref ?? '').trim();
       if (!ref) continue;
-      evidence.push({ ref, note: String(item.note ?? '').trim().slice(0, 300) });
+      evidence.push({
+        ref, note: String(item.note ?? '').trim().slice(0, 300),
+        ...(kind === 'apply_completion' && isId(item.artifactId) ? { artifactId: item.artifactId } : {}),
+      });
     }
   }
   // ★ 等待类阶段必须带"在等什么"的描述和引用（F01）。
@@ -166,6 +169,26 @@ function normalizeWait(phase, kind) {
   });
 }
 
+/** 账本只保存最终交付信息，正文不影响重复结算的判定。 */
+export function deliveryFields(attempt) {
+  if (attempt.phase?.kind !== 'apply_completion') return {};
+  // 同内容不同名可复用一份附件。别名只能指向这轮已经登记的引用，不能凭声明认领外部文件。
+  const files = (attempt.phase.claimedEvidence ?? [])
+    .filter((e) => e.artifactId && attempt.artifacts?.includes(e.artifactId))
+    .map(({ ref, artifactId }) => ({ ref, artifactId }));
+  return {
+    ...(attempt.text ? { text: attempt.text } : {}),
+    ...(files.length ? { claimedFiles: files } : {}),
+  };
+}
+
+/** 只截交付正文，不截掉半个代理对。重放再校验时不会重复加标记。 */
+function completionText(text) {
+  const suffix = '…（正文已截断）';
+  if (text.length <= 8000) return text;
+  return text.slice(0, 8000 - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix;
+}
+
 /**
  * 造一个 AttemptResult（结构校验通过才返回）。
  *
@@ -179,6 +202,7 @@ export function createAttemptResult({
   stop = null,
   usage = null,
   artifacts = [],
+  text = '',
   phase = null,
   reason = '',
   at,
@@ -221,6 +245,8 @@ export function createAttemptResult({
       usage: usageOut.usage,
       artifacts: artifactList.slice(0, 200),
       phase: phaseOut.phase,
+      ...(phaseOut.phase?.kind === 'apply_completion' && typeof text === 'string' && text
+        ? { text: completionText(text) } : {}),
       reason: String(reason ?? '').slice(0, 600),
       at,
     },
@@ -245,6 +271,7 @@ export function validateAttemptResult(attempt) {
     usage: attempt.usage,
     artifacts: attempt.artifacts,
     phase: attempt.phase,
+    text: attempt.text,
     reason: attempt.reason,
     at: attempt.at,
   });

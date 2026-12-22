@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（321 个文件）
+### 服务端 `server/src`（324 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -32,6 +32,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/child-env-typed.js` | 子进程环境的**类型化白名单**：默认什么都不继承，只注入明确列出的键 |
 | `server/src/child-env.js` | 子进程环境：只从本进程带白名单里的普通变量 |
 | `server/src/circuit-breaker.js` | 熔断器：一条通路（= 一个模型组 = 一份 baseUrl + key）坏掉时， |
+| `server/src/claimed-archive.js` | 点名交付的分块核验与存档 |
 | `server/src/coding-baseline.js` | 工程基线 —— 造"开发类" bot 时**自动挂上**的那份铁律 |
 | `server/src/config.js` | Orbis server 配置 |
 | `server/src/confirm.js` | 危险动作的确认（规格 P0-4） |
@@ -202,6 +203,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/run-stats.js` | 运行统计：已报告用量、请求恢复次数及有界日汇总 |
 | `server/src/runner/bystander-catchup.js` | 旁观成员回归补课：没被叫到的成员游标在轮末会被推进，回来时按内存缺口补一次无模型摘要 |
 | `server/src/runner/chief-summary-runner.js` | 主控总汇总的**执行**薄层（Stage 2） |
+| `server/src/runner/claimed-artifacts.js` | 受管任务申请完成时，只把本次工作目录中实际存在的点名文件登记为交付证据 |
 | `server/src/runner/duplex-lane.js` | 全双工双轨旁路与消息入口分流子模块 |
 | `server/src/runner/group-amend.js` | 群聊补充只投递给一个确定的执行轮 |
 | `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
@@ -266,6 +268,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/task-routes.js` | 任务 HTTP 路由：鉴权接入、查询/快照与命令翻译 |
 | `server/src/task-title.js` | 派活流水 → 任务标题的规范化（纯字符串处理，无 IO） |
 | `server/src/tasks/attempt-ledger.js` | Attempt **账本**（纯逻辑，无 IO） |
+| `server/src/tasks/claim-match.js` | 完成申请只在宿主提供的候选中选交付 |
 | `server/src/tasks/legacy-task-migration.js` | 旧 `TaskItem` → 历史的**判定与打标**（纯函数，无 IO、不读时钟） |
 | `server/src/tasks/run-managed-attempt.js` | 受管执行一步：预留 → 启动 → 登记 → 调用 → 结算 |
 | `server/src/tasks/task-attempt-lifecycle.js` | 执行预留的**生命周期规则**（纯逻辑：无 IO、无时钟、无随机） |

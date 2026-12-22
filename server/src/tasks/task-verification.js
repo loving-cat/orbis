@@ -20,16 +20,17 @@
  *   · `artifact`：`count`（正整数，默认 1）；真去 stat 每个引用
  *   · `format`  ：`mustContain`（非空字符串数组）或 `requiredFields` + 解析器；都没有 → blocked
  *   · `count`   ：`count`（正整数），逐条真实 stat，不数登记的字符串
- *   · `test`    ：`spec.id`，必须走注入的 runTest
- *   · `receipt` ：`count` + 可信回执登记，普通产物**不算**回执
+ *   · `test`    ：有执行入口时用 `spec.id` 运行，无入口时由评审核对测试输出
+ *   · `receipt` ：有查询入口时核验可信回执，否则由评审核对，普通产物**不算**回执
  *   · `expert`  ：不机械判定，交负责人
  *
  * ## 权限
  *
- * 验收器不自己读磁盘，全部经注入的 `access`。入口缺失或抛错 = `blocked`。
+ * 验收器不自己读磁盘，全部经注入的 `access`。入口抛错不可降级。
  */
 import { VERIFY_KIND, PHASE, isMechanical } from './task-contract.js';
 import { completionSelectionOfResult } from './attempt-ledger.js';
+import { matchClaims } from './claim-match.js';
 import { childrenOf } from './task-subtasks.js';
 import { incompleteScan } from './task-run-query.js';
 
@@ -154,14 +155,12 @@ function latestCompletionAttempt(attempts, { taskRunId, revision }) {
 /**
  * 可信候选与本次选定交付分开：
  *   · 候选池保留来源全集（当前版本、真实子交付、最近历史交付），只读账本；
- *   · 正式完成申请 phase.claimedEvidence 的 refs 若能在候选池中找到（或显式给出
- *     不存在的 artifact 形态 ref），就是这次要核验的选择集合；claim 只做选择，
- *     不作为证明，验证仍逐条 stat/read。
+ *   · 正式完成申请只用于选择。能匹配的逐条 stat/read；未登记的文件返回明确缺项。
  *   · 没有明确选择时才用清楚的默认规则：最近一次真实登记交付；数量不足按
  *     “同版本更早 attempt → 当前子交付 → 最近历史交付”补足，且同一集合逐条
  *     count/format 核验。显式 attemptId 只取该 attempt，不允许补位。
  */
-export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = null, resolveRef = null } = {}) {
+export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = null, describe = null, workspace = null } = {}) {
   const revision = taskRun?.revision;
   const ledger = collectLedgerEvidence(taskRun, { attemptId });
   const candidatePool = [];
@@ -187,7 +186,7 @@ export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = n
   // 候选池：当前版本全部已结算产物、同版本更早 attempt、当前子交付、最近历史交付。
   for (const record of taskRun?.attempts ?? []) {
     if (record?.state !== 'settled' || record.taskRunId !== taskRun?.id || record.revision !== revision) continue;
-    for (const ref of record.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: taskRun.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'current' });
+    for (const ref of record.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: taskRun.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'current', settledAt: record.settledAt });
   }
   if (taskRuns) {
     const kids = childrenOf(taskRuns, taskRun);
@@ -198,7 +197,7 @@ export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = n
       const fresh = taskRuns.read ? taskRuns.read(kid.id)?.taskRun : kid;
       if (fresh?.state !== 'completed' || fresh.storeVersion !== kid.storeVersion) return unavailable();
       const record = latestSettledWithArtifacts(fresh.attempts, { taskRunId: fresh.id, revision: fresh.revision });
-      for (const ref of record?.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: kid.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'child', parentRevision: kid.parentRevision ?? null });
+      for (const ref of record?.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: kid.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'child', parentRevision: kid.parentRevision ?? null, settledAt: record.settledAt });
     }
   }
   const priorRecords = (taskRun?.attempts ?? [])
@@ -207,10 +206,8 @@ export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = n
   if (priorRecords.length) {
     const latestRev = priorRecords[0].revision;
     const record = latestSettledWithArtifacts(priorRecords, { taskRunId: taskRun?.id, revision: latestRev });
-    for (const ref of record?.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: taskRun.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'historical' });
+    for (const ref of record?.result?.artifacts ?? []) addCandidate(ref, { sourceTaskId: taskRun.id, sourceRevision: record.revision, attemptId: record.attemptId, source: 'historical', settledAt: record.settledAt });
   }
-  const byRef = new Map();
-  for (const item of candidatePool) if (!byRef.has(item.ref)) byRef.set(item.ref, item);
 
   // 正式完成申请的选择集合来自**结算结果持久字段**，不是模型会话里的 phase 投影。
   // 最新 apply_completion 的 present 空选择表示“这次没有选择”，不继承更早选择。
@@ -221,23 +218,16 @@ export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = n
       return { refs: new Set(), entries: [], candidatePool, ledger, claimErrors: [{ ref: '(completionSelection)', reason: '完成选择字段损坏' }], scope: 'claim_rejected' };
     }
     if (selection.present && (selection.refs ?? []).length) {
-      const claimed = selection.refs;
-      const resolved = [];
-      const errors = [];
-      for (const raw of claimed) {
-        let ref = raw;
-        if (!byRef.has(ref) && typeof resolveRef === 'function') {
-          const mapped = resolveRef(raw);
-          if (mapped && byRef.has(mapped)) ref = mapped;
-        }
-        if (!byRef.has(ref)) { errors.push({ ref: raw, reason: '未登记的完成申请证据（不在本次可信候选池）' }); continue; }
-        resolved.push(byRef.get(ref));
+      const metadata = new Map();
+      for (const { ref } of candidatePool) {
+        if (!metadata.has(ref)) metadata.set(ref, describe?.(ref));
       }
-      if (errors.length) return { refs: new Set(), entries: [], candidatePool, ledger, claimErrors: errors, scope: 'claim_rejected' };
-      const entries = [];
-      const refs = new Set();
-      for (const item of resolved) { refs.add(item.ref); entries.push({ ...item }); }
-      return { refs, entries, candidatePool, ledger, scope: 'claimed_selection', claimAttemptId: completionRecord.attemptId };
+      const { entries, errors } = matchClaims({ refs: selection.refs, candidates: candidatePool, metadata,
+        workspace: taskRun.worktree?.worktreePath ?? workspace, completion: completionRecord });
+      if (entries.length || errors.length) {
+        return { refs: new Set(entries.map(e => e.ref)), entries, candidatePool, ledger, claimErrors: errors,
+          scope: 'claimed_selection', claimAttemptId: completionRecord.attemptId };
+      }
     }
   }
 
@@ -344,8 +334,18 @@ export async function checkMechanical(condition, ctx) {
   const access = ctx?.access;
   const refs = [...(ctx?.allowedRefs ?? [])];
 
-  if (kind === VERIFY_KIND.expert) {
-    const review = [...(ctx?.expertReviews ?? [])].reverse().find((r) => r.conditionId === condition.id && r.revision === ctx?.revision && r.taskRunId === ctx?.taskRunId);
+  const reviewTest = kind === VERIFY_KIND.test && access?.runTest == null;
+  const reviewReceipt = kind === VERIFY_KIND.receipt && access?.listReceipts == null;
+  if (kind === VERIFY_KIND.receipt && spec.count !== undefined && !isPositiveInt(spec.count)) {
+    return { verdict: VERDICT.blocked, detail: `receipt.count 必须是正整数，收到 ${JSON.stringify(spec.count)}` };
+  }
+  if (kind === VERIFY_KIND.expert || reviewTest || reviewReceipt) {
+    // test/receipt 核的是本次输出，不能复用版本级的负责人判断或无执行身份的旧复核。
+    // ledger 已按任务、版本、结算状态及显式 attemptId 筛选。
+    const currentId = ctx?.ledger?.attempts?.at(-1)?.attemptId;
+    const review = [...(ctx?.expertReviews ?? [])].reverse().find((r) =>
+      r.conditionId === condition.id && r.revision === ctx?.revision && r.taskRunId === ctx?.taskRunId
+      && (kind === VERIFY_KIND.expert || (isId(currentId) && r.source === 'critic_review' && r.attemptId === currentId)));
     // 「谁说的」要说清楚：负责人的人工判断与独立复核的证据力不一样，
     // 用户看到“负责人专业判断”而实际是机器审的，就无法判断该不该自己看一眼。
     const who = review?.source === 'critic_review'
@@ -364,6 +364,9 @@ export async function checkMechanical(condition, ctx) {
         detail: who + '：不通过（' + String(review.note ?? '').slice(0, 120) + '）',
         source: review?.source === 'critic_review' ? 'critic_review' : 'lead_review',
       };
+    }
+    if (reviewTest || reviewReceipt) {
+      return { verdict: VERDICT.needsReview, detail: '没有自动检查入口，需核对真实' + (reviewTest ? '测试输出' : '回执') };
     }
     return { verdict: VERDICT.needsReview, detail: '需要专业判断：当前没有同任务/同版本/同条件的判断记录' };
   }
@@ -510,9 +513,6 @@ export async function checkMechanical(condition, ctx) {
     if (!spec.id) {
       return { verdict: VERDICT.blocked, detail: '测试条件缺少 spec.id，无法定位要跑哪一项' };
     }
-    if (!access?.runTest) {
-      return { verdict: VERDICT.blocked, detail: '没有可用的测试执行入口' };
-    }
     const result = await safeAccess(access, 'runTest', spec);
     if (!result.ok) return { verdict: VERDICT.blocked, detail: `测试无法执行：${result.text}` };
     const passed = result.value?.passed === true;
@@ -525,16 +525,6 @@ export async function checkMechanical(condition, ctx) {
   // ---- 确认回执：按身份核对归属、状态与适用范围，并按 ID 去重
   if (kind === VERIFY_KIND.receipt) {
     const need = spec.count === undefined ? 1 : spec.count;
-    if (!isPositiveInt(need)) {
-      return {
-        verdict: VERDICT.blocked,
-        detail: `receipt.count 必须是正整数，收到 ${JSON.stringify(spec.count)}`,
-      };
-    }
-    if (!access?.listReceipts) {
-      return { verdict: VERDICT.blocked, detail: '没有可用的回执查询入口，无法确认真实回执' };
-    }
-
     // ★ 必须把当前身份传下去：只有查询方知道「这次要给谁核对」，
     //   光靠返回列表的来源标签无法建立归属。
     // ★ 未显式限定 attempt 时，回执仍必须属于**当前任务已结算的尝试**：
@@ -707,7 +697,7 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
 
   // ★ 白名单来自可信账本：本任务当前/历史产物 + 真实关联的已完成子交付。
   //   子产物来源仍记在 sourceTaskId/attemptId 上，不复制成父 attempt。
-  const trusted = collectTrustedEvidence(taskRun, { taskRuns, attemptId, resolveRef: typeof access?.resolveRef === 'function' ? (ref) => access.resolveRef(ref) : null });
+  const trusted = collectTrustedEvidence(taskRun, { taskRuns, attemptId, describe: access?.describe, workspace: access?.workspace });
   const ledger = trusted.ledger;
   const allowedRefs = trusted.refs;
   const expertReviews = scopedExpertReviews(taskRun, { revision, attemptId });
@@ -728,7 +718,7 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
       evidenceSources: [], explicitAttemptInvalid: true, scopedAttemptId: attemptId };
   }
 
-  if (trusted.claimErrors?.length) {
+  if (trusted.scope === 'claim_rejected') {
     const why = trusted.claimErrors.map((e) => e.ref + '：' + e.reason).join('；');
     for (const condition of conditions) {
       verdicts.push({ id: condition.id, kind: condition.kind, verdict: VERDICT.blocked, detail: '完成申请引用了不可信证据：' + why });
@@ -742,6 +732,7 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
     };
   }
 
+  for (const error of trusted.claimErrors ?? []) unmet.push(error.reason);
   for (const condition of conditions) {
     const result = await checkMechanical(condition, {
       revision,
@@ -773,6 +764,7 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
     // 便于排查：账本里实际认了哪些尝试、拒了哪些
     ledger: { attempts: ledger.attempts.map((a) => a.attemptId), rejected: ledger.rejected },
     evidenceSources: trusted.entries,
+    ...(trusted.claimErrors?.length ? { claimErrors: trusted.claimErrors } : {}),
     scopedAttemptId: attemptId,
   };
 }

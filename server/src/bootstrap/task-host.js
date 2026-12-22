@@ -5,25 +5,49 @@
  * 这里不复制调度规则，也不替调用方挑任务。
  */
 import fs from 'node:fs';
+import path from 'node:path';
 import { createTaskRuntime } from '../tasks/task-runtime.js';
 import { resumeAdmission } from '../coordination/task-admission.js';
-import { pathFor, metaFor, idForName } from '../attachments.js';
+import { claimedArchive, sha256File } from '../attachments.js';
+import { isInside } from '../data-migration.js';
+import { config } from '../config.js';
+
+/** 只在评审时校验工作区原件。被覆盖、移走、越界或没有指纹时只让评审看存档。 */
+function reviewLocation(meta, archive, workspace, workDir) {
+  if (!workspace || !meta.relPath || !meta.sha256 || path.isAbsolute(meta.relPath)) return archive;
+  try {
+    const root = fs.realpathSync(workspace);
+    const dir = workDir ? fs.realpathSync(workDir) : root;
+    if (!isInside(dir, root)) return archive;
+    const original = fs.realpathSync(path.resolve(dir, meta.relPath));
+    if (!isInside(original, dir)) return archive;
+    const stat = fs.statSync(original);
+    if (stat.isFile() && stat.size === meta.size && sha256File(original) === meta.sha256) return meta.relPath;
+  } catch { /* 旧文件或 worktree 可能已经移除，保留登记时的内容。 */ }
+  return archive;
+}
 
 /** 真实文件验收入口：只按落盘附件 id 查，不暴露任意路径读写。 */
-export function createTaskAccess({ log = () => {} } = {}) {
+export function createTaskAccess({ workspace = config.workspace, dataDir = config.dataDir } = {}) {
+  const { pathFor, metaFor } = claimedArchive(dataDir);
   return {
+    workspace,
     async stat(ref) {
       const file = pathFor(String(ref ?? ''));
       if (!file) return { exists: false, size: 0 };
       const stat = fs.statSync(file);
       return { exists: true, size: stat.size };
     },
-    /** 仅把真实登记名/ID 解析成可信附件 ID；不是路径读写。 */
-    resolveRef(ref) {
-      const raw = String(ref ?? '').trim();
-      if (!raw) return null;
-      if (metaFor(raw)) return raw;
-      return idForName(raw);
+    /** ref 来自任务账本。只按 ID 取元数据，按名称挑选由纯逻辑完成。 */
+    describe(ref, { review = false, workDir = null } = {}) {
+      const meta = metaFor(ref);
+      if (!meta) return null;
+      const { id, name, relPath = null, mime, size, sha256 = null } = meta;
+      // 匹配时只读取名称，避免给历史候选逐条做文件系统查询。
+      const info = { id, name, relPath, mime, size, sha256 };
+      if (!review) return { ...info, get path() { return pathFor(ref); } };
+      const archive = pathFor(ref);
+      return { ...info, path: archive, reviewPath: reviewLocation(meta, archive, workspace, workDir) };
     },
     async readText(ref) {
       const file = pathFor(String(ref ?? ''));
@@ -31,7 +55,7 @@ export function createTaskAccess({ log = () => {} } = {}) {
       if (!file) throw Object.assign(new Error('文件不存在'), { code: 'B07_FILE_MISSING' });
       return { text: fs.readFileSync(file, 'utf8').slice(0, 200_000) };
     },
-    // runTest/listReceipts 未授权：机械验收按既有规则 blocked，不伪造通过。
+    // 没有 runTest/listReceipts 时交给独立评审核对真实输出，不默认通过。
   };
 }
 
@@ -90,7 +114,10 @@ export function createTaskHost({ store, runner, clock = () => Date.now(), log = 
       runner.store = store;
     }
   }
-  const access = createTaskAccess({ log });
+  const access = createTaskAccess({
+    workspace: runner?.config?.workspace ?? store.config?.workspace,
+    dataDir: store.dataDir ?? runner?.config?.dataDir,
+  });
   const runtime = createTaskRuntime({
     taskRuns,
     runner,

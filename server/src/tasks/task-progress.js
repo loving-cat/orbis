@@ -477,7 +477,6 @@ export function adaptRunOutcome({
   } else if (stop === STOP.returned && appliedCompletion) {
     phase = { kind: PHASE.apply_completion };
   } else if (stop === STOP.returned || stop === STOP.yielded) {
-
     phase = { kind: PHASE.progress };
   }
 
@@ -569,7 +568,8 @@ function numberOrNull(v) {
  * @param {string} p.botId
  * @param {number} p.at
  * @param {object} [p.usage]
- * @param {string[]} [p.artifacts]
+ * @param {string[]} [p.artifacts] 产物引用
+ * @param {string} [p.text] 本轮最后回复
  * @param {object|null} [p.phase] 模型报的阶段
  * @returns {{emit:false, reason:string}|{emit:true, event:object}}
  */
@@ -581,7 +581,7 @@ export function planAttemptEvent({
   botId,
   at,
   usage = null,
-  artifacts = [],
+  artifacts = [], text = '',
   phase = null,
   waiting = null,
   reason = '',
@@ -602,7 +602,7 @@ export function planAttemptEvent({
     botId,
     stop,
     usage,
-    artifacts,
+    artifacts, text,
     phase,
     reason: String(reason ?? '').slice(0, 300),
     at,

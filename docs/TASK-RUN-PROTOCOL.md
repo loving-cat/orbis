@@ -85,7 +85,7 @@
 ## 独立评审 / 质检回路（2.0 集群 C2）
 
 - 档位：`ORBIS_CRITIC_REVIEW` = `off` | `auto`（默认）| `all`。
-  - `auto`：机械验收全过后，只要「有未评审的 `expert` 条件」或「任务 `criticRequired: true`」就审一次；
+  - `auto`：机械验收全过后，只要有待评审的条件（含没有自动检查入口的测试和回执）或任务指定 `criticRequired: true`，就审一次；
   - `all`：所有通过机械验收的任务都审；
   - `off`：完全关闭（也不注入执行器）。
 - **零浪费**：机械验收没过（`unmet` / `blocked` 非空）时**绝不调用**评审员，先让执行者修确定性错误。
@@ -198,9 +198,13 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 
 ## 成果证据来源与专业验收（07 修正）
 
+- 受管任务申请完成时，以当次工作目录或独立 worktree 为准，核实点名文件后登记存档。每轮最多 50 个，单个不超过 100 MB，合计不超过 200 MB。拒绝空文件、越界路径和越界链接。同任务相同内容可复用附件，别名只关联当轮已登记的附件，不额外发送聊天消息。`send_image` 成功发出的附件也计入对应执行会话的交付。
+- 保留完成申请原文，按编号、相对路径、文件名、文字中提到的文件名依次选取。绝对路径先核实工作目录。多个同名候选优先最近一次执行，同一执行中的同级匹配都保留。明确写错目录不能由别处的同名文件代替。未登记文件写入 `unmet`，正常说明文字走原有默认验收。已有交付却一直不申请验收时，续行前检查停滞上限并说明缺项。
+- 仅申请完成的当轮保存 `attempt.result.text`，最多 8000 字，截断注明。重复结算不比较或改写正文。列表、推送及详情均不带此字段。原会话简报按相邻任务比较，换目标或范围时重新提供完整简报。
+- 评审清单来自验收选中的 `evidenceSources`。原件仍在执行目录且指纹一致时给相对路径，否则给存档路径。评审保留全部条件、说明、交付物及输出要求，优先缩短黑板和清单。没有交付文件或任务带 `source` 时同时核对本轮交付正文。历史任务没有正文时仍可读取。
 - 默认验收的白名单不再只取本任务当前 attempt：共用可信解析会读取本任务当前/历史已登记产物，以及**通过持久 parentTaskId/parentRevision 真实关联且已完成**的子任务账本。每条候选保留 sourceTaskId/sourceRevision/attemptId 来源，仍按当前版本目标条件重新 stat/read；旧版本或子任务产物不会复制成父 attempt，也不会直接改写 evidence.revision。
 - 读不到文件必须走失败/阻塞通道：生产 createTaskAccess.readText 对缺失文件抛错；markdown/text 格式读取失败是 blocked，不会把“文件不存在”当正文通过。
-- expert 条件是专业判断而非机械证明：负责人受管验收回合可用 task_expert_review 记录 conditionId/任务/版本/判断/依据/来源；机械验收消费同任务、同版本、同条件的记录，没有记录仍是 needsReview，普通完成文本不能放行。runTest/listReceipts 未配置时对应条件保持 blocked。
+- expert 条件是专业判断而非机械证明：负责人受管验收回合可用 task_expert_review 记录 conditionId/任务/版本/判断/依据/来源；机械验收消费同任务、同版本、同条件的记录，没有记录仍是 needsReview，普通完成文本不能放行。没有自动检查入口的条件按下文处理。
 - 改版命令冻结信封包含 deferNotify；自然 task_revise 先入本轮请求队列，等当前主控理解轮释放后再启动新尝试，不抢会话、不白扣失败尝试。命令应用事实保留原 envelope，同一请求重试可回放。
 
 ## 初次交接恢复（07 修正）
@@ -214,7 +218,7 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 
 ## 07 支持边界（如实）
 
-- 默认 access 只提供 stat/readText；runTest、listReceipts 未配置时，test/receipt 条件按既有规则 blocked，不会假装通过；需要时由宿主显式注入对应入口。
+- 默认 access 提供 stat、readText 和 describe。缺少 runTest 或 listReceipts 时，对应 test 或 receipt 条件进入 `needs_review`，评审须核对本次真实测试输出或回执。缺证据退回并说明缺项。已配置入口的检查仍以机械结果为准，失败或抛错不得改走评审放行。
 - 专业验收由负责人受管验收回合的 task_expert_review 记录驱动；机械条件与专业判断分开，普通完成文本不能替代专业判断。未记录的 expert 条件保持 needsReview。
 - 可信候选的旧版本/子交付只在当前目标条件重新 stat/read 通过后使用；不把旧 evidence.revision 改写为新版本，不伪造父 attempt，不因改版自动放宽负责人写权限或恒真 verify。
 - 真实公网 relay/TLS、真实手机现场、原生安装包/窗口关闭仍未测；relay 结论只覆盖现有代码的合成 loopback 与 Flutter 帧解码组合。

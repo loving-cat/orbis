@@ -36,7 +36,7 @@ import { createClaimAdmission } from './task-claim-admission.js';
 import { decideRecovery, RECOVERY_STAGE } from './task-recovery.js';
 import { LEAD_PHASE, buildLeadPrompt, buildMemberPrompt, buildDeliverySummary, continuationNote } from './task-prompts.js';
 import {
-  CRITIC_MODE, MAX_CRITIC_REWORKS, buildCriticPrompt, criticTargetKeyOf, latestSettledAttempt,
+  CRITIC_MODE, MAX_CRITIC_REWORKS, buildCriticPrompt, retainCriticReviews, criticTargetKeyOf, latestSettledAttempt,
   pendingExpertConditions, resolveCriticMode, shouldRunCritic,
 } from './task-critic.js';
 import { readBrandEnv } from '../brand.js';
@@ -1440,10 +1440,7 @@ export function createTaskSupervisor({
             await block(taskRunId, verdict.why);
             return { status: 'blocked', why: verdict.code };
           }
-          const resumeAt = clock() + YIELD_RESUME_MS;
-          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
-          setTimer(resumeAt, taskRunId);
-          return { status: 'yielded', why: '执行段让出，已安排续行' };
+          return scheduleContinuation(taskRunId, '执行段让出，已安排续行', 'yielded');
         }
       }
       const afterProgress = progressSignature(afterRun);
@@ -1468,10 +1465,7 @@ export function createTaskSupervisor({
             await block(taskRunId, verdict.why);
             return { status: 'blocked', why: verdict.code };
           }
-          const resumeAt = clock() + YIELD_RESUME_MS;
-          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
-          setTimer(resumeAt, taskRunId);
-          return { status: 'ok', why: '这一段有实际改动，安排接着推进' };
+          return scheduleContinuation(taskRunId, '这一段有实际改动，安排接着推进');
         }
         // ★ 否则**明确停下**，不能返回一个「等待」了事。
         //
@@ -1493,10 +1487,7 @@ export function createTaskSupervisor({
         if (hasPlan) {
           // ★ 只列了计划也必须续推：不排下一跳，负责人就永远停在「计划已登记」，
           //   成员一个都不会被叫醒（实测：任务静死，用户以为它挂住了）。
-          const resumeAt = clock() + YIELD_RESUME_MS;
-          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
-          setTimer(resumeAt, taskRunId);
-          return { status: 'ok', why: '已登记分工计划' };
+          return scheduleContinuation(taskRunId, '已登记分工计划');
         }
 
         // ★ 已经交付过产物，就不该按「没有产出」阻塞。
@@ -1507,16 +1498,18 @@ export function createTaskSupervisor({
         //   但他的交付早就在那儿了，任务却被判失败：
         //   用户原话「我都不知道是完成了还是失败了」。
         //
-        //   有交付物时正确做法是**去验收**，而不是判它没干活。
+        //   仍需负责人申请验收。无进展时沿用本轮已经累计的停滞计数。
         const delivered = (afterRun.progress?.evidence ?? []).some((e) => e.kind === 'artifact');
         if (delivered) {
-          // 已有交付 → 让下一轮走验收，而不是继续催它"再产出点东西"。
-          // 不伪造事件、不改状态：只把它排回队列，由 planNextAction
-          // 按「有交付 → 验收」的自然路径推进。
-          const resumeAt = clock() + YIELD_RESUME_MS;
-          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
-          setTimer(resumeAt, taskRunId);
-          return { status: 'ok', why: '已有交付，安排验收' };
+          const verdict = stallVerdict(afterRun);
+          if (verdict) {
+            const rounds = verdict.code === 'yield_stall' ? afterRun.stall.rounds : afterRun.stall.milestoneRounds;
+            const missing = (afterRun.progress?.unmet ?? []).join('；');
+            await block(taskRunId, '已经有交付文件，但连续 ' + rounds + ' 轮没有申请验收'
+              + (missing ? '。还缺：' + missing : '。请核对交付并申请验收。'));
+            return { status: 'blocked', why: verdict.code };
+          }
+          return scheduleContinuation(taskRunId, '已有交付，等待负责人申请验收');
         }
 
         // ★ 刚从暂停/阻塞里恢复的那一轮，不该因「这一轮没产出」被判死。
@@ -1533,16 +1526,10 @@ export function createTaskSupervisor({
           (a) => a.state === 'settled' && (a.result?.stop === 'returned' || a.result?.stop === 'yielded'),
         );
         if (hasInterrupted && !executedNow) {
-          const resumeAt = clock() + YIELD_RESUME_MS;
-          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
-          setTimer(resumeAt, taskRunId);
-          return { status: 'ok', why: '检测到被中断的执行，允许重新开始' };
+          return scheduleContinuation(taskRunId, '检测到被中断的执行，允许重新开始');
         }
         if (hasInterrupted && ledger.filter((a) => a.state === 'settled').length <= 1) {
-          const resumeAt = clock() + YIELD_RESUME_MS;
-          await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
-          setTimer(resumeAt, taskRunId);
-          return { status: 'ok', why: '中断后首次推进，允许重新开始' };
+          return scheduleContinuation(taskRunId, '中断后首次推进，允许重新开始');
         }
         const reason = '负责人这一轮没有产出可核验的交付（没有建子任务、没有登记文件，也没有完成申请）';
         await block(taskRunId, reason);
@@ -1573,6 +1560,13 @@ export function createTaskSupervisor({
     setTimer(resumeAt, taskRunId);
     log('步数用尽，让出后 ' + YIELD_RESUME_MS + 'ms 继续', taskRunId);
     return { status: 'yielded', why: '步数上限，已安排续行' };
+  }
+
+  async function scheduleContinuation(taskRunId, why, status = 'ok') {
+    const resumeAt = clock() + YIELD_RESUME_MS;
+    await patch(taskRunId, { nextAction: null, retryAt: resumeAt });
+    setTimer(resumeAt, taskRunId);
+    return { status, why };
   }
 
   function terminal(run) {
@@ -2226,12 +2220,13 @@ export function createTaskSupervisor({
     const revision = taskRun.revision;
     const targetKey = criticTargetKeyOf(taskRun);
     const attemptId = latestSettledAttempt(taskRun)?.attemptId ?? null;
-    const prompt = buildCriticPrompt({
-      taskRun, verification, blackboard: rootRunOf(taskRun)?.blackboard ?? null,
-    });
-
     let result = null;
     try {
+      const reviewPaths = (verification.evidenceSources ?? []).map(({ ref }) =>
+        access?.describe?.(ref, { review: true, workDir: taskRun.worktree?.worktreePath })?.reviewPath ?? null);
+      const prompt = buildCriticPrompt({
+        taskRun, verification, reviewPaths, blackboard: rootRunOf(taskRun)?.blackboard ?? null,
+      });
       result = await criticReview({ taskRun, verification, prompt, attemptId, targetKey });
     } catch (err) {
       result = { status: 'error', code: 'threw', why: String(err?.message ?? err) };
@@ -2394,7 +2389,7 @@ export function createTaskSupervisor({
         const prev = cur.criticState ?? {};
         return {
           ...cur,
-          expertReviews: reviews.slice(-200),
+          expertReviews: retainCriticReviews(reviews, cur, attemptId),
           criticState: {
             ...prev,
             lastTargetKey: targetKey,
@@ -2446,7 +2441,7 @@ export function createTaskSupervisor({
         const prev = cur.criticState ?? {};
         return {
           ...cur,
-          expertReviews: reviews.slice(-200),
+          expertReviews: retainCriticReviews(reviews, cur, attemptId),
           criticState: {
             ...prev,
             lastTargetKey: targetKey,

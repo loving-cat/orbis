@@ -149,6 +149,7 @@ export function buildAttemptEvent(raw, { taskRunId, attemptId, botId, revision, 
     usage: raw.usage ?? null,
     artifacts: raw.artifacts ?? [],
     phase: adapted.phase,
+    text: raw.text,
     waiting: adapted.waiting,
     // ★ reason 要透传：归约器把 result.reason 存进账本，
     //   这正是用户看到的那句「为什么失败」。漏了它只剩一个 stop=failed。

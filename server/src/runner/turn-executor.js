@@ -16,7 +16,8 @@ import { extractContinuation, shouldContinueAfterSlice, wantsAskFirst, wrapUpPro
 import { stripPassMarkers, hasPassMarker } from '../pass-marker.js';
 import { scheduleRunSettled } from './run-settled.js';
 import { readBrandEnv } from '../brand.js';
-import { readForModel, saveFromPath } from '../attachments.js';
+import { readForModel } from '../attachments.js';
+import { turnAttachmentSaver } from './claimed-artifacts.js';
 import { createAbortRace, withTimeout } from '../session-refresh.js';
 import { mergeBorrowedAttachments } from './sent-attachments.js';
 import { RunUsage, RunTiming } from '../run-stats.js';
@@ -153,7 +154,7 @@ async function runWithLease(
   const newApproval = () => firstNewApproval({ runner, roomId, botId, approvalsAtStart });
   const reportWaiting = (kind) => reportWaitingOf(reports, kind);
   const withAttempt = createAttemptBuilder({
-    runner, managed, reports, roomId, botId, approvalsAtStart, isDelivered: () => delivered,
+    runner, managed, reports, roomId, botId, workDir, approvalsAtStart, isDelivered: () => delivered,
   });
 
   const capMs = runner.store.groupLimits().turnMaxMs;
@@ -655,13 +656,12 @@ async function runWithLease(
 
   unsubscribe = entry.session.subscribe(onEvent);
   entry.unsubscribe = unsubscribe;
-
-  beforeFiles = null;
-  afterFiles = null; // 这一段结束时 = 续段基线（滚动，不重复记账；changes() 本来就要拍一次）
+  const fileRoot = isManaged && workDir ? workDir : runner.config.workspace;
+  const save = turnAttachmentSaver(isManaged, fileRoot, roomId);
   changes = () => {
     if (!beforeFiles) return null;
     try {
-      afterFiles = snapshotWorkspace(runner.config.workspace);
+      afterFiles = snapshotWorkspace(fileRoot); // 这一段结束时的快照也是下一段的基线
       const diff = diffSnapshots(beforeFiles, afterFiles);
       return diff.total ? summarizeChanges(diff) : null;
     } catch {
@@ -688,11 +688,11 @@ async function runWithLease(
       const img = readForModel(id);
       if (img) images.push(img);
     }
-    const beforeImages = runner.config.autoAttachImages ? snapshotImages(runner.config.workspace) : null;
+    const beforeImages = runner.config.autoAttachImages ? snapshotImages(fileRoot) : null;
     const watchChanges = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
     // ★ 续段沿用上一段开跑前的快照（执行器回传 beforeFiles）：每段从零算，
     //   「改了 0 个文件」会被推进器当成卡住。
-    beforeFiles = beforeFilesSnapshot ?? (watchChanges ? snapshotWorkspace(runner.config.workspace) : null);
+    beforeFiles = (isManaged && workDir ? null : beforeFilesSnapshot) ?? (watchChanges ? snapshotWorkspace(fileRoot) : null);
     checkCancelled();
 
     const remainingMs = deadline ? Math.max(1, deadline - Date.now()) : 0;
@@ -956,8 +956,8 @@ async function runWithLease(
     // ★ 这一轮已经用 send_image 手动发过的文件不再自动带（Mac 实机 UX-2）
     const sentFiles = entry?.sentFiles instanceof Set ? entry.sentFiles : null;
     const produced = beforeImages
-      ? collectNewImages(runner.config.workspace, beforeImages, {
-          save: saveFromPath,
+      ? collectNewImages(fileRoot, beforeImages, {
+          save,
           excludePaths: sentFiles,
           onError: (err) => log('自动附图失败：', err?.message || err),
         })
@@ -967,9 +967,9 @@ async function runWithLease(
       // ★ 去重与覆盖：内容没变就不再挂第二份，改了用新的覆盖旧的
       //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
       try {
-        produced.push(...collectDedupedArtifacts({ root: runner.config.workspace, before: beforeFiles,
+        produced.push(...collectDedupedArtifacts({ root: fileRoot, before: beforeFiles,
           excludePaths: sentFiles, roomMessages: runner.store.listMessages(roomId, { limit: 200 }),
-          save: saveFromPath, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
+          save, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
       } catch (err) { log('自动带产物失败：', err?.message || err); }
     }
 
@@ -1098,7 +1098,7 @@ async function runWithLease(
       work: { files: Number(changed?.total ?? 0), tools: toolCalls },
       ...(passMarked ? { passMarked: true } : {}),
     }, {
-      usage: meter.snapshot(), artifacts: artifactPathsOf(replyAttachments),
+      usage: meter.snapshot(), artifacts: artifactPathsOf(collectedArtifacts), execMode: entry.execMode,
       stepCapHit: stepCapHit || sliceYield, needsApproval: newApproval(),
     });
   } catch (err) {

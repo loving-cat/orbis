@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { createClaimedArchive } from './claimed-archive.js';
+export { sha256File } from './claimed-archive.js';
 import { readJson, writeJsonAtomic, log } from './util.js';
 
 const DIR = path.join(config.dataDir, 'uploads');
@@ -188,6 +190,21 @@ export function saveFromPath(
     relPath,
     supersedes,
   });
+}
+
+/** 新增点名交付沿用聊天附件格式。默认目录和聊天共用内存索引，不能互相覆盖。 */
+export function claimedArchive(dataDir = config.dataDir) {
+  const shared = { metaFor, pathFor };
+  if (path.resolve(dataDir) === path.resolve(config.dataDir)) {
+    shared.store = meta => {
+      index[meta.id] = meta;
+      try { persist(); } catch (err) { delete index[meta.id]; throw err; }
+    };
+  }
+  return createClaimedArchive({ dataDir, shared, describe(name) {
+    const mime = normalizeMime(name);
+    return { mime, kind: kindFor(mime), ext: EXT_BY_MIME[mime] ?? path.extname(name) };
+  } });
 }
 
 export function metaFor(id) {

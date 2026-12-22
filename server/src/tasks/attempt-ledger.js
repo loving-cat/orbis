@@ -32,12 +32,8 @@
  * 3. **在途记录的目标版本与任务自洽。** 在途的必须是当前版本；
  *    作废/已结算的保留它自己的原版本（改目标后旧结果仍能归档）。
  */
-import {
-  REJECT,
-  reject,
-  ok,
-  PHASE,
-} from './task-contract.js';
+import { REJECT, reject, ok, PHASE } from './task-contract.js';
+import { deliveryFields } from './task-attempt.js';
 
 const isId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
 const isTime = (v) => Number.isFinite(v) && v > 0;
@@ -282,6 +278,7 @@ export function settleAttempt(attempts, attempt, { at = 0 } = {}) {
       phaseKind: attempt.phase?.kind ?? null,
       // 正式完成申请的选择事实与结果一起持久；普通 progress 不落选择。
       completionSelection: normalizeCompletionSelection(attempt.phase),
+      ...deliveryFields(attempt),
       reason: attempt.reason ?? '',
     },
   };

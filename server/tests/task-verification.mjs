@@ -68,7 +68,7 @@ function makeAttempt({ attemptId = 'att_1', taskRunId = 'tr_v1', revision = 1, s
     result: {
       status: 'returned',
       artifacts,
-      ...(phase ? { completionSelection: phase.selection, phase } : {}),
+      ...(phase ? { completionSelection: phase.selection, phaseKind: phase.kind } : {}),
     },
   };
 }
@@ -192,7 +192,7 @@ await test('5. kind=format 同时校验 format(json) + requiredFields + mustCont
   assert.equal(missingFieldRes.verdicts[0].verdict, VERDICT.failed);
 });
 
-await test('6. ★ 完成申请引用不在可信账本池中的产物 → 全部条件判 blocked（claimErrors）', async () => {
+await test('6. ★ 完成申请引用不在可信账本池中的文件 → 返还具体缺项，不把条件全部判 blocked', async () => {
   const run = makeRun({
     verification: [{ id: 'c_art', kind: 'artifact', description: '有产物', required: true }],
     attempts: [
@@ -201,21 +201,15 @@ await test('6. ★ 完成申请引用不在可信账本池中的产物 → 全�
         artifacts: ['real.md'],
         phase: {
           kind: 'apply_completion',
-          selection: { present: true, refs: ['fake-unregistered.md'] },
+          selection: ['fake-unregistered.md'],
         },
       }),
     ],
   });
-  // 让 latestCompletionAttempt 认出 apply_completion：需 result.phase='apply_completion' 且 completionSelection
-  run.attempts[0].result = {
-    status: 'returned',
-    artifacts: ['real.md'],
-    phaseKind: 'apply_completion',
-    completionSelection: { present: true, refs: ['fake-unregistered.md'] },
-  };
   const res = await verifyTaskRun(run, { access: makeFsAccess({ 'real.md': 'hi', 'fake-unregistered.md': 'fake' }) });
   assert.equal(res.passed, false);
-  assert.equal(res.verdicts[0].verdict, VERDICT.blocked);
+  assert.equal(res.blocked.length, 0);
+  assert.match(res.unmet[0], /fake-unregistered\.md.*没有登记.*100 MB/);
   assert.ok(res.claimErrors?.length >= 1);
 });
 
@@ -255,6 +249,179 @@ await test('9. revalidateEvidenceForRevision 将旧版本证据标记为 pending
   assert.equal(out.evidence[0].verdict, 'pending');
   assert.equal(out.evidence[0].staleForRevision, true);
   assert.equal(out.evidence[1].verdict, 'passed');
+});
+
+await test('10. 未登记文件与有效文件混合时保留有效项，不让旧产物兜底放行', async () => {
+  const selection = ['报告完成', 'real.md', 'missing.md'];
+  const run = makeRun({
+    verification: [{ id: 'art', kind: 'artifact', description: '有产物' }],
+    attempts: [makeAttempt({ artifacts: ['real.md'], phase: { kind: 'apply_completion', selection } })],
+  });
+  const res = await verifyTaskRun(run, { access: makeFsAccess({ 'real.md': 'ok' }) });
+  assert.equal(res.passed, false);
+  assert.equal(res.verdicts[0].verdict, VERDICT.passed);
+  assert.equal(res.blocked.length, 0);
+  assert.deepEqual(res.evidenceSources.map(e => e.ref), ['real.md']);
+  assert.equal(res.unmet.length, 1);
+  assert.match(res.unmet[0], /missing\.md/);
+  assert.deepEqual(run.attempts[0].result.completionSelection, selection);
+});
+
+await test('11. 缺检查入口时 test / receipt 经评审复核，跨尝试、跨任务的复核不能放行', async () => {
+  const verification = [
+    { id: 't1', kind: 'test', description: '有测试输出' },
+    { id: 'r1', kind: 'receipt', description: '有回执', spec: { count: 2 } },
+  ];
+  const run = makeRun({ verification, attempts: [makeAttempt()] });
+  const review = { taskRunId: run.id, revision: run.revision, source: 'critic_review',
+    attemptId: 'att_1', verdict: 'passed', note: '已核对原始输出' };
+  run.expertReviews = [
+    { ...review, conditionId: 't1', attemptId: 'old' },
+    { ...review, conditionId: 'r1', taskRunId: 'other' },
+  ];
+  const check = () => verifyTaskRun(run, { access: makeFsAccess() });
+  const pending = await check();
+  assert.equal(pending.passed, false);
+  assert.deepEqual(pending.needsReview.map(v => v.id), ['t1', 'r1']);
+  assert.deepEqual(pending.blocked, []);
+  run.expertReviews.push({ ...review, conditionId: 't1', verdict: 'failed', note: '请补测试输出' });
+  assert.match((await check()).unmet[0], /请补测试输出/);
+  run.expertReviews.push(...verification.map(c => ({ ...review, conditionId: c.id })));
+  const passed = await check();
+  assert.equal(passed.passed, true);
+  assert.deepEqual(passed.verdicts.map(x => x.source), ['critic_review', 'critic_review']);
+});
+
+await test('11a. test / receipt 降级只接受本次已结算执行的独立复核，原 expert 保留版本内判断', async () => {
+  const { registerAttempt, settleAttempt } = await import(src('tasks/attempt-ledger.js'));
+  const verification = ['test', 'receipt', 'expert'].map(kind => ({ id: kind, kind, description: '核对交付' }));
+  const run = makeRun({ verification });
+  const review = { taskRunId: run.id, revision: run.revision, source: 'critic_review', verdict: 'passed', note: '已核对' };
+  const old = { taskRunId: run.id, revision: run.revision, attemptId: 'prev', botId: 'worker', startedAt: 1 };
+  const current = { ...old, attemptId: 'next', startedAt: 3 };
+  const check = async (extra, expected, attemptId = null) => {
+    run.expertReviews = verification.map(({ id }) => id === 'expert'
+      ? { ...review, source: 'lead_review', conditionId: id, attemptId: old.attemptId }
+      : { ...review, conditionId: id, ...extra });
+    const result = await verifyTaskRun(run, { access: makeFsAccess(), attemptId });
+    assert.deepEqual(result.needsReview.map(item => item.id), expected, JSON.stringify(extra));
+    assert.equal(result.passed, !expected.length);
+  };
+  const settle = (entry) => {
+    const pending = registerAttempt(run.attempts, entry);
+    assert.equal(pending.ok, true);
+    const done = settleAttempt(pending.attempts, { ...entry, stop: 'returned', phase: { kind: 'apply_completion' } },
+      { at: entry.startedAt + 1 });
+    assert.equal(done.ok, true);
+    run.attempts = done.attempts;
+  };
+  const missing = ['test', 'receipt'];
+  await check({ attemptId: old.attemptId }, missing);
+  settle(old);
+  await check({ attemptId: old.attemptId }, []);
+  settle(current);
+  await check({}, missing);
+  await check({ attemptId: old.attemptId }, missing);
+  await check({ attemptId: current.attemptId, source: 'lead_review' }, missing);
+  await check({ attemptId: current.attemptId, revision: 2 }, missing);
+  await check({ attemptId: current.attemptId, taskRunId: 'foreign' }, missing);
+  await check({ attemptId: current.attemptId }, []);
+  await check({ attemptId: old.attemptId }, [], old.attemptId);
+});
+
+await test('12. 真实入口失败不降级，评审记录不能代替机械检查', async () => {
+  const verification = [
+    { id: 't1', kind: 'test', description: '运行测试', spec: { id: 'unit' } },
+    { id: 'r1', kind: 'receipt', description: '校验回执' },
+  ];
+  const expertReviews = verification.map(c => ({ taskRunId: 'tr_v1', revision: 1, conditionId: c.id, verdict: 'passed' }));
+  const run = makeRun({ verification, attempts: [makeAttempt()], expertReviews });
+  const throwing = () => { throw new Error('失败'); };
+  const errors = await verifyTaskRun(run, { access: { runTest: throwing, listReceipts: throwing } });
+  assert.equal(errors.blocked.length, 2);
+  const bad = await verifyTaskRun(run, { access: {
+    runTest: () => ({ passed: false }),
+    listReceipts: () => ({ receipts: [{ id: 'rx', source: 'runtime', status: 'confirmed', taskRunId: 'other', revision: 1, attemptId: 'att_1' }] }),
+  } });
+  assert.equal(bad.passed, false);
+  assert.equal(bad.verdicts[0].verdict, VERDICT.failed);
+  assert.notEqual(bad.verdicts[1].verdict, VERDICT.passed);
+  assert.equal(bad.needsReview.length, 0);
+  const good = await verifyTaskRun(makeRun({ verification, attempts: [makeAttempt()] }), { access: {
+    runTest: spec => ({ passed: spec.id === 'unit' }),
+    listReceipts: () => ({ receipts: [{ id: 'rx', source: 'runtime', status: 'confirmed', taskRunId: run.id, revision: 1, attemptId: 'att_1' }] }),
+  } });
+  assert.equal(good.passed, true);
+});
+
+await test('13. 完成选择字段损坏不退回默认选择', async () => {
+  const run = makeRun({
+    verification: [{ id: 'a', kind: 'artifact', description: '有文件' }],
+    attempts: [makeAttempt({ artifacts: ['real.md'], phase: { kind: 'apply_completion', selection: { refs: ['real.md'] } } })],
+  });
+  const res = await verifyTaskRun(run, { access: makeFsAccess({ 'real.md': 'ok' }) });
+  assert.equal(res.passed, false);
+  assert.equal(res.blocked.length, 1);
+  assert.equal(res.evidenceSources.length, 0);
+});
+
+await test('14. 真实附件只在当前任务查重名，评审用工作目录中内容一致的文件，否则只用存档', async () => {
+  const { saveBuffer } = await import(src('attachments.js'));
+  const { createTaskAccess } = await import(src('bootstrap/task-host.js'));
+  const workspace = process.env.ORBIS_WORKSPACE;
+  const access = createTaskAccess({ workspace });
+  const relPath = 'out/report.md';
+  const opts = { name: 'report.md', relPath };
+  const ref = saveBuffer(Buffer.from('this task'), opts).id;
+  saveBuffer(Buffer.from('another task'), opts);
+  const run = makeRun({
+    verification: [{ id: 'a', kind: 'artifact', description: '有文件' }],
+    attempts: [makeAttempt({ artifacts: [ref], phase: { kind: 'apply_completion', selection: ['report.md'] } })],
+  });
+  const res = await verifyTaskRun(run, { access });
+  assert.equal(res.passed, true);
+  assert.deepEqual(res.evidenceSources.map(e => e.ref), [ref]);
+  const file = path.join(workspace, relPath);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const { path: archive, sha256 } = access.describe(ref);
+  assert.ok(path.isAbsolute(archive) && sha256);
+  const reviewPath = (workDir) => access.describe(ref, { review: true, workDir }).reviewPath;
+  assert.equal(reviewPath(), archive);
+  fs.writeFileSync(file, 'this task');
+  assert.equal(reviewPath(), relPath);
+  fs.writeFileSync(file, 'different');
+  assert.equal(reviewPath(), archive);
+  const worktree = path.join(workspace, 'tree');
+  fs.mkdirSync(path.join(worktree, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(worktree, relPath), 'this task');
+  assert.equal(reviewPath(worktree), relPath);
+  assert.equal(fs.readFileSync(archive, 'utf8'), 'this task');
+  const alternate = path.join(fixture, 'outside');
+  fs.mkdirSync(alternate);
+  fs.writeFileSync(path.join(alternate, 'report.md'), 'this task');
+  fs.renameSync(path.dirname(file), path.join(workspace, 'original'));
+  fs.symlinkSync(alternate, path.dirname(file), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(reviewPath(), archive, '即使内容相同也不能把越界链接交给评审员打开');
+});
+
+await test('独立 SDK 数据根中的点名文件可经新宿主重读，同名文件不写到默认目录', async () => {
+  const { createTaskAccess } = await import(src('bootstrap/task-host.js'));
+  const { claimedArchive, sha256File, metaFor } = await import(src('attachments.js'));
+  const dataDir = path.join(fixture, 'sdk-root');
+  const workspace = process.env.ORBIS_WORKSPACE;
+  const original = path.join(workspace, 'sdk-output.txt');
+  fs.writeFileSync(original, 'isolated file');
+  const access = createTaskAccess({ dataDir, workspace });
+  const { id } = claimedArchive(dataDir).saveClaimedFile(original, {
+    relPath: 'sdk-output.txt', size: fs.statSync(original).size, sha256: sha256File(original),
+  });
+  assert.equal(metaFor(id), null);
+  assert.equal(access.describe(id, { review: true }).reviewPath, 'sdk-output.txt');
+  fs.unlinkSync(original);
+  const fresh = createTaskAccess({ dataDir, workspace });
+  assert.equal(fresh.describe(id, { review: true }).reviewPath, fresh.describe(id).path);
+  assert.equal((await fresh.readText(id)).text, 'isolated file');
+  assert.equal(createTaskAccess({ dataDir: path.join(fixture, 'other-root'), workspace }).describe(id), null);
 });
 
 const failed = results.filter((r) => !r.ok);

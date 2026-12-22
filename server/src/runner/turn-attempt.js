@@ -1,8 +1,8 @@
 /**
  * 一轮执行的「受管尝试」适配层：把执行结果翻译成推进器认识的 attempt 事件。
  *
- * 从 `turn-executor` 抽出来的原因：执行器行预算贴着上限，而这一段是**独立、
- * 纯翻译**的活儿 —— 输入是这一轮的事实（ok/超时/步数上限/空回复/产物/用量），
+ * 执行器只提供本轮事实（ok/超时/步数上限/空回复/产物/用量）。
+ * 适配层核对等待状态，补登记完成申请里点名的文件，
  * 输出是 `{ stop, managed.context, attemptEvent }`。执行器只保留一个 `withAttempt(...)`
  * 调用点，不关心事件该怎么拼。
  *
@@ -14,6 +14,7 @@
  *      唯一的状态真源，两边各算一份就会出现「执行器说完成、推进器说失败」。
  */
 import { MANAGED, adaptRunOutcome, planAttemptEvent } from '../tasks/task-progress.js';
+import { registerClaimedArtifacts } from './claimed-artifacts.js';
 
 /**
  * 取本轮新出现的第一条待审批 id（老审批不算「这一轮在等」）。
@@ -65,11 +66,12 @@ export function reportWaiting(reports, kind) {
  * @param {string} p.roomId
  * @param {string} p.botId
  * @param {Set<string>} p.approvalsAtStart
+ * @param {string|null} [p.workDir] 本次执行的工作目录
  * @param {() => number} p.now 时间戳（注入时钟，便于单测）
  * @param {() => boolean} [p.isDelivered] 这一轮的提示是否已交给会话（受管群轮据此推进群聊游标）
  * @returns {(payload:object, facts?:object)=>object}
  */
-export function createAttemptBuilder({ runner, managed, reports, roomId, botId, approvalsAtStart, now = Date.now, isDelivered = null }) {
+export function createAttemptBuilder({ runner, managed, reports, roomId, botId, workDir = null, approvalsAtStart, now = Date.now, isDelivered = null }) {
   const isManaged = managed.kind === MANAGED.managed;
   const waitingOf = (kind) => reportWaiting(reports, kind);
   const newApproval = () => firstNewApproval({ runner, roomId, botId, approvalsAtStart });
@@ -92,7 +94,9 @@ export function createAttemptBuilder({ runner, managed, reports, roomId, botId, 
       report: reports?.latest() ?? null,
     });
 
+    registerClaimedArtifacts({ runner, context: managed.context, roomId, botId, workDir, mode: facts.execMode, adapted });
     const plan = planAttemptEvent({
+      text: payload.text,
       stop: adapted.stop,
       context: managed.context,
       revision: managed.context.revision,

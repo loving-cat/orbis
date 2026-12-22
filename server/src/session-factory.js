@@ -557,7 +557,7 @@ export function createSessionBuilder({
     );
     return {
       session,
-      bot,
+      bot, execMode,
       configurationCurrent: () => roleKey ===
         roleConfigurationKey(store.getRoom(roomId), applyBotOverride(store.getBot(botId), store.botOverride(botId)))
         // ★ MCP 挂载状态也是"这份会话够不够新"的一部分：

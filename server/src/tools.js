@@ -1411,7 +1411,7 @@ export function buildCommonTools({
         const full = insideWorkspace(inputPath, toolConfig);
         if (!full) return fail('只能发工作目录里的文件');
         try {
-          const { meta } = runner.sendImage({ roomId, botId, filePath: full, caption });
+          const { meta } = runner.sendImage({ roomId, botId, filePath: full, caption, laneKey, workDir });
           return ok(`已发给用户：${meta.name}（${meta.kind}，${Math.round(meta.size / 1024)}KB）`, {
             attachmentId: meta.id,
           });

@@ -28,7 +28,8 @@ import { PRIORITY, RunSlots } from './run-slots.js';
 import { ModelHealth } from './model-health.js';
 import { defaultMenuSlug, logMenu, menuSlugs, resolveMenu } from './model-menu.js';
 import { attachmentBlock } from './extract.js';
-import { inboxPath, metaFor, normalizeAttachmentPath, saveFromPath } from './attachments.js';
+import { inboxPath, metaFor, normalizeAttachmentPath } from './attachments.js';
+import { turnAttachmentSaver } from './runner/claimed-artifacts.js';
 import { recordSentAttachment } from './runner/sent-attachments.js';
 import { RunStats } from './run-stats.js';
 import { log } from './util.js';
@@ -597,15 +598,14 @@ export class PiRunner {
     return this.__buildInput(clean, files, { roomId });
   }
 
-  sendImage({ roomId, botId, filePath, caption }) {
+  sendImage({ roomId, botId, filePath, caption, laneKey, workDir }) {
     const bot = this.store.getBot(botId);
-    const meta = saveFromPath(filePath);
-    recordSentAttachment(this.sessions.get(`${roomId}:${botId}`), filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
+    const entry = this.sessions.get(laneKey ?? `${roomId}:${botId}`);
+    const meta = turnAttachmentSaver(entry?.managedContext, workDir || this.config.workspace, roomId)(filePath);
+    recordSentAttachment(entry, filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
     const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
     const msg = this.store.appendMessage({
-      roomId,
-      authorType: 'bot',
-      authorId: botId,
+      roomId, authorType: 'bot', authorId: botId,
       authorName: bot?.name ?? botId,
       authorEmoji: bot?.emoji,
       text: caption ?? '',
