@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { parentPort, workerData, Worker } from 'node:worker_threads';
 import { contains, copyDirectory, plainPath, stagePackage } from './install.js';
 import { rejectExtension } from './manifest.js';
+import { renameWithRetry } from '../util.js';
 
 const JOB = 'orbis-package-io-v1';
 const SAFE_ENV = ['SYSTEMROOT', 'WINDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE'];
@@ -58,6 +59,6 @@ export function retireTree(parent, target) {
   if (!fs.lstatSync(target, { throwIfNoEntry: false })) return Promise.resolve();
   if (!contains(fs.realpathSync.native(parent), plainPath(target))) rejectExtension('目录越界');
   const dest = path.join(parent, '.cleanup-' + randomUUID());
-  fs.renameSync(target, dest);
+  renameWithRetry(target, dest);
   return fs.promises.rm(dest, { force: true, recursive: true, maxRetries: 3 }).catch(() => {});
 }

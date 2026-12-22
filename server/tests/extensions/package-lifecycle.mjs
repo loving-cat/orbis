@@ -322,3 +322,43 @@ await test('更新前的备份逐个文件写实到磁盘，只读文件也能�
   assert.equal(fs.statSync(path.join(target, inner)).mode & 0o200, 0);
   for (const dir of [source, target]) fs.chmodSync(path.join(dir, inner), 0o644);
 });
+
+await test('临时目录一时清不掉，不能把已经完成的安装、更新和卸载说成失败', async t => {
+  const f = fixture();
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.basename(to).startsWith('.cleanup-')) throw Object.assign(Error('目录被占用'), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  assert.equal((await f.registry.install(f.make('1.0.0'), { enabled: true })).version, '1.0.0');
+  assert.equal((await f.registry.install(f.make('2.0.0', 2))).version, '2.0.0');
+  const wrapped = path.join(f.dir, 'wrapped');
+  fs.mkdirSync(wrapped);
+  fs.renameSync(f.make('3.0.0', 2), path.join(wrapped, 'kit'));
+  assert.equal((await f.registry.install(wrapped)).version, '3.0.0', '包外多一层文件夹时，安装后会剩下空的临时目录');
+  assert.deepEqual(await f.registry.uninstall(f.id), { id: f.id, ok: true });
+  assert.equal(f.registry.get(f.id), null);
+  await f.registry.close();
+});
+
+await test('还原数据时目录被占用不到一秒，等它放开再还原，不用重启 Orbis', async t => {
+  const f = fixture();
+  await f.registry.install(f.make('1.0.0'), { enabled: true });
+  fs.writeFileSync(f.state, 'old');
+  f.onStart(cfg => {
+    if (cfg.version !== '2.0.0') return;
+    fs.writeFileSync(f.state, 'half');
+    throw Error('启动失败');
+  });
+  const rename = fs.renameSync;
+  let busy = 6;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to.endsWith('-failed') && busy-- > 0) throw Object.assign(Error('目录被占用'), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  await assert.rejects(f.registry.install(f.make('2.0.0', 2)));
+  assert.equal(f.registry.get(f.id).error, undefined);
+  assert.equal(f.registry.resolve(f.id).version, '1.0.0');
+  assert.equal(fs.readFileSync(f.state, 'utf8'), 'old');
+  await f.registry.close();
+});

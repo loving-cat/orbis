@@ -46,8 +46,10 @@ export function createExtensionRegistry({
   const blocked = new Set();
   let staging = Promise.resolve();
   const cleaning = new Set();
+  // 清不掉只是多占空间，不能把做完的安装、更新或卸载说成失败，也不能盖过真正的错误。剩下的下次启动再清。
   const removeChild = (folder, target) => {
-    const done = retireTree(folder, target);
+    let done;
+    try { done = retireTree(folder, target); } catch { return; }
     cleaning.add(done);
     done.finally(() => cleaning.delete(done));
   };
@@ -244,17 +246,19 @@ export function createExtensionRegistry({
   }
 
   function restore(snapshot, original, folder) {
+    // 刚写过的数据常被杀毒软件占着。最多等 1.3 秒，还不放开才停下来，请用户重启后再还原。
+    const move = (from, to) => renameWithRetry(from, to, { attempts: 8 });
     const parked = snapshot + '-failed';
     realDir(snapshot);
     const kept = fs.lstatSync(original, { throwIfNoEntry: false });
     if (kept) {
       realDir(original);
       removeChild(folder, parked);
-      renameWithRetry(original, parked);
+      move(original, parked);
     }
-    try { renameWithRetry(snapshot, original); }
-    catch (err) { if (kept) renameWithRetry(parked, original); throw err; }
-    try { removeChild(folder, parked); } catch { /* 已还原，清理留给下次启动。 */ }
+    try { move(snapshot, original); }
+    catch (err) { if (kept) move(parked, original); throw err; }
+    removeChild(folder, parked);
   }
 
   /** 上次更新途中断电。记录还是旧版，说明新版没有启动成功，但可能已经改过数据，用更新前的副本换回来。 */
@@ -268,7 +272,7 @@ export function createExtensionRegistry({
     }
     for (const name of names) {
       if (name === saved || !/^\.(?:copying|rollback)-/.test(name)) continue;
-      try { removeChild(folder, path.join(folder, name)); } catch { /* 旧记录不能妨碍已恢复的版本。 */ }
+      removeChild(folder, path.join(folder, name));
     }
   }
 
@@ -324,9 +328,7 @@ export function createExtensionRegistry({
     }
     checkEngine(id);
     if (upgrading) pruneVersions(next, packageHome(id));
-    if (snapshot) {
-      try { removeChild(packageHome(id), snapshot); } catch { /* 清理失败只保留旧副本。 */ }
-    }
+    if (snapshot) removeChild(packageHome(id), snapshot);
     notify(id);
     return get(id);
   }
@@ -373,7 +375,7 @@ export function createExtensionRegistry({
           const failed = path.join(packages(), '.failed-' + id + '-' + randomUUID());
           renameWithRetry(home, failed);
           renameWithRetry(damaged, home);
-          try { removeChild(packages(), failed); } catch { /* 清理不能盖过原始错误。 */ }
+          removeChild(packages(), failed);
         } else if (!old) removeChild(packages(), home);
         else removeChild(home, destination);
         throw err;
