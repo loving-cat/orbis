@@ -1,6 +1,6 @@
 # Orbis 扩展协议 v1
 
-> **状态：评审稿，未开始实现。** 写扩展的人照它开发，写核心的人照它实现。
+> **第 3 步交审稿。** 已有宿主、扩展回连接口、受控动作和作者 SDK。扩展中心、图形批准卡、示例包与开发命令属于第 4 步。
 > 2.2 的整体安排见 [SPEC-2.2.md](SPEC-2.2.md)。
 
 扩展是一个文件夹：一份清单，加一段 Node 程序。装进 Orbis 后，它作为独立进程运行，能做三件事：
@@ -11,7 +11,30 @@
 
 核心不给它三样东西：模型密钥，批准自己动作的权力，修改现有 Bot 人设、记忆和会话的接口。
 
-[通道](#channels) · [包和清单](#manifest) · [权限](#permissions) · [生命周期](#lifecycle) · [工具](#tools) · [接口](#api) · [任务](#tasks) · [对外动作](#actions) · [隐藏工具](#hooks) · [作者 SDK](#sdk) · [兼容](#versioning) · [v1 不做](#later)
+[管理入口](#management) · [通道](#channels) · [包和清单](#manifest) · [权限](#permissions) · [生命周期](#lifecycle) · [工具](#tools) · [接口](#api) · [任务](#tasks) · [对外动作](#actions) · [隐藏工具](#hooks) · [作者 SDK](#sdk) · [兼容](#versioning) · [v1 不做](#later)
+
+<a id="management"></a>
+
+## 接入与验收
+
+当前开发树仍使用已发布的 2.1.5 版本号。版本约束校验取本机实际版本。下面的 2.2.0 清单示例要求新版核心，联调时应把测试清单的最低版本设为实际兼容的版本。已发布的 2.1.5 安装包不包含扩展宿主。
+
+主服务在就绪后启动已启用的扩展。没有启用扩展时不打开回连端口，普通聊天提示和工具保持原样。只读查询和管理操作都要经过现有设备鉴权。所有变更请求使用原有的 JSON、客户端标识和单次 `mcp` 用途凭据。未提供通道标记、本机令牌和固定令牌按本机通道处理，不能冒充手机确认。
+
+| 主服务请求 | 用户操作与结果 |
+|---|---|
+| `GET /api/extensions`、`GET /api/extensions/:id` | 获取清单、版本、工具体积、运行状态、脱敏日志和已填写密钥名称。返回 `{extensions}` 或 `{extension}` |
+| `POST /api/extensions/install` | 本机从绝对路径 `source` 安装文件夹或 ZIP。用相同 ID 的新版本更新，权限或工具等变化需显式传入 `confirm: true` |
+| `PATCH /api/extensions/:id` | 本机设置 `settings`、`botIds`、`rooms`、`maxOpen` 和 `enabled`。不传密钥保留原值，传 null 清除 |
+| `POST /api/extensions/:id/enable`、`POST /api/extensions/:id/disable` | 只有本机能够启用。配对手机也能停用 |
+| `DELETE /api/extensions/:id` | 本机卸载包，保留业务数据和动作记录 |
+| `GET /api/extensions/:id/actions` | 列表返回 `{actions}`。可传 `open=1` |
+| `GET /api/extensions/:id/actions/:actionId` | 查看冻结的动作详情。追加 `/files/:index` 下载编号从 0 开始的审批副本，禁止内联执行 |
+| `POST /api/extensions/:id/actions/:actionId/decide` | 传入 `decision`。批准、拒绝分别用 `approve` 和 `deny`。人工核对时用 `done` 或 `not_done`。仅限手机时须由已配对设备经 device 通道确认 |
+
+扩展进程仅能通过本次启动的回连 URL 访问第 6 节接口，不使用上表的管理凭据。启动函数可查询既有记录和报告状态，只有完成握手与安装登记后才允许提交或取消。任务详情只复制本扩展获准的验收文件，核心不向扩展返回原件位置。动作记录和审批附件按授权版本隔离，换版或变更授权后不得沿用旧批准执行其他内容。
+
+扩展包中的依赖由作者随包提供。ZIP 支持普通单卷的 STORE 与 DEFLATE，不接收 ZIP64、加密、多卷、路径冲突或链接。权限模型只约束正常遵守协议的代码，启用前需审阅扩展来源和权限。动作执行超时后旧进程须退出，重启仅核对未决结果，未确认前不重复外发。
 
 <a id="channels"></a>
 
@@ -370,6 +393,8 @@ defineExtension({
 - 访问外网自动走用户的代理设置，回连核心始终直连。
 - 发布时尽量把 `key` 带给平台，核对时才查得到。
 - `check` 拿不准就返回 `unknown`。平台上暂时查不到，不等于没发出。
+
+以下命令属于第 4 步的开发工具规划，当前尚未提供。
 
 | 开发命令 | 作用 |
 |---|---|

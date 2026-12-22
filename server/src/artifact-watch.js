@@ -60,7 +60,7 @@ export function collectArtifacts(root, before, opts = {}) {
    */
   const tagKind = (list, kind) => list.map((f) => ({ ...f, kind }));
   const candidates = [...tagKind(diff.added, 'added'), ...tagKind(diff.modified, 'modified')]
-    .filter((f) => ARTIFACT_EXT.test(f.path))
+    .filter((f) => ARTIFACT_EXT.test(f.path) && !f.path.toLowerCase().split('/').includes('_extensions'))
     .filter((f) => !SKIP_PREFIX.some((prefix) => f.path.startsWith(prefix)))
     .filter((f) => f.size > 0 && f.size <= maxFileBytes)
     // 这一轮已经用 send_image 手动发过的文件不再自动带一遍（Mac 实机 UX-2）

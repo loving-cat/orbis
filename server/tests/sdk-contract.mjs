@@ -91,7 +91,7 @@ async function collectContract() {
   };
 
   const stability = await import('../src/sdk/stability.js');
-  for (const spec of ['orbis-agent', 'orbis-agent/sdk', 'orbis-agent/client', 'orbis-agent/capabilities']) {
+  for (const spec of ['orbis-agent', 'orbis-agent/sdk', 'orbis-agent/client', 'orbis-agent/extension', 'orbis-agent/capabilities']) {
     const mod = await import(spec);
     contract.entries[spec] = exportShape(mod, stability);
   }

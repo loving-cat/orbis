@@ -20,8 +20,9 @@ import { bus as defaultBus } from './bus.js';
 import { loadHooks, applyHooks } from './hooks.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, MUTATING_TOOLS, isSecurityConfigCall, isJarvisApprovalCall, CHIEF_ONLY_TOOLS, needsSecondFactor } from './role-tools.js';
 import { buildConfirmation, checkConfirmation, confirmChannelNotice, digestOf } from './confirm.js';
-import { isExternalMcpTool, externalApprovalSummary, mcpAccessSignature } from './mcp-access.js';
-import { mcpApprovalSummary } from './mcp-approval-summary.js';
+import { isExternalMcpTool, mcpAccessSignature } from './mcp-access.js';
+import { summarizeToolCall } from './tool-approval-summary.js';
+export { summarizeToolCall };
 
 // ★ 工具级“只给主控”的执行边界兜底（工具集之外的第二道）。
 //   为什么执行边界还要再判一次：会话是按 roomId:botId 缓存复用的，能不能重建
@@ -126,7 +127,6 @@ function secondFactorTargetOf(tool, input = {}) {
 }
 
 /** 执行命令的工具名 */
-const SHELL_TOOLS = new Set(['bash', 'powershell']);
 
 /**
  * 能"往 shell 里塞命令"的全部工具。
@@ -142,30 +142,6 @@ const SHELL_LIKE = new Set(['bash', 'powershell', 'run_background', 'write_stdin
 
 /** ask 档要批准的工具，与 role-tools 的名单是同一份 */
 const MUTATING = new Set(MUTATING_TOOLS);
-
-/** 把一次调用压成一句人话，给审批卡片看 */
-export function summarizeToolCall(tool, input = {}, mcpOpts = null) {
-  if (isExternalMcpTool(tool)) {
-    // ★ 审批卡要能看到"它要干什么"，但不能泄漏凭据。
-    //   原来这里只回一句"调用外部工具 mcp__x__y"，用户等于盲批；
-    //   直接把 input 贴上去又会让模型传进来的 key/token 落进审批记录。
-    //   见 mcp-approval-summary.js：结构保留、值按凭据特征打码。
-    const detail = mcpApprovalSummary(input, mcpOpts ?? {});
-    return `${externalApprovalSummary(tool)}｜${detail}`;
-  }
-  const pick = (k) => (typeof input?.[k] === 'string' ? input[k] : '');
-  if (SHELL_TOOLS.has(tool) || tool === 'run_background') {
-    return pick('command') || pick('cmd') || '(命令)';
-  }
-  if (tool === 'write') {
-    const body = pick('content');
-    return `${pick('path') || '(文件)'}${body ? `（写 ${body.length} 字）` : ''}`;
-  }
-  if (tool === 'edit') return pick('path') || '(文件)';
-  if (tool === 'write_stdin') return `${pick('shell_id')} ← ${pick('chars')}`;
-  if (tool === 'kill_shell') return pick('shell_id') || '(进程)';
-  return JSON.stringify(input ?? {}).slice(0, 200);
-}
 
 /** 同一次调用（工具 + 入参）的指纹：批准一次只放行同一个动作 */
 export function approvalHash(tool, input, scope = null) {
@@ -227,7 +203,7 @@ function mcpServerSecretKeys(tool, st = defaultStore) {
 
 export function createPolicyExtension({
   roomId, bot, onBlocked = () => {}, managedContextOf = null, grantGate = null,
-  talkLane = false, isSummaryTurn = null,
+  talkLane = false, isSummaryTurn = null, extensionTools = null,
   config: scopedConfig = null,
   store: scopedStore = null,
   bus: scopedBus = null,
@@ -289,7 +265,11 @@ export function createPolicyExtension({
         const currentBot = store.getBot(bot?.id) ?? bot;
 
         // ★ 只读：默认拒绝。审批授权、命令白名单和会话里残留的工具都不能放行。
-        const readonlyReason = readonlyBlockReason(policy, tool);
+        const extension = extensionTools?.describe(tool);
+        if (tool?.startsWith('ext__') && (!extension || talkLane || isSummaryTurn?.())) {
+          return { block: true, reason: '当前会话没有此扩展工具的使用权' };
+        }
+        const readonlyReason = extension?.effect === 'read' ? null : readonlyBlockReason(policy, tool);
         if (readonlyReason) return { block: true, reason: readonlyReason };
 
         // ★ 只给主控的工具，执行边界再兜一次（CHIEF_ONLY_TOOLS）。
@@ -581,17 +561,21 @@ export function createPolicyExtension({
           };
         }
 
+        // 扩展写入逐次批准。主控沿用既有宿主规则，对外动作仍需通过独立台账。
+        const extensionWrite = extension?.effect === 'write' && policy.dangerous === 'ask';
+        if (extensionWrite && isJarvisHost && !jarvisNeedsApproval) extensionTools.grant(event);
         // ---- 第三档：每一次"会动手"的调用都要用户点批准 ----
         if (
           isJarvisHost
             ? jarvisNeedsApproval
-            : (securityConfig ||
+            : (securityConfig || extensionWrite ||
                externalMcp ||
                shellWithMcp ||
                (policy.dangerous === 'ask' && (MUTATING.has(tool) || isExternalMcpTool(tool))))
         ) {
-          const capabilityRevision = isExternalMcpTool(tool)
-            ? mcpAccessSignature(currentBot, store.mcpLibrary()) : null;
+          const capabilityRevision = extension
+            ? 'extension:' + extension.id + ':' + extension.revision
+            : isExternalMcpTool(tool) ? mcpAccessSignature(currentBot, store.mcpLibrary()) : null;
           const managed = typeof managedContextOf === 'function' ? managedContextOf() : null;
           // 用户批准过"本次任务" → 这个 bot 在这个会话里有一段时间不用逐条点。
           //
@@ -607,7 +591,7 @@ export function createPolicyExtension({
           //     · securityConfig  改策略/挂 MCP —— 改的是防线本身
           //     · externalMcp     外部工具 —— 每次调用的实际效果都可能完全不同
           //     · shellWithMcp    bot 挂了 MCP 时的 shell —— 可以用它绕过 MCP 管控
-          if (!securityConfig && !externalMcp && !shellWithMcp && !jarvisNeedsApproval && !managed &&
+          if (!extension && !securityConfig && !externalMcp && !shellWithMcp && !jarvisNeedsApproval && !managed &&
               store.hasApprovalGrant({ roomId, botId: bot?.id ?? null, capabilityRevision })) return undefined;
           const scope = capabilityRevision ? { roomId, botId: bot?.id ?? null, capabilityRevision } : null;
           const hash = approvalHash(tool, event?.input, scope);
@@ -615,7 +599,10 @@ export function createPolicyExtension({
           if (store.takeApproved(hash, {
             taskRunId: managed?.taskRunId ?? null,
             taskRevision: managed?.revision ?? null,
-          })) return undefined;
+          })) {
+            if (extensionWrite) extensionTools.grant(event);
+            return undefined;
+          }
 
           const existing = store.findPendingApproval({
             roomId,
@@ -638,7 +625,7 @@ export function createPolicyExtension({
           const mcpOpts = isExternalMcpTool(tool)
             ? { secretKeys: mcpServerSecretKeys(tool, store) }
             : null;
-          const summary = summarizeToolCall(tool, event?.input, mcpOpts);
+          const summary = extension?.label ?? summarizeToolCall(tool, event?.input, mcpOpts);
           const approval = store.createApproval({
             roomId,
             botId: bot?.id ?? null,
@@ -650,7 +637,7 @@ export function createPolicyExtension({
             attemptId: managed?.attemptId ?? null,
             // MCP 也记一份**脱敏后**的入参：原来这里是 null，
             // 事后想查"当时到底批了什么"什么都看不到。
-            input: isExternalMcpTool(tool)
+            input: extension || isExternalMcpTool(tool)
               ? { __masked: summary }
               : event?.input ?? null,
             hash,

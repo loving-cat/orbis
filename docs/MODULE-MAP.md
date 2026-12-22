@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（329 个文件）
+### 服务端 `server/src`（348 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -21,6 +21,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/attachments.js` | 附件（图片/文件）存取 |
 | `server/src/audit-query.js` | 授权审计的**检索**（纯逻辑：不读盘、不改状态、不依赖 store） |
 | `server/src/automations.js` | 定时任务：到点把一句话交给它，让它在那个会话里跑一轮 |
+| `server/src/bootstrap/server-connections.js` | 服务端的凭据初始化和已下线 MCP 预设清理 |
 | `server/src/bootstrap/task-host.js` | 生产任务宿主装配：一个 TaskRuntime + 默认验收 access + 恢复/关闭生命周期 |
 | `server/src/bootstrap/task-lifetime.js` | 绑定运行实例的任务写入和会话生命周期 |
 | `server/src/brand.js` | Orbis 品牌常量与统一环境变量读取助手 |
@@ -79,6 +80,21 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ego-browser.js` | ego-browser 集成：让 bot 能驱动用户的 ego lite 浏览器 |
 | `server/src/escalation.js` | (无文件头说明) |
 | `server/src/exec-mode.js` | 执行模式（规格 §8）的**运行时归属**：这个会话现在实际处于哪种模式 |
+| `server/src/extension-sdk/bootstrap.js` | 扩展启动垫片 |
+| `server/src/extension-sdk/index.js` | 开发者入口 |
+| `server/src/extensions/action-contract.js` | 对外动作的输入、回执与时序 |
+| `server/src/extensions/action-ledger.js` | 每个扩展一条串行的对外动作队列 |
+| `server/src/extensions/action-storage.js` | 一个动作一个不可复用的目录 |
+| `server/src/extensions/api.js` | 扩展回连 |
+| `server/src/extensions/host.js` | 每个启用的扩展一个 MCP 进程 |
+| `server/src/extensions/install.js` | 本地扩展包的暂存和校验 |
+| `server/src/extensions/manifest.js` | 扩展清单和权限参数的纯校验 |
+| `server/src/extensions/mcp-wire.js` | 扩展 MCP 传输层 |
+| `server/src/extensions/registry.js` | 本机扩展的已安装版本、授权、配置和升级事务 |
+| `server/src/extensions/routes.js` | 主服务的用户操作 |
+| `server/src/extensions/runtime.js` | 单一服务实例的扩展装配 |
+| `server/src/extensions/settings.js` | 扩展配置与实际路径权限 |
+| `server/src/extensions/tool-bindings.js` | 已分配扩展到会话工具的适配 |
 | `server/src/extract-pool.js` | 附件解析线程池（SPEC-PERF-V1 §6.2） |
 | `server/src/extract-worker.js` | 附件解析 worker（SPEC-PERF-V1 §6.2） |
 | `server/src/extract.js` | 文件正文提取：把 PDF / Excel / Word / HTML / CSV / MD ... 变成模型能读的文本 |
@@ -98,6 +114,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/headless-browser.js` | **无头浏览器**：调研用（规格 `spec-intent-and-habits-v1.md` §1 的"后台"那一档） |
 | `server/src/hooks.js` | 工具调用前的钩子：可以**改写入参**或**直接拦下** |
 | `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
+| `server/src/http-body.js` | 主服务的有界 JSON 输入，供旧接口和扩展管理路由共用 |
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
@@ -255,6 +272,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/session-loader.js` | 建会话时交给 pi 资源加载器的默认参数：扩展、扩展黑名单、附加系统提示与资源开关 |
 | `server/src/session-pool.js` | 会话池的**收尾动作**：释放一个会话条目、按条件作废、LRU 驱逐、全部释放 |
 | `server/src/session-refresh.js` | 按配置变化标记会话 |
+| `server/src/session-roster.js` | 团队花名册快照（只给主控，建会话时生成一次） |
 | `server/src/shell-policy.js` | 命令级策略：把「部门规矩」从"给不给 bash"细化到"哪些命令不许跑" |
 | `server/src/shells.js` | 后台进程注册表 |
 | `server/src/site-draft.js` | 站点接入草稿：主控抓完页面后**先把结论摊给用户看**，确认了才真入库 |
@@ -329,6 +347,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-worktree.js` | Worktree 生命周期执行层：准备 / 合入 / 清理 / 扫尾 |
 | `server/src/team-delegation-route.js` | 团队成员派活路由与校验（从 `tools.js` 拆出：共享校验 + 主控汇总登记 + 团队群直达） |
 | `server/src/tls.js` | 自己签一张证书 —— 局域网里没有可信 CA，HTTPS 只能这么来 |
+| `server/src/tool-approval-summary.js` | 审批卡摘要 |
 | `server/src/tools.js` | bot 的工具集 |
 | `server/src/transcript-budget.js` | 把一段群聊记录裁到指定的**字符预算**内（纯函数，无 IO） |
 | `server/src/turn-continuation.js` | 回合收尾判定（纯函数，无 IO）：这一轮是「真的做完 / 真的需要用户」， |

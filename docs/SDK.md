@@ -216,6 +216,10 @@ if (view.state === 'completed') console.log(view.result.summary);
 
 远程方法均为异步。取消前由客户端读取任务版本，复用控制命令接口。服务端报错沿用 `E_HTTP`，可读 `error.details.serverCode`、`error.details.status` 和 `error.details.payload.retryable`。字段、阶段和兼容约定见[任务协议](TASK-RUN-PROTOCOL.md#task-service)。
 
+### 独立进程中的业务扩展
+
+在扩展包入口从 `orbis-agent/extension` 导入 `defineExtension`。Orbis 启动扩展时提供这个入口。每次工具调用从 `ctx.caller` 读取宿主绑定的 Bot、会话和任务，使用 `ctx.signal` 响应取消。任务和动作通过 `ctx.tasks`、`ctx.actions` 操作。只有核心收到用户批准后才会调用对应动作的执行器。安装、配置、超时和恢复约定见[扩展协议 v1](EXTENSION-PROTOCOL.md)。
+
 ## 四、扩展能力（单一事实源）
 
 新增内置工具或高风险能力时：

@@ -9,11 +9,11 @@ import { PiRunner } from './pi-runner.js';
 import { startPairing, lanAddresses } from './pairing.js';
 import { createHttpServer } from './http.js';
 import { createSiteRuntime } from './site-runtime.js';
-import { loadOrCreateKey } from './secrets.js';
+import { prepareServerConnections } from './bootstrap/server-connections.js';
 import { issueLocalToken, clearLocalToken } from './local-token.js';
 import { stopDesktopHelper } from './desktop-helper-win.js';
 import { stopMacDesktopHelper } from './desktop-helper-mac.js';
-import { markRetiredPresets } from './mcp-presets.js';
+import { createExtensionRuntime } from './extensions/runtime.js';
 import { attachWs } from './ws.js';
 import { log } from './util.js';
 import { backupState, holdStartup } from './state-recovery.js';
@@ -230,27 +230,8 @@ async function main() {
     console.log(`  配对码 ${code}   网页版 ${pairing.snapshot().url}/pair`);
   };
 
-  // 站点口令的加密密钥：只在本机数据目录，权限 0600，不进仓库。
-  // 没有它就只能存明文 —— 所以这一步失败要显式告警，不能静默降级。
-  try {
-    store.useSecretsKey(loadOrCreateKey(config.dataDir));
-  } catch (err) {
-    log(`⚠️ 无法初始化口令加密（${err?.message ?? err}）—— 站点口令将无法安全保存`);
-  }
-
-  // ★ 内置 MCP 预设已全部下线（首批不内置任何逆向 MCP）。
-  //
-  //   这里只做**清理**：把早期版本登记进用户库、带 presetId 的旧条目
-  //   标成"已下线"并强制不启用。不自动删（用户可能填过自己的 env/凭据），
-  //   也不报错（升级不该因为一个不存在的预设起不来）。
-  try {
-    const { retired } = markRetiredPresets(store);
-    if (retired.length) {
-      log(`📦 已下线内置 MCP 预设（保持未启用）：${retired.join('、')}`);
-    }
-  } catch (err) {
-    log('⚠️ 下线预设清理失败（继续启动）：', err?.message || err);
-  }
+  prepareServerConnections({ store, config, log });
+  runner.extensions = createExtensionRuntime({ store, runner, taskHost });
 
   // 外部 Web 系统的传输层：管 token、转发查询。给工具和 HTTP 接口共用一份。
   const sites = createSiteRuntime({ log });
@@ -436,6 +417,9 @@ async function main() {
       // 双播：一次给两个包（orbis.host + pibot.host），1.7 的 App 靠后者
       announcement: () => buildAnnouncements({ pairing: !config.staticToken, tls: tlsInfo }),
     });
+    // API/WS 就绪后再允许扩展回连。扩展独立启动失败不阻断旧会话。
+    try { await runner.extensions.start(); }
+    catch { log('扩展启动失败，其他服务保持可用'); }
     // API/WS 就绪后做一次持久恢复；失败如实记录，不阻断旧聊天。
     try {
       const recovered = await taskHost.recover();
@@ -454,6 +438,7 @@ async function main() {
     pairing?.stop();
     discovery?.close?.();
     try { tlsServer?.close(); } catch {}
+    const extensionsClosed = runner.extensions.close();
     runner.grantGate.stop();
     scheduler.stop();
     clearInterval(housekeeping);
@@ -483,6 +468,7 @@ async function main() {
         new Promise((resolve) => setTimeout(resolve, 1000)),
       ]);
     } catch { /* 收不掉也照常退出 */ }
+    await extensionsClosed;
     taskHost.dispose();
     runner.disposeAll();
     store.saveNow();

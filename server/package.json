@@ -18,6 +18,10 @@
       "types": "./types/sdk/client.d.ts",
       "default": "./src/sdk/client.js"
     },
+    "./extension": {
+      "types": "./types/extension-sdk/index.d.ts",
+      "default": "./src/extension-sdk/index.js"
+    },
     "./capabilities": {
       "types": "./types/capabilities.d.ts",
       "default": "./src/capabilities.js"

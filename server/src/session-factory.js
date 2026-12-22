@@ -46,6 +46,7 @@ import { withRequestPrivacy } from './privacy-runtime.js';
 import { buildPrivateLoginTool } from './private-login-tool.js';
 // 会话历史净化扩展搬到 session-loader.js；这里原样转出（既有测试从工厂导入它）
 export { DSML_CONTEXT_EXTENSION } from './session-loader.js';
+import { buildTeamRosterSnapshot } from './session-roster.js';
 import { mcpSectionForPrompt } from './mcp-hook.js';
 import { capabilityGuideForPrompt } from './mcp-capability.js';
 import { log } from './util.js';
@@ -84,39 +85,6 @@ export function pickModelAndThinking({
  * @param {()=>string} deps.modelLabel
  * @param {object} [deps.sessionApi] 会话SDK适配器，默认使用生产实现。
  */
-/**
- * 团队花名册快照（只给主控，建会话时生成一次）。
- *
- * 格式刻意**紧凑单行**：`- 广告投放组：甲、乙、丙（负责人 甲）`。
- * 最多 30 行 —— 系统提示是提示词缓存的前缀，塞太长既贵又容易把别的规矩挤掉。
- *
- * @param {object} store
- * @returns {string}
- */
-function buildTeamRosterSnapshot(store) {
-  try {
-    const rooms = (store.listRooms?.() ?? []).filter((r) => r && r.kind === 'group');
-    if (!rooms.length) return '';
-    const lines = rooms.slice(0, 30).map((room) => {
-      const members = (room.botIds ?? [])
-        .map((id) => store.getBot(id))
-        .filter(Boolean)
-        .map((bot) => bot.name || bot.id);
-      const lead = room.leadBotId ? store.getBot(room.leadBotId)?.name ?? '' : '';
-      const head = room.name || room.id;
-      const list = members.length ? members.join('、') : '（暂无成员）';
-      return `- ${head}：${list}${lead ? `（负责人 ${lead}）` : ''}`;
-    });
-    return [
-      '【建会话时的团队快照】',
-      ...lines,
-      '（这是建会话时的快照，最新以 list_bots / list_departments 为准）',
-    ].join(String.fromCharCode(10));
-  } catch {
-    return '';
-  }
-}
-
 /**
  * 建会话的工厂：按房间/bot 组装模型、工具、扩展与资源加载器。
  *
@@ -342,7 +310,12 @@ export function createSessionBuilder({
           // 塞一个写工具，就是绕开了策略层
           ...extraCustomTools,
         ], { room, bot, policy });
+    const extensionTools = runner.extensions?.bind({
+      roomId, botId, isChief, isolated: isolatedLane,
+      managed: () => runner.currentTaskContext?.(roomId, botId, laneKey),
+    });
     const customTools = roleCustomTools;
+    if (extensionTools) customTools.push(...extensionTools.tools);
     // 角色能力与行为策略共同决定内置工具；旁路 Talk 仅保留只读查阅能力。
     const rawBaseTools = toolsForRole({
       isChief, isDeptLead, chiefTools: config.chiefTools, leadTools: config.leadTools,
@@ -394,7 +367,7 @@ export function createSessionBuilder({
       policy: effectivePolicy,
       // MCP 清单只给主控：它要知道有哪些能力可以派给成员。
       mcpLines: !isolatedLane && isChief
-        ? [mcpSectionForPrompt({ store }), capabilityGuideForPrompt(store.mcpLibrary())]
+        ? [mcpSectionForPrompt({ store }), capabilityGuideForPrompt(store.mcpLibrary()), extensionTools?.guide]
             .filter(Boolean)
             .join('\n\n')
         : '',
@@ -476,7 +449,7 @@ export function createSessionBuilder({
     const loaderDefaults = buildLoaderDefaults({
       cwd: effectiveWorkDir, agentDir: getAgentDir(), roomId, botId, bot, runner, execMode,
       sandboxedShell: shellTools.length > 0, isolatedLane, isDeptLead, effectivePolicy,
-      config, store, bus, laneKey, appendSystemPrompt: criticAppendPrompt,
+      config, store, bus, laneKey, extensionTools, appendSystemPrompt: criticAppendPrompt,
     });
 
     const resourceLoader = typeof resourceLoaderFactory === 'function'
@@ -563,7 +536,7 @@ export function createSessionBuilder({
         // ★ MCP 挂载状态也是"这份会话够不够新"的一部分：
         //   会话建好后用户才给 Bot 挂上 MCP → 这版会话里没有沙箱命令工具，
         //   再复用它就是「有外部能力却没沙箱」。判成过期，让它重建。
-        && initialHasMcp === hasMcpNow(),
+        && initialHasMcp === hasMcpNow() && (extensionTools?.current() ?? !runner.extensions),
     };
   };
 }

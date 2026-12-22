@@ -40,6 +40,12 @@
 /** 网关动作名（与 grants.js 的 ACTION 对齐，便于统一记账）。 */
 export const ADMIN_ROUTE_TABLE = Object.freeze([
   // ---- defense：改防线本身 ----
+  { method: 'POST', path: '/api/extensions/install', level: 'defense', action: 'mcp.add', nonce: 'mcp', label: '安装或更新扩展' },
+  { method: 'PATCH', path: '/api/extensions/:id', level: 'defense', action: 'mcp.add', nonce: 'mcp', label: '扩展配置与分配' },
+  { method: 'DELETE', path: '/api/extensions/:id', level: 'defense', action: 'mcp.add', nonce: 'mcp', label: '卸载扩展' },
+  { method: 'POST', path: '/api/extensions/:id/enable', level: 'defense', action: 'mcp.add', nonce: 'mcp', label: '启用扩展' },
+  { method: 'POST', path: '/api/extensions/:id/disable', level: 'defense', action: 'mcp.add', nonce: 'mcp', label: '停用扩展' },
+  { method: 'POST', path: '/api/extensions/:id/actions/:action/decide', level: 'data', action: 'net.send', nonce: 'mcp', label: '扩展动作审批或核对' },
   { method: 'PATCH', path: '/api/policy', level: 'defense', action: 'policy.change', nonce: 'policy', label: '改部门规矩' },
   { method: 'PUT', path: '/api/hooks', level: 'defense', action: 'policy.change', nonce: 'hooks', label: '改工具钩子' },
   // 桌面设置里有个"信任合成输入源"的开关：开了等于允许 bot 在

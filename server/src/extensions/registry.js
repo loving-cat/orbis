@@ -1,0 +1,302 @@
+/**
+ * 本机扩展的已安装版本、授权、配置和升级事务。安装不运行脚本，启动只经宿主回调。
+ * 一个扩展的写入顺序串行，握手失败会恢复之前的版本、受管数据和权限。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { VERSION } from '../version.js';
+import { loadOrCreateKey } from '../secrets.js';
+import { writeJsonAtomic, renameWithRetry } from '../util.js';
+import { authorizationChanged, isExtensionId, record, rejectExtension } from './manifest.js';
+import { contains, copyDirectory, manifestAt, realDir, removeChild, stagePackage } from './install.js';
+import { nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
+
+const RECORD = 'registry.json';
+
+function readRecord(directory) {
+  const file = path.join(directory, RECORD);
+  if (!fs.lstatSync(file).isFile()) rejectExtension('扩展记录不可用', 'E_STATE');
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!record(raw)) rejectExtension('扩展记录不可用', 'E_STATE');
+  return raw;
+}
+
+function safeError(err) {
+  if (err?.status && typeof err?.code === 'string' && err.code.startsWith('E_')) throw err;
+  rejectExtension('扩展文件或配置无法访问，请检查目录和权限', 'E_INTERNAL');
+}
+
+export function createExtensionRegistry({
+  dataDir, workspace, version = VERSION, secretsKey,
+  start = async () => {}, stop = async () => {}, onChange = () => {},
+}) {
+  const records = new Map();
+  const running = new Map();
+  const errors = new Map();
+  const pending = new Map();
+  let ready = false;
+  let closed = false;
+  let packageRoot;
+
+  function packages() {
+    return realDir(path.join(dataDir, 'extensions'), true);
+  }
+
+  function roots() {
+    const home = realDir(dataDir, true);
+    const work = realDir(workspace, true);
+    if (contains(work, home)) rejectExtension('工作目录不能包含 Orbis 数据目录', 'E_PERMISSION');
+    return {
+      dataDir: home, workspace: work,
+      get secretsKey() {
+        if (secretsKey === undefined) secretsKey = loadOrCreateKey(home);
+        return secretsKey;
+      },
+    };
+  }
+
+  function packageHome(id, create = false) {
+    if (!isExtensionId(id)) rejectExtension('扩展 id 无效');
+    return realDir(path.join(packages(), id), create);
+  }
+
+  function versionPath(id, value) {
+    if (typeof value !== 'string' || !/^\d[\da-z.+-]{0,99}$/i.test(value)) rejectExtension('扩展版本无效');
+    return path.join(packageHome(id), value);
+  }
+
+  function loadedItem(id, raw) {
+    const folder = realDir(versionPath(id, raw.version));
+    const checked = validateRecord(raw, manifestAt(folder, version));
+    if (checked.id !== id) rejectExtension('扩展目录与清单不符', 'E_STATE');
+    return checked;
+  }
+
+  function load() {
+    if (ready) return;
+    if (!fs.lstatSync(path.join(dataDir, 'extensions'), { throwIfNoEntry: false })) {
+      ready = true;
+      return;
+    }
+    packageRoot = packages();
+    for (const id of fs.readdirSync(packageRoot)) {
+      if (!isExtensionId(id)) continue;
+      try {
+        const folder = packageHome(id);
+        const raw = readRecord(folder);
+        const entry = loadedItem(id, raw);
+        if (raw.previous) entry.previous = loadedItem(id, raw.previous);
+        records.set(id, entry);
+      } catch {
+        // 不加载无法核实的代码，也不覆盖原来的配置或中止其他扩展。
+        errors.set(id, '扩展清单、版本或安装记录无法核实，请检查安装包');
+      }
+    }
+    ready = true;
+  }
+
+  function get(id) {
+    load();
+    const item = records.get(id);
+    return item ? { ...publicEntry(item), ...(errors.has(id) ? { error: errors.get(id) } : {}) } : null;
+  }
+
+  function list() {
+    load();
+    return [...records.keys()].sort().map(get);
+  }
+
+  function runtime(item) {
+    const folder = realDir(versionPath(item.id, item.version));
+    validateRecord(item, manifestAt(folder, version));
+    return runtimeEntry(item, roots(), folder);
+  }
+
+  function resolve(id) {
+    load();
+    if (running.has(id)) return running.get(id);
+    const item = records.get(id);
+    if (!item || errors.has(id)) return null;
+    return runtime(item);
+  }
+
+  function serialize(id, action) {
+    const run = (pending.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      if (closed) rejectExtension('扩展管理器已关闭', 'E_STATE');
+      try { return await action(); }
+      catch (err) { return safeError(err); }
+    });
+    pending.set(id, run);
+    return run.finally(() => { if (pending.get(id) === run) pending.delete(id); });
+  }
+
+  function notify(id) {
+    try { Promise.resolve(onChange(id)).catch(() => {}); } catch { /* 监听方不能改变已完成的事务。 */ }
+  }
+
+  async function launch(item, cfg) {
+    const { id } = item;
+    running.set(id, cfg);
+    try {
+      const status = await start(cfg);
+      if (status?.ok === false) throw Error();
+      errors.delete(id);
+    } catch {
+      try { await stop(id); } catch { /* 启动错误与凭据绝不透传。 */ }
+      running.delete(id);
+      rejectExtension('扩展启动失败，请检查配置和扩展日志', 'E_STATE');
+    }
+  }
+
+  async function halt(id) {
+    if (running.has(id)) await stop(id);
+    running.delete(id);
+  }
+
+  function persist(item) {
+    writeJsonAtomic(path.join(packageHome(item.id), RECORD), item);
+  }
+
+  /** 版本更新前在包树中留副本，运行中的扩展只能读自己的版本目录。 */
+  function backup(folder, cfg) {
+    const saved = fs.mkdtempSync(path.join(folder, '.rollback-'));
+    try { copyDirectory(cfg.dataDir, saved); }
+    catch (err) { removeChild(folder, saved); throw err; }
+    return saved;
+  }
+
+  function restore(snapshot, cfg) {
+    const original = realDir(cfg.dataDir);
+    const parked = snapshot + '-failed';
+    renameWithRetry(original, parked);
+    try { renameWithRetry(snapshot, original); }
+    catch (err) { renameWithRetry(parked, original); throw err; }
+    removeChild(packageHome(cfg.id), parked);
+  }
+
+  async function apply(next, previous) {
+    const { id } = next;
+    const wasRunning = running.has(id);
+    const cfg = next.enabled ? runtime(next) : null;
+    const upgrading = previous && previous.version !== next.version;
+    const fallback = previous?.previous ?? (upgrading ? previous : null);
+    if (!cfg && fallback) next.previous = fallback;
+    await halt(id);
+    let snapshot;
+    try {
+      if (cfg && fallback) snapshot = backup(packageHome(id), cfg);
+      // orbis_start 中就能回调本地接口。必须先切换可见身份，失败则立即撤销。
+      records.set(id, next);
+      if (cfg) await launch(next, cfg);
+      persist(next);
+    } catch (err) {
+      await halt(id);
+      const original = fallback ?? previous;
+      if (original) records.set(id, original);
+      else records.delete(id);
+      if (snapshot) restore(snapshot, cfg);
+      if (previous?.previous) persist(original);
+      if (wasRunning && original?.enabled) {
+        try { await launch(original, runtime(original)); }
+        catch { errors.set(id, '旧版重新启动失败，请检查设置'); }
+      }
+      // 旧进程恢复后必须重新订阅任务，继续调度仍然有效的已批动作。
+      notify(id);
+      throw err;
+    }
+    errors.delete(id);
+    if (snapshot) {
+      try { removeChild(packageHome(id), snapshot); } catch { /* 清理失败只保留旧副本。 */ }
+    }
+    notify(id);
+    return get(id);
+  }
+
+  function install(source, options = {}) {
+    let staged;
+    try {
+      load();
+      if (closed) rejectExtension('扩展管理器已关闭', 'E_STATE');
+      packageRoot = packages();
+      staged = stagePackage(packageRoot, source, version);
+    } catch (err) {
+      return Promise.reject(err).catch(safeError);
+    }
+    const { manifest } = staged;
+    const { id } = manifest;
+    return serialize(id, async () => {
+      const old = records.get(id);
+      if (errors.has(id) && !old) rejectExtension('扩展原有记录不可用，已保留原目录', 'E_STATE');
+      if (old && old.manifest.dataVersion > manifest.dataVersion) rejectExtension('不能降级已使用的数据版本', 'E_STATE');
+      if (old && authorizationChanged(old.manifest, manifest) && options.confirm !== true) {
+        rejectExtension('扩展权限、工具或动作已变化，请重新确认', 'E_PERMISSION');
+      }
+      const next = nextEntry(old, manifest, options, roots());
+      const home = packageHome(id, true);
+      const destination = versionPath(id, manifest.version);
+      if (fs.lstatSync(destination, { throwIfNoEntry: false })) rejectExtension('此版本已经安装', 'E_STATE');
+      renameWithRetry(staged.root, destination);
+      try { return await apply(next, old); }
+      catch (err) {
+        removeChild(home, destination);
+        if (!old && !fs.readdirSync(home).length) fs.rmdirSync(home);
+        throw err;
+      }
+    }).finally(() => removeChild(packageRoot, staged.temp));
+  }
+
+  function configure(id, patch) {
+    return serialize(id, () => {
+      load();
+      const previous = records.get(id);
+      if (!previous) rejectExtension('找不到已安装的扩展', 'E_NOT_FOUND');
+      // 即使用户移走了目录或更换了密钥，仍能停用旧进程并保留原设置供恢复。
+      if (patch?.enabled === false && Object.keys(patch).length === 1) {
+        return apply({ ...previous, enabled: false, revision: randomUUID() }, previous);
+      }
+      return apply(nextEntry(previous, previous.manifest, patch, roots()), previous);
+    });
+  }
+
+  async function uninstall(id) {
+    return serialize(id, async () => {
+      load();
+      const item = records.get(id);
+      if (!item) rejectExtension('找不到已安装的扩展', 'E_NOT_FOUND');
+      await halt(id);
+      const root = packages();
+      const parked = fs.mkdtempSync(path.join(root, '.uninstall-'));
+      try {
+        renameWithRetry(packageHome(id), path.join(parked, 'package'));
+        records.delete(id);
+        errors.delete(id);
+        notify(id);
+      } finally { removeChild(root, parked); }
+      return { id, ok: true };
+    });
+  }
+
+  async function startAll() {
+    load();
+    return Promise.all([...records.keys()].map(id => serialize(id, async () => {
+      const item = records.get(id);
+      if (!item?.enabled || running.has(id)) return;
+      try { await launch(item, runtime(item)); }
+      catch { errors.set(id, '扩展启动失败，请检查安装包和配置'); }
+      notify(id);
+    })));
+  }
+
+  async function close() {
+    closed = true;
+    await Promise.allSettled([...pending.values()]);
+    await Promise.allSettled([...running.keys()].map(halt));
+  }
+
+  return {
+    get, list, resolve, install, configure, startAll, uninstall, close,
+    enable: id => configure(id, { enabled: true }),
+    disable: id => configure(id, { enabled: false }),
+  };
+}

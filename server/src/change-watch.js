@@ -55,7 +55,7 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
       if (out.size >= maxFiles) return;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (SKIP_DIRS.has(entry.name) || entry.name.toLowerCase() === '_extensions') continue;
         walk(path.join(dir, entry.name), depth + 1);
         continue;
       }

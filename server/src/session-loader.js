@@ -102,7 +102,7 @@ export function contextFilesWithin(agentsFiles, roots) {
  */
 export function buildLoaderDefaults({
   cwd, agentDir, roomId, botId, bot, runner, execMode, sandboxedShell,
-  isolatedLane, isDeptLead, effectivePolicy, config, store, bus, laneKey, appendSystemPrompt,
+  isolatedLane, isDeptLead, effectivePolicy, config, store, bus, laneKey, extensionTools = null, appendSystemPrompt,
 }) {
   return {
     cwd,
@@ -115,7 +115,7 @@ export function buildLoaderDefaults({
       createPolicyExtension({
         roomId,
         bot,
-        grantGate: runner.grantGate ?? null,
+        grantGate: runner.grantGate ?? null, extensionTools,
         mode: execMode,
         // 这个会话这一版到底有没有沙箱命令工具：policy-hook 用它判断
         // 「会话是没沙箱建的、但 Bot 现在挂了 MCP」这种后门场景（#1）。

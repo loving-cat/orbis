@@ -488,12 +488,12 @@ export function attachSpawnSyncScrub(binding) {
   return true;
 }
 
-let installed = false;
+export let childEnvScrubInstalled = false;
 
 /** 包住所有 spawn / spawnSync / exec / fork。重复调用无效果。 */
 export function installChildEnvScrub() {
-  if (installed) return;
-  installed = true;
+  if (childEnvScrubInstalled) return;
+  childEnvScrubInstalled = true;
   const origSpawn = cp.ChildProcess.prototype.spawn;
   cp.ChildProcess.prototype.spawn = function patchedChildSpawn(options) {
     scrubSpawnOptions(options);

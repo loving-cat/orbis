@@ -31,7 +31,8 @@ export function snapshotImages(root, { maxDepth = 4, maxFiles = 400 } = {}) {
       return;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (entry.isSymbolicLink() || entry.name.startsWith('.') || entry.name === 'node_modules'
+          || entry.name.toLowerCase() === '_extensions') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full, depth + 1);

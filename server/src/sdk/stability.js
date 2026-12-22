@@ -31,6 +31,8 @@ export const SDK_STABILITY = Object.freeze({
   createOrbisClient: 'stable',
   /** 定义工具（宿主扩展能力的唯一正路） */
   defineTool: 'stable',
+  /** 本机扩展进程的协议 v1 入口 */
+  defineExtension: 'beta',
   /** typebox 的 schema 构造器；`defineTool` 的 parameters 要它 */
   Type: 'stable',
   /** 错误契约：类型 + 枚举 + 三个翻译函数 */
