@@ -491,6 +491,15 @@ await test('E_DATA_UNUSABLE：数据目录用过但 state.json 用不了 → 构
   }
 });
 
+await test('任务服务的房间、幂等冲突、非法状态和额度错误保留机器码', () => {
+  for (const code of ['E_ROOM', 'E_KEY_CONFLICT', 'E_STATE', 'E_LIMIT']) {
+    const mapped = asOrbisError({ code, message: '任务提交失败' });
+    assert.ok(isOrbisError(mapped));
+    assert.equal(mapped.code, code);
+  }
+  assert.equal(asOrbisError({ code: 'E_INVALID' }).code, 'E_INVALID_ARGUMENT');
+});
+
 await test('静态：ORBIS_ERROR_CODES 的每个 code 在本文件里都有断言', () => {
   const self = fs.readFileSync(import.meta.filename, 'utf8');
   // 认两种写法：`CODE.E_XXX` 与字面量 `'E_XXX'`（断言里常用后者）

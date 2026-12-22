@@ -25,7 +25,23 @@ const EVERYTHING = '*';
 /** 启动时就读不全的树没有谁来得及动过，恢复后按重启的口径接着跑（`recover`）。 */
 const RESTART = Symbol('restart');
 
-export function createScanGuard({ taskRuns, waitMs, patch, notify, recover, clock, log }) {
+/** 嵌入宿主只恢复自己的任务树，子任务必须能沿已存父链回到相同的根。 */
+export function recoveryScope(ownsRoot) {
+  if (!ownsRoot) return () => true;
+  return (run, view) => {
+    const rootId = run?.rootTaskId ?? run?.id;
+    const seen = new Set();
+    let current = run;
+    while (current?.parentTaskId) {
+      if (seen.has(current.id) || current.rootTaskId !== rootId) return false;
+      seen.add(current.id);
+      current = view.byId.get(current.parentTaskId);
+    }
+    return Boolean(current && current.id === rootId && ownsRoot(current));
+  };
+}
+
+export function createScanGuard({ taskRuns, waitMs, patch, notify, recover, clock, log, canRecover = () => true }) {
   /** 停下的任务树：根任务 id → 恢复后要叫醒谁。 */
   const stopped = new Map();
   let timer = null;
@@ -70,12 +86,14 @@ export function createScanGuard({ taskRuns, waitMs, patch, notify, recover, cloc
     const view = taskQuery(taskRuns);
     if (view.listed && stopped.delete(EVERYTHING)) await recover();
     for (const [root, wake] of view.listed ? stopped : []) {
+      const owner = view.byId.get(root);
+      if (owner && !canRecover(owner, view)) { stopped.delete(root); continue; }
       const tree = view.within({ id: root });
       await setIssue(view.byId.get(root), tree.problems[0]);
       if (!tree.complete) continue;
       stopped.delete(root);
       if (wake.delete(RESTART)) await recover(root);
-      for (const id of wake) notify(id);
+      for (const id of wake) if (canRecover(view.byId.get(id), view)) notify(id);
     }
     // 上面的写入可能又停下了别的树并排了期；没有排期才按翻倍的间隔继续等
     if (stopped.size && !timer) arm(Math.min(delay * 2, MAX_WAIT_MS));
@@ -97,8 +115,11 @@ export function createScanGuard({ taskRuns, waitMs, patch, notify, recover, cloc
      */
     watch(view) {
       if (!view.listed) return hold(EVERYTHING);
-      for (const issue of view.problems) hold(rootOf(issue), RESTART);
-      for (const run of view.taskRuns) if (run.scanIssue) hold(run.id, RESTART);
+      for (const issue of view.problems) {
+        const root = rootOf(issue);
+        if (!view.byId.has(root) || canRecover(view.byId.get(root), view)) hold(root, RESTART);
+      }
+      for (const run of view.taskRuns) if (run.scanIssue && canRecover(run, view)) hold(run.id, RESTART);
     },
     dispose() { clearTimeout(timer); stopped.clear(); },
   };

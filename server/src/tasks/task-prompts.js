@@ -87,12 +87,21 @@ export function buildLeadPrompt({
   phase, taskRun, extra = '', children = [], blackboard = null, nameOf = null,
 } = {}) {
   const goal = taskRun?.goal ?? {};
-  // 私聊 direct：主控亲自干，没有部门、没有成员可派
+  // 私聊 direct 由本会话的 Bot 执行，没有可派发的部门。
+  const source = taskRun?.source;
+  const label = source?.kind === 'extension' ? '扩展「' + source.name + '」'
+    : source?.kind === 'sdk' ? '嵌入程序' : '客户端';
   const solo = taskRun?.owner?.roomKind === 'dm';
   const lines = [
     `任务目标：${goal.requirement ?? ''}`,
+    source ? `来源：${label}，编号 ${taskRun.key}` : '',
     goal.scope ? `范围：${goal.scope}` : '',
     (goal.deliverables ?? []).length ? `交付物：${goal.deliverables.join('、')}` : '',
+    ...(source ? [
+      '验收条件（独立评审会逐条核对）：',
+      ...(goal.verification ?? []).map((c, i) => `${i + 1}. ${c.description}`),
+      '申请完成那一轮的回复会原样交给提交方，写清交付了什么。',
+    ] : []),
     (taskRun?.inputs ?? []).length ? '用户补充：' + taskRun.inputs.slice(-3).map((x) => String(x.text ?? '')).filter(Boolean).join('；') : '',
     // 已有计划：每轮都读一遍，按它对齐全场，而不是每轮重新想。
     // ★ 每条带上依赖/把关说明与派出状态：负责人靠它知道「哪条还没派」「谁在等谁」，

@@ -378,6 +378,14 @@ export class PiRunner {
 
   // ---------------------------------------------------------------- 会话池、并发槽位与熔断
 
+  // 重启时可能先恢复评审，不能假设已经开过普通会话。
+  ensureSessionBuilder() {
+    this.__buildSession ??= createSessionBuilder({
+      runner: this, health: this.health, sessionApi: this.sessionApi ?? undefined,
+      resolveModel: slug => this.resolveModel(slug), modelLabel: () => this.modelLabel(),
+    });
+  }
+
   async ensureSession(roomId, botId, opts = {}) {
     // ★ 临时模型用独立键、且**不复用**缓存：复用原键会直接返回旧模型那个会话，
     //   modelOverride 就成了假开关（说切了，请求还发往老模型）。
@@ -393,16 +401,7 @@ export class PiRunner {
       }
     }
 
-    this.__buildSession ??= createSessionBuilder({
-      runner: this,
-      health: this.health,
-      resolveModel: (slug) => this.resolveModel(slug),
-      modelLabel: () => this.modelLabel(),
-      config: this.config,
-      store: this.store,
-      bus: this.bus,
-      ...(this.sessionApi ? { sessionApi: this.sessionApi } : {}),
-    });
+    this.ensureSessionBuilder();
     let buildTimedOut = false;
     const rawBuild = this.__buildSession(roomId, botId, { reportTool: true, ...opts }).then((r) => {
       // 超时后底层才迟到 resolve：把会话释放掉，别留孤儿
@@ -601,7 +600,7 @@ export class PiRunner {
   sendImage({ roomId, botId, filePath, caption, laneKey, workDir }) {
     const bot = this.store.getBot(botId);
     const entry = this.sessions.get(laneKey ?? `${roomId}:${botId}`);
-    const meta = turnAttachmentSaver(entry?.managedContext, workDir || this.config.workspace, roomId)(filePath);
+    const meta = turnAttachmentSaver(entry?.managedContext, workDir || this.config.workspace, roomId, this, { botId, mode: entry?.execMode })(filePath);
     recordSentAttachment(entry, filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
     const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
     const msg = this.store.appendMessage({

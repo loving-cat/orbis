@@ -12,10 +12,11 @@ import { EVENT, STATE, STOP } from './task-contract.js';
 import { reduceTaskRun } from './task-reduce.js';
 import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat, segmentTextKey } from './task-next-action.js';
 import { verifyTaskRun } from './task-verification.js';
+import { recordReviewedFiles } from './task-result.js';
 import { remainingRuns, tokenCountOf } from './task-budget.js';
 import { TaskRunStore } from './task-run-store.js';
 import { incompleteScan, taskQuery } from './task-run-query.js';
-import { createScanGuard } from './task-scan-guard.js';
+import { createScanGuard, recoveryScope } from './task-scan-guard.js';
 import { validateCriticVerdict } from './task-critic-verdict.js';
 import { runManagedAttempt } from './run-managed-attempt.js';
 import { decideRetry, isUpstreamTransient } from '../retry-policy.js';
@@ -47,11 +48,7 @@ import { reserveRootBudget, refundRootBudget, settleRootBudget, extendRootBudget
 const PAUSED = new Set([STATE.paused_user, STATE.paused_budget]);
 /** 与既有 retry-policy 的瞬时故障上限一致。 */
 const MAX_TRANSIENT_ATTEMPTS = 10;
-/**
- * 自主任务连续失败多少次后停下来。
- *
- * 用户说「一直干到有结果」不等于「无限重试」：同一个错误反复重试只会烧时间。
- */
+// 自主任务仍受停滞上限约束，不能因同一个错误无限重试。
 /** 没配置时的并发默认值：保守取 4，实际会按部门人数覆盖。 */
 const DEFAULT_CONCURRENCY = 4;
 /**
@@ -193,7 +190,7 @@ function needsParentAttention(run) {
  */
 export function createTaskSupervisor({
   taskRuns,
-  workspace = null,
+  workspace = null, isClosed = () => false, recoverableRoot = null,
   execute,
   executeMember = null,
   /** 只读探测：目标执行者当前是否还在跑（宿主注入）。 */
@@ -293,7 +290,8 @@ export function createTaskSupervisor({
     worktreeActive, worktreeSetting, nameOfBot,
     read: (id) => read(id) ?? taskQuery(taskRuns, { reuse: true }).lost?.find((run) => run.id === id),
   });
-  const scan = createScanGuard({ taskRuns, waitMs: CLAIM_RETRY_MS, patch, notify, recover, clock, log });
+  const canRecover = recoveryScope(recoverableRoot);
+  const scan = createScanGuard({ taskRuns, waitMs: CLAIM_RETRY_MS, patch, notify, recover, clock, log, canRecover });
 
   /** 执行者名字（拿不到就退回一个中性的称呼）。 */
   function nameOfBot(botId) {
@@ -435,7 +433,7 @@ export function createTaskSupervisor({
   const slotWaiters = new Set();
 
   function notify(taskRunId) {
-    if (!taskRunId) return;
+    if (!taskRunId || isClosed()) return;
     queue.add(taskRunId);
     schedule();
   }
@@ -668,7 +666,7 @@ export function createTaskSupervisor({
   }
 
   function schedule() {
-    if (draining) return;
+    if (draining || isClosed()) return;
     draining = Promise.resolve()
       .then(async () => {
         // 本轮正在跑的，按 Bot 登记：同一个 Bot 不并行。
@@ -773,7 +771,7 @@ export function createTaskSupervisor({
           return true;
         };
 
-        while (queue.size) {
+        while (queue.size && !isClosed()) {
           let launched = false;
           // 每轮按当前部门人数和上游健康度取一次预算。
           const budget = concurrencyBudget();
@@ -849,13 +847,13 @@ export function createTaskSupervisor({
   }
 
   /** 事务内归约。旧版本结果按它自己的版本归档，不改新目标。 */
-  async function settle(taskRunId, event) {
+  async function settle(taskRunId, event, reviewed = null) {
     const out = await taskRuns.mutate(taskRunId, {
       mutate: (current) => {
         if (!current) return { __reject: { ok: false, code: 'not_found', text: '任务不存在' } };
         const reduced = reduceTaskRun(current, { ...event, sequence: current.sequence + 1 });
         if (!reduced.ok) return { __reject: reduced };
-        return reduced.taskRun;
+        return event.passed ? recordReviewedFiles(reduced.taskRun, reviewed) : reduced.taskRun;
       },
     });
     if (out.ok && typeof onChanged === 'function') onChanged(taskRunId);
@@ -1071,9 +1069,8 @@ export function createTaskSupervisor({
     //   那条拒绝被当成永久失败 —— 任务就变成「受阻」，原因是内部错误串。
     //
     //   这里用 advanceLocks 做重入保护：已经在推进的，直接让调用方等它。
-    if (advanceLocks.has(taskRunId)) {
-      return advanceLocks.get(taskRunId);
-    }
+    if (isClosed()) return { status: 'disposed' };
+    if (advanceLocks.has(taskRunId)) return advanceLocks.get(taskRunId);
     const token = Promise.resolve().then(() => runTaskInner(taskRunId));
     advanceLocks.set(taskRunId, token);
     try {
@@ -2080,6 +2077,7 @@ export function createTaskSupervisor({
    *   A 永远等不到唤醒，停在 blocked —— 用户看到的是「任务无缘无故卡住」。
    */
   function setTimer(dueAt, taskRunId = null) {
+    if (isClosed()) return;
     const delay = Math.max(0, dueAt - clock());
     const key = taskRunId ? 'retry:' + taskRunId : 'retry:*';
     if (taskRunId) admission.unsubscribe(taskRunId);
@@ -2109,9 +2107,9 @@ export function createTaskSupervisor({
           notify(taskRunId);
         }
       }
-      // 到点后统一扫一遍所有到期任务（不用关心是谁的定时器）
-      for (const run of taskQuery(taskRuns).taskRuns) {
-        if (run.retryAt && run.retryAt <= clock()) notify(run.id);
+      const due = taskQuery(taskRuns);
+      for (const run of due.taskRuns) {
+        if (run.retryAt && run.retryAt <= clock() && canRecover(run, due)) notify(run.id);
       }
     }, Math.min(delay, 2_147_483_647)));
     timers.get(key).unref?.();
@@ -2186,7 +2184,7 @@ export function createTaskSupervisor({
       //   验收器没写理由时由这里补一条可核对的说明，而不是让它被拒。
       reason: String(finalVerdict?.reason ?? '').trim()
         || (finalVerdict?.passed === true ? '已按条件完成验收' : '验收未通过'),
-    });
+    }, finalVerdict?.evidenceSources);
     const after = read(taskRun.id);
     // ★ 顺手清掉上一轮遗留的 `retryAt`（评审员故障重试时写下的）：
     //   不清就会让返工轮白等到期，或被误判成“重试到期”。
@@ -3057,12 +3055,14 @@ export function createTaskSupervisor({
     if (!only) scan.watch(view);
     if (!view.listed) return { ...report, ...incompleteScan(view) };
     // 有文件读不出来的那几棵树等它恢复，别的照常接着跑
-    const all = view.taskRuns.filter((run) => view.within(run).complete && (!only || (run.rootTaskId ?? run.id) === only));
+    const all = view.taskRuns.filter(run => canRecover(run, view) && view.within(run).complete && (!only || (run.rootTaskId ?? run.id) === only));
     const MAX_TRIES = 3;
 
     for (const snapshot of all) {
       // 恢复与调度可以交错，活跃令牌对应的尝试仍由原执行器结算。
-      if (terminal(snapshot) || advanceLocks.has(snapshot.id) || admission.isActive(snapshot.id)) continue;
+      if (advanceLocks.has(snapshot.id) || admission.isActive(snapshot.id)) continue;
+      if (snapshot.state === STATE.completed && !snapshot.delivery) notify(snapshot.id);
+      if (terminal(snapshot)) continue;
       let failed = null;
       for (let i = 0; i < 8; i += 1) {
         const run = read(snapshot.id);
@@ -3203,7 +3203,7 @@ export function createTaskSupervisor({
     //   已完成但没合入的成果只报不删（见 task-worktree.pruneOrphanWorktrees）。
     if (worktreeActive && typeof worktreeManager?.pruneOrphanWorktrees === 'function') {
       try {
-        report.worktrees = await worktreeManager.pruneOrphanWorktrees({ taskRuns });
+        report.worktrees = await worktreeManager.pruneOrphanWorktrees({ taskRuns, canRecover });
       } catch (err) {
         report.worktrees = { error: String(err?.message ?? err).slice(0, 200) };
         log('worktree 残留扫描失败（不影响任务恢复）', String(err?.message ?? err).slice(0, 120));
@@ -3216,7 +3216,7 @@ export function createTaskSupervisor({
     notify, idle, runTask, onControl, cancelTask, bumpRevision, onBudgetExtended, recover, read,
     approveCheckpoint, approveCheckpointsOf,
     descendants: (id) => descendantsOf(taskRuns, id),
-    dispose() { admission.dispose(); scan.dispose(); for (const t of timers.values()) clearTimeout(t); timers.clear(); },
+    dispose() { queue.clear(); admission.dispose(); scan.dispose(); for (const t of timers.values()) clearTimeout(t); timers.clear(); },
   };
 }
 

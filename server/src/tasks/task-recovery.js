@@ -101,7 +101,9 @@ export function decideRecovery(run, { root, load, clock = () => Date.now() }) {
       && !run.flags?.budgetPausedAt
       && !run.flags?.blockedAt;
     if (firstDispatch) stages.push({ stage: RECOVERY_STAGE.firstDispatch });
-    else if (run.nextAction || Number.isFinite(run.retryAt) || run.resumeIntent) {
+    // 审核时执行占位已结算且 nextAction 已清空，中断后只需恢复核验。
+    else if (run.nextAction || Number.isFinite(run.retryAt) || run.resumeIntent
+        || run.state === 'verifying') {
       stages.push({ stage: RECOVERY_STAGE.resume });
     }
   }

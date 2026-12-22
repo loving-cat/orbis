@@ -113,7 +113,7 @@ async function collectContract() {
     }
     contract.runtime = surface;
     contract.services = {};
-    for (const name of ['bots', 'rooms', 'models', 'automations', 'capabilities', 'policy', 'lessons']) {
+    for (const name of ['bots', 'rooms', 'models', 'automations', 'capabilities', 'policy', 'lessons', 'tasks']) {
       contract.services[name] = methodNames(runtime[name]);
     }
   } finally {

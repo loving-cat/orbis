@@ -31,6 +31,7 @@ import { createTaskCommands } from '../tasks/task-commands.js';
 import { ACTION } from '../grants.js';
 import { ACTIONS, TOOL_SPECS, auditCapabilities } from '../capabilities.js';
 import { createLessonsFacade } from './lessons-facade.js';
+import { createTasksFacade } from './tasks-facade.js';
 import {
   ORBIS_ERROR_CODES as ORBIS_CODE,
   OrbisError,
@@ -96,6 +97,7 @@ import { clearSettleTimers } from '../runner/run-settled.js';
  * @property {any} automations
  * @property {any} capabilities
  * @property {any} policy
+ * @property {ReturnType<typeof createTasksFacade>} tasks 启用 taskIntake 后可用
  * @property {any} lessons 经验库读写（propose 永远只产 candidate）
  * @property {(fn: (ev: any) => void) => (() => void)} onEvent 订阅事件，返回退订函数
  * @property {(roomId: string, text: string, opts?: Record<string, any>) => Promise<any>} send
@@ -342,9 +344,9 @@ async function buildRuntime(options, cleanup) {
 
   let taskHost = null;
   if (taskIntake) {
-    taskHost = createTaskHost({ store, runner });
+    taskHost = createTaskHost({ store, runner, embedded: true });
     cleanup.push(() => taskHost?.dispose?.());
-    runner.taskCommands = createTaskCommands({ store, runner, taskRuns: store.taskRuns });
+    runner.taskCommands = createTaskCommands({ store, runner, taskRuns: taskHost.taskRuns });
   }
 
   let scheduler = null;
@@ -587,6 +589,7 @@ async function buildRuntime(options, cleanup) {
     services: { ...services, ...facades },
     ...facades,
     lessons,
+    tasks: createTasksFacade(taskHost, assertAlive),
     send,
     askMain,
     runBotOnce: async (args) => {

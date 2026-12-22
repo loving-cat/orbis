@@ -184,7 +184,7 @@ async function runWithLease(
       code: 'ROOM_MISSING',
     }, { cancelled: false });
   }
-  if (runner.aborting.has(roomId)) {
+  if (runner.taskSignal?.aborted || runner.aborting.has(roomId)) {
     return withAttempt({
       ok: false, text: '', ms: 0, error: '已终止', messageId: '',
       code: 'ALREADY_CANCELLED',
@@ -212,6 +212,7 @@ async function runWithLease(
       ? { modelOverride, cloneId: effectiveCloneId, workDir, persist: false }
       : {});
   } catch (err) {
+    if (runner.taskSignal?.aborted) return { ok: false, stop: STOP.cancelled };
     if (err?.code === 'SESSION_BUSY') {
       return withAttempt({
         ok: false, code: 'SESSION_BUSY', text: '', ms: 0, error: '会话正在忙', messageId: '',
@@ -219,10 +220,7 @@ async function runWithLease(
     }
     const message = modelFailure(err).error;
     runner.store.appendMessage({
-      roomId,
-      authorType: 'bot',
-      authorId: botId,
-      authorName: runner.store.getBot(botId)?.name ?? botId,
+      roomId, authorType: 'bot', authorId: botId, authorName: runner.store.getBot(botId)?.name ?? botId,
       text: '',
       status: 'error',
       error: `起不来：${message}`,
@@ -293,7 +291,7 @@ async function runWithLease(
   const providerScope = providerLeaseScope(entry.session.model, fallbackModel);
   turnController = new AbortController();
   entry.turnController = turnController;
-  cancelled = () => runner.aborting.has(roomId) || turnController.signal.aborted;
+  cancelled = () => runner.taskSignal?.aborted || runner.aborting.has(roomId) || turnController.signal.aborted;
   const checkCancelled = () => {
     if (cancelled()) throw turnController.signal.reason ?? Object.assign(new Error('已终止'), { name: 'AbortError' });
   };
@@ -469,6 +467,7 @@ async function runWithLease(
   };
 
   const onEvent = (event) => {
+    if (runner.taskSignal?.aborted) return;
     switch (event.type) {
       case 'compaction_start':
         runner.bus.emit('event', {
@@ -657,7 +656,7 @@ async function runWithLease(
   unsubscribe = entry.session.subscribe(onEvent);
   entry.unsubscribe = unsubscribe;
   const fileRoot = isManaged && workDir ? workDir : runner.config.workspace;
-  const save = turnAttachmentSaver(isManaged, fileRoot, roomId);
+  const save = isManaged && runner.store.memory ? null : turnAttachmentSaver(isManaged, fileRoot, roomId, runner);
   changes = () => {
     if (!beforeFiles) return null;
     try {
@@ -688,7 +687,7 @@ async function runWithLease(
       const img = readForModel(id);
       if (img) images.push(img);
     }
-    const beforeImages = runner.config.autoAttachImages ? snapshotImages(fileRoot) : null;
+    const beforeImages = save && runner.config.autoAttachImages ? snapshotImages(fileRoot) : null;
     const watchChanges = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
     // ★ 续段沿用上一段开跑前的快照（执行器回传 beforeFiles）：每段从零算，
     //   「改了 0 个文件」会被推进器当成卡住。
@@ -963,7 +962,7 @@ async function runWithLease(
         })
       : [];
 
-    if (runner.config.autoAttachArtifacts !== false && beforeFiles) {
+    if (save && runner.config.autoAttachArtifacts !== false && beforeFiles) {
       // ★ 去重与覆盖：内容没变就不再挂第二份，改了用新的覆盖旧的
       //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
       try {
@@ -1102,6 +1101,7 @@ async function runWithLease(
       stepCapHit: stepCapHit || sliceYield, needsApproval: newApproval(),
     });
   } catch (err) {
+    if (runner.taskSignal?.aborted) return { ok: false, stop: STOP.cancelled };
     // 失败收尾整体搬到 ./turn-failure.js（纯搬迁，行为零变化）：这里只装上下文、接回三个被写的变量。
     const handled = handleTurnFailure(err, {
       runner, roomId, botId, bot, groupTurn, botMsg, draft, timedOut, idle, entry,
@@ -1148,7 +1148,7 @@ async function runWithLease(
     entry.amendPhase = null;
     // 发起轮封口：这一轮登记出来的批次必须 `dispatchOpen=false` 才能就绪。
     // 部门回得比派活快是常态，不封口就会出现"汇总里漏掉后面那个部门"。
-    if (bot?.role === 'main' && !isSummaryTurn && originTurnKey) {
+    if (!runner.taskSignal?.aborted && bot?.role === 'main' && !isSummaryTurn && originTurnKey) {
       try {
         runner.store.sealChiefSummariesForTurn(originTurnKey, {
           mainBusy: isMainChatBusy(runner, roomId, bot.id),
@@ -1157,7 +1157,7 @@ async function runWithLease(
         log('封口主控汇总失败：', err?.message || err);
       }
     }
-    setTimeout(() => { void runner.drainRequestQueue(roomId, botId); }, 0);
+    setTimeout(() => { if (!runner.taskSignal?.aborted) void runner.drainRequestQueue(roomId, botId); }, 0);
     // ★ 非受管私聊到点让出 → 自动续段（群聊由编排器排队、受管由推进器按「让出」续跑）
     if (continuationPlan && !groupTurn && !isManaged) {
       scheduleDmContinuation(runner, roomId, botId, {
@@ -1172,7 +1172,7 @@ async function runWithLease(
     }
     // 这一轮结束后，把排队等发送的主控汇总消费掉（汇总轮自己不再触发，防递归）
     if (bot.role === 'main' && !isSummaryTurn) {
-      setTimeout(() => { void runner.drainChiefSummaries?.().catch?.(() => {}); }, 0);
+      setTimeout(() => { if (!runner.taskSignal?.aborted) void runner.drainChiefSummaries?.().catch?.(() => {}); }, 0);
     }
     entry.turnController = null;
     entry.liveMsgId = null;

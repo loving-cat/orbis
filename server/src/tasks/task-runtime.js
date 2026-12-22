@@ -16,7 +16,7 @@ import { MAX_ADMIN_AUDIT } from '../grant-audit.js';
 import { desktopInputSession } from '../desktop-input-session.js';
 import { shouldSealTaskRunBatch } from '../chief-summary.js';
 import { isMainChatBusy } from '../runner/chief-summary-runner.js';
-import { store } from '../store.js';
+import { store as defaultStore } from '../store.js';
 import { reclaimTaskGrants } from './task-grant-reclaim.js';
 import { shells } from '../shells.js';
 import { createChildTask } from './task-subtasks.js';
@@ -26,10 +26,6 @@ import { bus } from '../bus.js';
 import { projectTaskRun } from './task-transport.js';
 import { incompleteScan, scanMeta, taskQuery } from './task-run-query.js';
 import { normalizeDecision } from './task-controls.js';
-import { createTaskRun } from './task-run-factory.js';
-import { resolveAutonomy } from './task-autonomy.js';
-import { admissionBudget, resumeAdmission } from '../coordination/task-admission.js';
-import { newId } from '../util.js';
 import { createCriticReviewer, criticCandidatesOf, executorModelOf } from './task-critic-runner.js';
 import {
   MODEL_TIER, TIER_MODE, resolveTierMode, resolveTaskTier, selectTierModel, tierModelOverrides,
@@ -198,11 +194,14 @@ export function createTaskRuntime({
   clock = () => Date.now(),
   log = () => {},
   emit = (event) => bus.emit('event', event),
+  isClosed = () => false,
+  onTaskChanged = null, recoverableRoot = null,
 } = {}) {
   if (!runner) throw new Error('运行时需要 runner');
 
   /** 执行器：跑一次受管执行；负责人轮次额外把正文里的 @ 落成子任务。 */
   const runOne = async ({ taskRun, attemptId, botId, revision, prompt, phase, cloneId = null, workDir = null }) => {
+    if (isClosed()) return { ok: false, stop: 'cancelled' };
     const route = routeOf(taskRun);
     const managedContext = { taskRunId: taskRun.id, revision, attemptId, botId };
     // ★ 本次难度分档（与分身天然合一：同一条 #clone_<id> 内存会话里执行）
@@ -242,7 +241,7 @@ export function createTaskRuntime({
     const result = withDispatch(raw ?? {});
     // 负责人的这一轮：把他 @ 的人落成持久子任务。
     // 成员轮次不解析（否则会裂变），只看 phase。
-    if (phase === 'lead' && taskRun && !taskRun.parentTaskId) {
+    if (!isClosed() && phase === 'lead' && taskRun && !taskRun.parentTaskId) {
       try {
         const dispatch = await dispatchByMentions({ taskRun, text: String(result?.text ?? '') });
         if (dispatch) return { ...result, mentionDispatch: dispatch };
@@ -297,7 +296,7 @@ export function createTaskRuntime({
     //   而且它们仍然有效。这里按 taskId 收，**项目级授权一条都不碰**
     //   （判定在 task-grant-reclaim.js，纯逻辑、有测试）。
     try {
-      reclaimTaskGrants({ store, taskId: run.id, log });
+      reclaimTaskGrants({ store: runner.store ?? defaultStore, taskId: run.id, log });
     } catch (err) {
       log(`回收临时授权失败（任务 ${run.id}）：${err?.message ?? err}`);
     }
@@ -414,9 +413,11 @@ export function createTaskRuntime({
 
   const notifyTaskChanged = (taskRunId, view = taskQuery(taskRuns, { reuse: true })) => {
     try {
+      if (isClosed()) return;
       const get = (id) => view.byId.get(id) ?? taskRuns.read(id)?.taskRun ?? null;
       const run = get(taskRunId);
       if (!run) return;
+      onTaskChanged?.(run);
       reportTerminal(run, view);
       const root = get(run.rootTaskId ?? run.id);
       const nameOf = (botId) => runner.store?.getBot?.(botId)?.name ?? '';
@@ -629,6 +630,7 @@ export function createTaskRuntime({
     taskRuns,
     workspace: runner.config?.workspace ?? runner.store?.config?.workspace,
     onChanged: notifyTaskChanged,
+    isClosed, recoverableRoot,
     execute: (ctx) => runOne({ ...ctx, phase: 'lead' }),
     executeMember: (ctx) => runOne({ ...ctx, phase: 'member' }),
     /**
@@ -808,81 +810,9 @@ export function createTaskRuntime({
       log(`任务 ${root.id} 推进方式：${want ? '自主' : '逐步确认'}`);
       return { ok: true, applied: true, autonomous: want };
     },
-    /**
-     * 用户在任务板里直接加一条任务。
-     *
-     * ★ 这是「加一条任务」与执行引擎之间缺失的那座桥。
-     *   以前这条输入只写进 /api/tasks 备忘清单，永远不会被派去执行。
-     *
-     * 走的是和模型接单完全相同的准入链路（createTaskRun + acceptRequest +
-     * resumeAdmission），只是路由固定为 direct：不另建部门，交给主控在这个
-     * 会话里执行。这样用户手建的任务和模型接的任务在数据上完全同构，
-     * 推进/验收/受阻/完成全都走同一套逻辑，不需要特殊分支。
-     */
-    async onUserCreate({ requesterId, requestId, roomId, goal, fingerprint, title = '' }) {
-      const at = clock();
-      const id = newId('tr_');
-      const appStore = runner.store ?? null;
-      if (!appStore) {
-        return { ok: false, code: 'no_store', text: '运行时缺少应用存储，无法建任务' };
-      }
-      // 与模型接单同一口径：默认自主推进，任务描述里明确要求「先问我」才逐步确认
-      const autonomy = resolveAutonomy([title, goal?.requirement ?? ''].filter(Boolean).join('\n'));
-      const built = createTaskRun({
-        id, requestId, requesterId,
-        goal,
-        origin: { roomId, messageId: null, requesterId },
-        // 只认用户显式改过的上限（与接单准入同一口径，见 store.explicitGroupLimits）
-        budget: admissionBudget(process.env, runner.store?.explicitGroupLimits?.() ?? null),
-        at,
-        autonomous: autonomy.autonomous,
-        autonomyReason: autonomy.reason,
-      });
-      if (!built.ok) return { ok: false, code: 'bad_goal', text: built.text };
-
-      // 任务该派给谁：看这个会话是什么。
-      //
-      // 部门群里必须派给该部门的负责人；派给主控会直接失败 ——
-      // 主控不在那个群里，受管执行的身份校验会拒绝
-      // （实测报「上下文授权给 chief，但这次部门里没有它」）。
-      // 私聊里才走 direct（交给主控在该会话执行）。
-      const room = appStore.getRoom?.(roomId) ?? null;
-      const deptLead = room?.kind === 'group' ? (room.leadBotId ?? null) : null;
-      const route = deptLead ? 'existing' : 'direct';
-      const routeSpec = deptLead
-        ? { route: 'existing', departmentId: roomId, execute: true, createOnly: false }
-        : { route: 'direct', execute: true, createOnly: false };
-      const admissionIntent = {
-        status: 'pending_handoff',
-        requesterId, requestId, fingerprint, roomId, revision: 1,
-        operationId: newId('hop_'),
-        route,
-        routeSpec,
-        createOnly: false, execute: true,
-        mode: 'user_task', at,
-      };
-      const accepted = await taskRuns.acceptRequest({
-        requesterId, requestId, fingerprint,
-        build: () => ({ ...built.taskRun, admission: admissionIntent }),
-        at,
-      });
-      if (!accepted.ok && accepted.created !== false) return accepted;
-      const taskRun = accepted.taskRun ?? built.taskRun;
-      if (accepted.created === false) {
-        // 同一请求已存在：幂等返回，不重复建
-        return { ok: true, taskRunId: taskRun.id, duplicate: true };
-      }
-      // 走真实准入：绑定主控为执行者并置为可调度
-      //   store 来自 runner（task-host 装配时注入），顶层没有裸 store 变量。
-      const out = await resumeAdmission({
-        store: appStore, taskRuns, taskRun: taskRuns.read(taskRun.id)?.taskRun ?? taskRun, clock,
-      });
-      if (!out?.ok) {
-        return { ok: false, code: out?.code ?? 'admission_failed', text: out?.text ?? '任务准入失败', taskRunId: taskRun.id };
-      }
-      // 立刻唤醒推进器，别等下一轮扫描
-      supervisor.notify(taskRun.id);
-      return { ok: true, taskRunId: out.taskRunId ?? taskRun.id, leadBotId: out.leadBotId ?? null };
+    // ★ 任务板直接接入受管任务，保留旧内部调用的结构化目标，统一走宿主服务接单。
+    onUserCreate(input) {
+      return api.tasks.submitLegacy(input);
     },
     /**
      * 取消某个目标（只影响它和它的子任务）。

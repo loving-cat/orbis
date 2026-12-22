@@ -17,7 +17,7 @@ export function sha256File(file) {
 }
 
 /** 只登记实际复制成功、大小和指纹都没变的交付副本。原文件留给用户。 */
-function copyClaim(source, { relPath, size, sha256 }, { dir, store, describe }) {
+function copyClaim(source, { relPath, size, sha256, supersedes }, { dir, store, describe }) {
   fs.mkdirSync(dir, { recursive: true });
   const name = path.basename(relPath);
   const { mime, kind, ext } = describe(name);
@@ -31,6 +31,7 @@ function copyClaim(source, { relPath, size, sha256 }, { dir, store, describe }) 
     const meta = {
       id, name: name.slice(0, 200), mime, kind, size, ext, createdAt: Date.now(),
       relPath: relPath.slice(0, 400), sha256,
+      ...(supersedes ? { supersedes: String(supersedes) } : {}),
     };
     store(meta);
     return meta;
@@ -52,7 +53,7 @@ function readIndex(file) {
   return index;
 }
 
-/** 已有聊天附件仍由聊天存储读取。独立实例的新点名交付只写入自己的数据根。 */
+/** 仅默认实例共用聊天索引。独立实例不能凭附件编号读取其他实例的文件。 */
 export function createClaimedArchive({ dataDir, shared, describe }) {
   const dir = path.join(dataDir, 'uploads');
   const indexFile = path.join(dataDir, 'uploads.json');
@@ -67,7 +68,7 @@ export function createClaimedArchive({ dataDir, shared, describe }) {
   function lookup(id) {
     try {
       const index = readIndex(indexFile);
-      if (!Object.hasOwn(index, id)) return undefined;
+      if (!Object.hasOwn(index, id)) return null;
       const meta = index[id];
       if (meta?.deletedAt || meta?.id !== id || !/^[a-f0-9]{18}$/.test(id)
           || typeof meta.ext !== 'string' || /[\\/:\0]/.test(meta.ext)) return null;
@@ -76,13 +77,9 @@ export function createClaimedArchive({ dataDir, shared, describe }) {
   }
   return {
     saveClaimedFile,
-    metaFor(id) {
-      const meta = lookup(id);
-      return meta === undefined ? shared.metaFor(id) : meta;
-    },
+    metaFor: lookup,
     pathFor(id) {
       const meta = lookup(id);
-      if (meta === undefined) return shared.pathFor(id);
       if (!meta) return null;
       const file = path.join(dir, id + meta.ext);
       return fs.existsSync(file) ? file : null;

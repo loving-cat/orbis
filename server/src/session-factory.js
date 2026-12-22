@@ -125,8 +125,7 @@ function buildTeamRosterSnapshot(store) {
  */
 export function createSessionBuilder({
   runner, health, resolveModel, modelLabel,
-  config: scopedConfig = null,
-  store: scopedStore = null,
+  config: scopedConfig = null, store: scopedStore = null,
   bus: scopedBus = null,
   /** 宿主提供的资源加载器工厂（T2.3）：`(defaults) => loader`；不传就取 runner 上的 */
   resourceLoaderFactory: loaderFactoryArg = null,
@@ -147,12 +146,8 @@ export function createSessionBuilder({
   const store = scopedStore ?? runner?.store ?? defaultStore;
   const bus = scopedBus ?? runner?.bus ?? null;
   const {
-    DefaultResourceLoader,
-    SessionManager,
-    createAgentSession,
-    createBashTool,
-    createPowerShellTool,
-    getAgentDir,
+    DefaultResourceLoader, SessionManager, createAgentSession,
+    createBashTool, createPowerShellTool, getAgentDir,
   } = sessionApi;
 
   // ★ T2.3：注入点从**参数**或 **runner** 上取（两个建会话的地方都只传 runner，
@@ -284,23 +279,24 @@ export function createSessionBuilder({
     //   一次性的，出了偏差没人知道该对齐到哪里。
     // ★ 凡是读受管上下文的工具都要带 laneKey：负责人这一轮被分档或兜底换了模型时
     //   跑在 `#fb` 泳道上，按主泳道查只会得到「当前没有受管任务」，计划/派活/放行全被拒。
+    const taskTool = { runner, store: runner.taskToolStore ?? store, roomId, botId, laneKey };
     const memberTools = wantsReportTool && isDeptLead
       ? [
-        buildPlanTool({ runner, store, roomId, botId, laneKey }),
-        buildMemberTaskTool({ runner, store, roomId, botId, laneKey }),
+        buildPlanTool(taskTool),
+        buildMemberTaskTool(taskTool),
         // ★ 放行 checkpoint：只有本部门负责人能调（工具内部再核一次真实角色）
-        buildCheckpointApproveTool({ runner, store, roomId, botId, laneKey }),
+        buildCheckpointApproveTool(taskTool),
       ]
       : [];
     // ★ 共享黑板：**负责人与成员都要能用** ——
     //   约束/决定往往是无意中发现的（"这列日期是 UTC"），只给负责人等于丢一半。
     //   写入的根任务由受管上下文决定，成员跨任务写不进去。
     const blackboardTools = wantsReportTool
-      ? [buildBlackboardTool({ runner, store, roomId, botId, laneKey })]
+      ? [buildBlackboardTool(taskTool)]
       : [];
     // 验收能力与派工能力分开：单成员部门仍可有真实负责人做专业验收，只是不能派工。
     const expertTools = wantsReportTool && isRoomLead(room, botId)
-      ? [buildExpertReviewTool({ runner, store, roomId, botId, laneKey })]
+      ? [buildExpertReviewTool(taskTool)]
       : [];
 
     // ★ Git：负责人对自己的任务有 git 权限（用户 2026-11-14 的产品要求），
@@ -319,14 +315,14 @@ export function createSessionBuilder({
     const intakeTools =
       !isolatedLane && isChief && intakeOn
         ? buildIntakeTools({
-            runner, store, roomId, botId, health, laneKey,
+            ...taskTool, health,
             requestScopeOf: () => runner.currentRequestScope?.(roomId, botId) ?? null,
           })
         : [];
 
     // 自然进度/改版：主控在本轮理解里读任务权威状态或沿原任务升版。
     const insightTools = !isolatedLane && isChief && intakeOn
-      ? buildTaskInsightTools({ runner, store, roomId, botId })
+      ? buildTaskInsightTools(taskTool)
       : [];
 
     const modelGroups = runner?.modelGroups ?? null;
@@ -541,6 +537,10 @@ export function createSessionBuilder({
     if (picked.thinking) options.thinkingLevel = picked.thinking;
 
     const { session, modelFallbackMessage } = await createAgentSession(options);
+    if (runner.taskSignal?.aborted) {
+      session.dispose();
+      runner.taskSignal.throwIfAborted();
+    }
     activeSession = session;
     if (modelFallbackMessage) log(`[${bot.name}] 模型回退：${modelFallbackMessage}`);
 

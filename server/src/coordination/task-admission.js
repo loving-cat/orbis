@@ -156,10 +156,12 @@ export async function resumeAdmission({ store, taskRuns, taskRun, prepareSpec = 
   if (routeSpec.route === ROUTE.new && typeof prepareSpec !== 'function') {
     return { ok: false, accepted: false, taskRunId: taskRun.id, code: 'no_spec_preparer', text: '缺少规格准备器' };
   }
-  // direct：不建部门，绑定主控为合法执行者，由 05 在用户房间启动
+  // 私聊由原会话的 Bot 执行。只有旧记录缺少明确归属时才使用主控。
   if (routeSpec.route === ROUTE.direct) {
-    const main = store.mainBot();
-    if (!main) return { ok: false, accepted: false, taskRunId: taskRun.id, code: 'no_main_bot', text: '找不到主控，不能直接执行' };
+    const room = store.getRoom?.(taskRun.origin?.roomId);
+    const directId = room?.kind === 'dm' ? room.botIds?.[0] : null;
+    const main = directId ? store.getBot?.(directId) : store.mainBot();
+    if (!main) return { ok: false, accepted: false, taskRunId: taskRun.id, code: 'no_main_bot', text: '找不到对应的 Bot，不能直接执行' };
     const authorizeDirect = admissionAuthorize({
       taskRunId: taskRun.id, revision: admission.revision,
       requesterId: admission.requesterId, requestId: admission.requestId, fingerprint: admission.fingerprint,

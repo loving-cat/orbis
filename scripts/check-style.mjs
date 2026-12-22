@@ -77,6 +77,7 @@ const PURE_MODULES = [
   'tasks/task-critic-reply.js',
   // 完成申请只从本任务的候选列表选择，文件读取留在宿主。
   'tasks/claim-match.js',
+  'tasks/task-result.js',
   'tasks/task-transport.js',
   'runner/session-keys.js',
   'mcp-limits.js',

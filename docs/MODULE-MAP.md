@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（325 个文件）
+### 服务端 `server/src`（329 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -22,6 +22,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/audit-query.js` | 授权审计的**检索**（纯逻辑：不读盘、不改状态、不依赖 store） |
 | `server/src/automations.js` | 定时任务：到点把一句话交给它，让它在那个会话里跑一轮 |
 | `server/src/bootstrap/task-host.js` | 生产任务宿主装配：一个 TaskRuntime + 默认验收 access + 恢复/关闭生命周期 |
+| `server/src/bootstrap/task-lifetime.js` | 绑定运行实例的任务写入和会话生命周期 |
 | `server/src/brand.js` | Orbis 品牌常量与统一环境变量读取助手 |
 | `server/src/bus.js` | (无文件头说明) |
 | `server/src/capabilities.js` | 能力清单（Capability Manifest）—— **每一项事实只在这里写一次** |
@@ -238,6 +239,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/sdk/index.js` | Orbis 进程内 Agent SDK 门面 |
 | `server/src/sdk/lessons-facade.js` | 经验库的嵌入 SDK 门面，转发现有能力服务 |
 | `server/src/sdk/stability.js` | SDK 导出的**稳定档位**（路线图 §4 T2.9） |
+| `server/src/sdk/tasks-facade.js` | 嵌入式任务入口 |
 | `server/src/secrets.js` | 敏感字段的加密存储（AES-256-GCM） |
 | `server/src/self-service-guard.js` | 防自杀守卫：禁止模型用 shell 杀掉/重启**正在服务它的 Orbis 服务端** |
 | `server/src/server-main.js` | (无文件头说明) |
@@ -248,6 +250,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/services/model-service.js` | 模型组、默认模型与快决策路由（Jev）领域服务（SDK / HTTP / Jarvis 工具共用） |
 | `server/src/services/policy-service.js` | 策略与桌面设置领域服务（SDK / HTTP / Jarvis 工具三端共用） |
 | `server/src/services/summary-service.js` | 主控总汇总的领域服务（HTTP / SDK / 将来的界面共用这一份） |
+| `server/src/services/task-service.js` | 任务服务 |
 | `server/src/session-factory.js` | 建会话（执行层）：把一个 bot 在某房间里"跑起来"需要的全部准备工作 |
 | `server/src/session-loader.js` | 建会话时交给 pi 资源加载器的默认参数：扩展、扩展黑名单、附加系统提示与资源开关 |
 | `server/src/session-pool.js` | 会话池的**收尾动作**：释放一个会话条目、按条件作废、LRU 驱逐、全部释放 |
@@ -310,6 +313,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-request-owner.js` | 任务文件损坏后的请求归属 |
 | `server/src/tasks/task-request-receipts.js` | 任务请求回执：首次接单前的持久去重、并发预约与崩溃恢复 |
 | `server/src/tasks/task-request-result.js` | 请求终态权威读取与发布：query、lifecycle close、publisher 共用 |
+| `server/src/tasks/task-result.js` | 任务成果与公开视图 |
 | `server/src/tasks/task-run-factory.js` | TaskRun 的工厂与接单意图解析（纯逻辑） |
 | `server/src/tasks/task-run-query.js` | TaskRun 的同步查询索引，磁盘是事实源，内存只复用已校验的记录 |
 | `server/src/tasks/task-run-store.js` | TaskRun **独立持久存储** |

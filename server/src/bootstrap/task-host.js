@@ -7,6 +7,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTaskRuntime } from '../tasks/task-runtime.js';
+import { createTaskService } from '../services/task-service.js';
+import { scopedTaskRuns, stopTaskSessions, taskToolStore } from './task-lifetime.js';
 import { resumeAdmission } from '../coordination/task-admission.js';
 import { claimedArchive, sha256File } from '../attachments.js';
 import { isInside } from '../data-migration.js';
@@ -67,24 +69,42 @@ export function taskRouteOf(store, taskRun) {
   const room = roomId ? store.getRoom(roomId) : null;
   const kind = room?.kind === 'group' ? 'group' : 'dm';
   const botId = owner.leadBotId
-    ?? (kind === 'dm' ? store.mainBot()?.id ?? null : room?.leadBotId ?? null);
+    ?? (kind === 'dm' ? room?.botIds?.[0] ?? store.mainBot()?.id ?? null : room?.leadBotId ?? null);
   return { roomId, botId, kind };
 }
 
-async function recoverPendingAdmissions({ store, runner, log = () => {} }) {
-  const all = store.taskRuns?.listAll?.()?.taskRuns ?? [];
-  const pending = all.filter((t) => t?.admission?.status === 'pending_handoff' || t?.admission?.status === 'handoff_failed');
+function belongsToSdk(run) {
+  return !run.parentTaskId && (!run.rootTaskId || run.rootTaskId === run.id)
+    && run.request?.requesterId === 'sdk' && run.source?.kind === 'sdk';
+}
+
+// 共享目录不能把其他任务标识、磁盘路径或底层异常带回嵌入方。
+function recoveryUnavailable() {
+  throw Object.assign(new Error('任务恢复暂时无法读写，请稍后重试'), { code: 'E_INTERNAL', retryable: true });
+}
+
+async function recoverPendingAdmissions({ store, taskRuns, isClosed, recoverableRoot, log }) {
+  const scan = taskRuns.listAll();
+  if (recoverableRoot && scan?.problems?.some(issue => issue.id == null)) recoveryUnavailable();
+  const all = scan?.taskRuns ?? [];
+  const pending = all.filter(t => (!recoverableRoot || recoverableRoot(t)) &&
+    (t?.admission?.status === 'pending_handoff' || t?.admission?.status === 'handoff_failed'));
   const resumed = [];
   for (const taskRun of pending) {
+    if (isClosed()) break;
     let out;
     try {
       out = await resumeAdmission({
-        store, taskRuns: store.taskRuns, taskRun,
+        store, taskRuns, taskRun,
         // routeSpec 已含完整冻结部门规格；这里只满足既有 resume 的入口检查。
         prepareSpec: () => ({ ok: true }),
       });
     } catch (error) {
       out = { ok: false, code: 'recover_threw', text: String(error?.message ?? error) };
+    }
+    if (recoverableRoot && (out?.persisted === false ||
+        ['write_failed', 'admission_persist_failed', 'recover_threw', 'read_failed'].includes(out?.code))) {
+      recoveryUnavailable();
     }
     resumed.push({ taskRunId: taskRun.id, ok: out?.ok === true, code: out?.code ?? null, outcome: out?.outcome ?? null, departmentId: out?.departmentId ?? null, leadBotId: out?.leadBotId ?? null, text: out?.text ?? null });
     log('任务交接恢复', taskRun.id, out?.ok ? '已继续' : '未完成：' + (out?.text ?? out?.code ?? 'unknown'));
@@ -92,9 +112,16 @@ async function recoverPendingAdmissions({ store, runner, log = () => {} }) {
   return { scanned: pending.length, resumed };
 }
 
-export function createTaskHost({ store, runner, clock = () => Date.now(), log = () => {} }) {
+export function createTaskHost({ store, runner, clock = () => Date.now(), log = () => {}, embedded = false }) {
   if (!store?.taskRuns) throw new Error('任务宿主需要 TaskRunStore');
-  const taskRuns = store.taskRuns;
+  const lifetime = new AbortController();
+  const isClosed = () => lifetime.signal.aborted;
+  const taskRuns = embedded ? scopedTaskRuns(store.taskRuns, lifetime.signal) : store.taskRuns;
+  const recoverableRoot = embedded ? belongsToSdk : null;
+  if (embedded) {
+    runner.taskSignal = lifetime.signal;
+    runner.taskToolStore = taskToolStore(store, taskRuns);
+  }
 
   // ★ runner 必须能拿到应用 store。
   //
@@ -118,29 +145,46 @@ export function createTaskHost({ store, runner, clock = () => Date.now(), log = 
     workspace: runner?.config?.workspace ?? store.config?.workspace,
     dataDir: store.dataDir ?? runner?.config?.dataDir,
   });
+  let tasks;
   const runtime = createTaskRuntime({
     taskRuns,
     runner,
+    isClosed, recoverableRoot,
+    onTaskChanged: run => tasks?.observe(run),
+    ...(runner.bus ? { emit: event => { if (!isClosed()) runner.bus.emit('event', event); } } : {}),
     routeOf: (taskRun) => taskRouteOf(store, taskRun),
     access,
     clock,
     log,
   });
-  let recovered = false;
+  tasks = createTaskService({ store, taskRuns, runtime, access, clock, isClosed });
+  runtime.tasks = tasks;
+  let recovery;
   return {
-    runtime,
+    runtime, tasks, taskRuns,
     access,
     routeOf: (taskRun) => taskRouteOf(store, taskRun),
     async recover() {
-      if (recovered) return { ok: true, already: true };
-      recovered = true;
+      if (recovery) {
+        await recovery;
+        return { ok: true, already: true };
+      }
       // 先按持久冻结意图恢复“已准入但组织/owner 未完成”的交接；不依赖用户重发。
-      const admissions = await recoverPendingAdmissions({ store, runner, log });
-      const taskRecovery = await runtime.recover();
-      return { ...taskRecovery, admissions };
+      recovery = (async () => {
+        const admissions = await recoverPendingAdmissions({ store, taskRuns, isClosed, recoverableRoot, log });
+        lifetime.signal.throwIfAborted();
+        const taskRecovery = await runtime.recover();
+        if (embedded && taskRecovery?.code === 'scan_incomplete') recoveryUnavailable();
+        return embedded ? { ok: true, already: false } : { ...taskRecovery, admissions };
+      })();
+      try { return await recovery; } catch (err) { recovery = null; throw err; }
     },
     dispose() {
+      if (isClosed()) return;
+      lifetime.abort();
+      tasks.dispose();
       try { runtime.supervisor?.dispose?.(); } catch {}
+      if (embedded) stopTaskSessions(runner);
     },
   };
 }

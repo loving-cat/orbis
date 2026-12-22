@@ -186,10 +186,7 @@ export class TaskRunStore {
       }
     });
     // 链条不能因为某次失败断掉
-    this.txChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    this.txChain = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -459,7 +456,9 @@ export class TaskRunStore {
    * ★ 每次写都把 `storeVersion` 加一 —— 这是**任何**持久变更的并发标识，
    *   包括只改预算或只改占位的变更（它们不动 `sequence`）。
    */
-  async #write(taskRun, { previousVersion = null } = {}) {
+  async #write(taskRun, { previousVersion = null, signal } = {}) {
+    // SDK 可共用 Store。只丢弃已关闭的运行时排入队列的写入，不能关闭宿主的 Store。
+    if (signal?.aborted) return { ok: false, code: 'disposed', text: '任务运行时已关闭' };
     const nextVersion =
       Number.isInteger(previousVersion) ? previousVersion + 1 : (taskRun.storeVersion ?? 0) + 1;
     const record = { ...taskRun, storeVersion: nextVersion };
@@ -486,7 +485,7 @@ export class TaskRunStore {
    * ★ 覆盖已存在的记录时也读一次做「终态/序号不回退」检查 ——
    *   否则旧快照能覆盖取消状态（B03 实测）。
    */
-  async save(taskRun) {
+  async save(taskRun, { signal } = {}) {
     return this.#enqueue(async () => {
       const previous = this.read(taskRun?.id ?? '');
       const prevRun = previous.status === LOAD_RESULT.found ? previous.taskRun : null;
@@ -507,7 +506,7 @@ export class TaskRunStore {
       const grant = this.#assertRootGranted(taskRun, this.#loadRootFor(taskRun));
       if (!grant.ok) return grant;
 
-      return this.#write(taskRun, { previousVersion: prevRun?.storeVersion ?? null });
+      return this.#write(taskRun, { previousVersion: prevRun?.storeVersion ?? null, signal });
     });
   }
 
@@ -518,12 +517,13 @@ export class TaskRunStore {
    *
    * @param {string} taskRunId
    * @param {object} opts
+   * @param {AbortSignal} [opts.signal] 当前运行时关闭后，不再提交挂起的事务。
    * @param {number} [opts.expectSequence] 期望的当前序号；不匹配则拒绝（乐观并发）
    * @param {(current:object|null, ctx:object) => Promise<object>|object} opts.mutate
    *   返回新的 TaskRun；返回 `null` 表示「不需要改」（作幂等成功处理）
    * @returns {Promise<{ok:true, taskRun:object, changed:boolean}|{ok:false, code, text}>}
    */
-  async mutate(taskRunId, { expectSequence = null, mutate }) {
+  async mutate(taskRunId, { expectSequence = null, mutate, signal }) {
     return this.#enqueue(async () => {
       const readResult = this.read(taskRunId);
 
@@ -569,7 +569,7 @@ export class TaskRunStore {
       const grant = this.#assertRootGranted(next, this.#loadRootFor(next));
       if (!grant.ok) return grant;
 
-      const written = await this.#write(next, { previousVersion: current?.storeVersion ?? null });
+      const written = await this.#write(next, { previousVersion: current?.storeVersion ?? null, signal });
       if (!written.ok) return written;
       return { ok: true, taskRun: written.taskRun, changed: true };
     });
@@ -804,7 +804,7 @@ export class TaskRunStore {
    *      这个请求的旧记录读不出来时，不能宣称没重复、不能新建或覆盖旧记录。
    *   4. 落盘失败就完全不算接单。
    */
-  async acceptRequest({ requesterId, requestId, fingerprint, build, at = now() }) {
+  async acceptRequest({ requesterId, requestId, fingerprint, build, at = now(), signal }) {
     if (!isAnyId(requesterId)) {
       return { ok: false, code: 'bad_requester', text: '发起人不合法' };
     }
@@ -856,7 +856,7 @@ export class TaskRunStore {
       const check = this.#assertWritable(record, { expectedId: record.id });
       if (!check.ok) return check;
       if (this.read(record.id).status !== LOAD_RESULT.missing) return { ok: false, code: 'id_taken', text: `任务文件 ${record.id}.json 已经存在，不能覆盖` };
-      const written = await this.#write(record, { previousVersion: 0 });
+      const written = await this.#write(record, { previousVersion: 0, signal });
       if (!written.ok) {
         return { ok: false, code: 'write_failed', text: `接单失败（未能落盘）：${written.text}` };
       }

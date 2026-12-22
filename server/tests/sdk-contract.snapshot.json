@@ -349,7 +349,8 @@
     "runner": "object",
     "send": "function",
     "services": "object",
-    "store": "object"
+    "store": "object",
+    "tasks": "object"
   },
   "services": {
     "bots": [
@@ -434,6 +435,15 @@
       "removeEdge",
       "undecay",
       "unreject"
+    ],
+    "tasks": [
+      "cancel",
+      "get",
+      "list",
+      "onChange",
+      "recover",
+      "rooms",
+      "submit"
     ]
   }
 }

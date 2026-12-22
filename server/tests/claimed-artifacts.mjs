@@ -288,3 +288,150 @@ test('同一房间分身和临时模型的 send_image 只交付给自己的会�
   }
   runner.store.saveNow();
 });
+
+test('独立任务存档按数据目录读，缺失 ID 不去默认聊天附件库补位', async () => {
+  const { createTaskAccess } = await import('../src/bootstrap/task-host.js');
+  const id = saveFromPath(file('default-only.png')).id;
+  const independent = createTaskAccess({ dataDir: path.join(home, 'other-instance'), workspace });
+  assert.equal(independent.describe(id), null);
+  assert.equal((await independent.stat(id)).exists, false);
+  await assert.rejects(independent.readText(id), { code: 'B07_FILE_MISSING' });
+  assert.equal(createTaskAccess().describe(id).id, id);
+});
+
+for (const memory of [false, true]) {
+  test((memory ? '内存' : '独立目录') + '任务手动发图和自动附图、附文档均不写入默认附件库', async () => {
+    const { createStore } = await import('../src/store.js');
+    const { PiRunner } = await import('../src/pi-runner.js');
+    const { createTaskAccess } = await import('../src/bootstrap/task-host.js');
+    const { buildCommonTools } = await import('../src/tools.js');
+    const dataDir = path.join(home, memory ? 'in-memory' : 'sdk-root');
+    const dir = path.join(home, memory ? 'memory-work' : 'sdk-work');
+    fs.mkdirSync(dir);
+    const store = createStore({ dataDir, memory });
+    const runner = new PiRunner({ store });
+    runner.config = { ...runner.config, workspace: dir, autoAttachImages: true, autoAttachArtifacts: true, lessonReflect: false };
+    const bot = store.mainBot();
+    const roomId = store.ensureDm(bot.id).id;
+    const context = { taskRunId: 'tr_image', attemptId: 'at_image', botId: bot.id, revision: 1 };
+    const task = {
+      id: context.taskRunId, state: 'running', revision: 1, origin: { roomId },
+      attempts: [{ ...context, state: 'registered' }],
+      attemptSlots: { slot: { ...context, phase: 'started' } },
+    };
+    store.taskRuns.read = () => ({ status: 'found', taskRun: task });
+    const model = { provider: 'fixture', id: 'fake', contextWindow: 100_000, reasoning: false, input: ['text'] };
+    const laneKey = roomId + ':' + bot.id;
+    const send = buildCommonTools({ runner, roomId, botId: bot.id, isMain: true, laneKey }).find(t => t.name === 'send_image');
+    let emit;
+    let response;
+    const session = {
+      model, isStreaming: false, isCompacting: false,
+      getContextUsage: () => ({ percent: 0, tokens: 0, contextWindow: model.contextWindow }),
+      subscribe(callback) { emit = callback; return () => {}; },
+      dispose() {}, async abort() {},
+      async prompt() {
+        file('auto.txt', 'stream file', dir);
+        file('auto.png', 'stream image', dir);
+        file('manual.png', 'manual image', dir);
+        response = await send.execute('tc', { path: 'manual.png' });
+        emit({ type: 'message_start', message: { role: 'assistant' } });
+        emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '已处理' }] } });
+      },
+    };
+    runner.model = model;
+    runner.__buildSession = async () => ({ session, bot });
+    const before = listAttachmentMeta().length;
+    const out = await runner.run(roomId, bot.id, '导出文件', { managedContext: context });
+    assert.ok(out.ok, out.error);
+    const ids = out.attemptEvent.attempt.artifacts;
+    assert.equal(listAttachmentMeta().length, before, '默认附件索引必须保持不变');
+    if (memory) {
+      assert.equal(response.isError, true);
+      assert.match(response.content[0].text, /内存/);
+      assert.deepEqual(ids, []);
+      assert.ok(!fs.existsSync(path.join(dataDir, 'uploads')));
+    } else {
+      assert.ok(!response.isError);
+      assert.equal(ids.length, 3);
+      assert.ok(ids.includes(response.details.attachmentId));
+      const fresh = createTaskAccess({ dataDir, workspace: dir });
+      const other = createTaskAccess({ dataDir: path.join(home, 'sdk-root-b'), workspace: dir });
+      const files = [];
+      for (const id of ids) {
+        assert.equal(pathFor(id), null);
+        assert.equal(other.describe(id), null);
+        const meta = fresh.describe(id);
+        assert.equal(path.dirname(meta.path), path.join(dataDir, 'uploads'));
+        files.push(fs.readFileSync(meta.path, 'utf8'));
+      }
+      assert.deepEqual(files.sort(), ['manual image', 'stream file', 'stream image']);
+    }
+    store.saveNow();
+  });
+}
+
+for (const child of [false, true]) {
+  test('受管 send_image 只允许主动发送所属扩展交换目录的文件' + (child ? '（子任务 worktree）' : '（根任务）'), async () => {
+    const { createStore } = await import('../src/store.js');
+    const { PiRunner } = await import('../src/pi-runner.js');
+    const { buildCommonTools } = await import('../src/tools.js');
+    const { turnAttachmentSaver } = await import('../src/runner/claimed-artifacts.js');
+    const store = createStore({ dataDir: home });
+    const runner = new PiRunner({ store });
+    const botId = store.mainBot().id;
+    const roomId = store.ensureDm(botId).id;
+    const laneKey = roomId + ':' + botId + '#clone_03';
+    const workDir = child ? path.join(workspace, '.orbis-worktrees', 'tr_exchange') : workspace;
+    const context = { taskRunId: child ? 'tr_exchange' : 'tr_root', attemptId: 'at_03', revision: 1, botId };
+    const root = {
+      id: 'tr_root', state: 'running', revision: 1, origin: { roomId }, request: { requesterId: 'ext_asset' },
+      source: { kind: 'extension', id: 'asset', name: '素材库' },
+      attemptSlots: { one: { ...context, phase: 'started' } },
+    };
+    const run = child ? {
+      id: context.taskRunId, rootTaskId: root.id, parentTaskId: root.id, parentRevision: 1, revision: 1,
+      state: 'running', request: root.request, origin: root.origin, worktree: { worktreePath: workDir },
+    } : root;
+    run.attempts = [{ ...context, state: 'registered' }];
+    store.taskRuns.read = id => ({ status: 'found', taskRun: id === run.id ? run : root });
+    const entry = { managedContext: context, execMode: 'project' };
+    runner.sessions.set(laneKey, entry);
+    const tool = buildCommonTools({ runner, roomId, botId, isMain: true, laneKey, workDir })
+      .find(t => t.name === 'send_image');
+    const send = p => tool.execute('image', { path: p });
+    const shot = file('_extensions/asset/renders/cover.png', 'new cover', workDir);
+    const foreign = file('_extensions/other/cover.png', 'other', workDir);
+    const other = file('normal/cover.png', 'unrelated', workDir);
+    const link = (dir, name) => fs.symlinkSync(dir, path.join(workDir, name), 'junction');
+    link(path.dirname(foreign), '_extensions/asset/foreign');
+    link(path.dirname(other), '_extensions/asset/escape');
+    link(path.dirname(shot), 'exchange_alias');
+    try {
+      const before = store.listMessages(roomId).length;
+      const first = await send(shot);
+      assert.ok(!first.isError, first.content[0].text);
+      assert.equal(entry.sentMetas[0].relPath, '_extensions/asset/renders/cover.png');
+      assert.equal(fs.readFileSync(pathFor(entry.sentMetas[0].id), 'utf8'), 'new cover');
+      for (const target of [foreign, '_extensions/asset/foreign/cover.png', '_extensions/asset/escape/cover.png',
+        'exchange_alias/cover.png', file('_extensions/asset/.git/cover.png', 'private', workDir)]) {
+        assert.equal((await send(target)).isError, true, target);
+      }
+      assert.throws(() => turnAttachmentSaver(true, workDir, roomId, runner)(shot), /不属于/);
+      assert.deepEqual(submit([shot], { workDir }).artifacts, []);
+      runner.grantGate = { permits: () => false };
+      assert.equal((await send(shot)).isError, true, '收回读取权限');
+      runner.grantGate = null;
+      root.request.requesterId = 'ext_other';
+      assert.equal((await send(shot)).isError, true, '来源与请求身份不一致');
+      root.request.requesterId = 'ext_asset';
+      root.source = { kind: 'sdk' };
+      assert.equal((await send(shot)).isError, true, '无扩展身份');
+      root.source = { kind: 'extension', id: 'asset' };
+      root.attemptSlots.one.phase = 'settled';
+      assert.equal((await send(shot)).isError, true, '已结算尝试');
+      assert.equal(store.listMessages(roomId).length, before + 1);
+      assert.equal(entry.sentMetas.length, 1);
+    } finally { store.dispose(); }
+  });
+}

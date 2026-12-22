@@ -801,14 +801,14 @@ export function createWorktreeManager({
    *
    * @returns {Promise<{pruned:string[], kept:string[], unmerged:string[], errors:Array<{taskRunId:string, text:string}>}>}
    */
-  async function pruneOrphanWorktrees({ taskRuns } = {}) {
+  async function pruneOrphanWorktrees({ taskRuns, canRecover = () => true } = {}) {
     const report = { pruned: [], kept: [], unmerged: [], errors: [] };
     if (!taskRuns || !gitFile.ok) return report;
     const view = taskQuery(taskRuns);
     if (!view.listed) return { ...report, ...incompleteScan(view) };
     for (const run of view.taskRuns) {
       const note = run?.worktree;
-      if (!note?.worktreePath || note.status !== 'active') continue;
+      if (!note?.worktreePath || note.status !== 'active' || !canRecover(run, view)) continue;
       if (run.state === 'completed') {
         report.unmerged.push(run.id);
         continue;

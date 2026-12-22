@@ -170,6 +170,7 @@ export function createCriticReviewer({
     if (!roomId || !botId) {
       return { status: 'error', code: CRITIC_ERROR.noSession, why: '找不到可以跑评审的会话（任务没有可用房间/执行者）' };
     }
+    if (!runner?.__buildSession) runner?.ensureSessionBuilder?.();
     if (typeof runner?.__buildSession !== 'function') {
       return { status: 'error', code: CRITIC_ERROR.noSession, why: '运行时没有会话工厂，无法开评审会话' };
     }
@@ -221,7 +222,11 @@ export function createCriticReviewer({
     let sdkFailure = null;
     let timer = null;
     let unsubscribe = null;
+    // 评审用的是一次性内存会话，不在 PiRunner.sessions 中。SDK 关闭时须单独中止。
+    const signal = runner.taskSignal;
+    const stop = () => { try { entry?.session?.abort?.()?.catch?.(() => {}); } catch {} };
     try {
+      signal?.throwIfAborted();
       entry = await runner.__buildSession(roomId, botId, {
         criticLane: true,
         persist: false,
@@ -234,6 +239,8 @@ export function createCriticReviewer({
         // 没有别的可用模型时退回执行者同款：`undefined` 就是"用 bot 自己的模型"
         ...(picked.slug ? { modelOverride: picked.slug } : {}),
       });
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', stop, { once: true });
       const session = entry?.session ?? null;
       if (!session) {
         return { status: 'error', code: CRITIC_ERROR.noSession, why: '评审会话没建起来' };
@@ -274,6 +281,7 @@ export function createCriticReviewer({
       timer.unref?.();
       try {
         await session.prompt(text);
+        signal?.throwIfAborted();
         // 说了话但读不出结论：在同一个会话里只追问结论，不重跑整个评审。只问一次，共用上面的时限。
         const first = lastAssistantText && !timedOut && !sdkFailure ? parseCriticVerdict(lastAssistantText) : null;
         if (first?.ok === false) {
@@ -291,6 +299,7 @@ export function createCriticReviewer({
         why: '评审请求失败：' + String(err?.message ?? err).slice(0, 200),
       };
     } finally {
+      signal?.removeEventListener('abort', stop);
       try { unsubscribe?.(); } catch {}
       try { entry?.unsubscribe?.(); } catch {}
       try { await entry?.session?.dispose?.(); } catch {}

@@ -25,6 +25,14 @@ export const ORBIS_ERROR_CODES = Object.freeze({
   E_INVALID_ARGUMENT: 'E_INVALID_ARGUMENT',
   /** 找不到目标（房间 / bot / 经验 …） */
   E_NOT_FOUND: 'E_NOT_FOUND',
+  /** 任务会话未获授权或没有执行者。 */
+  E_ROOM: 'E_ROOM',
+  /** 同一个幂等键已绑定不同的请求。 */
+  E_KEY_CONFLICT: 'E_KEY_CONFLICT',
+  /** 任务状态或当前配置不允许此操作。 */
+  E_STATE: 'E_STATE',
+  /** 提交任务超过当前调用者的并发配额。 */
+  E_LIMIT: 'E_LIMIT',
   /** runtime 已经 dispose：不再接受新的一轮（重建一个才能继续） */
   E_DISPOSED: 'E_DISPOSED',
   /** 构造参数不合法（模型组、policy 等） */
@@ -100,6 +108,7 @@ const LEGACY_CODE_MAP = Object.freeze({
   NO_ROOM: ORBIS_ERROR_CODES.E_NOT_FOUND,
   NO_BOT: ORBIS_ERROR_CODES.E_NOT_FOUND,
   EMPTY: ORBIS_ERROR_CODES.E_INVALID_ARGUMENT,
+  E_INVALID: ORBIS_ERROR_CODES.E_INVALID_ARGUMENT,
   REQUEST_GROUP_UNSUPPORTED: ORBIS_ERROR_CODES.E_INVALID_ARGUMENT,
   GRANT_DENIED: ORBIS_ERROR_CODES.E_GRANT_DENIED,
   no_grant: ORBIS_ERROR_CODES.E_GRANT_DENIED,

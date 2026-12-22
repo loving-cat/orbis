@@ -15,31 +15,72 @@ const MAX_FILES = 50;
 const INVALID_REF = /[\0\r\n]|(?:^|[\\/])\.\.(?:[\\/]|$)|^[a-z][a-z0-9+.-]*:\/\/|^[\\/]{2}/i;
 const INTERNAL = new Set(['.git', '_extensions', '.orbis-worktrees']);
 
-function permitted(rel, scope) {
+function permitted(rel, scope, extension = null) {
   if (!rel || path.isAbsolute(rel)) return false;
   const parts = rel.split(path.sep);
+  if (extension) {
+    if (parts.length < 3 || parts[0] !== '_extensions' || parts[1] !== extension) return false;
+    return !parts.slice(2).some(part => INTERNAL.has(part.toLowerCase()) || part.toLowerCase() === '_inbox');
+  }
   if (parts[0] === '..' || parts.some(part => INTERNAL.has(part.toLowerCase()))) return false;
   return parts[0].toLowerCase() !== '_inbox' || (scope && parts[1] === scope);
 }
 
 /** 同时约束声明和最终指向。目录外的链接、其他会话的输入、其他任务的独立树都不能借来。 */
-function deliveryPath(root, realRoot, scope, ref) {
+function deliveryPath(root, realRoot, scope, ref, extension = null) {
   if (!ref || INVALID_REF.test(ref)) return null;
   const full = path.resolve(root, ref);
   const relative = path.relative(root, full);
-  if (!permitted(relative, scope) || (process.platform === 'win32' && relative.includes(':'))) return null;
+  if (!permitted(relative, scope, extension) || (process.platform === 'win32' && relative.includes(':'))) return null;
   const file = fs.realpathSync.native(full);
-  if (!permitted(path.relative(realRoot, file), scope)) return null;
+  if (!permitted(path.relative(realRoot, file), scope, extension)) return null;
   return { file, relPath: relative.split(path.sep).join('/') };
 }
 
-/** 受管发图、自动附件和补登记共用路径边界。普通聊天仍走原附件规则。 */
-export function turnAttachmentSaver(managed, root, roomId) {
+/** 只有显式发图才核对交换目录。来源取自活跃尝试的根任务，不能信任模型声明或目录名。 */
+function exchangeImage(runner, context, sender, roomId, root, realRoot, ref) {
+  if (!sender || runner.taskSignal?.aborted || !ref || INVALID_REF.test(ref)) return null;
+  const relative = path.relative(root, path.resolve(root, ref));
+  if (relative.split(path.sep)[0] !== '_extensions') return null;
+  let task, parent;
+  const checked = resolveManagedContext(context, {
+    actualRoomId: roomId, actualBotId: sender.botId,
+    loadTaskRun: id => (task = runner.store.taskRuns.read(id)),
+    loadRootTaskRun: id => (parent = runner.store.taskRuns.read(id)),
+  });
+  if (checked.kind !== MANAGED.managed) return null;
+  const run = task.taskRun;
+  const owner = parent.taskRun;
+  const id = owner.source?.id;
+  if (owner.id !== checked.context.rootTaskId || owner.parentTaskId || owner.source?.kind !== 'extension'
+      || typeof id !== 'string' || !/^[a-z][a-z\d-]{1,23}$/.test(id)
+      || owner.request?.requesterId !== 'ext_' + id || run.request?.requesterId !== owner.request.requesterId) return null;
+  if (run.worktree?.worktreePath && fs.realpathSync.native(run.worktree.worktreePath) !== realRoot) return null;
+  const source = deliveryPath(root, realRoot, null, ref, id);
+  if (!source) return null;
+  if (runner.grantGate && (!sender.mode || !runner.grantGate.permits({
+    subject: { botId: sender.botId }, mode: sender.mode, roomId, taskId: run.id, action: ACTION.fileRead,
+    targets: [{ kind: 'path', ref: source.file }], params: { path: source.file },
+  }))) return null;
+  return source;
+}
+
+/** 自动附件与补登记仍跳过整个交换目录。只有主动发图会传入 sender。 */
+export function turnAttachmentSaver(managed, root, roomId, runner, sender = null) {
   if (!managed) return saveFromPath;
+  // 注入的 store 可以与启动配置使用不同数据目录，必须与读取交付物的任务宿主一致。
+  const archive = runner.store.memory ? null : claimedArchive(runner.store.dataDir ?? runner.config.dataDir);
   return (ref, options) => {
-    const source = deliveryPath(root, fs.realpathSync.native(root), inboxScope(roomId), ref);
+    if (!archive) throw new Error('内存模式无法保存任务附件，请使用持久化数据目录');
+    const realRoot = fs.realpathSync.native(root);
+    const source = deliveryPath(root, realRoot, inboxScope(roomId), ref)
+      ?? exchangeImage(runner, managed, sender, roomId, root, realRoot, ref);
     if (!source) throw new Error('文件不属于本次任务的交付目录');
-    return saveFromPath(source.file, { ...options, name: path.basename(ref), relPath: source.relPath });
+    const stat = fs.statSync(source.file);
+    if (!stat.isFile()) throw new Error('交付目标必须是文件');
+    return archive.saveClaimedFile(source.file, {
+      relPath: source.relPath, size: stat.size, sha256: sha256File(source.file), supersedes: options?.supersedes,
+    });
   };
 }
 
