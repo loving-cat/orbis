@@ -90,8 +90,8 @@
   - `off`：完全关闭（也不注入执行器）。
 - **零浪费**：机械验收没过（`unmet` / `blocked` 非空）时**绝不调用**评审员，先让执行者修确定性错误。
 - 评审会话：全新 `SessionManager.inMemory`（不落盘、不复用执行者历史）+ 只读工具白名单 `read/ls/find/grep`（无写、无 shell、无 MCP、无宿主自定义工具）+ 策略层 `dangerous: 'deny'`；`finally` 里 `dispose()`。选模优先换一个健康且不同的模型（`ORBIS_CRITIC_MODEL` 可指定），**本地/内网执行者绝不被换到公有云**（`ORBIS_CRITIC_MODEL` 指向云端也一样拒绝，不做“静默忽略”），没有替代时退回同款模型但仍是干净会话。评审员会读产物原文，所以选模**与自动兜底守同一条 `ORBIS_MODEL_FALLBACK` 边界**：`same-provider` 只在执行者同一家里换（显式指定跨家也拒绝并说明），`off` 不自动换（显式指定照用）；成员 `lockModel === true` 时只用同款模型（显式指定也不用）。
-- 读评审输出按真实 SDK 事件：`message_start`（assistant）清本轮缓冲、`text_delta` 只追加、`message_end`（assistant）单点计 `usage` 并先判 `assistantFailure`（429/auth/模型错走 `prompt_failed`，不落成 `no_output`）；结论取**最后一个带 `verdict` 的平衡 JSON**（模型在结论前提字段、或先调只读工具都不会把解析带偏）。
-- 结论 fail-closed：只接受 `{verdict, summary, defects}`；`passed` 必须带结论依据且 `defects` 为空；`failed` 必须至少 1 条可执行缺陷；解析不了 = `parse_error`，绝不自动放行。
+- 读评审输出按真实 SDK 事件：`message_start`（assistant）清本轮缓冲、`text_delta` 只追加、`message_end`（assistant）单点计 `usage` 并先判 `assistantFailure`（429/auth/模型错走 `prompt_failed`，不落成 `no_output`）；结论取回复里**最后一个完整的 JSON 对象**（`task-critic-reply.js`），大小写、代码块、前后的说明文字都不影响。后面又出现别的结构，或者正文的说法跟它相反，就算读不出来：在同一个会话里只追问一次结论，不重跑整个评审。
+- 结论 fail-closed：只接受 `{verdict, summary, defects}`；`passed` 必须带结论依据且 `defects` 为空；`failed` 必须至少 1 条可执行缺陷；追问后仍读不出来 = `parse_error`，绝不自动放行。
 - 绑定与去重：每次评审绑定 `(revision, 最新已结算 attemptId, 产物指纹)`；同一产出不重复审；**上一轮的 `failed` 记录不会挡住返工后的新一轮评审**（`expertReviews` 里的 `critic_review` 按尝试过滤，负责人的人工判断仍对整个版本有效）。
 - 有界返工：`MAX_CRITIC_REWORKS = 2`；未达标就走标准 `verification_finished(passed: false, unmet: defects)` 自动返工，返工提示词带完整缺陷清单；连续 2 轮不过 → `block`，子任务走既有 `handBackBlockedChildren` 把真实缺陷交给负责人。
 - 评审员自身故障（超时 / 429 / 抛错 / 输出无法解析）**不算业务缺陷**：不扣返工额度、不伪造通过，30 秒后重试（`retryAt` 在 `verifying` 态也生效，到期前的任何 `notify` 不得穿透连撞）；连续 3 次跑不起来才阻塞等人工，并记成「不交回」的不可恢复类别 `critic_unavailable`——活已经做完、只是没人能审，父任务如实停下，而不是把它交回负责人取消、再派人重做一遍。

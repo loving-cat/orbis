@@ -27,8 +27,10 @@
 import { readBrandEnv } from '../brand.js';
 import { isLocalEndpoint, providerOfSlug } from '../runner/model-fallback.js';
 import { artifactRefs } from './task-dag.js';
-import { clampCriticText as clamp, normalizeDefects, validateCriticVerdict } from './task-critic-verdict.js';
+import { CRITIC_REPLY_SHAPE } from './task-critic-reply.js';
+import { clampCriticText as clamp, normalizeDefects } from './task-critic-verdict.js';
 
+export { parseCriticVerdict } from './task-critic-reply.js';
 export { MAX_DEFECT_CHARS, MAX_DEFECTS, validateCriticVerdict } from './task-critic-verdict.js';
 
 /** 谁来决定跑不跑 Critic。 */
@@ -218,7 +220,7 @@ export function buildCriticPrompt({
     '',
     '## 输出要求（必须严格遵守）',
     '只输出一个 JSON 对象，不要任何解释文字、不要 markdown 代码块以外的内容：',
-    '{"verdict":"passed"|"failed","summary":"一句话结论","defects":["具体缺陷（含文件路径与位置）"]}',
+    CRITIC_REPLY_SHAPE,
     '规则：',
     '- 判 passed 时 defects 必须是空数组，summary 要说明你**核对过什么**；',
     '- 判 failed 时至少给 1 条缺陷，每条都要能让执行者直接照着改（哪个文件、哪一处、错在哪）；',
@@ -236,100 +238,6 @@ function renderBoardLines(blackboard) {
     .slice(-12)
     .map((e) => '· [' + String(e.kind ?? 'fact') + '] ' + String(e.text ?? '').slice(0, 200))
     .join('\n');
-}
-
-const MD_LINK_RE = /^\[[^\]\r\n]+\]\([^)\r\n]+\)/;
-const MD_LINK_RE_G = /\[[^\]\r\n]+\]\([^)\r\n]+\)/g;
-const TAIL_SCALAR_RE = /(?:^|[\s:：])(?:null|true|false|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|"[^\n]*")$/;
-
-function scanProseJson(raw) {
-  // JSON.parse 会用最后一个同名字段覆盖前值。仅校验最终对象的顶层键，按解码后的名字去重。
-  const keys = new Set();
-  let keyStart = 0, duplicate = false;
-  let start = 0, end = 0, strayClose = -1;
-  let depth = 0, inString = false, escaped = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (!depth) {
-      if (ch === '[') {
-        const link = MD_LINK_RE.exec(raw.slice(i));
-        if (link) { i += link[0].length - 1; continue; }
-      }
-      if (ch === '"') {
-        let j = i + 1, esc = false;
-        while (j < raw.length && raw[j] !== '\r' && raw[j] !== '\n') {
-          if (esc) esc = false;
-          else if (raw[j] === '\\') esc = true;
-          else if (raw[j] === '"') { i = j; break; }
-          j += 1;
-        }
-        if (i === j) continue;
-      }
-      if (ch === '}' || ch === ']') { strayClose = i; continue; }
-      if (ch !== '{' && ch !== '[') continue;
-      keys.clear();
-      duplicate = false;
-      start = i;
-    }
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') {
-        inString = false;
-        if (depth === 1 && /^\s*:/.test(raw.slice(i + 1))) {
-          let key;
-          try { key = JSON.parse(raw.slice(keyStart, i + 1)); } catch { return; }
-          if (keys.has(key)) duplicate = true;
-          keys.add(key);
-        }
-      }
-      continue;
-    }
-    if (ch === '"') { inString = true; keyStart = i; }
-    else if (ch === '{' || ch === '[') depth += 1;
-    else if (ch === '}' || ch === ']') {
-      depth -= 1;
-      if (!depth) end = i + 1;
-    }
-  }
-  if (depth || !end || duplicate || strayClose >= end) return;
-  // 允许围栏或正文后的说明与链接；若之后出现新围栏或独立 JSON 标量，先前的对象只是草稿。
-  const tail = raw.slice(end).replace(MD_LINK_RE_G, ' ').trim().replace(/^```(?:\s+|$)/, '');
-  if (tail.includes('```') || TAIL_SCALAR_RE.test(tail)) return;
-  try { return JSON.parse(raw.slice(start, end)); } catch { return; }
-}
-
-/**
- * 优先解析最后一个成对围栏块内的顶层 JSON，围栏之后若仍跟有结构或标量则继续向后裁决。
- */
-function extractCriticValue(text) {
-  const fences = [...text.matchAll(/^[ \t]*```[^\r\n]*$/gm)];
-  if (fences.length % 2 === 1) return;
-  if (fences.length >= 2) {
-    const open = fences[fences.length - 2];
-    const close = fences[fences.length - 1];
-    const blockBody = text.slice(open.index + open[0].length, close.index);
-    const after = text.slice(close.index + close[0].length);
-    const afterClean = after.replace(MD_LINK_RE_G, ' ').trim();
-    if (/[{}\[\]]/.test(afterClean) || TAIL_SCALAR_RE.test(afterClean)) return scanProseJson(after);
-    return scanProseJson(blockBody);
-  }
-  return scanProseJson(text);
-}
-
-/**
- * @param {string} rawText 评审员的原始输出
- * @returns {{ok:boolean, verdict:string, summary:string, defects:string[], reason?:string}}
- */
-export function parseCriticVerdict(rawText) {
-  if (typeof rawText !== 'string' || !rawText.trim()) {
-    return { ok: false, verdict: 'parse_error', summary: '', defects: [], reason: '评审员没有输出有效文本' };
-  }
-  const parsed = extractCriticValue(rawText);
-  if (parsed === undefined) {
-    return { ok: false, verdict: 'parse_error', summary: '', defects: [], reason: '输出里找不到 JSON 结论' };
-  }
-  return validateCriticVerdict(parsed);
 }
 
 /**

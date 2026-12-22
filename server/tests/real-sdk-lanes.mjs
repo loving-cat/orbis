@@ -87,7 +87,10 @@ const server = http.createServer(async (req, res) => {
   }
   let reply = model === 'm1' ? 'E2E-REPLY-OK' : `${model}-${turn}`;
   if (sys.includes('独立评审（Critic）通道规则')) {
-    reply = '{"verdict":"passed","summary":"产物齐全，验收条件满足","defects":[]}';
+    const asked = (body.messages ?? []).filter((m) => m.role === 'user');
+    reply = JSON.stringify(asked).includes('CRITIC-PROSE') && asked.length === 1
+      ? '三项都核对过，没有问题。'
+      : '{"verdict":"passed","summary":"产物齐全，验收条件满足","defects":[]}';
   } else if (sys.includes('只输出 JSON 的复盘工具')) {
     reply = 'NO_ENTRY';
   }
@@ -254,6 +257,22 @@ await test('RS-5 独立评审：createCriticReviewer(真 PiRunner) → reviewed 
   check(out.verdict === 'passed', `评审结论=${out.verdict}`);
   check(reqs[0]?.sys.includes('## 独立评审（Critic）通道规则'), '系统提示缺评审规则');
   check(toolsOf(reqs[0]).every((t) => READONLY.includes(t)), `评审暴露了非只读工具：${toolsOf(reqs[0])}`);
+});
+
+await test('RS-5b 评审只回了一句话：在同一个会话里追问一次就拿到结论，首次提问不带追问内容', async (got) => {
+  const criticReview = createCriticReviewer({ runner, store, routeOf: () => ({ roomId: dm.id, botId: bot.id }) });
+  const out = await criticReview({
+    taskRun: { id: 'tr_e2e', goal: '写 deliverable.md', owner: { leadBotId: bot.id } },
+    prompt: 'CRITIC-PROSE 请评审 deliverable.md 是否满足验收条件，按 JSON 输出。',
+  });
+  const reqs = got();
+  check(out.status === 'reviewed' && out.verdict === 'passed', `评审 status=${out.status} code=${out.code} why=${out.why}`);
+  check(reqs.length === 2, `应该只多问一次，实际请求 ${reqs.length} 次`);
+  const [first, second] = reqs.map((req) => req.body.messages.filter((m) => m.role !== 'system' && m.role !== 'developer'));
+  check(first.length === 1 && !JSON.stringify(first).includes('读不出评审结论'), '首次提问混进了追问内容');
+  check(second.length === 3 && JSON.stringify(second[1]).includes('三项都核对过'), '追问没有接在原来的会话后面');
+  check(JSON.stringify(second[2]).includes('读不出评审结论'), '第二次请求不是追问');
+  check(out.usage.inputTokens === 20 && out.usage.outputTokens === 6, `两次用量都要记：${JSON.stringify(out.usage)}`);
 });
 
 await test('RS-6 复盘隔离会话：REFLECT_SYSTEM 真的送到模型（loader 必须 reload）', async (got) => {

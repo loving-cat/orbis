@@ -21,7 +21,8 @@
 import { RunUsage } from '../run-stats.js';
 import { assistantFailure, replyText } from '../model-reply.js';
 import { fallbackModeFrom, isLocalEndpoint, providerOfSlug } from '../runner/model-fallback.js';
-import { buildCriticPrompt, parseCriticVerdict, selectCriticModel, criticModelFromEnv } from './task-critic.js';
+import { buildCriticPrompt, selectCriticModel, criticModelFromEnv } from './task-critic.js';
+import { criticFollowUpPrompt, parseCriticVerdict } from './task-critic-reply.js';
 
 /** 评审默认超时：比一次执行短得多（只读核对，不需要长时间改文件）。 */
 export const CRITIC_TIMEOUT_MS = 180_000;
@@ -273,6 +274,12 @@ export function createCriticReviewer({
       timer.unref?.();
       try {
         await session.prompt(text);
+        // 说了话但读不出结论：在同一个会话里只追问结论，不重跑整个评审。只问一次，共用上面的时限。
+        const first = lastAssistantText && !timedOut && !sdkFailure ? parseCriticVerdict(lastAssistantText) : null;
+        if (first?.ok === false) {
+          log('独立评审', taskRun?.id, '读不出结论，追问一次：', first.reason);
+          await session.prompt(criticFollowUpPrompt(first.reason));
+        }
       } finally {
         if (timer) clearTimeout(timer);
         timer = null;

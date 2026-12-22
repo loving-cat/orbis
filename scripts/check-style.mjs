@@ -73,6 +73,8 @@ const PURE_MODULES = [
   'tasks/task-file-claims.js',
   'tasks/task-next-action.js',
   'tasks/task-critic-verdict.js',
+  // 评审回复的读取：写法放宽、矛盾仍拒绝，追问话术（会话由 task-critic-runner 管）
+  'tasks/task-critic-reply.js',
   'tasks/task-transport.js',
   'runner/session-keys.js',
   'mcp-limits.js',

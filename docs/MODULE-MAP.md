@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（320 个文件）
+### 服务端 `server/src`（321 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -281,6 +281,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-commands.js` | 任务命令服务：命令身份、持久回执、阶段恢复与副作用确认的唯一入口 |
 | `server/src/tasks/task-contract.js` | 持续任务的**契约常量与迁移表**（纯数据，无 IO、无状态） |
 | `server/src/tasks/task-controls.js` | 任务控制：审批/输入到达、取消、改版与早到事实 |
+| `server/src/tasks/task-critic-reply.js` | 从评审员的回复里读出结论 |
 | `server/src/tasks/task-critic-runner.js` | 独立评审（Critic）的执行器：开一个**只读、纯内存、干净上下文**的会话跑一轮评审 |
 | `server/src/tasks/task-critic-verdict.js` | 独立评审的结论校验 |
 | `server/src/tasks/task-critic.js` | 独立评审（Critic）的纯判定层：要不要审、审什么、怎么解析、怎么回灌给执行者 |

@@ -68,7 +68,6 @@
     "server/src/tasks/attempt-ledger.js": 525,
     "server/src/tasks/task-contract.js": 600,
     "server/src/tasks/task-controls.js": 525,
-    "server/src/tasks/task-critic.js": 550,
     "server/src/tasks/task-dag.js": 600,
     "server/src/tasks/task-progress.js": 675,
     "server/src/tasks/task-reduce.js": 1275,

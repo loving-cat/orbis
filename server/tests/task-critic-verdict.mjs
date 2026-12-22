@@ -35,15 +35,19 @@ function assertParseError(out, label) {
   assert.deepEqual(out.defects, [], label);
 }
 
-await test('评审原始字段不可隐式转型，三个字段对通过和返工都必填', () => {
+await test('评审原始字段不可隐式转型，缺了又猜不出意思的字段一律拒绝', () => {
   assertParseError(parse(malformed), '错误类型组合不能验收');
+  // 只有这两种空缺意思是确定的：判通过没列缺陷、判不通过没写摘要（但列了缺陷）
+  const tolerated = (verdict, key, value) => (verdict === 'passed' ? key === 'defects' && value == null
+    : key === 'summary' && (value == null || (typeof value === 'string' && !value.trim())));
   for (const sample of [passed, failed]) {
     for (const key of Object.keys(sample)) {
       const { [key]: omitted, ...rest } = sample;
-      assertParseError(parse(rest), `缺少 ${key}`);
-      const bad = [null, true, false, 42, {}, [omitted], '', ' \n\t '];
-      for (const value of bad) {
-        assertParseError(parse({ ...sample, [key]: value }), `${key} = ${JSON.stringify(value)}`);
+      for (const value of [undefined, null, true, false, 42, {}, [omitted], '', ' \n\t ']) {
+        const out = parse(value === undefined ? rest : { ...sample, [key]: value });
+        const label = `${sample.verdict} 的 ${key} = ${JSON.stringify(value)}`;
+        if (tolerated(sample.verdict, key, value)) assert.equal(out.verdict, sample.verdict, label);
+        else assertParseError(out, label);
       }
     }
   }
@@ -206,7 +210,7 @@ async function runReview(review) {
   };
 }
 
-async function assertReviewDeferred(review) {
+async function assertReviewDeferred(review, tokens = 37) {
   const { calls, saved, root } = await runReview(review);
   assert.equal(calls.length, 1, '应到达评审并等待退避');
   const { verification, result } = calls[0];
@@ -220,14 +224,14 @@ async function assertReviewDeferred(review) {
   assert.equal(saved.criticFeedback ?? null, null);
   assert.ok(saved.retryAt > 0, '评审故障走退避重试');
   assert.equal(saved.attempts.length, 1, '不能让执行者返工');
-  assert.equal(saved.criticState.usedTokens, 37);
-  assert.equal(root.budget.usedTokens, 37);
+  assert.equal(saved.criticState.usedTokens, tokens);
+  assert.equal(root.budget.usedTokens, tokens);
   assert.ok(!root.blackboard?.entries?.some(e => e.kind === 'artifact' && e.taskRunId === saved.id));
   return result;
 }
 
 await test('真实评审执行器与调度器在机械通过后拦截畸形回复，记用量、零返工', async () => {
-  const result = await assertReviewDeferred(modelReviewer(malformed));
+  const result = await assertReviewDeferred(modelReviewer(malformed), 74); // 原回复 + 追问各记一次
   assertParseError(result, '模型错误类型');
   assert.equal(result.status, 'error');
   assert.equal(result.code, 'parse_error');
@@ -249,6 +253,71 @@ await test('评审末轮空白、仅工具、未结束或 SDK 文本类型错误
     }));
     assert.equal(result.status, 'error');
     assert.ok(['no_output', 'parse_error'].includes(result.code));
+  }
+});
+
+/** 按顺序回答每次提问的评审会话；`asked` 里能看到实际问了什么、开了几个会话。 */
+function scriptedReviewer(replies, asked, opts = {}) {
+  asked.sessions = 0;
+  return createCriticReviewer({
+    routeOf: () => ({ roomId: 'room', botId: 'member' }),
+    runner: {
+      async __buildSession() {
+        asked.sessions += 1;
+        let notify;
+        return { session: {
+          subscribe(fn) { notify = fn; return () => { notify = null; }; },
+          async prompt(text) {
+            asked.push(text);
+            const reply = replies[asked.length - 1];
+            if (reply instanceof Error) throw reply;
+            notify({ type: 'message_end', message: {
+              role: 'assistant', usage, ...(typeof reply === 'string' ? { content: [{ type: 'text', text: reply }] } : reply),
+            } });
+          },
+        } };
+      },
+    },
+    ...opts,
+  });
+}
+
+await test('读不出结论时只在原会话里追问一次，读到了就照常交付', async () => {
+  const asked = [];
+  const { calls, saved } = await runReview(scriptedReviewer(['三项都核对过，没有问题，可以交付。', JSON.stringify(passed)], asked));
+  assert.equal(asked.length, 2);
+  assert.equal(asked.sessions, 1, '追问不能重新开会话');
+  assert.match(asked[1], /找不到完整的 JSON 结论/, '追问要说清哪里读不出来');
+  assert.ok(asked[1].length < asked[0].length / 2, '追问只要结论，不重发整份评审要求');
+  assert.equal(calls.length, 1, '不能重跑整个评审');
+  assert.equal(saved.state, 'completed');
+  assert.equal(saved.criticState.errorCount ?? 0, 0);
+  assert.equal(saved.criticState.usedTokens, 74, '两次回答的用量都要记');
+});
+
+await test('追问后仍读不出来就算评审故障，不再问第三次，也不采用矛盾的结论', async () => {
+  const contradictory = JSON.stringify(passed) + '\n复查后改判不通过。';
+  for (const second of ['还是没有结论', contradictory, '']) {
+    const asked = [];
+    const result = await assertReviewDeferred(scriptedReviewer([contradictory, second, JSON.stringify(passed)], asked), 74);
+    assert.equal(asked.length, 2, second);
+    assert.equal(result.status, 'error', second);
+  }
+});
+
+await test('读得出来、模型报错或一个字没说，都不追问', async () => {
+  const direct = [];
+  assert.equal((await runReview(scriptedReviewer([JSON.stringify(passed)], direct))).saved.state, 'completed');
+  assert.equal(direct.length, 1);
+  for (const [first, code] of [
+    [{ stopReason: 'error', errorMessage: '429 rate limited' }, 'prompt_failed'],
+    [new Error('socket hang up'), 'prompt_failed'],
+    ['', 'no_output'],
+  ]) {
+    const asked = [];
+    const result = await scriptedReviewer([first, JSON.stringify(passed)], asked)({ taskRun: { id: 'tr_x', revision: 1 } });
+    assert.equal(result.code, code);
+    assert.equal(asked.length, 1, code);
   }
 });
 

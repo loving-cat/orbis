@@ -260,6 +260,8 @@ const TESTS = [
   // 独立评审 / 质检回路（2.0 集群 C2）
   'long-task-critic',
   'task-critic-verdict',
+  // 评审回复的 25 种写法全部读对，前后矛盾的仍然拒绝
+  'task-critic-reply',
   // 同角色临时分身 + 任务难度模型分档（2.0 集群 C3）
   'long-task-clone-tier',
   // 并发编码的 Git worktree 隔离与合入（2.0 集群 C4）
