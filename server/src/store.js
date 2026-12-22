@@ -492,9 +492,8 @@ export class Store {
     // 用不了就在这里抛错：建目录、写文件都必须在它之后（见 state-guard.js）。只有空目录才新建。
     this.state = (this.memory ? null : loadState(this.dataDir)) ?? this.#seed();
     if (!this.memory) {
-      for (const dir of [this.dataDir, this.roomsDir, path.join(this.dataDir, 'sessions')]) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
+      fs.mkdirSync(this.roomsDir, { recursive: true });
+      fs.mkdirSync(path.join(this.dataDir, 'sessions'), { recursive: true });
     }
     if (!this.state.sessions) this.state.sessions = {};
     if (!Array.isArray(this.state.tasks)) this.state.tasks = [];
@@ -512,8 +511,10 @@ export class Store {
       this.messages.set(room.id, this.memory ? [] : this.#loadRoomMessages(room.id));
     }
     // ★ 持续任务存储：独立目录、独立写入器，不参与 state.json 的合并保存
-    //   它自己管原子替换与单写入者，Store 只持有引用
-    this.taskRuns = new TaskRunStore({ dir: this.taskRunsDir, memory: this.memory });
+    // 首单可能早于延迟保存。新任务引用的 Bot 和房间必须先于请求归属与任务文件落盘。
+    this.taskRuns = new TaskRunStore({
+      dir: this.taskRunsDir, memory: this.memory, beforeCreate: () => { if (this.stateDirty) this.#writeState(); },
+    });
     this.saveTimer = null;
     // state.json 有变更没落盘（SPEC-PERF-V1 §8.2）。
     // 初始为 true：第一次 saveNow 必须把初始状态写出去。
@@ -576,7 +577,6 @@ export class Store {
   }
 
   #seed() {
-
     const chief = {
       id: MAIN_BOT_ID,
       name: DEFAULT_MAIN_BOT_NAME,
@@ -616,7 +616,12 @@ export class Store {
     return Array.isArray(list) ? list.slice(-this.config.maxMessagesPerRoom) : [];
   }
 
-  // ---------- 持久化 ----------
+  // 写失败保留 dirty，下次 saveNow 仍会重试。接单时必须把失败传给任务写入器。
+  #writeState() {
+    assertMcpCredentialsSealed(this.state.mcpServers ?? []);
+    saveState(this.dataDir, this.state);
+    this.stateDirty = false;
+  }
 
   /**
    * 排一次延迟落盘。
@@ -650,11 +655,7 @@ export class Store {
     // 内存模式：没有可 flush 的目标，但也不该谎称失败
     if (this.memory) return { ok: true };
     try {
-      assertMcpCredentialsSealed(this.state.mcpServers ?? []);
-      saveState(this.dataDir, this.state);
-      // 只有**写成功之后**才清 dirty：先清再写的话，一次失败就把整份状态
-      // 永久留在内存里（下次也不会再写），直到进程退出。
-      this.stateDirty = false;
+      this.#writeState();
     } catch (err) {
       return { ok: false, text: `state.json 写入失败：${err?.message || err}` };
     }
@@ -684,9 +685,7 @@ export class Store {
     if (this.memory) return;
     if (this.stateDirty) {
       try {
-        assertMcpCredentialsSealed(this.state.mcpServers ?? []);
-        saveState(this.dataDir, this.state);
-        this.stateDirty = false;
+        this.#writeState();
       } catch (err) {
         // 写失败保持 dirty：下次 saveNow 重试，不能把状态永久留在内存里
         log('⚠️  写 state.json 失败（保持待写，进程继续跑）：', err?.message || err);

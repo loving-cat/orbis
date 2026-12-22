@@ -141,16 +141,16 @@ export class StaleWriteError extends Error {
   }
 }
 
-/**
- * TaskRun 存储。
- */
+/** TaskRun 存储。 */
 export class TaskRunStore {
+  #beforeCreate;
   #query = new TaskRunQuery();
   #owners = new RequestOwners();
 
-  constructor({ dir, memory = false }) {
+  constructor({ dir, memory = false, beforeCreate = null }) {
     if (!dir) throw new Error('TaskRunStore 需要 dir');
     this.dir = dir;
+    this.#beforeCreate = beforeCreate;
     // 内存模式只使用 cache。磁盘模式下所有事务仍从文件读取。
     this.memory = memory === true;
     /** 事务队列：**整个读-改-写** 排在这里，不是只排文件写 */
@@ -159,10 +159,6 @@ export class TaskRunStore {
     this.maxTxDepth = 0;
     this.cache = new Map();
   }
-
-  // -------------------------------------------------------------------------
-  // 路径
-  // -------------------------------------------------------------------------
 
   #fileOf(taskRunId) {
     return path.join(this.dir, `${taskRunId}.json`);
@@ -469,7 +465,10 @@ export class TaskRunStore {
     const record = { ...taskRun, storeVersion: nextVersion };
     try {
       const snapshot = taskSnapshot(record);
-      if (!previousVersion) this.#owners.remember(this, snapshot, true);
+      if (!previousVersion && !this.memory) {
+        this.#beforeCreate?.();
+        this.#owners.remember(this, snapshot, true);
+      }
       if (!this.memory) writeJsonAtomic(this.#fileOf(record.id), {
         version: TASKRUN_STORE_VERSION,
         taskRun: snapshot,

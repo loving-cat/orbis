@@ -22,8 +22,76 @@ globalThis.fetch = () => { throw new Error('离线测试禁止联网'); };
 const { createStore } = await import('../src/store.js');
 const { backupState, backupTime, checkState, restoreState } = await import('../src/state-guard.js');
 
+const { createTaskRun } = await import('../src/tasks/task-run-factory.js');
 const newDir = () => fs.mkdtempSync(path.join(tmp, 'data-'));
 const stateFile = dir => path.join(dir, 'state.json');
+
+function firstTask(store, room, bot) {
+  const req = { requestId: 'rq_first', requesterId: 'local', fingerprint: 'fp_first' };
+  const built = createTaskRun({
+    ...req, id: 'tr_first', at: Date.now(), origin: { roomId: room.id },
+    owner: { departmentId: room.id, leadBotId: bot.id },
+    goal: { requirement: '生成日报', verification: [{ kind: 'expert', description: '核对摘要' }] },
+  });
+  assert.ok(built.ok, built.text);
+  return store.taskRuns.acceptRequest({ ...req, build: () => built.taskRun });
+}
+
+await test('首次接单的主控、普通私聊和新部门都先落盘，跳过延迟保存也能冷启动', async () => {
+  for (const target of ['chief', 'dm', 'group']) {
+    const dir = newDir();
+    const store = createStore({ dataDir: dir });
+    try {
+      const bot = target === 'chief' ? store.mainBot() : store.createBot({ name: '新成员', persona: '写报告' });
+      const room = target === 'group'
+        ? store.createGroup({ name: '新部门', botIds: [bot.id], leadBotId: bot.id }) : store.ensureDm(bot.id);
+      const out = await firstTask(store, room, bot);
+      assert.ok(out.ok && out.created, out.text);
+      clearTimeout(store.saveTimer);
+      assert.equal(checkState(dir).kind, 'ok', target);
+      const fresh = createStore({ dataDir: dir });
+      try {
+        assert.equal(fresh.getBot(bot.id).name, bot.name);
+        assert.equal(fresh.getRoom(room.id).leadBotId, bot.id);
+        assert.equal(fresh.taskRuns.read('tr_first').taskRun.origin.roomId, room.id);
+        assert.equal((await firstTask(fresh, room, bot)).created, false);
+      } finally { fresh.dispose(); }
+    } finally { store.dispose(); }
+  }
+});
+
+await test('主状态首次写盘失败时不得接单，也不留下先于它的归属文件，修复后可原号重试', async () => {
+  const dir = newDir();
+  const store = createStore({ dataDir: dir });
+  const bot = store.mainBot();
+  const room = store.ensureDm(bot.id);
+  const rename = fs.renameSync;
+  const fail = mock.method(fs, 'renameSync', (from, to) => {
+    if (to === stateFile(dir)) throw Object.assign(new Error('模拟设备错误'), { code: 'EIO' });
+    return rename(from, to);
+  });
+  try {
+    const out = await firstTask(store, room, bot);
+    assert.equal(out.ok, false);
+    assert.equal(out.code, 'write_failed');
+    assert.equal(store.stateDirty, true);
+    assert.equal(checkState(dir).kind, 'empty');
+    assert.equal(store.taskRuns.listAll().taskRuns.length, 0);
+    fail.mock.restore();
+    assert.equal((await firstTask(store, room, bot)).created, true);
+    assert.equal(checkState(dir).kind, 'ok');
+  } finally { fail.mock.restore(); store.dispose(); }
+});
+
+await test('内存实例首次接单仍不建立目录', async () => {
+  const dir = path.join(tmp, 'memory-data');
+  const store = createStore({ dataDir: dir, memory: true });
+  try {
+    const bot = store.mainBot();
+    assert.ok((await firstTask(store, store.ensureDm(bot.id), bot)).ok);
+  } finally { store.dispose(); }
+  assert.equal(fs.existsSync(dir), false);
+});
 
 /** 目录里每个文件的内容。对得上才算「什么都没动」。 */
 function snapshot(dir) {
