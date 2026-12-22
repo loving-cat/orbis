@@ -30,7 +30,10 @@ const api = createExtensionApi({
       return { id, roomId: 'room', result: { summary: 'ok', files: [{ id: 'att_a', name: '../result.txt', size: 4, sha256: hash }] } };
     },
   },
-  ledger: id => ({ submit: (body, context) => ({ id, context }), list: () => [] }),
+  ledger: id => ({
+    async submit(body, context) { return { id, context, allowed: context.canWrite?.() }; },
+    async list() { return [{ id }]; },
+  }),
   lookupCall: (id, ref) => id === 'alpha' && ref === 'known' ? { roomId: 'room', taskRunId: 'tr_A', effect: 'outbound' } : null,
   onStatus: (id, info) => status.push({ id, info }),
 });
@@ -81,6 +84,8 @@ await test('动作关联依赖本次调用身份，扩展无批准接口，后�
   assert.equal((await send(b, '/actions', { type: 'post' }, headers)).status, 403);
   const ok = await send(a, '/actions', { type: 'post', roomId: 'other' }, headers);
   assert.equal(ok.body.context.roomId, 'room');
+  assert.equal(ok.body.allowed, true, '异步提交前必须能复核令牌与原调用身份');
+  assert.deepEqual((await send(a, '/actions')).body.actions, [{ id: 'alpha' }]);
   assert.equal((await send(a, '/actions', { type: 'missing' })).status, 403);
   assert.equal((await send(a, '/actions/one/approve', {})).status, 404);
   assert.equal((await send(b, '/actions', { type: 'post', taskId: 'tr_A' })).status, 403);

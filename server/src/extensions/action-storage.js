@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { renameWithRetry } from '../util.js';
+import { actionIndex, hashFile, stageCopies } from './action-io.js';
 import { sha256File } from '../claimed-archive.js';
 import { canonicalActionJson, rejectAction } from './action-contract.js';
 
@@ -56,7 +57,7 @@ function authorizedFile(file, roots, authorizeFile) {
   const stat = fs.statSync(real);
   const name = path.basename(full);
   if (!stat.isFile() || /[\\/:\r\n]/.test(name)) rejectAction('E_INVALID', '动作附件必须是普通文件');
-  return { real, meta: { name, size: stat.size, sha256: sha256File(real) } };
+  return { real, meta: { name, size: stat.size } };
 }
 
 export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeFile }) {
@@ -93,20 +94,55 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     return path.join(base, id);
   }
 
-  function prepare(action, raw) {
-    const sources = action.files.map(f => authorizedFile(f, roots, authorizeFile));
+  function metadata(action, raw, sources) {
     const files = sources.map(s => s.meta);
     // 默认时间由首次提交决定，不参与后续同号请求的指纹。
     const fingerprint = digest({ ...action, files, runAt: raw.runAt ?? null, expiresAt: raw.expiresAt ?? null });
     return { files, fingerprint, sources };
   }
 
-  function write(item, dir = plainDir(pathOf(item.id))) {
+  const index = actionIndex({ base, valid: name => ID.test(name), decode, damaged });
+  function prepare(action, raw) {
+    const sources = action.files.map(f => authorizedFile(f, roots, authorizeFile));
+    for (const source of sources) source.meta.sha256 = sha256File(source.real);
+    return metadata(action, raw, sources);
+  }
+
+  async function prepareAsync(action, raw, check) {
+    const sources = [];
+    for (const file of action.files) {
+      check();
+      const { real, meta } = authorizedFile(file, roots, authorizeFile);
+      meta.sha256 = await hashFile(real, meta.size, check);
+      sources.push({ origin: file, real, meta });
+    }
+    revalidate(sources);
+    return metadata(action, raw, sources);
+  }
+
+  // 复制期间目录可能被替换为链接。即便内容未变也不承认新目标的访问权。
+  function revalidate(sources) {
+    for (const { real, origin, meta } of sources) {
+      const current = authorizedFile(origin, roots, authorizeFile);
+      if (current.real !== real || current.meta.size !== meta.size) accessDenied();
+    }
+  }
+
+  async function stage(sources, check) {
+    if (!sources.length) return null;
+    ensureDirs();
+    return stageCopies(base, sources, check);
+  }
+
+  function write(item, dir = null) {
+    const direct = !dir;
+    if (direct) dir = plainDir(pathOf(item.id));
     const tmp = path.join(dir, 'tmp-' + randomUUID());
     const record = { version: 1, item, checksum: digest(item) };
     fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true });
     renameWithRetry(tmp, path.join(dir, 'record.json'));
     syncDir(dir);
+    if (direct) index.update(item.id, item);
   }
 
   function copyFiles(copyRoot, sources) {
@@ -127,7 +163,8 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     syncDir(copyRoot);
   }
 
-  function reserve(item, sources) {
+  function reserve(item, sources, staged) {
+    if (staged) revalidate(sources);
     ensureDirs();
     const dir = pathOf(item.id);
     if (fs.lstatSync(dir, { throwIfNoEntry: false })) return false;
@@ -138,7 +175,10 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
       if (copyRoot) {
         // 记录还不存在，说明这个编号从未提交成功。上次中断留下的副本可以重做。
         discard(copyRoot);
-        copyFiles(copyRoot, sources);
+        if (staged) {
+          renameWithRetry(staged.dir, copyRoot);
+          syncDir(path.dirname(copyRoot));
+        } else copyFiles(copyRoot, sources);
       }
       fs.mkdirSync(draft, { mode: 0o700 });
       write(item, draft);
@@ -149,6 +189,7 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
       throw err;
     }
     syncDir(base);
+    index.update(item.id, item);
     return true;
   }
 
@@ -158,9 +199,10 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     const file = path.join(dir, 'record.json');
     if (fs.lstatSync(file, { throwIfNoEntry: false })) renameWithRetry(file, path.join(dir, 'damaged-' + randomUUID()));
     write(item, dir);
+    index.update(item.id, item);
   }
 
-  function file(item, i) {
+  function snapshot(item, i) {
     const meta = item.files?.[i];
     if (!Number.isInteger(i) || i < 0 || !meta || path.basename(meta.name) !== meta.name) {
       rejectAction('E_NOT_FOUND', '找不到附件');
@@ -168,33 +210,53 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     const dir = plainDir(path.join(scopedDir(item), item.id));
     const p = path.join(plainDir(path.join(dir, String(i))), meta.name);
     const stat = fs.lstatSync(p);
-    if (!stat.isFile() || stat.size !== meta.size || sha256File(p) !== meta.sha256) {
+    if (!stat.isFile() || stat.size !== meta.size) rejectAction('E_STATE', '动作附件与提交时的副本不一致');
+    return { p, meta };
+  }
+
+  function file(item, i) {
+    const { p, meta } = snapshot(item, i);
+    if (sha256File(p) !== meta.sha256) {
       rejectAction('E_STATE', '动作附件与提交时的副本不一致');
     }
     return p;
   }
 
+  async function fileAsync(item, i, check) {
+    const { p, meta } = snapshot(item, i);
+    if (await hashFile(p, meta.size, check) !== meta.sha256) {
+      rejectAction('E_STATE', '动作附件与提交时的副本不一致');
+    }
+    // 大文件核验期间其他人可能已经替换了目录。
+    snapshot(item, i);
+    return p;
+  }
+
+  function damaged(id) {
+    return { id, extensionId, status: 'unknown', manual: true, corrupt: true,
+      message: '动作记录已损坏，请到平台确认后选择是否已经发出' };
+  }
+
+  function decode(id, raw) {
+    const { version, item, checksum } = JSON.parse(raw);
+    const sound = version === 1 && item.id === id && item.extensionId === extensionId && checksum === digest(item);
+    // 用户结案的损坏记录没有留下原来的编号，不用再核对。
+    return sound && (item.corrupt === true || actionId(extensionId, item.key) === id) ? item : damaged(id);
+  }
+
   function read(id) {
     const dir = pathOf(id);
     try { fs.lstatSync(dir); } catch (err) {
-      if (err.code === 'ENOENT') return null;
+      if (err.code === 'ENOENT') return index.update(id, null);
       throw err;
     }
     try {
       const p = path.join(plainDir(dir), 'record.json');
       if (!fs.lstatSync(p).isFile()) throw Error('record');
-      const { version, item, checksum } = JSON.parse(fs.readFileSync(p, 'utf8'));
-      const sound = version === 1 && item.id === id && item.extensionId === extensionId && checksum === digest(item);
-      // 用户结案的损坏记录没有留下原来的编号，不用再核对。
-      if (sound && (item.corrupt === true || actionId(extensionId, item.key) === id)) return item;
-    } catch { /* 不能靠坏文件重建批准和载荷 */ }
-    return { id, extensionId, status: 'unknown', manual: true, corrupt: true,
-      message: '动作记录已损坏，请到平台确认后选择是否已经发出' };
+      return index.update(id, decode(id, fs.readFileSync(p, 'utf8')));
+    } catch { return index.update(id, damaged(id)); } // 不能靠坏文件重建批准和载荷。
   }
 
-  function records() {
-    try { return fs.readdirSync(base).filter(name => ID.test(name)).map(read).filter(Boolean); }
-    catch (err) { if (err.code === 'ENOENT') return []; throw err; }
-  }
-  return { prepare, reserve, read, records, file, write, close };
+  return { prepare, prepareAsync, stage, reserve, read, write, close, file, fileAsync,
+    ready: index.ready, records: (open = false) => index.entries(read, open) };
 }

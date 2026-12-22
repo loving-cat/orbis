@@ -164,7 +164,7 @@ export function createExtensionApi({ resolve, tasks, access, ledger, lookupCall,
       if (!Object.keys(manifest.actions).length) deny();
       if (method === 'GET' && !cancelling) {
         const records = ledger(id);
-        return ref ? records.get(ref) : { actions: records.list({ open }) };
+        return ref ? records.get(ref) : { actions: await records.list({ open }) };
       }
       if (method === 'POST' && cancelling) {
         if (actor?.effect === 'read') deny();
@@ -179,6 +179,9 @@ export function createExtensionApi({ resolve, tasks, access, ledger, lookupCall,
           Object.assign(context, { taskId: task.id, roomId: task.roomId });
         }
         const { key, type, target, summary, preview, payload, files, runAt, expiresAt } = body;
+        // 文件复制期间可能撤销了本轮令牌或会话授权。落盘前由台账再次核对。
+        context.canWrite = () => tokens.get(token) === id && canWrite(id)
+          && (!callId || Boolean(lookupCall(id, callId)));
         return ledger(id).submit({ key, type, target, summary, preview, payload, files, runAt, expiresAt }, context);
       }
     }

@@ -44,10 +44,10 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
     if (verb !== 'actions') return missing();
     const ledger = system.ledger(id);
     if (method === 'GET') {
-      if (!ref) return ok({ actions: ledger.list({ open: url.searchParams.get('open') === '1' }) });
+      if (!ref) return ok({ actions: await ledger.listAsync({ open: url.searchParams.get('open') === '1' }) });
       if (!operation) return ok(ledger.get(ref));
       if (index != null) {
-        const file = ledger.file(ref, Number(index));
+        const file = await ledger.fileAsync(ref, Number(index));
         res.writeHead(200, {
           'cache-control': 'no-store', 'content-type': 'application/octet-stream',
           'content-disposition': 'attachment', 'x-content-type-options': 'nosniff',
@@ -58,7 +58,7 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
     if (method === 'POST' && operation === 'decide') {
       const body = await readBody(req);
       const proof = device?.isStatic || device?.isLocal ? 'local' : channel;
-      return ok(ledger.decide(ref, body?.decision, { channel: proof }));
+      return ok(await ledger.decideAsync(ref, body?.decision, { channel: proof }));
     }
     return missing();
   } catch (err) {

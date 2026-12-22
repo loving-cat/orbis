@@ -140,7 +140,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   const api = createExtensionApi({
     resolve: id => registry.resolve(id), tasks: taskHost.tasks, access: taskHost.access,
     canWrite: id => !closing && ready.has(id) && host.get(id).status === 'running',
-    lookupCall: tools.lookupCall, ledger: id => ledger(id).forCaller(),
+    lookupCall: tools.lookupCall, ledger: id => ledger(id).forCaller({ async: true }),
     onStatus: (id, info) => { activity.set(id, info); notify(id, info.state); },
     redact: (id, value) => id ? host.redact(id, value) : '扩展令牌无效',
   });

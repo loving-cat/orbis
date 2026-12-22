@@ -9,7 +9,8 @@ import { VERSION } from '../version.js';
 import { loadOrCreateKey } from '../secrets.js';
 import { writeJsonAtomic, renameWithRetry } from '../util.js';
 import { authorizationChanged, engineProblem, isExtensionId, record, rejectExtension } from './manifest.js';
-import { contains, copyDirectory, manifestAt, realDir, removeChild, stagePackage } from './install.js';
+import { contains, manifestAt, realDir } from './install.js';
+import { stageAsync, backupAsync, retireTree } from './package-worker.js';
 import { damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
 
 const RECORD = 'registry.json';
@@ -41,6 +42,13 @@ export function createExtensionRegistry({
   const errors = new Map();
   const pending = new Map();
   const blocked = new Set();
+  let staging = Promise.resolve();
+  const cleaning = new Set();
+  const removeChild = (folder, target) => {
+    const done = retireTree(folder, target);
+    cleaning.add(done);
+    done.finally(() => cleaning.delete(done));
+  };
 
   function blockRecovery(id) {
     blocked.add(id);
@@ -187,12 +195,12 @@ export function createExtensionRegistry({
    * 版本更新前在包树中留副本，运行中的扩展只能读自己的版本目录。
    * 先复制再改名，名字带上当时安装记录的编号：重启后看到它，就知道副本完整，而且那次更新没有完成。
    */
-  function backup(folder, cfg, revision) {
+  async function backup(folder, cfg, revision) {
     if (!REVISION.test(revision)) rejectExtension('安装记录的版本标识无效', 'E_STATE');
     const draft = fs.mkdtempSync(path.join(folder, '.copying-'));
     const saved = path.join(folder, '.rollback-' + revision);
     try {
-      copyDirectory(cfg.dataDir, draft);
+      await backupAsync(cfg.dataDir, draft);
       renameWithRetry(draft, saved);
     } catch (err) { removeChild(folder, draft); throw err; }
     return saved;
@@ -238,7 +246,10 @@ export function createExtensionRegistry({
     await halt(id);
     let snapshot;
     try {
-      if (cfg && fallback) snapshot = backup(packageHome(id), cfg, previous.revision);
+      // 停用期间可以连续更新，实际数据格式由最后运行过的版本决定。
+      if (cfg && fallback && next.manifest.dataVersion > fallback.manifest.dataVersion) {
+        snapshot = await backup(packageHome(id), cfg, previous.revision);
+      }
       // orbis_start 中就能回调本地接口。必须先切换可见身份，失败则立即撤销。
       records.set(id, next);
       if (cfg) await launch(next, cfg);
@@ -276,15 +287,18 @@ export function createExtensionRegistry({
     return get(id);
   }
 
-  function install(source, options = {}) {
+  async function install(source, options = {}) {
     let staged;
     try {
       load();
       if (closed) rejectExtension('扩展管理器已关闭', 'E_STATE');
       packageRoot = packages();
-      staged = stagePackage(packageRoot, source, version);
+      // ZIP 在解包前没有可信 ID。只让一份暂存占用内存，后续按扩展分别串行。
+      const work = staging.then(() => stageAsync(packageRoot, source, version));
+      staging = work.then(() => {}, () => {});
+      staged = await work;
     } catch (err) {
-      return Promise.reject(err).catch(safeError);
+      return safeError(err);
     }
     const { manifest } = staged;
     const { id } = manifest;
@@ -313,10 +327,8 @@ export function createExtensionRegistry({
           renameWithRetry(home, failed);
           renameWithRetry(damaged, home);
           try { removeChild(packages(), failed); } catch { /* 清理不能盖过原始错误。 */ }
-        } else {
-          removeChild(home, destination);
-          if (!old && !fs.readdirSync(home).length) fs.rmdirSync(home);
-        }
+        } else if (!old) removeChild(packages(), home);
+        else removeChild(home, destination);
         throw err;
       }
     }).finally(() => removeChild(packageRoot, staged.temp));
@@ -365,8 +377,10 @@ export function createExtensionRegistry({
 
   async function close() {
     closed = true;
+    await staging;
     await Promise.allSettled([...pending.values()]);
     await Promise.allSettled([...running.keys()].map(halt));
+    await Promise.allSettled([...cleaning]);
   }
 
   return {

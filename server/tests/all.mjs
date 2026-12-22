@@ -90,6 +90,8 @@ const TESTS = [
   'extension-routes',
   'extension-runtime',
   'extension-session',
+  'extensions/package-lifecycle',
+  'extension-ledger-io',
   'extension-startup',
   'git-ops',
   'confirm',

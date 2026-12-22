@@ -40,8 +40,8 @@ const ledger = {
     if (id !== action.id) rejectAction('E_NOT_FOUND', '没有这条动作');
     return action;
   },
-  list() { return [action]; },
-  decide(id, decision, { channel } = {}) {
+  async listAsync() { return [action]; },
+  async decideAsync(id, decision, { channel } = {}) {
     decisions.push({ id, decision, channel });
     if (channel !== 'device' && decision !== 'deny') rejectAction('E_PERMISSION', '仅限手机确认');
     const status = { approve: 'approved', deny: 'denied', done: 'done', not_done: 'approved' }[decision];
@@ -49,7 +49,7 @@ const ledger = {
     writes.push('decide');
     return { ...action, status };
   },
-  file(id, index) {
+  async fileAsync(id, index) {
     if (id !== action.id || index !== 0) rejectAction('E_NOT_FOUND', '没有这个附件');
     return archived;
   },

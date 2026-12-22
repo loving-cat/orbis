@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（348 个文件）
+### 服务端 `server/src`（350 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -83,6 +83,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/extension-sdk/bootstrap.js` | 扩展启动垫片 |
 | `server/src/extension-sdk/index.js` | 开发者入口 |
 | `server/src/extensions/action-contract.js` | 对外动作的输入、回执与时序 |
+| `server/src/extensions/action-io.js` | 队列的大文件通路和磁盘索引 |
 | `server/src/extensions/action-ledger.js` | 每个扩展一条串行的对外动作队列 |
 | `server/src/extensions/action-storage.js` | 一个动作一个不可复用的目录 |
 | `server/src/extensions/api.js` | 扩展回连 |
@@ -90,6 +91,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/extensions/install.js` | 本地扩展包的暂存和校验 |
 | `server/src/extensions/manifest.js` | 扩展清单和权限参数的纯校验 |
 | `server/src/extensions/mcp-wire.js` | 扩展 MCP 传输层 |
+| `server/src/extensions/package-worker.js` | 安装与数据备份由核心自己的工作线程执行 |
 | `server/src/extensions/registry.js` | 本机扩展的已安装版本、授权、配置和升级事务 |
 | `server/src/extensions/routes.js` | 主服务的用户操作 |
 | `server/src/extensions/runtime.js` | 单一服务实例的扩展装配 |

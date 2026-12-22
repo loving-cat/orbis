@@ -25,6 +25,17 @@ function guarded(work) {
   }
 }
 
+async function guardedAsync(work) {
+  try { return await work(); }
+  catch (err) { if (err?.actionError) throw err; internal(); }
+}
+
+// 备份恢复后编号和写入序号可能都没变，但内容、状态或授权已经不同。
+// 只在决定和执行的单条边界比较完整记录，不遍历历史。
+function unchanged(item, fresh) {
+  return fresh && !fresh.corrupt && fresh.sequence === item.sequence && JSON.stringify(fresh) === JSON.stringify(item);
+}
+
 function hasSecret(value, redact) {
   if (typeof value === 'string') return value !== redact(value);
   if (value && typeof value === 'object') {
@@ -90,6 +101,9 @@ export function createActionLedger(options) {
   }
 
   function write(item, changes) {
+    // 调度候选来自缓存，所有状态提交仍必须核对真实文件的版本和完整性。
+    const latest = storage.read(item.id);
+    if (!unchanged(item, latest)) invalidState('动作已变化，请刷新后重试');
     const next = { ...item, ...changes, updatedAt: clock(), sequence: item.sequence + 1 };
     storage.write(next);
     emit(next);
@@ -107,51 +121,96 @@ export function createActionLedger(options) {
     return expire(storage.read(id), clock()) ?? notFound();
   }
 
-  function records() {
+  function records(open = false) {
     const now = clock();
-    return storage.records().map(item => expire(item, now));
+    return storage.records(open).map(item => expire(item, now));
+  }
+
+  const ready = () => guardedAsync(storage.ready);
+  function guardEpoch(check = null) {
+    const epoch = generation;
+    return () => {
+      if (generation !== epoch || (check && !check())) invalidState('扩展已切换或停用，请重新提交');
+    };
+  }
+
+  function request(input, context) {
+    const now = clock();
+    const parsed = actionInput(input, now);
+    if (!Object.hasOwn(actions, parsed.type)) rejectAction('E_PERMISSION', '扩展没有声明这个动作');
+    if (hasSecret(parsed, redact)) rejectAction('E_INVALID', '动作内容包含敏感值，请改用扩展设置');
+    const id = actionId(extensionId, parsed.key);
+    const link = { roomId: context.roomId ?? null, taskId: context.taskId ?? null, callId: context.callId ?? null };
+    const raw = { runAt: input.runAt, expiresAt: input.expiresAt };
+    return { id, parsed, raw, link };
+  }
+
+  function replay(existing, prepared) {
+    if (existing.corrupt) return project(existing);
+    // 重装前用过的编号仍算用过。只回状态，不回旧内容，也不再建一条。
+    if (!own(existing)) return { id: existing.id, key: existing.key, type: existing.type, status: existing.status };
+    if (existing.fingerprint !== prepared.fingerprint) rejectAction('E_KEY_CONFLICT', '动作内容已变化，请使用新的编号');
+    return project(existing);
+  }
+
+  // 不跨 await 的唯一提交点。同号并发、排队额度和最后一次授权检查都在这里收口。
+  function commit({ id, parsed, link }, prepared, staged) {
+    const now = clock();
+    const existing = expire(storage.read(id), now);
+    if (existing) return replay(existing, prepared);
+    if (records(true).filter(item => supported(item) && item.status === 'pending').length >= 100) {
+      rejectAction('E_LIMIT', '待批准的动作已达到 100 条');
+    }
+    const { files, fingerprint, sources } = prepared;
+    const item = {
+      ...parsed, id, extensionId, files, fingerprint, revision, scope, sequence: 1,
+      status: parsed.expiresAt <= now ? 'expired' : 'pending',
+      approvedBy: null, createdAt: now, updatedAt: now, attempts: 0, checks: 0, manual: false, nextAt: null,
+      ...link,
+    };
+    if (!storage.reserve(item, sources, staged)) return replay(read(id), prepared);
+    emit(item);
+    wake();
+    return project(item);
   }
 
   function submit(input, context = {}) {
     return guarded(() => {
-      const now = clock();
-      const parsed = actionInput(input, now);
-      if (!Object.hasOwn(actions, parsed.type)) rejectAction('E_PERMISSION', '扩展没有声明这个动作');
-      if (hasSecret(parsed, redact)) rejectAction('E_INVALID', '动作内容包含敏感值，请改用扩展设置');
-      const id = actionId(extensionId, parsed.key);
-      const existing = expire(storage.read(id), now);
-      if (existing?.corrupt) return project(existing);
-      // 重装前用过的编号仍算用过。只回状态，不回旧内容，也不再建一条。
-      if (existing && !own(existing)) return { id, key: existing.key, type: existing.type, status: existing.status };
-      const { files, fingerprint, sources } = storage.prepare(parsed, input);
-      if (existing) {
-        if (existing.fingerprint !== fingerprint) rejectAction('E_KEY_CONFLICT', '动作内容已变化，请使用新的编号');
-        return project(existing);
-      }
-      if (records().filter(item => supported(item) && item.status === 'pending').length >= 100) {
-        rejectAction('E_LIMIT', '待批准的动作已达到 100 条');
-      }
-      const item = {
-        ...parsed, id, extensionId, files, fingerprint, revision, scope, sequence: 1,
-        status: parsed.expiresAt <= now ? 'expired' : 'pending',
-        approvedBy: null, createdAt: now, updatedAt: now, attempts: 0, checks: 0, manual: false, nextAt: null,
-        roomId: context.roomId ?? null, taskId: context.taskId ?? null, callId: context.callId ?? null,
-      };
-      // 只有第一次把目录改名到位的调用方算提交成功。
-      if (!storage.reserve(item, sources)) {
-        const saved = read(id);
-        if (!saved.corrupt && saved.fingerprint !== fingerprint) rejectAction('E_KEY_CONFLICT', '动作内容已变化');
-        return project(saved);
-      }
-      emit(item);
-      wake();
-      return project(item);
+      const req = request(input, context);
+      const prior = expire(storage.read(req.id), clock());
+      if (prior && !own(prior)) return replay(prior);
+      return commit(req, storage.prepare(req.parsed, req.raw));
+    });
+  }
+
+  function submitAsync(input, context = {}) {
+    return guardedAsync(async () => {
+      const req = request(input, context);
+      const check = guardEpoch(context.canWrite);
+      await ready();
+      check();
+      const prior = expire(storage.read(req.id), clock());
+      if (prior && !own(prior)) return replay(prior);
+      const prepared = await storage.prepareAsync(req.parsed, req.raw, check);
+      check();
+      const existing = expire(storage.read(req.id), clock());
+      if (existing) return replay(existing, prepared);
+      const staged = await storage.stage(prepared.sources, check);
+      try { check(); return commit(req, prepared, staged); }
+      finally { await staged?.discard(); }
     });
   }
 
   function list({ open = false } = {}, caller = false) {
-    return guarded(() => records().filter(r => (!caller || own(r)) && (!open || openAction(r.status)))
+    return guarded(() => records(open).filter(r => (!caller || own(r)) && (!open || openAction(r.status)))
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map(project));
+  }
+
+  async function listAsync(opts, caller = false) {
+    const check = guardEpoch();
+    await ready();
+    check();
+    return list(opts, caller);
   }
 
   function cancel(id, caller = false) {
@@ -169,23 +228,29 @@ export function createActionLedger(options) {
     return item.files.map((_, i) => storage.file(item, i));
   }
 
+  async function pathsAsync(item, check) {
+    const files = [];
+    for (const [i] of item.files.entries()) files.push(await storage.fileAsync(item, i, check));
+    return files;
+  }
+
   function intact(item) {
     try { paths(item); return true; } catch { return false; }
   }
 
   /** 用户的决定对应的状态变化。每种停下来等人的状态，都要有能走通的选择。 */
-  function verdict(item, decision) {
+  function verdict(item, decision, checked) {
     if (item.status === 'pending' && decision === 'deny') return { status: 'denied' };
     if (item.status === 'approved' && decision === 'deny') return { status: 'cancelled', nextAt: null };
     if (item.status === 'pending' && decision === 'approve') {
       if (!supported(item)) invalidState(REPLACED + '，请拒绝');
-      paths(item);
+      if (checked === undefined) paths(item);
       return { status: 'approved', approvedBy: 'user', approvedAt: clock(), nextAt: item.runAt, revision, message: '' };
     }
     if (item.status !== 'unknown' || !item.manual) invalidState();
     if (decision === 'done') return { status: 'done', manual: false, nextAt: null, message: '' };
     if (decision !== 'not_done') invalidState();
-    const blocked = !supported(item) ? REPLACED : intact(item) ? '' : '附件副本已损坏，需要重新提交';
+    const blocked = !supported(item) ? REPLACED : (checked ?? intact(item)) ? '' : '附件副本已损坏，需要重新提交';
     if (blocked) return { status: 'failed', manual: false, nextAt: null, message: '没有发出。' + blocked };
     if (current(item) && item.approvedBy === 'user') return { status: 'approved', nextAt: clock(), manual: false };
     return { status: 'pending', approvedBy: null, approvedAt: null, nextAt: null, manual: false, message: RECONFIRM };
@@ -204,18 +269,43 @@ export function createActionLedger(options) {
     return project(next);
   }
 
+  function authorize(id, decision, channel) {
+    if (!['device', 'local'].includes(channel)) rejectAction('E_PERMISSION', '需要用户确认');
+    const item = read(id);
+    if (decision !== 'deny') {
+      const proof = channelSufficesFor({ channel, minChannel: 'device', allowLocal: allowLocal() === true });
+      if (!proof.ok) rejectAction('E_PERMISSION', proof.reason);
+    }
+    return item;
+  }
+
+  function decideNow(item, decision, checked) {
+    if (item.corrupt) return closeDamaged(item, decision);
+    const next = expire(write(item, verdict(item, decision, checked)), clock());
+    wake();
+    return project(next);
+  }
+
   function decide(id, decision, { channel } = {}) {
-    return guarded(() => {
-      if (!['device', 'local'].includes(channel)) rejectAction('E_PERMISSION', '需要用户确认');
-      const item = read(id);
-      if (decision !== 'deny') {
-        const proof = channelSufficesFor({ channel, minChannel: 'device', allowLocal: allowLocal() === true });
-        if (!proof.ok) rejectAction('E_PERMISSION', proof.reason);
-      }
-      if (item.corrupt) return closeDamaged(item, decision);
-      const next = expire(write(item, verdict(item, decision)), clock());
-      wake();
-      return project(next);
+    return guarded(() => decideNow(authorize(id, decision, channel), decision));
+  }
+
+  function decideAsync(id, decision, { channel, canWrite } = {}) {
+    return guardedAsync(async () => {
+      const check = guardEpoch(canWrite);
+      check();
+      const item = authorize(id, decision, channel);
+      const approving = decision === 'approve' && item.status === 'pending';
+      const resolving = decision === 'not_done' && item.status === 'unknown' && item.manual;
+      if ((!approving && !resolving) || !supported(item)) return decideNow(item, decision);
+      let checked = true;
+      try { await pathsAsync(item, check); }
+      catch { checked = false; }
+      check();
+      const fresh = authorize(id, decision, channel);
+      if (!unchanged(item, fresh)) invalidState('动作已变化，请重新核对');
+      if (!checked && approving) invalidState('动作附件无法核验，请检查副本');
+      return decideNow(fresh, decision, checked);
     });
   }
 
@@ -246,7 +336,7 @@ export function createActionLedger(options) {
    * 既不悄悄作废，也不沿用旧批准。不会再自动核对的，交给用户判断。
    */
   function settle() {
-    for (const item of records()) {
+    for (const item of records(true)) {
       if (item.corrupt || current(item)) continue;
       if (item.status === 'approved') {
         write(item, supported(item)
@@ -273,11 +363,15 @@ export function createActionLedger(options) {
       if (!live || generation !== epoch) return;
       // 写盘、卡片通知和文件核对都可能耗时。紧挨实际调用再核对副本和截止时间。
       let files;
-      try { files = paths(item); }
+      try { files = await pathsAsync(item, guardEpoch()); }
       catch {
+        if (!live || generation !== epoch) return;
         write(item, { status: 'unknown', manual: true, nextAt: null, message: '已批准的附件无法核验，请检查副本' });
         return;
       }
+      if (!live || generation !== epoch) return;
+      const before = storage.read(item.id);
+      if (!unchanged(item, before)) return;
       if (mode === 'execute' && item.expiresAt <= clock()) {
         write(item, { status: 'expired', nextAt: null });
         return;
@@ -286,16 +380,18 @@ export function createActionLedger(options) {
       const result = await invoke(handler, { ...project(item), files }, ctl, timeoutMs, mode, redact);
       if (!live || generation !== epoch) return;
       const fresh = storage.read(item.id);
-      if (!fresh || fresh.corrupt || item.sequence !== fresh.sequence) return;
+      if (!unchanged(item, fresh)) return;
       if (result.status === 'unknown') uncertain(item, result);
       else write(item, applyOutcome(item, result, clock()));
     } finally { if (active?.controller === ctl) active = null; }
   }
 
   async function drain(epoch) {
+    await ready();
+    if (!live || epoch !== generation) return;
     if (!settled) { settle(); settled = true; }
     while (live && epoch === generation) {
-      const all = records();
+      const all = records(true);
       const interrupted = all.find(item => item.status === 'executing');
       if (interrupted) { uncertain(interrupted); continue; }
       let first = null;
@@ -305,7 +401,14 @@ export function createActionLedger(options) {
       }
       if (!first) return;
       if (first.at > clock()) { wake(first.at - clock()); return; }
-      await processOne(first.item, epoch);
+      const latest = storage.read(first.item.id);
+      if (!unchanged(first.item, latest)) {
+        // read 已刷新索引。只核销过期批准，下一轮按新记录重新选择，不沿用旧动作类型。
+        settle();
+        continue;
+      }
+      if (current(latest) && !latest.manual && ['approved', 'unknown'].includes(latest.status)
+          && due(latest) <= clock()) await processOne(latest, epoch);
     }
   }
 
@@ -340,18 +443,20 @@ export function createActionLedger(options) {
     }
   }
 
-  function forCaller() {
+  function forCaller({ async: background = false } = {}) {
     // 扩展侧没有审批、核验或读取历史安装的能力。重装前的编号即使已知，也不得用于取回旧载荷。
     return {
-      submit,
+      submit: background ? submitAsync : submit,
       get: id => guarded(() => project(visible(read(id), true))),
-      list: options => list(options, true),
+      list: options => background ? listAsync(options, true) : list(options, true),
       cancel: id => cancel(id, true),
     };
   }
 
   return {
-    submit, list, cancel, decide, start, stop, tick, forCaller,
+    submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready,
+    submitAsync, decideAsync, listAsync,
+    fileAsync: (id, i) => guardedAsync(() => storage.fileAsync(read(id), i, guardEpoch())),
     get: id => guarded(() => project(read(id))),
     file: (id, i) => guarded(() => storage.file(read(id), i)),
   };
