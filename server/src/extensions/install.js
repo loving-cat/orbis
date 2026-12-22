@@ -46,14 +46,14 @@ export function realDir(dir, create = false) {
   return resolved;
 }
 
-export function manifestAt(folder, version) {
+export function manifestAt(folder, version, options) {
   const file = path.join(folder, MANIFEST);
   const meta = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!meta?.isFile() || meta.size > MAX_MANIFEST) rejectExtension('扩展缺少有效的清单文件');
   let raw;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
   catch { rejectExtension('扩展清单不是合法的 JSON'); }
-  const manifest = validateManifest(raw, version);
+  const manifest = validateManifest(raw, version, options);
   const main = path.join(folder, manifest.main);
   if (!fs.lstatSync(main, { throwIfNoEntry: false })?.isFile() || !contains(folder, plainPath(main))) {
     rejectExtension('扩展入口不存在或在包外');

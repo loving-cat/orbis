@@ -48,7 +48,7 @@ function make() {
   registry = createExtensionRegistry(opts);
   const cfg = { settings: { source: folder, code: secret }, botIds: ['a'], rooms: ['dm_a'], enabled: true };
   return { dir, id, folder, registry, dataDir, workspace, opts, writePack, calls, cfg,
-    hook: fn => { onStart = fn; }, reopen: () => { registry = createExtensionRegistry(opts); return registry; } };
+    hook: fn => { onStart = fn; }, reopen: extra => { registry = createExtensionRegistry({ ...opts, ...extra }); return registry; } };
 }
 
 await test('默认停用，授权快照与回调生命周期一致，公开数据无明文密钥', async () => {
@@ -215,6 +215,77 @@ await test('一个已安装包损坏时仍能启动其它扩展，不启用篡�
   f.calls.length = 0;
   await second.startAll();
   assert.deepEqual(f.calls.filter(c => c.startsWith('start-')), ['start-1.2.0']);
+});
+
+await test('升级 Orbis 后版本不合的扩展仍列出来，能停用、更新和卸载，装上适配版本后设置还在', async () => {
+  const f = make();
+  const { id, cfg } = f;
+  const pack = (version, orbis) => f.writePack(version, { engines: { orbis } });
+  const old = f.reopen({ version: '2.2.0' });
+  await old.install(pack('1.0.0', '~2.2.0'), cfg);
+  await old.close();
+
+  let registry = f.reopen({ version: '2.3.0' });
+  f.calls.length = 0;
+  await registry.startAll();
+  assert.ok(!f.calls.some(c => c.startsWith('start-')));
+  const [listed] = registry.list();
+  assert.equal(listed.version, '1.0.0');
+  assert.match(listed.error, /~2\.2\.0.*2\.3\.0/);
+  assert.equal(registry.resolve(id), null);
+  await assert.rejects(registry.configure(id, { maxOpen: 5 }), /2\.3\.0/);
+  await registry.disable(id);
+  assert.equal(registry.get(id).enabled, false);
+  assert.match(registry.get(id).error, /2\.3\.0/, '停用后仍要说明为什么不能启用');
+  await registry.close();
+
+  registry = f.reopen({ version: '2.3.0' });
+  await registry.install(pack('1.1.0', '>=2.2.0'), { enabled: true });
+  assert.equal(registry.get(id).error, undefined);
+  assert.equal(registry.resolve(id).settings.code, secret);
+  await registry.close();
+  registry = f.reopen({ version: '1.9.0' });
+  assert.match(registry.get(id).error, />=2\.2\.0/);
+  await registry.uninstall(id);
+  assert.deepEqual(registry.list(), []);
+});
+
+await test('安装记录损坏的扩展仍列出来，重装保留数据，重装失败恢复原样，也能直接卸载', async () => {
+  const f = make();
+  const { id, cfg } = f;
+  await f.registry.install(f.writePack('1.0.0'), cfg);
+  const { dataDir } = f.registry.resolve(id);
+  fs.writeFileSync(path.join(dataDir, 'records.json'), 'mine');
+  await f.registry.close();
+  const packages = path.join(f.dataDir, 'extensions');
+  const damage = () => fs.writeFileSync(path.join(packages, id, 'registry.json'), '{"id":');
+  damage();
+
+  let registry = f.reopen();
+  await registry.startAll();
+  const [listed] = registry.list();
+  assert.deepEqual([listed.id, listed.damaged, listed.enabled, listed.botIds], [id, true, false, []]);
+  assert.ok(listed.error);
+  assert.deepEqual(Object.keys(listed.manifest.tools), []);
+  f.hook(() => { throw Error('启动不了'); });
+  await assert.rejects(registry.install(f.writePack('1.0.1'), cfg));
+  assert.equal(registry.get(id).damaged, true);
+  assert.ok(fs.existsSync(path.join(packages, id, '1.0.0', 'main.js')));
+  f.hook(null);
+  // 同一个版本也能重装：原来的目录已经挪开。
+  await registry.install(f.writePack('1.0.0+again', { version: '1.0.0' }), cfg);
+  assert.equal(registry.get(id).damaged, undefined);
+  assert.equal(registry.get(id).error, undefined);
+  assert.equal(fs.readFileSync(path.join(registry.resolve(id).dataDir, 'records.json'), 'utf8'), 'mine');
+  assert.equal(fs.readdirSync(packages).filter(name => name.startsWith('.damaged-')).length, 1);
+  await registry.close();
+
+  damage();
+  registry = f.reopen();
+  await registry.uninstall(id);
+  assert.deepEqual(registry.list(), []);
+  assert.ok(!fs.existsSync(path.join(packages, id)));
+  assert.equal(fs.readFileSync(path.join(dataDir, 'records.json'), 'utf8'), 'mine');
 });
 
 await test('工作目录不得包含主数据目录，运行权限的准备失败时不启动', async () => {

@@ -8,9 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { VERSION } from '../version.js';
 import { loadOrCreateKey } from '../secrets.js';
 import { writeJsonAtomic, renameWithRetry } from '../util.js';
-import { authorizationChanged, isExtensionId, record, rejectExtension } from './manifest.js';
+import { authorizationChanged, engineProblem, isExtensionId, record, rejectExtension } from './manifest.js';
 import { contains, copyDirectory, manifestAt, realDir, removeChild, stagePackage } from './install.js';
-import { nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
+import { damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
 
 const RECORD = 'registry.json';
 
@@ -71,9 +71,16 @@ export function createExtensionRegistry({
 
   function loadedItem(id, raw) {
     const folder = realDir(versionPath(id, raw.version));
-    const checked = validateRecord(raw, manifestAt(folder, version));
+    const checked = validateRecord(raw, manifestAt(folder, version, { installed: true }));
     if (checked.id !== id) rejectExtension('扩展目录与清单不符', 'E_STATE');
     return checked;
+  }
+
+  /** 版本不合的照样列出来。启动前还会再查一次，这里只负责告诉用户为什么不能用。 */
+  function checkEngine(id) {
+    const problem = engineProblem(version, records.get(id).manifest.engines.orbis);
+    if (problem) errors.set(id, problem + '，请安装适配的版本');
+    else errors.delete(id);
   }
 
   function load() {
@@ -91,9 +98,10 @@ export function createExtensionRegistry({
         const entry = loadedItem(id, raw);
         if (raw.previous) entry.previous = loadedItem(id, raw.previous);
         records.set(id, entry);
+        checkEngine(id);
       } catch {
         // 不加载无法核实的代码，也不覆盖原来的配置或中止其他扩展。
-        errors.set(id, '扩展清单、版本或安装记录无法核实，请检查安装包');
+        errors.set(id, '扩展清单、版本或安装记录无法核实，请重新安装或卸载');
       }
     }
     ready = true;
@@ -101,13 +109,14 @@ export function createExtensionRegistry({
 
   function get(id) {
     load();
-    const item = records.get(id);
-    return item ? { ...publicEntry(item), ...(errors.has(id) ? { error: errors.get(id) } : {}) } : null;
+    const item = records.get(id), error = errors.get(id);
+    if (!item) return error ? damagedEntry(id, error) : null;
+    return { ...publicEntry(item), ...(error ? { error } : {}) };
   }
 
   function list() {
     load();
-    return [...records.keys()].sort().map(get);
+    return [...new Set([...records.keys(), ...errors.keys()])].sort().map(get);
   }
 
   function runtime(item) {
@@ -209,7 +218,7 @@ export function createExtensionRegistry({
       notify(id);
       throw err;
     }
-    errors.delete(id);
+    checkEngine(id);
     if (snapshot) {
       try { removeChild(packageHome(id), snapshot); } catch { /* 清理失败只保留旧副本。 */ }
     }
@@ -231,20 +240,24 @@ export function createExtensionRegistry({
     const { id } = manifest;
     return serialize(id, async () => {
       const old = records.get(id);
-      if (errors.has(id) && !old) rejectExtension('扩展原有记录不可用，已保留原目录', 'E_STATE');
       if (old && old.manifest.dataVersion > manifest.dataVersion) rejectExtension('不能降级已使用的数据版本', 'E_STATE');
       if (old && authorizationChanged(old.manifest, manifest) && options.confirm !== true) {
         rejectExtension('扩展权限、工具或动作已变化，请重新确认', 'E_PERMISSION');
       }
       const next = nextEntry(old, manifest, options, roots());
+      // 原来的安装记录读不出来：旧目录挪开留着，按新装处理。业务数据在别处，不受影响。
+      const damaged = !old && errors.has(id) ? path.join(packages(), '.damaged-' + id + '-' + randomUUID()) : null;
+      if (damaged) renameWithRetry(packageHome(id), damaged);
       const home = packageHome(id, true);
       const destination = versionPath(id, manifest.version);
       if (fs.lstatSync(destination, { throwIfNoEntry: false })) rejectExtension('此版本已经安装', 'E_STATE');
-      renameWithRetry(staged.root, destination);
-      try { return await apply(next, old); }
-      catch (err) {
+      try {
+        renameWithRetry(staged.root, destination);
+        return await apply(next, old);
+      } catch (err) {
         removeChild(home, destination);
         if (!old && !fs.readdirSync(home).length) fs.rmdirSync(home);
+        if (damaged) renameWithRetry(damaged, home);
         throw err;
       }
     }).finally(() => removeChild(packageRoot, staged.temp));
@@ -266,8 +279,7 @@ export function createExtensionRegistry({
   async function uninstall(id) {
     return serialize(id, async () => {
       load();
-      const item = records.get(id);
-      if (!item) rejectExtension('找不到已安装的扩展', 'E_NOT_FOUND');
+      if (!records.has(id) && !errors.has(id)) rejectExtension('找不到已安装的扩展', 'E_NOT_FOUND');
       await halt(id);
       const root = packages();
       const parked = fs.mkdtempSync(path.join(root, '.uninstall-'));

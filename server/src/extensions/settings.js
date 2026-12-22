@@ -81,6 +81,14 @@ export function publicEntry(item) {
   return structuredClone(out);
 }
 
+/** 安装记录读不出来时的占位。用户看得到它，但只能重新安装或卸载。 */
+export function damagedEntry(id, error) {
+  return {
+    id, version: '', manifest: { id, name: id, permissions: [], tools: {}, actions: {}, settings: {} },
+    enabled: false, botIds: [], rooms: [], settings: {}, secretKeys: [], damaged: true, error,
+  };
+}
+
 export function grantRevision(item) {
   return hash([item.installId, item.manifest, item.settings, item.sealed, item.botIds, item.rooms, item.maxOpen]);
 }

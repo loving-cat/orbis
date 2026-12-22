@@ -120,12 +120,19 @@ function entries(values, kind) {
   }));
 }
 
-export function validateManifest(raw, version) {
+/** 空串表示能用。已装好的扩展版本不合只是暂时不能启动，不能当成损坏。 */
+export function engineProblem(version, engine) {
+  return accepts(version, engine) ? '' : '需要 Orbis ' + engine + '，当前是 ' + version;
+}
+
+/** installed 用于读取已装好的包：清单仍要完整校验，版本合不合由调用方另行提示。 */
+export function validateManifest(raw, version, { installed = false } = {}) {
   if (!record(raw) || raw.protocol !== 1) rejectExtension('不支持此扩展协议，请升级 Orbis');
   if (!isExtensionId(raw.id)) rejectExtension('扩展 id 无效');
   if (!validVersion(raw.version)) rejectExtension('扩展版本号无效');
   const engine = raw.engines === undefined ? '*' : text(raw.engines?.orbis, '所需版本');
-  if (!accepts(version, engine)) rejectExtension('当前 Orbis 版本不满足扩展要求，请检查版本或升级');
+  const problem = installed ? '' : engineProblem(version, engine);
+  if (problem) rejectExtension('版本不合，这个扩展' + problem);
   if (typeof raw.main !== 'string' || !raw.main.split('/').every(validPart)) rejectExtension('扩展入口路径无效');
   const permissions = raw.permissions === undefined ? [] : raw.permissions;
   if (!Array.isArray(permissions) || permissions.some(p => !PERMISSIONS.has(p))
