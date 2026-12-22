@@ -57,6 +57,27 @@ async function runKid(c) {
 const read = (cfg, name) => { try { return fs.readFileSync(path.join(cfg.dataDir, name), 'utf8'); } catch { return ''; } };
 const gone = pid => { try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; } };
 
+await test('多行 JSON 的大括号不影响握手，完整密钥、长片段与短单行密钥仍打码', async () => {
+  const cfg = fixture('multiline', HEAD + `defineExtension({
+    start(c) { c.log(c.settings.code); c.log(c.settings.short); },
+    tools: { work: tool((_, c) => c.settings.code + ' | ' + c.settings.short + ' | ' + c.settings.code.split('\\n')[1].trim()) },
+    actions: { share: { execute() {} } },
+  });`);
+  const eight = '"' + randomUUID().slice(0, 3) + '": 7';
+  const short = randomUUID().slice(0, 6);
+  cfg.settings = { code: '{\r\n' + eight + '\r\n}', short };
+  cfg.secretKeys.push('short');
+  logs.length = 0;
+  try {
+    await host.start(cfg);
+    const result = await host.call(cfg.id, 'work', {}, { caller });
+    assert.equal(result.content[0].text, '[已隐藏] | [已隐藏] | [已隐藏]');
+    await until(() => logs.includes('[已隐藏]'));
+    assert.ok(!JSON.stringify(logs).includes(eight));
+    assert.ok(!JSON.stringify(logs).includes(short));
+  } finally { await host.stop(cfg.id); }
+});
+
 await test('启动失败说得出原因：自己抛的、缺依赖的、写错语法的，都不带密钥和安装目录', async () => {
   const cases = [
     ['throws', HEAD + `defineExtension({ start(c) { throw Error('平台没连上 ' + c.settings.code); }, tools: { work: tool(() => 1) },

@@ -29,7 +29,9 @@ function maskFor(cfg, token, proxy) {
   }
   const terms = [...new Set(values.filter(x => x != null && String(x)).flatMap(x => {
     const s = String(x);
-    return [s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s), ...s.split(/[\r\n]/)];
+    // 多行凭据的单个括号、逗号等也是合法的工具定义。只为长行追加片段匹配，整值永远保留。
+    const lines = s.split(/[\r\n]/).filter(line => line.length >= 8);
+    return [s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s), ...lines];
   }))].filter(Boolean).sort((a, b) => b.length - a.length);
   return text => {
     let out = String(text);
