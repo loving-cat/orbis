@@ -58,7 +58,7 @@ await test('拒绝路径穿越、保留名、超限工具、无效的效果与�
 
 await test('权限通过独立参数传入，只允许读取动作副本，files 与 processes 分开校验', () => {
   const paths = { readRoots: ['pkg', 'data', 'folder a'], writeRoots: ['data'], snapshotDir: 'snapshots' };
-  const args = permissionArgs({ ...paths, manifest: parse({}) });
+  const args = permissionArgs({ ...paths, manifest: parse({}) }, new Set());
   assert.deepEqual(args, ['--permission', '--allow-fs-read=pkg', '--allow-fs-read=data',
     '--allow-fs-read=folder a', '--allow-fs-read=snapshots', '--allow-fs-write=data']);
   const processArgs = permissionArgs({ ...paths, manifest: parse({ permissions: ['processes'] }) });
@@ -68,4 +68,14 @@ await test('权限通过独立参数传入，只允许读取动作副本，files
     readRoots: ['*'], writeRoots: ['*'] });
   assert.ok(!unrestricted.includes('--allow-child-process'));
   assert.ok(unrestricted.includes('--allow-fs-read=*') && unrestricted.includes('--allow-fs-write=*'));
+});
+
+await test('仅支持独立网络权限的 Node 传入 --allow-net，其他文件与进程权限保持一致', () => {
+  const runtime = { manifest: parse({}), readRoots: ['pkg'], writeRoots: ['data'], snapshotDir: 'snapshots' };
+  const before = permissionArgs(runtime, new Set(['--permission']));
+  const after = permissionArgs(runtime, new Set(['--permission', '--allow-net']));
+  assert.ok(!before.includes('--allow-net'));
+  assert.equal(after.filter(arg => arg === '--allow-net').length, 1);
+  assert.deepEqual(after.filter(arg => arg !== '--allow-net'), before);
+  assert.deepEqual(permissionArgs(runtime), process.allowedNodeEnvironmentFlags.has('--allow-net') ? after : before);
 });

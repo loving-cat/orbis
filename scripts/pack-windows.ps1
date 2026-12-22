@@ -2,7 +2,7 @@
 #
 #   .\scripts\pack-windows.ps1                 # dist/orbis-windows
 #   .\scripts\pack-windows.ps1 -Zip            # + dist/orbis-windows.zip
-#   .\scripts\pack-windows.ps1 -WithNode -Zip  # bundle node.exe
+#   .\scripts\pack-windows.ps1 -WithNode -Zip  # bundle node.exe v24.18.0 on Windows
 #   .\scripts\pack-windows.ps1 -NoBuild        # reuse the existing Release build
 #   .\scripts\pack-windows.ps1 -SkipDeps       # do not preinstall server deps
 #   .\scripts\pack-windows.ps1 -BuildRoot E:\builds  # pick the neutral build root
@@ -215,9 +215,21 @@ if (-not $NoBuild) {
 }
 $prepareScript = Join-Path $PSScriptRoot "prepare-windows-bundle.mjs"
 
-$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+$nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $nodeCmd) { Fail "node is not on PATH (Node 22+ is required to pack)" }
-$nodeVersion = (& node --version).Trim()
+$nodeExe = (Get-Item -LiteralPath $nodeCmd.Source).FullName
+$nodeVersion = ([string](& $nodeExe --version)).Trim()
+$pinBundle = $WithNode -and $env:OS -eq "Windows_NT"
+$bundleVersion = "v24.18.0"
+if ($pinBundle) {
+  # Check the same executable we copy. A wrapper can report a version but is not a binary.
+  if ($LASTEXITCODE -ne 0 -or $nodeVersion -cne $bundleVersion) {
+    Fail "-WithNode requires Node $bundleVersion on Windows, found $nodeVersion. Select the pinned node.exe on PATH or omit -WithNode."
+  }
+  if ([System.IO.Path]::GetFileName($nodeExe) -ne "node.exe") {
+    Fail "-WithNode requires node.exe on PATH, not a wrapper. Select Node $bundleVersion."
+  }
+}
 $nodeMajor = 0
 if ($nodeVersion -match '^v(\d+)') { $nodeMajor = [int]$Matches[1] }
 if ($nodeMajor -lt 22) { Fail "Node 22+ is required, found $nodeVersion" }
@@ -398,9 +410,15 @@ try {
   }
 
   if ($WithNode) {
-    $nodeExe = (Get-Item $nodeCmd.Source).FullName
-    Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $stageOut "node.exe") -Force
-    Write-Host "bundled node.exe"
+    $stagedNode = Join-Path $stageOut "node.exe"
+    Copy-Item -LiteralPath $nodeExe -Destination $stagedNode -Force
+    if ($pinBundle) {
+      $stagedVersion = ([string](& $stagedNode --version)).Trim()
+      if ($LASTEXITCODE -ne 0 -or $stagedVersion -cne $bundleVersion) {
+        throw "-WithNode requires Node $bundleVersion on Windows, staged node.exe reported $stagedVersion"
+      }
+    }
+    Write-Host "bundled node.exe $nodeVersion"
   } else {
     Write-Host "note: node.exe not bundled - target machine needs Node 22+ on PATH"
   }

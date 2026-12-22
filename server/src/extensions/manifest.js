@@ -150,10 +150,12 @@ export function validateManifest(raw, version, { installed = false } = {}) {
 }
 
 /** SDK 启动垫片由进程宿主额外授权。快照可读但不能作为附件来源，台账目录不在读取集合中。 */
-export function permissionArgs({ manifest, readRoots, writeRoots, snapshotDir }) {
+export function permissionArgs({ manifest, readRoots, writeRoots, snapshotDir }, flags = process.allowedNodeEnvironmentFlags) {
   const reads = readRoots.includes('*') ? ['*'] : [...new Set([...readRoots, snapshotDir])];
   return [
     '--permission',
+    // 新版 Node 把网络纳入权限模型。旧版不认识此参数，按运行内核的实际能力传入。
+    ...(flags.has('--allow-net') ? ['--allow-net'] : []),
     ...reads.map(root => '--allow-fs-read=' + root),
     ...writeRoots.map(root => '--allow-fs-write=' + root),
     ...(manifest.permissions.includes('processes') ? ['--allow-child-process'] : []),

@@ -288,6 +288,24 @@ if (process.env.PACK_PLANT === "dotenv") fs.writeFileSync(".env", "TOKEN=fixture
   $pass++
   Write-Host "PASS: Node below 22 is rejected"
 
+  if ($env:OS -eq "Windows_NT") {
+    $fakeNode = Join-Path $nodeStub "node.cmd"
+    $env:PATH = "$nodeStub$sep$savedPath"
+    try {
+      Set-Content -LiteralPath $fakeNode -Value "@echo v26.15.1" -Encoding Ascii
+      Assert-ErrorText (Invoke-Pack -ArgList @("-NoBuild", "-WithNode", "-SkipDeps")) "requires Node v24.18.0" "unpinned Node"
+      Assert-True ((Read-Log).Contains("v26.15.1")) "missing actual Node version"
+      Set-Content -LiteralPath $fakeNode -Value "@echo v24.18.0" -Encoding Ascii
+      Assert-ErrorText (Invoke-Pack -ArgList @("-NoBuild", "-WithNode", "-SkipDeps")) "node.exe" "wrapper claiming the pinned version"
+      Assert-True (-not (Test-Path -LiteralPath $dist)) "rejected Node still created a package"
+    } finally {
+      $env:PATH = $savedPath
+    }
+    Assert-Clean
+    $pass++
+    Write-Host "PASS: -WithNode rejects a different version and a command wrapper before packaging"
+  }
+
   Remove-Item -LiteralPath $release -Recurse -Force
   Assert-ErrorText (Invoke-Pack -ArgList @("-NoBuild")) "no release build" "missing release"
   Assert-True (-not (Test-Path -LiteralPath $dist)) "missing release created a package"
@@ -420,6 +438,25 @@ if (process.env.PACK_PLANT === "dotenv") fs.writeFileSync(".env", "TOKEN=fixture
   Assert-Clean
   $pass++
   Write-Host "PASS: -SkipDeps still scans and does not install dependencies"
+
+  if ($env:OS -eq "Windows_NT") {
+    $installedNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+    $installedVersion = (& $installedNode --version).Trim()
+    $bundled = Join-Path $dist "node.exe"
+    Assert-True (-not (Test-Path -LiteralPath $bundled)) "non-bundled pack shipped node.exe"
+    $resultCode = Invoke-Pack -ArgList @("-NoBuild", "-SkipDeps", "-WithNode")
+    if ($installedVersion -ceq "v24.18.0" -and (Split-Path -Leaf $installedNode) -eq "node.exe") {
+      Assert-True ($resultCode -eq 0) "pinned runtime should bundle: $(Read-Log)"
+      Assert-True ((& $bundled --version).Trim() -ceq "v24.18.0") "bundled Node version mismatch"
+      Assert-True ((Get-FileHash -LiteralPath $installedNode).Hash -eq (Get-FileHash -LiteralPath $bundled).Hash) "bundled Node differs from the selected binary"
+    } else {
+      Assert-ErrorText $resultCode "-WithNode" "wrong Windows runtime"
+      Assert-True (-not (Test-Path -LiteralPath $bundled)) "rejected Node changed the existing package"
+    }
+    Assert-Clean
+    $pass++
+    Write-Host "PASS: non-bundled mode accepts the installed Node, -WithNode enforces v24.18.0 (found $installedVersion)"
+  }
 
   Assert-True ((Invoke-Pack -ArgList @("-NoBuild", "-Zip")) -eq 0) "zip should succeed: $(Read-Log)"
   $zipPath = Join-Path $fixture "dist\orbis-windows.zip"

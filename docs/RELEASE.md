@@ -117,6 +117,7 @@ git commit -am "chore(release): X.Y.Z" && git tag vX.Y.Z && git push origin main
 powershell -File scripts/build-sandbox-win.ps1      # → server/resources/orbis-sandbox.exe
 powershell -File scripts/build-desktop-win.ps1      # → server/resources/orbis-desktop-win.exe
 # 4b. 安装包与客户端产物
+# Windows 随包分发时固定使用 Node v24.18.0，非捆绑模式和 macOS 仍使用系统 Node。
 powershell -File scripts/pack-windows.ps1 -WithNode -Zip   # dist/orbis-windows{,.zip}
 powershell -File scripts/pack-windows-setup.ps1            # dist/orbis-windows-v<版本>-setup.exe
 ./scripts/pack-macos.sh                                    # dist/orbis-macos-v<版本>.dmg

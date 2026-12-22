@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { permissionArgs as buildPermissions } from '../src/extensions/manifest.js';
 
 const worker = process.argv[2] === 'lifecycle-child';
 const root = worker ? process.argv[3] : fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-host-'));
@@ -87,12 +88,12 @@ function fixture(id, settings = {}) {
     permissions: ['tasks'], actions: { share: { title: '分享' } },
     tools: Object.fromEntries(names.map(name => [name, { title: name, effect: 'read' }])),
   };
-  const permissionArgs = ['--permission', '--allow-fs-read=' + packageDir];
-  for (const dir of [dataDir, exchangeDir]) permissionArgs.push('--allow-fs-read=' + dir, '--allow-fs-write=' + dir);
-  if (settings.child) {
-    permissionArgs.push('--allow-child-process');
-    manifest.permissions.push('processes');
-  }
+  if (settings.child) manifest.permissions.push('processes');
+  // 真实回环和代理请求必须走生产参数生成器，避免在新 Node 下漏掉网络权限。
+  const permissionArgs = buildPermissions({
+    manifest, readRoots: [packageDir, dataDir, exchangeDir], writeRoots: [dataDir, exchangeDir],
+    snapshotDir: path.join(root, 'snapshots', id),
+  });
   return { id, manifest, version: manifest.version, packageDir, dataDir, exchangeDir, permissionArgs, enabled: true,
     settings: { secret, ...settings }, secretKeys: ['secret'], botIds: ['one', 'two'], rooms: ['room1'], revision: 1 };
 }
