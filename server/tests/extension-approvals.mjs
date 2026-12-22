@@ -226,3 +226,48 @@ await test('没等到结果时写明原因，中断和超时说法不同', async
   assert.equal(ledger.get(cut.id).status, 'unknown');
   assert.match(ledger.get(cut.id).message, /中断/);
 });
+
+async function assignedExtension() {
+  const { createExtensionRegistry } = await import('../src/extensions/registry.js');
+  const f = fixture();
+  const source = path.join(f.dataDir, 'source');
+  const workspace = f.own;
+  const manifest = { id: 'demo', name: '示例', version: '1.0.0', main: 'main.js', protocol: 1,
+    settings: { account: { type: 'string', title: '账号' }, folder: { type: 'folder', title: '素材' } },
+    actions: { share: { title: '分享' } } };
+  fs.mkdirSync(source);
+  const pack = () => fs.writeFileSync(path.join(source, 'orbis-extension.json'), JSON.stringify(manifest));
+  pack();
+  fs.writeFileSync(path.join(source, 'main.js'), '');
+  const open = () => createExtensionRegistry({ dataDir: f.dataDir, workspace });
+  const ledger = reg => {
+    const cfg = reg.resolve('demo');
+    return f.open(cfg.approvalRevision, cfg.installScope);
+  };
+  const reg = open();
+  await reg.install(source, { enabled: true, settings: { account: '甲', folder: f.own } });
+  const old = ledger(reg);
+  const planned = old.submit({ ...input, runAt: f.now + 1000 });
+  old.decide(planned.id, 'approve', phone);
+  old.stop();
+  return { ...f, registry: reg, reopen: open, manifest, pack, source, ledger, planned };
+}
+
+await test('停用期间换账号又换回，哪怕中间重启也不能复活原批准', async () => {
+  const f = await assignedExtension();
+  await f.registry.disable('demo');
+  await f.registry.configure('demo', { settings: { account: '乙' } });
+  await f.registry.close();
+  const restored = f.reopen();
+  await restored.configure('demo', { settings: { account: '甲' } });
+  await restored.enable('demo');
+  const resumed = f.ledger(restored);
+  f.advance(1500);
+  await f.run(resumed);
+  assert.equal(resumed.get(f.planned.id).status, 'pending');
+  assert.deepEqual(f.sent, []);
+  resumed.decide(f.planned.id, 'approve', phone);
+  await f.run(resumed);
+  assert.deepEqual(f.sent, ['post']);
+  await restored.close();
+});

@@ -77,7 +77,7 @@ function assignment(input) {
 }
 
 export function publicEntry(item) {
-  const { sealed, installId, previous, ...out } = item;
+  const { sealed, installId, previous, approvalEpoch, ...out } = item;
   return structuredClone(out);
 }
 
@@ -89,17 +89,22 @@ export function damagedEntry(id, error) {
   };
 }
 
+function withEpoch(fields, item) {
+  // 旧版记录没有代次，原始散列必须保持不变。
+  return hash(item.approvalEpoch ? [...fields, item.approvalEpoch] : fields);
+}
+
 export function grantRevision(item) {
-  return hash([item.installId, item.manifest, item.settings, item.sealed, item.botIds, item.rooms, item.maxOpen]);
+  return withEpoch([item.installId, item.manifest, item.settings, item.sealed, item.botIds, item.rooms, item.maxOpen], item);
 }
 
 /**
  * 批准只跟“发什么、以谁的身份发”绑定，即权限、动作定义、设置和密钥。
  * 加 Bot、调任务上限、装权限没变的更新都不算，已批准的排期照常执行。
  */
-function approvalRevision(item) {
+function approvalFields(item) {
   const { permissions, actions } = item.manifest;
-  return hash([item.installId, permissions, actions, item.settings, item.sealed]);
+  return [item.installId, permissions, actions, item.settings, item.sealed];
 }
 
 /** 配置变化时保留未提交密钥。更新不能自动把原密钥降级成公开文本。 */
@@ -125,6 +130,11 @@ export function nextEntry(previous, manifest, patch, roots) {
     id: manifest.id, version: manifest.version, manifest, installId, ...grant, settings, secretKeys,
     sealed, revision: crypto.randomUUID(),
   };
+  // 停用时没有调度器。每次更换批准条件都留下新代次，换回原值也不能让旧批准复活。
+  if (previous) {
+    const changed = hash(approvalFields(previous)) !== hash(approvalFields(item));
+    if (changed || previous.approvalEpoch) item.approvalEpoch = changed ? item.revision : previous.approvalEpoch;
+  }
   item.grantRevision = grantRevision(item);
   return item;
 }
@@ -133,6 +143,7 @@ export function nextEntry(previous, manifest, patch, roots) {
 export function validateRecord(item, manifest) {
   if (!record(item) || item.id !== manifest.id || item.version !== manifest.version
       || typeof item.installId !== 'string' || !item.installId || typeof item.revision !== 'string'
+      || (item.approvalEpoch !== undefined && !ID.test(item.approvalEpoch))
       || typeof item.sealed !== 'string' || !record(item.settings) || !Array.isArray(item.secretKeys)
       || item.secretKeys.some(k => !manifest.settings[k]?.secret)
       || Object.keys(item.settings).some(k => !manifest.settings[k] || manifest.settings[k].secret)
@@ -143,6 +154,7 @@ export function validateRecord(item, manifest) {
     id: manifest.id, manifest, version: manifest.version, ...assignment(item), settings: item.settings,
     secretKeys: item.secretKeys, sealed: item.sealed, installId: item.installId,
     revision: item.revision, grantRevision: item.grantRevision,
+    ...(item.approvalEpoch ? { approvalEpoch: item.approvalEpoch } : {}),
   };
 }
 
@@ -168,7 +180,7 @@ export function runtimeEntry(item, roots, packageDir) {
   }
   const unrestricted = manifest.permissions.includes('files');
   const runtime = {
-    ...publicEntry(item), approvalRevision: approvalRevision(item), installScope,
+    ...publicEntry(item), approvalRevision: withEpoch(approvalFields(item), item), installScope,
     packageDir, workspace, dataDir: storage, exchangeDir, snapshotDir,
     settings: { ...settings, ...secrets },
     readRoots: unrestricted ? ['*'] : [...reads], writeRoots: unrestricted ? ['*'] : [...writes],
