@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（324 个文件）
+### 服务端 `server/src`（325 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -236,6 +236,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/sdk/client.js` | Orbis 远程 HTTP / WebSocket SDK 客户端 |
 | `server/src/sdk/errors.js` | SDK 的类型化错误契约（路线图 §4 T2.5） |
 | `server/src/sdk/index.js` | Orbis 进程内 Agent SDK 门面 |
+| `server/src/sdk/lessons-facade.js` | 经验库的嵌入 SDK 门面，转发现有能力服务 |
 | `server/src/sdk/stability.js` | SDK 导出的**稳定档位**（路线图 §4 T2.9） |
 | `server/src/secrets.js` | 敏感字段的加密存储（AES-256-GCM） |
 | `server/src/self-service-guard.js` | 防自杀守卫：禁止模型用 shell 杀掉/重启**正在服务它的 Orbis 服务端** |

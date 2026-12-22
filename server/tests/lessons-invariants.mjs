@@ -93,7 +93,7 @@ await test('I0-2 渲染函数只有一处定义，注入点唯一；preview 只�
   const callers = srcFiles.filter((f) => /lessonsPromptLines\s*\(/.test(fs.readFileSync(f, 'utf8'))).map(rel);
   assert.deepEqual(
     callers.sort(),
-    ['http.js', 'lessons.js', 'runner/turn-injection.js', 'sdk/index.js'],
+    ['http.js', 'lessons.js', 'runner/turn-injection.js', 'sdk/lessons-facade.js'],
     '新增调用点就是在新增注入点，必须回来改规格',
   );
 
@@ -117,7 +117,7 @@ await test('I0-2 渲染函数只有一处定义，注入点唯一；preview 只�
   );
   // sdk 的那一处必须在 lessons.preview 门面里
   assert.match(
-    code('sdk/index.js'),
+    code('sdk/lessons-facade.js'),
     /preview:\s*\(task[\s\S]{0,900}lessonsPromptLines/,
     'sdk 只允许在 lessons.preview 里渲染',
   );
