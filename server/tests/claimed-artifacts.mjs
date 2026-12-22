@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, after } from 'node:test';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-claimed-'));
+// macOS 的 /var 是链接。还没建的数据目录换算不了，测试先给真实路径，才能判断它在不在工作目录里。
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-claimed-')));
 const workspace = path.join(home, 'workspace');
 fs.mkdirSync(workspace);
 Object.assign(process.env, {

@@ -71,6 +71,8 @@ fs.writeFileSync(path.join(dir, 'main.js'), `
   });
 `);
 const data = path.join(store.dataDir, 'extension-data', 'demo');
+// 数据目录和工作目录故意不换算，CI 上它们是短路径或经过链接。扩展拿到的交换目录则是真实路径。
+const cover = path.join(fs.realpathSync.native(workspace), '_extensions', 'demo', 'cover.txt');
 async function eventually(read) {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
@@ -126,7 +128,7 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   assert.equal(JSON.stringify(host.list()).includes(secret), false);
   // 旧版进程恢复后，已经批准的排期与监听也必须恢复。
   const future = records.submit({ type: 'share', key: 'out-2', target: '本机', summary: '回滚验证',
-    payload: { body: 'resumed' }, files: [path.join(workspace, '_extensions', 'demo', 'cover.txt')],
+    payload: { body: 'resumed' }, files: [cover],
     runAt: Date.now() + 1000 });
   records.decide(future.id, 'approve', { channel: 'device' });
   const manifestPath = path.join(dir, 'orbis-extension.json');
@@ -152,7 +154,7 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   // 加额度、装权限没变的更新都不影响已批准的排期。换凭据后要重新确认，不会用新账号直接发出。
   const plan = (key, wait) => {
     const item = host.ledger('demo').submit({ type: 'share', key, target: '本机', summary: '排期 ' + key,
-      payload: { body: key }, runAt: Date.now() + wait, files: [path.join(workspace, '_extensions', 'demo', 'cover.txt')] },
+      payload: { body: key }, runAt: Date.now() + wait, files: [cover] },
     { roomId: room.id });
     return host.ledger('demo').decide(item.id, 'approve', { channel: 'device' }).id;
   };

@@ -12,7 +12,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { permissionArgs as buildPermissions } from '../src/extensions/manifest.js';
 
 const worker = process.argv[2] === 'lifecycle-child';
-const root = worker ? process.argv[3] : fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-host-'));
+// Windows 的 TEMP 常是 8.3 短名，macOS 的 /var 是链接。扩展按真实路径授权，测试也要用真实路径去读。
+const root = worker ? process.argv[3] : fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-host-')));
 Object.assign(process.env, {
   ORBIS_HOME: path.join(root, 'host'), ORBIS_WORKSPACE: path.join(root, 'work'),
   ORBIS_PROBE: '0', HOME: root, USERPROFILE: root, LOCALAPPDATA: root,

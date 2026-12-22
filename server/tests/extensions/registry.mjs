@@ -8,7 +8,8 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createExtensionRegistry } from '../../src/extensions/registry.js';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-extension-reg-'));
+// Windows 的 TEMP 常是 8.3 短名，macOS 的 /var 是链接。下面要拿路径比较或交给子进程，先换成真实路径。
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-extension-reg-')));
 process.once('exit', () => fs.rmSync(tmp, { force: true, recursive: true }));
 const secret = crypto.randomUUID();
 const settings = {

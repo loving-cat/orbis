@@ -8,7 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { createExtensionRegistry } from '../../src/extensions/registry.js';
 import { copyDirectory } from '../../src/extensions/install.js';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-packages-'));
+// Windows 的 TEMP 常是 8.3 短名，macOS 的 /var 是链接。下面要拿路径比较，先换成真实路径。
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-packages-')));
 process.once('exit', () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 4 }));
 function fixture() {
   const dir = fs.mkdtempSync(path.join(tmp, 'test-'));
