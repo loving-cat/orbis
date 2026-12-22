@@ -5,8 +5,8 @@
  * 三件事，按顺序：
  *
  *   a. 收起旧工具输出 —— 前 cutoff 次调用产生的大输出换成「头 … 尾」存根；
- *   b. 去重 Orbis 注入的数据 —— 群聊提示里的花名册行、任务简报里的字段块，
- *      与更早的 user 消息完全相同就删掉，补一行计数；
+ *   b. 去重 Orbis 注入的数据 —— 花名册按历史去重，任务字段只对比上一份同目标简报，
+ *      切换目标、范围或父任务时保留完整简报；
  *   c. 去掉已结束回合的思考（默认关）—— 最后一条 user 消息之前的 thinking 块。
  *
  * ★ 缓存：a 的截止点按 EPOCH 取整，一条消息的呈现最多变一次；b 只依赖更早的消息，
@@ -39,6 +39,7 @@ const STUB_TAIL_TOKENS = 70;
 const ROSTER_LINE = /^(【部门】|【部门老大】|【同事】)/;
 /** 任务简报的字段起始行（task-prompts.js 拼出来的数据段）。 */
 const BRIEF_FIELD = /^(任务目标：|范围：|交付物：|用户补充：|你被分配的子任务：|所属目标：|已经定下的分工|还缺：|【共享黑板】|这些分工没完成|这些分工的前置已经都交付了|这些分工按计划要等|上一轮还差这些|前置子任务已经交付)/;
+const BRIEF_IDENTITY = /^(任务目标：|你被分配的子任务：|所属目标：|范围：)/;
 /** 简报里的规则行：字段块到这里结束，规则行本身永远不删。 */
 const BRIEF_RULE = /^(把这件事拆成|按上面这份分工推进|派活方式|需要给出精确验收|不要向用户确认|这件事是自主推进|上面是全组共用|先把分工写成计划|这件事由你亲手做完|做完用 task_report|做完把结果交回给负责人|核对已有产物|验收已通过|你的会话记录里有上一段)/;
 
@@ -187,7 +188,7 @@ function briefBlocks(lines, from, to) {
 }
 
 /**
- * b：去重 Orbis 注入的数据。seen 记录更早消息里出现过的花名册行与简报字段块。
+ * b：名单沿用历史去重，任务字段只对比紧邻的上一份原始简报。
  * 返回新文本（没变就返回原文本）。
  */
 function dedupeUserText(text, seen, stats) {
@@ -201,14 +202,19 @@ function dedupeUserText(text, seen, stats) {
   const drop = new Set();
   let firstBrief = -1;
   let briefDropped = 0;
-  for (const block of briefBlocks(lines, 0, kind === 'group' ? Math.max(0, head) : lines.length)) {
-    if (seen.brief.has(block.key)) {
+  const blocks = briefBlocks(lines, 0, kind === 'group' ? Math.max(0, head) : lines.length);
+  // 同名任务也可能属于不同范围或上级。先取完整字段（含来源续行），再改本条输出。
+  if (blocks.length) {
+    const identity = blocks.filter(({ key }) => BRIEF_IDENTITY.test(key)).map(({ key }) => key).join('\n');
+    const previous = identity && identity === seen.identity ? seen.brief : null;
+    seen.identity = identity;
+    seen.brief = new Set(blocks.map(({ key }) => key));
+    for (const block of blocks) {
+      if (!previous?.has(block.key)) continue;
       for (let i = block.start; i < block.end; i += 1) drop.add(i);
       if (firstBrief < 0) firstBrief = block.start;
       briefDropped += 1;
       stats.dedupedTokens += estimateTokens(block.key);
-    } else {
-      seen.brief.add(block.key);
     }
   }
   let firstRoster = -1;
@@ -236,7 +242,7 @@ function dedupeUserText(text, seen, stats) {
 }
 
 function dedupeInjected(out, stats) {
-  const seen = { roster: new Set(), brief: new Set() };
+  const seen = { roster: new Set(), brief: new Set(), identity: '' };
   for (let i = 0; i < out.length; i += 1) {
     const m = out[i];
     if (m?.role !== 'user') continue;

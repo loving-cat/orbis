@@ -24,7 +24,7 @@ const {
   HYGIENE_DEFAULTS, resolveHygiene, applyContextHygiene, createContextHygieneExtension, estimateTokens,
 } = await import(src('context-hygiene.js'));
 const { composeGroupPrompt } = await import(src('group-prompt.js'));
-const { buildLeadPrompt, LEAD_PHASE } = await import(src('tasks/task-prompts.js'));
+const { buildLeadPrompt, buildMemberPrompt, LEAD_PHASE } = await import(src('tasks/task-prompts.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -290,6 +290,30 @@ await test('会话态技能去重：重启后不重发，压缩后自动重发',
   entry.session.messages = [user('压缩后的摘要')];
   const afterCompact = createSkillSplicer({ runner, entry, metaText: '再做一次发布检查' })('再做一次发布检查');
   assert.match(afterCompact, /发布检查（上线必跑）/, '压缩后旧消息消失，应重新注入');
+});
+
+await test('交替执行甲乙甲、同名不同范围、子任务换父任务时重给完整简报', () => {
+  const lead = (requirement, scope) => buildLeadPrompt({
+    phase: LEAD_PHASE.plan, taskRun: { goal: { requirement, scope, deliverables: ['report.md'] } },
+  });
+  const member = (name) => buildMemberPrompt({
+    childTaskRun: { goal: { requirement: '写日报', scope: '本周' } },
+    parentTaskRun: { goal: { requirement: name } },
+  });
+  for (const [a, b] of [
+    [lead('公司', '本周'), lead('客户', '本周')],
+    [lead('日报', '公司'), lead('日报', '客户')],
+    [member('公司'), member('客户')],
+    [lead('日报\n来源：编号 1', '本周'), lead('日报\n来源：编号 2', '本周')],
+  ]) {
+    const input = [user(a), assistant(), user(b), assistant(), user(a), user(a)];
+    const apply = (msgs) => applyContextHygiene(msgs, resolveHygiene({ dedupe: true, minTokens: 0 })).messages;
+    const result = apply(input);
+    assert.equal(textOf(result[2]), b);
+    assert.equal(textOf(result[4]), a);
+    assert.match(textOf(result[5]), /已省略/);
+    assert.deepEqual(result.slice(0, 3), apply(input.slice(0, 3)), '后来的切换不能改变前缀');
+  }
 });
 
 let failed = 0;
