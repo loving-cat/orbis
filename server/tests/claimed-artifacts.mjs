@@ -414,6 +414,35 @@ for (const child of [false, true]) {
       assert.ok(!first.isError, '聊天派的任务：' + first.content[0].text);
       assert.equal(entry.sentMetas[0].relPath, '_extensions/asset/renders/cover.png');
       assert.equal(fs.readFileSync(pathFor(entry.sentMetas[0].id), 'utf8'), 'new cover');
+      // 核心只在主工作目录创建交换区。真实扩展返回绝对路径，不能用工作树里的同名文件顶替。
+      if (child) {
+        const actual = file('_extensions/asset/renders/campaign.png', 'from extension', workspace);
+        file('_extensions/asset/renders/campaign.png', 'different file in worktree', workDir);
+        const allowed = await send(actual);
+        assert.ok(!allowed.isError, allowed.content[0].text);
+        assert.equal(fs.readFileSync(pathFor(entry.sentMetas.at(-1).id), 'utf8'), 'from extension');
+        const outside = file('primary-only/no.png', 'not an exchange', workspace);
+        const foreignActual = file('_extensions/other/a.png', 'different extension', workspace);
+        const redirect = path.join(workspace, '_extensions', 'asset', 'redirect');
+        fs.symlinkSync(path.dirname(outside), redirect, 'junction');
+        for (const denied of [outside, foreignActual, path.join(redirect, 'no.png'), path.relative(workDir, actual)]) {
+          assert.equal((await send(denied)).isError, true, denied);
+        }
+        assigned = [];
+        assert.equal((await send(actual)).isError, true, '主工作目录中的扩展已撤权');
+        assigned = ['asset'];
+        runner.grantGate = { permits: () => false };
+        assert.equal((await send(actual)).isError, true, '真实目录读取授权被撤销');
+        runner.grantGate = null;
+        const owned = run.worktree.worktreePath;
+        run.worktree.worktreePath = workspace;
+        assert.equal((await send(actual)).isError, true, '执行目录不一致');
+        run.worktree.worktreePath = owned;
+        entry.managedContext = null;
+        assert.equal((await send(actual)).isError, true, '普通会话不能借用工作树例外');
+        entry.managedContext = context;
+        assert.throws(() => turnAttachmentSaver(true, workDir, roomId, runner)(actual), /不属于/);
+      }
       const origins = [['asset', 'ext_asset'], ['campaign', 'ext_campaign']];
       for (const [id, requesterId] of origins) {
         root.source = { kind: 'extension', id };
@@ -435,8 +464,8 @@ for (const child of [false, true]) {
       assigned = ['asset'];
       root.attemptSlots.one.phase = 'settled';
       assert.equal((await send(shot)).isError, true, '已结算尝试');
-      assert.equal(store.listMessages(roomId).length, before + 1 + origins.length);
-      assert.equal(entry.sentMetas.length, 1 + origins.length);
+      assert.equal(store.listMessages(roomId).length, before + 1 + origins.length + Number(child));
+      assert.equal(entry.sentMetas.length, 1 + origins.length + Number(child));
     } finally { store.dispose(); }
   });
 }

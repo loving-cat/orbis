@@ -28,10 +28,9 @@ import { isSupported as islandSupported } from './desktop-island-win.js';
 import { shells } from './shells.js';
 import { redactChatSecrets } from './chat-redact.js';
 import { insideRealRoot } from './repo-trust.js';
+import { sharedImageCandidate } from './runner/claimed-artifacts.js';
 import { listWindows, captureScreenshot, screenshotPath, describeWindow } from './desktop-observe.js';
-import {
-  desktopInputSession, desktopInputPlatform, REFUSE,
-} from './desktop-input-session.js';
+import { desktopInputSession, desktopInputPlatform, REFUSE } from './desktop-input-session.js';
 import { describePlan, MAX_CLICKS } from './desktop-input.js';
 import { buildIslandTools } from './desktop-island-tools.js';
 import { buildGrantRequestTools } from './grant-request-tools.js';
@@ -1408,7 +1407,8 @@ export function buildCommonTools({
         caption: Type.Optional(Type.String({ description: '配一句话说明' })),
       }),
       execute: async (_toolCallId, { path: inputPath, caption }) => {
-        const full = insideWorkspace(inputPath, toolConfig);
+        const full = insideWorkspace(inputPath, toolConfig)
+          ?? sharedImageCandidate(runner, laneKey, workDir, inputPath);
         if (!full) return fail('只能发工作目录里的文件');
         try {
           const { meta } = runner.sendImage({ roomId, botId, filePath: full, caption, laneKey, workDir });

@@ -38,12 +38,31 @@ function deliveryPath(root, realRoot, scope, ref, extension = null) {
 }
 
 /**
+ * 工作树里的工具收到扩展给出的绝对路径时，只把主目录的交换区交给下游核验。
+ * 此处不读取文件。真正归档前仍须重新检查执行身份、扩展分配、真实路径和读取权限。
+ */
+function sharedExchangeRoot(root, runner, ref) {
+  const workspace = runner.config?.workspace;
+  if (!workspace || !root || root === workspace || typeof ref !== 'string' || !path.isAbsolute(ref)
+      || INVALID_REF.test(ref)) return null;
+  const relative = path.relative(workspace, ref);
+  return relative.split(path.sep)[0] === '_extensions' ? workspace : null;
+}
+
+export function sharedImageCandidate(runner, laneKey, workDir, ref) {
+  if (!runner?.sessions?.get(laneKey)?.managedContext) return null;
+  return sharedExchangeRoot(workDir, runner, ref) ? ref : null;
+}
+
+/**
  * 只有显式发图才核对交换目录。能不能发，看目录所属的扩展现在有没有分给这个 Bot，不看任务从哪来。
  * 用户在聊天里派的任务、别的扩展提交的任务，都可能要用它找到的图。
  */
 function exchangeImage(runner, context, sender, roomId, root, realRoot, ref) {
   if (!sender || runner.taskSignal?.aborted || !ref || INVALID_REF.test(ref)) return null;
-  const [top, id] = path.relative(root, path.resolve(root, ref)).split(path.sep);
+  const shared = sharedExchangeRoot(root, runner, ref);
+  const base = shared ?? root;
+  const [top, id] = path.relative(base, path.resolve(base, ref)).split(path.sep);
   if (top !== '_extensions' || !runner.extensions?.canUse(id, sender.botId)) return null;
   let task, parent;
   const checked = resolveManagedContext(context, {
@@ -56,7 +75,8 @@ function exchangeImage(runner, context, sender, roomId, root, realRoot, ref) {
   const owner = parent.taskRun;
   if (owner.id !== checked.context.rootTaskId || owner.parentTaskId) return null;
   if (run.worktree?.worktreePath && fs.realpathSync.native(run.worktree.worktreePath) !== realRoot) return null;
-  const source = deliveryPath(root, realRoot, null, ref, id);
+  if (shared && !run.worktree?.worktreePath) return null;
+  const source = deliveryPath(base, shared ? fs.realpathSync.native(shared) : realRoot, null, ref, id);
   if (!source) return null;
   if (runner.grantGate && (!sender.mode || !runner.grantGate.permits({
     subject: { botId: sender.botId }, mode: sender.mode, roomId, taskId: run.id, action: ACTION.fileRead,
