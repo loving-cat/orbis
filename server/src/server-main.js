@@ -417,8 +417,8 @@ async function main() {
       // 双播：一次给两个包（orbis.host + pibot.host），1.7 的 App 靠后者
       announcement: () => buildAnnouncements({ pairing: !config.staticToken, tls: tlsInfo }),
     });
-    // 扩展握手与恢复队列独立推进，慢扩展不能拖住现有聊天任务。
-    void runner.extensions.start().catch(() => log('扩展启动失败，其他服务保持可用'));
+    // 恢复的任务从第一轮起就要有扩展工具，先等扩展连上。最多等 5 秒，慢扩展不能拖住任务，聊天不用等。
+    await Promise.race([runner.extensions.start(), new Promise((resolve) => setTimeout(resolve, 5000))]).catch(() => log('扩展启动失败，其他服务保持可用'));
     // API/WS 就绪后做一次持久恢复；失败如实记录，不阻断旧聊天。
     try {
       const recovered = await taskHost.recover();
