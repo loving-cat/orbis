@@ -233,6 +233,18 @@ await test('用户决定只应用于 URL 指定的动作，配对手机确认、
     .map(value => ({ id: action.id, decision: value, channel: 'device' })));
 });
 
+await test('已卸载的扩展仍可从动作卡按编号查历史与核对，不能读取不存在的扩展配置', async () => {
+  const old = registry.get;
+  try {
+    registry.get = () => null;
+    assert.equal((await request('GET', item)).status, 404);
+    assert.equal((await request('GET', detail)).json.id, action.id);
+    const r = await request('POST', decision, { token: phone, channel: 'device', nonce: await issue(phone),
+      body: { decision: 'done' } });
+    assert.equal(r.json.status, 'done');
+  } finally { registry.get = old; }
+});
+
 server.closeAllConnections();
 await new Promise(resolve => server.close(resolve));
 store.dispose();

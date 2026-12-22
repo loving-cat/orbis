@@ -247,7 +247,7 @@ export function createActionLedger(options) {
       if (checked === undefined) paths(item);
       return { status: 'approved', approvedBy: 'user', approvedAt: clock(), nextAt: item.runAt, revision, message: '' };
     }
-    if (item.status !== 'unknown' || !item.manual) invalidState();
+    if (item.status !== 'unknown' || (!item.manual && !options.offline)) invalidState();
     if (decision === 'done') return { status: 'done', manual: false, nextAt: null, message: '' };
     if (decision !== 'not_done') invalidState();
     const blocked = !supported(item) ? REPLACED : (checked ?? intact(item)) ? '' : '附件副本已损坏，需要重新提交';
@@ -450,6 +450,22 @@ export function createActionLedger(options) {
     }
   }
 
+  /** 离线时只有用户可以处置，不能沿用外发通道。卸载时仅取消还没开始的动作。 */
+  async function offlineReview({ remove = false } = {}) {
+    if (!options.offline) invalidState('必须使用离线台账');
+    const check = guardEpoch();
+    await ready();
+    check();
+    for (const item of records(true)) {
+      if (item.corrupt) continue;
+      if (remove && ['pending', 'approved'].includes(item.status)) {
+        write(item, { status: 'cancelled', nextAt: null, message: '扩展已卸载，动作已取消' });
+      } else if (item.status === 'executing' || (item.status === 'unknown' && !item.manual)) {
+        write(item, { status: 'unknown', manual: true, nextAt: null, message: item.message || CUT });
+      }
+    }
+  }
+
   function forCaller({ async: background = false } = {}) {
     // 扩展侧没有审批、核验或读取历史安装的能力。重装前的编号即使已知，也不得用于取回旧载荷。
     return {
@@ -461,7 +477,7 @@ export function createActionLedger(options) {
   }
 
   return {
-    submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready,
+    submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready, offlineReview,
     submitAsync, decideAsync, listAsync, pruneSnapshots,
     fileAsync: (id, i) => guardedAsync(() => storage.fileAsync(read(id), i, guardEpoch())),
     get: id => guarded(() => project(read(id))),

@@ -90,6 +90,7 @@ const TESTS = [
   'extension-routes',
   'extension-runtime',
   'extension-session',
+  'extension-offline',
   'extension-boot',
   'extension-snapshot-retention',
   'extensions/package-lifecycle',

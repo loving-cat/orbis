@@ -1,4 +1,7 @@
 /** 单一服务实例的扩展装配。生命周期、任务、动作和可见工具通过受控接口协作。 */
+import fs from 'node:fs';
+import path from 'node:path';
+import { isExtensionId, rejectExtension } from './manifest.js';
 import { maintainInactiveSnapshots } from './snapshot-maintenance.js';
 import { createExtensionRegistry } from './registry.js';
 import { createExtensionHost } from './host.js';
@@ -57,7 +60,30 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     if (!corrupt && !stale) void host.event(extensionId, { type: 'action.changed', id, status });
   }
 
+  // 只开放用户清理和人工核对。不能使用不可运行的包、解开旧密钥或发出外部请求。
+  function offlineLedger(id) {
+    if (!isExtensionId(id)) rejectExtension('扩展编号无效', 'E_NOT_FOUND');
+    const parent = path.join(dataDir, 'extension-actions');
+    const folder = path.join(parent, id);
+    for (const part of [parent, folder]) {
+      const stat = fs.lstatSync(part, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) unavailable('无法确认动作记录目录');
+      if (!stat && !registry.get(id)) rejectExtension('没有这份动作记录', 'E_NOT_FOUND');
+    }
+    const cached = entries.get(id);
+    if (cached?.offline) return cached.ledger;
+    stopLedger(id);
+    const entry = createActionLedger({
+      extensionId: id, dataDir, offline: true, onChange: actionChanged,
+      allowLocal: () => store.desktopSettings().allowLocalApproval === true,
+    });
+    entries.set(id, { offline: true, ledger: entry });
+    return entry;
+  }
+
   function ledger(id) {
+    const item = registry.get(id);
+    if (!item?.enabled || item.error || ['stopped', 'error'].includes(host.get(id).status)) return offlineLedger(id);
     const cfg = registry.resolve(id);
     const cached = entries.get(id);
     if (cached && cfg && cached.revision === cfg.grantRevision) return cached.ledger;
@@ -99,7 +125,8 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
       }));
       listeners.set(id, off);
     }
-    if (Object.keys(cfg.manifest.actions).length) {
+    // 更新后即使移除了最后一个动作，也要结清旧批准、开放人工核对并回收终态副本。
+    if (Object.keys(cfg.manifest.actions).length || fs.existsSync(path.join(dataDir, 'extension-actions', id))) {
       // 握手里可能已经查询过历史记录，握手完成后才能确定是否可以自动核对。
       stopLedger(id);
       ledger(id).start();
@@ -116,6 +143,9 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   });
   const registry = createExtensionRegistry({
     dataDir, workspace, version, secretsKey,
+    async beforeUninstall(id) {
+      await offlineLedger(id).offlineReview({ remove: true });
+    },
     async start(cfg, options) {
       if (closing) unavailable('扩展服务正在关闭');
       opening ??= api.start().catch(err => { opening = null; throw err; });
@@ -173,7 +203,13 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   }
 
   return {
-    bind: tools.bind, ledger, get, canUse, list: () => registry.list().map(item => get(item.id)),
+    bind: tools.bind, ledger, get, canUse,
+    async userLedger(id) {
+      const records = ledger(id);
+      if (entries.get(id)?.offline) await records.offlineReview();
+      return records;
+    },
+    list: () => registry.list().map(item => get(item.id)),
     async start() {
       const result = await registry.startAll();
       if (!closing) stopMaintenance ??= maintainInactiveSnapshots(dataDir, id => host.get(id).status === 'running', clock);

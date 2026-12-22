@@ -37,7 +37,7 @@ const publicReason = err => err?.status ? err.message : '扩展启动失败，�
 
 export function createExtensionRegistry({
   dataDir, workspace, version = VERSION, secretsKey,
-  start = async () => {}, stop = async () => {}, onChange = () => {},
+  start = async () => {}, stop = async () => {}, onChange = () => {}, beforeUninstall = async () => {},
 }) {
   const records = new Map();
   const running = new Map();
@@ -392,6 +392,7 @@ export function createExtensionRegistry({
       load();
       if (!records.has(id) && !errors.has(id)) rejectExtension('找不到已安装的扩展', 'E_NOT_FOUND');
       await halt(id);
+      await beforeUninstall(id);
       const root = packages();
       const parked = fs.mkdtempSync(path.join(root, '.uninstall-'));
       try {
