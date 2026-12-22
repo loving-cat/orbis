@@ -338,6 +338,9 @@ const TESTS = [
   'write-json-atomic',
 ];
 
+/** node:test 里值得进日志的行：哪个用例红了、为什么、实际值和期望值。 */
+const FAILED_LINE = /^\s*(?:not ok \d|✖ |error: |expected: |actual: |\w*Error(?: \[\w+\])?: )/;
+
 let failed = 0;
 const rows = [];
 for (const name of TESTS) {
@@ -348,12 +351,14 @@ for (const name of TESTS) {
   const tail = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
   rows.push(`${ok ? '✓' : '✗'} ${name.padEnd(16)} ${tail}`);
   if (!ok) {
-    // 把子文件里带 ✗ 的行打出来：CI 日志只留最后一行的话，
+    // 把子文件里红的用例打出来：CI 日志只留最后一行的话，
     // 根本看不出是哪一个用例红的（排查一次要重跑一轮）。
+    // 自己写的 runner 用 ✗。node:test 的写法随 Node 版本变：22 是 not ok 和 error 行，24 是 ✖ 和 Error 行。
     const detail = (res.stdout || '')
       .split(/\r?\n/)
-      .filter((line) => line.includes('✗') && !line.includes('通过'))
-      .slice(0, 5);
+      .filter((line, i, lines) => (line.includes('✗') && !line.includes('通过'))
+        || FAILED_LINE.test(line) || (lines[i - 1] ?? '').endsWith('error: |-'))
+      .slice(0, 24);
     if (detail.length) rows.push(detail.map((line) => `    ${line.trim()}`).join('\n'));
   }
   if (!ok && res.stderr) rows.push(res.stderr.trim().split(/\r?\n/).slice(-3).join('\n'));
