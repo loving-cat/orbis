@@ -1,4 +1,5 @@
 /** 单一服务实例的扩展装配。生命周期、任务、动作和可见工具通过受控接口协作。 */
+import { maintainInactiveSnapshots } from './snapshot-maintenance.js';
 import { createExtensionRegistry } from './registry.js';
 import { createExtensionHost } from './host.js';
 import { createExtensionApi, extensionCaller } from './api.js';
@@ -27,7 +28,7 @@ function actionMessage(store, action) {
   else if (status === 'pending') store.appendMessage({ id: key, roomId, authorType: 'system', text, meta });
 }
 
-export function createExtensionRuntime({ store, runner, taskHost, currentProxy, version, secretsKey }) {
+export function createExtensionRuntime({ store, runner, taskHost, currentProxy, version, secretsKey, clock = Date.now }) {
   const dataDir = store.dataDir;
   const workspace = runner.config.workspace;
   const entries = new Map();
@@ -37,6 +38,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   const listeners = new Map();
   let closing = false;
   let opening;
+  let stopMaintenance;
   const notify = (id, status) => {
     if (!closing) store.bus?.emit('event', { t: 'extension.changed', id, status });
   };
@@ -172,13 +174,18 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
 
   return {
     bind: tools.bind, ledger, get, canUse, list: () => registry.list().map(item => get(item.id)),
-    start: () => registry.startAll(),
+    async start() {
+      const result = await registry.startAll();
+      if (!closing) stopMaintenance ??= maintainInactiveSnapshots(dataDir, id => host.get(id).status === 'running', clock);
+      return result;
+    },
     install: (source, options = {}) => registry.install(source, validateAssignments(options)),
     configure: (id, patch) => registry.configure(id, validateAssignments(patch)),
     enable: registry.enable, disable: registry.disable, uninstall: registry.uninstall,
     async close() {
       if (closing) return;
       closing = true;
+      stopMaintenance?.();
       for (const id of new Set([...entries.keys(), ...listeners.keys()])) suspend(id);
       await Promise.allSettled([host.dispose(), api.close(), registry.close()]);
       logs.clear();

@@ -119,3 +119,56 @@ await test('首次安装启动失败后，异步删除目录不能留下下次�
   await f.registry.close();
   assert.deepEqual(f.open().list(), []);
 });
+
+function versions(f) {
+  return fs.readdirSync(f.home).filter(v => /^\d/.test(v) && fs.existsSync(path.join(f.home, v, 'main.js'))).sort();
+}
+
+await test('成功更新仅保留当前与上一包，重启和只改设置不删历史副本或用户文件', async () => {
+  const f = fixture();
+  for (const version of ['1.0.0', '1.1.0']) await f.registry.install(f.make(version), { enabled: true });
+  fs.writeFileSync(f.state, 'keep');
+  const side = path.join(f.home, '1.2.3');
+  fs.mkdirSync(side);
+  fs.writeFileSync(path.join(side, 'user.txt'), 'keep');
+  const unreadable = path.join(f.home, '.note');
+  fs.writeFileSync(unreadable, 'hello');
+  const shadow = path.join(f.home, '1.2.4');
+  fs.symlinkSync(side, shadow, process.platform === 'win32' ? 'junction' : 'dir');
+  await f.registry.install(f.make('1.2.0'));
+  await f.registry.configure(f.id, { maxOpen: 5 });
+  await f.registry.close();
+  const fresh = f.open();
+  await fresh.startAll();
+  assert.deepEqual(versions(f), ['1.1.0', '1.2.0']);
+  assert.equal(fs.readFileSync(f.state, 'utf8'), 'keep');
+  assert.equal(fs.readFileSync(path.join(side, 'user.txt'), 'utf8'), 'keep');
+  assert.equal(fs.readFileSync(unreadable, 'utf8'), 'hello');
+  assert.ok(fs.lstatSync(shadow).isSymbolicLink());
+  await fresh.close();
+});
+
+await test('停用时连续换版保留实际可回滚的旧包，首次启用成功后才允许淘汰', async () => {
+  const f = fixture();
+  await f.registry.install(f.make('1.0.0'), { enabled: true });
+  await f.registry.disable(f.id);
+  await f.registry.install(f.make('2.0.0', 2));
+  await f.registry.install(f.make('3.0.0', 3));
+  await f.registry.close();
+  assert.deepEqual(versions(f), ['1.0.0', '3.0.0']);
+  const fresh = f.open();
+  await fresh.enable(f.id);
+  await fresh.install(f.make('3.1.0', 3));
+  assert.deepEqual(versions(f), ['3.0.0', '3.1.0']);
+  await fresh.close();
+});
+
+await test('更新失败不能提前清掉上次成功启用的包', async () => {
+  const f = fixture();
+  await f.registry.install(f.make('1.0.0'), { enabled: true });
+  await f.registry.install(f.make('1.1.0'));
+  f.onStart(cfg => { if (cfg.version === '1.2.0') throw Error('未启动'); });
+  await assert.rejects(f.registry.install(f.make('1.2.0')));
+  assert.deepEqual(versions(f), ['1.0.0', '1.1.0']);
+  await f.registry.close();
+});

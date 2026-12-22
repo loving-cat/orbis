@@ -422,15 +422,22 @@ export function createActionLedger(options) {
     return running;
   }
 
+  const pruneSnapshots = () => guardedAsync(() => storage.pruneSnapshots(clock()));
+  let maintenance;
   function start() {
     if (live) return;
     live = true;
+    const clean = () => pruneSnapshots().catch(() => {}); // 仅影响释放空间，下个周期再试。
+    void clean();
+    maintenance = setInterval(clean, 86_400_000);
+    maintenance.unref?.();
     generation++;
     tick().catch(() => wake(5000));
   }
 
   function stop() {
     live = false;
+    clearInterval(maintenance);
     generation++;
     clearTimeout(timer);
     running = null;
@@ -455,7 +462,7 @@ export function createActionLedger(options) {
 
   return {
     submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready,
-    submitAsync, decideAsync, listAsync,
+    submitAsync, decideAsync, listAsync, pruneSnapshots,
     fileAsync: (id, i) => guardedAsync(() => storage.fileAsync(read(id), i, guardEpoch())),
     get: id => guarded(() => project(read(id))),
     file: (id, i) => guarded(() => storage.file(read(id), i)),

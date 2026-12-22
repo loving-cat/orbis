@@ -11,6 +11,8 @@ import { actionIndex, hashFile, stageCopies } from './action-io.js';
 import { sha256File } from '../claimed-archive.js';
 import { canonicalActionJson, rejectAction } from './action-contract.js';
 
+const RETAIN_MS = 7 * 86_400_000;
+const TERMINAL = new Set(['done', 'failed', 'denied', 'cancelled', 'expired']);
 const ID = /^xa_[0-9a-f]{64}$/;
 const SCOPE = /^[0-9a-f]{64}$/;
 const digest = value => createHash('sha256').update(canonicalActionJson(value)).digest('hex');
@@ -207,11 +209,16 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     if (!Number.isInteger(i) || i < 0 || !meta || path.basename(meta.name) !== meta.name) {
       rejectAction('E_NOT_FOUND', '找不到附件');
     }
-    const dir = plainDir(path.join(scopedDir(item), item.id));
-    const p = path.join(plainDir(path.join(dir, String(i))), meta.name);
-    const stat = fs.lstatSync(p);
-    if (!stat.isFile() || stat.size !== meta.size) rejectAction('E_STATE', '动作附件与提交时的副本不一致');
-    return { p, meta };
+    try {
+      const dir = plainDir(path.join(scopedDir(item), item.id));
+      const p = path.join(plainDir(path.join(dir, String(i))), meta.name);
+      const stat = fs.lstatSync(p);
+      if (!stat.isFile() || stat.size !== meta.size) rejectAction('E_STATE', '动作附件与提交时的副本不一致');
+      return { p, meta };
+    } catch (err) {
+      if (err.code === 'ENOENT' && TERMINAL.has(item.status)) rejectAction('E_NOT_FOUND', '动作附件已过保留期或已删除');
+      throw err;
+    }
   }
 
   function file(item, i) {
@@ -257,6 +264,56 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     } catch { return index.update(id, damaged(id)); } // 不能靠坏文件重建批准和载荷。
   }
 
-  return { prepare, prepareAsync, stage, reserve, read, write, close, file, fileAsync,
+  function mayRemove(item, cutoff) {
+    return item && !item.corrupt && TERMINAL.has(item.status) && Number.isSafeInteger(item.updatedAt)
+      && item.updatedAt <= cutoff && item.files?.length;
+  }
+
+  /** 只按可信记录删除对应快照的已知文件，不递归遍历授权根，也不清空意外出现的内容。 */
+  async function removeSnapshot(item, cutoff) {
+    const dir = path.join(scopedDir(item), item.id);
+    if (!fs.lstatSync(dir, { throwIfNoEntry: false })) return false;
+    const fresh = read(item.id);
+    if (!mayRemove(fresh, cutoff) || fresh.scope !== item.scope || fresh.sequence !== item.sequence) return false;
+    plainDir(dir);
+    for (const [i, { name }] of fresh.files.entries()) {
+      if (!name || /[\\/:\0]/.test(name) || name === '.' || name === '..') rejectAction('E_STATE', '附件名称无效');
+      const slot = path.join(dir, String(i));
+      if (!fs.lstatSync(slot, { throwIfNoEntry: false })) continue;
+      plainDir(slot);
+      const file = path.join(slot, name);
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) rejectAction('E_STATE', '附件类型已改变');
+      if (stat) await fs.promises.unlink(file);
+      await fs.promises.rmdir(slot);
+    }
+    await fs.promises.rmdir(dir);
+    return true;
+  }
+
+  let sweep;
+  /** 单次运行只安排一个回收过程。清理失败留待下次处理，不影响正常任务。 */
+  function pruneSnapshots(now) {
+    if (sweep) return sweep;
+    sweep = (async () => {
+      await index.ready();
+      const cutoff = now - RETAIN_MS;
+      const result = { removed: 0, failed: 0 };
+      let n = 0;
+      for (const item of index.entries(read, false)) {
+        if (!mayRemove(item, cutoff)) continue;
+        if (++n % 32 === 0) await new Promise(resolve => setImmediate(resolve));
+        try {
+          plainDir(parent);
+          plainDir(base);
+          if (await removeSnapshot(item, cutoff)) result.removed++;
+        } catch { result.failed++; }
+      }
+      return result;
+    })().finally(() => { sweep = null; });
+    return sweep;
+  }
+
+  return { prepare, prepareAsync, stage, reserve, read, write, close, file, fileAsync, pruneSnapshots,
     ready: index.ready, records: (open = false) => index.entries(read, open) };
 }

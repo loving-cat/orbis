@@ -89,7 +89,26 @@ export function createExtensionRegistry({
     const folder = realDir(versionPath(id, raw.version));
     const checked = validateRecord(raw, manifestAt(folder, version, { installed: true }));
     if (checked.id !== id) rejectExtension('扩展目录与清单不符', 'E_STATE');
+    if (typeof raw.retainedVersion === 'string' && raw.retainedVersion !== checked.version) {
+      checked.retainedVersion = raw.retainedVersion;
+    }
     return checked;
+  }
+
+  // 只清理能通过清单核验的本扩展版本目录。不依据版本号大小猜测上一次实际安装。
+  function pruneVersions(item, folder) {
+    const keep = item.previous?.version ?? item.retainedVersion;
+    if (!keep) return;
+    let names;
+    try { names = fs.readdirSync(folder); } catch { return; }
+    for (const name of names) {
+      if (name === keep || name === item.version || !/^\d[\da-z.+-]{0,99}$/i.test(name)) continue;
+      try {
+        const dir = realDir(path.join(folder, name));
+        const manifest = manifestAt(dir, version, { installed: true });
+        if (manifest.id === item.id && manifest.version === name) removeChild(folder, dir);
+      } catch { /* 无法确认归属或目录被占用时保留，留待下次重试。 */ }
+    }
   }
 
   /** 版本不合的照样列出来。启动前还会再查一次，这里只负责告诉用户为什么不能用。 */
@@ -117,6 +136,7 @@ export function createExtensionRegistry({
         try { recover(entry, folder); }
         catch { blockRecovery(id); continue; }
         checkEngine(id);
+        pruneVersions(entry, folder);
       } catch {
         // 不加载无法核实的代码，也不覆盖原来的配置或中止其他扩展。
         errors.set(id, '扩展清单、版本或安装记录无法核实，请重新安装或卸载');
@@ -243,6 +263,9 @@ export function createExtensionRegistry({
     const upgrading = previous && previous.version !== next.version;
     const fallback = previous?.previous ?? (upgrading ? previous : null);
     if (!cfg && fallback) next.previous = fallback;
+    // previous 是停用期间待迁移的完整记录。retainedVersion 只标识应保留的历史程序包。
+    const keep = fallback?.version ?? previous?.retainedVersion;
+    if (keep && keep !== next.version) next.retainedVersion = keep;
     await halt(id);
     let snapshot;
     try {
@@ -280,6 +303,7 @@ export function createExtensionRegistry({
       throw err;
     }
     checkEngine(id);
+    if (upgrading) pruneVersions(next, packageHome(id));
     if (snapshot) {
       try { removeChild(packageHome(id), snapshot); } catch { /* 清理失败只保留旧副本。 */ }
     }
