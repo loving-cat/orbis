@@ -67,7 +67,7 @@ export function createActionLedger(options) {
     execute, check, onChange = () => {}, redact = s => s, revision = '', scope = '',
   } = options;
   const storage = actionStorage(options);
-  let live = false, settled = false, generation = 0;
+  let live = false, generation = 0;
   let timer = null, active = null, running = null;
 
   /** 本次安装提交的。卸载重装后，旧动作只有用户看得到。 */
@@ -210,8 +210,11 @@ export function createActionLedger(options) {
   }
 
   function list({ open = false } = {}, caller = false) {
-    return guarded(() => records(open).filter(r => (!caller || own(r)) && (!open || openAction(r.status)))
-      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map(project));
+    return guarded(() => {
+      storage.recheck();
+      return records(open).filter(r => (!caller || own(r)) && (!open || openAction(r.status)))
+        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map(project);
+    });
   }
 
   async function listAsync(opts, caller = false) {
@@ -340,7 +343,7 @@ export function createActionLedger(options) {
   }
 
   /**
-   * 启动后先核对旧批准。设置或权限变了，已批准的退回待批准，由用户重新确认，
+   * 每次推进前核对旧批准。设置或权限变了，已批准的退回待批准，由用户重新确认，
    * 既不悄悄作废，也不沿用旧批准。不会再自动核对的，交给用户判断。
    */
   function settle() {
@@ -397,7 +400,8 @@ export function createActionLedger(options) {
   async function drain(epoch) {
     await ready();
     if (!live || epoch !== generation) return;
-    if (!settled) { settle(); settled = true; }
+    storage.recheck();
+    settle();
     while (live && epoch === generation) {
       const all = records(true);
       const interrupted = all.find(item => item.status === 'executing');
@@ -407,8 +411,9 @@ export function createActionLedger(options) {
         const at = due(item);
         if (at !== null && (!first || at < first.at)) first = { at, item };
       }
-      if (!first) return;
-      if (first.at > clock()) { wake(first.at - clock()); return; }
+      // 读不出来的半分钟后再看，免得漏掉已批准的排期。
+      const again = all.some(item => item.corrupt) ? 30_000 : Infinity;
+      if (!first || first.at > clock()) { wake(Math.min(again, (first?.at ?? Infinity) - clock())); return; }
       const latest = storage.read(first.item.id);
       if (!unchanged(first.item, latest)) {
         // read 已刷新索引。只核销过期批准，下一轮按新记录重新选择，不沿用旧动作类型。

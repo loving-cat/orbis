@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { createActionLedger } from '../src/extensions/action-ledger.js';
 
@@ -253,4 +254,49 @@ await test('另一个台账冷启动时不得持有必须由主线程释放的�
   if (!result) deny();
   assert.equal(result.status, 'denied');
   assert.equal(createActionLedger(f.config).get(a.id).status, 'denied');
+});
+
+/** 让文件暂时读不出来，返回恢复函数。相当于被杀毒或备份软件占着。 */
+function block(file) {
+  if (process.platform !== 'win32') { fs.chmodSync(file, 0); return () => fs.chmodSync(file, 0o600); }
+  const icacls = (...args) => assert.equal(spawnSync('icacls', [file, ...args], { windowsHide: true }).status, 0);
+  icacls('/deny', '*S-1-1-0:(RD)');
+  return () => icacls('/remove:d', '*S-1-1-0');
+}
+
+await test('记录一时被占用会先显示损坏，能读后自动恢复，已批准的照常发一次', async t => {
+  for (const when of ['开机时', '到点要执行时']) {
+    let now = Date.now();
+    const f = fixture({ clock: () => now });
+    const a = f.ledger.submit({ ...input, runAt: now + 1000 });
+    f.ledger.decide(a.id, 'approve', phone);
+    const l = createActionLedger(f.config);
+    let free = when === '开机时' ? block(f.record(a.id)) : null;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      l.start();
+      await l.tick();
+      free ??= block(f.record(a.id));
+      now += 2000;
+      await l.tick();
+      assert.equal((await l.listAsync({ open: true }))[0].corrupt, true, when);
+      assert.deepEqual(f.sent, []);
+      free();
+      t.mock.timers.tick(30_000);
+      await l.tick();
+      assert.deepEqual(f.sent, [a.id], when);
+    } finally { l.stop(); t.mock.timers.reset(); }
+  }
+});
+
+await test('占用结束后，用户再看一次列表就恢复原样，不会被当成损坏结案', async () => {
+  const f = fixture();
+  const a = f.ledger.submit(input);
+  const free = block(f.record(a.id));
+  const l = createActionLedger(f.config);
+  assert.equal((await l.listAsync())[0].corrupt, true);
+  free();
+  assert.equal((await l.listAsync())[0].status, 'pending');
+  await assert.rejects(l.decideAsync(a.id, 'not_done', phone), { code: 'E_STATE' });
+  assert.equal((await l.decideAsync(a.id, 'approve', phone)).status, 'approved');
 });

@@ -264,6 +264,11 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     } catch { return index.update(id, damaged(id)); } // 不能靠坏文件重建批准和载荷。
   }
 
+  /** 被别的程序占用时也会先当成损坏。再读一次，能读了就恢复原状。 */
+  function recheck() {
+    for (const item of index.entries(read, true)) if (item.corrupt) read(item.id);
+  }
+
   function mayRemove(item, cutoff) {
     return item && !item.corrupt && TERMINAL.has(item.status) && Number.isSafeInteger(item.updatedAt)
       && item.updatedAt <= cutoff && item.files?.length;
@@ -314,6 +319,6 @@ export function actionStorage({ dataDir, extensionId, readRoots = [], authorizeF
     return sweep;
   }
 
-  return { prepare, prepareAsync, stage, reserve, read, write, close, file, fileAsync, pruneSnapshots,
+  return { prepare, prepareAsync, stage, reserve, read, recheck, write, close, file, fileAsync, pruneSnapshots,
     ready: index.ready, records: (open = false) => index.entries(read, open) };
 }
