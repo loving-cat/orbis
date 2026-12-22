@@ -1,4 +1,4 @@
-/** 只回收验收期后的终态动作副本。记录、来源文件、未决动作和损坏记录均保留。 */
+/** 只回收验收期后的终态动作副本和中断留下的临时目录。记录、来源文件、未决动作和损坏记录均保留。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -126,5 +126,36 @@ await test('卸载后的扩展无需再启动也会清理终态快照，未决�
     assert.ok(!fs.existsSync(closed.copy));
     assert.ok(fs.existsSync(closed.record));
     assert.ok(fs.existsSync(pending.copy));
+  } finally { await runtime.close(); }
+});
+
+await test('强制结束留下的临时目录下次启动时清掉，本次正在用的、留给用户的和链接指向的不动', async () => {
+  const { createExtensionRuntime } = await import('../src/extensions/runtime.js');
+  const { dataDir } = fixture();
+  const packages = path.join(dataDir, 'extensions'), home = path.join(packages, 'demo');
+  const actions = path.join(dataDir, 'extension-actions', 'demo');
+  const age = dir => fs.utimesSync(dir, new Date(2020, 1), new Date(2020, 1));
+  const put = (dir, name, fresh = false) => {
+    const target = path.join(dir, name);
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'data.bin'), '内容');
+    if (!fresh) age(target);
+    return target;
+  };
+  const left = [put(packages, '.install-a1'), put(packages, '.uninstall-b2'), put(packages, '.failed-demo-c3'),
+    put(packages, '.cleanup-d4'), put(home, '.cleanup-e5', true), put(actions, 'tmp-files-f6'), put(actions, 'tmp-07')];
+  const kept = [put(packages, '.install-now', true), put(actions, 'tmp-files-now', true), put(packages, '.damaged-demo-g8'),
+    put(home, '1.0.0'), put(path.join(packages, 'tmp-kit'), '1.0.0'), put(path.join(dataDir, 'extension-actions', 'tmp-kit'), 'snapshots')];
+  // 扩展编号可以叫 tmp-kit，不能当成临时目录。
+  for (const dir of [packages, path.dirname(actions)]) age(path.join(dir, 'tmp-kit'));
+  const own = put(dataDir, 'own');
+  fs.symlinkSync(own, path.join(packages, '.cleanup-link'), 'junction');
+  const runtime = createExtensionRuntime({ store: { dataDir }, runner: { config: { workspace: path.join(dataDir, 'work') } }, taskHost: {} });
+  try {
+    await runtime.start();
+    const until = Date.now() + 2000;
+    while (left.some(dir => fs.existsSync(dir)) && Date.now() < until) await wait(20);
+    assert.deepEqual(left.filter(dir => fs.existsSync(dir)), []);
+    for (const dir of [...kept, own]) assert.ok(fs.existsSync(path.join(dir, 'data.bin')), dir);
   } finally { await runtime.close(); }
 });

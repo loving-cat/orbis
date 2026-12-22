@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isExtensionId, rejectExtension } from './manifest.js';
-import { maintainInactiveSnapshots } from './snapshot-maintenance.js';
+import { maintainStorage } from './snapshot-maintenance.js';
 import { createExtensionRegistry } from './registry.js';
 import { createExtensionHost } from './host.js';
 import { createExtensionApi, extensionCaller } from './api.js';
@@ -210,7 +210,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     list: () => registry.list().map(item => get(item.id)),
     async start() {
       const result = await registry.startAll();
-      if (!closing) stopMaintenance ??= maintainInactiveSnapshots(dataDir, id => host.get(id).status === 'running', clock);
+      if (!closing) stopMaintenance ??= maintainStorage(dataDir, id => host.get(id).status === 'running', clock);
       return result;
     },
     install: (source, options = {}) => registry.install(source, validateAssignments(options)),

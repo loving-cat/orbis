@@ -96,7 +96,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/extensions/routes.js` | 主服务的用户操作 |
 | `server/src/extensions/runtime.js` | 单一服务实例的扩展装配 |
 | `server/src/extensions/settings.js` | 扩展配置与实际路径权限 |
-| `server/src/extensions/snapshot-maintenance.js` | 未运行的扩展也要回收过期的动作副本 |
+| `server/src/extensions/snapshot-maintenance.js` | 按日清理强制结束留下的临时目录，以及未运行扩展的过期动作副本 |
 | `server/src/extensions/tool-bindings.js` | 已分配扩展到会话工具的适配 |
 | `server/src/extract-pool.js` | 附件解析线程池（SPEC-PERF-V1 §6.2） |
 | `server/src/extract-worker.js` | 附件解析 worker（SPEC-PERF-V1 §6.2） |
