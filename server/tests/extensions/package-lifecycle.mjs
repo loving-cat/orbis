@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createExtensionRegistry } from '../../src/extensions/registry.js';
+import { copyDirectory } from '../../src/extensions/install.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-packages-'));
 process.once('exit', () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 4 }));
@@ -302,3 +303,22 @@ for (const point of ['启动中', '登记后']) {
     await fresh.close();
   });
 }
+
+await test('更新前的备份逐个文件写实到磁盘，只读文件也能备份且属性不变', t => {
+  const f = fixture();
+  const source = path.join(f.dir, 'saved'), target = path.join(f.dir, 'backup'), inner = path.join('sub', 'locked.txt');
+  fs.mkdirSync(path.join(source, 'sub'), { recursive: true });
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(source, 'user.txt'), '数据');
+  fs.writeFileSync(path.join(source, inner), '只读');
+  fs.chmodSync(path.join(source, inner), 0o444);
+  const opened = new Map(), flushed = [];
+  const open = fs.openSync, sync = fs.fsyncSync;
+  t.mock.method(fs, 'openSync', (file, ...rest) => { const fd = open(file, ...rest); opened.set(fd, path.relative(target, String(file))); return fd; });
+  t.mock.method(fs, 'fsyncSync', fd => { flushed.push(opened.get(fd)); return sync(fd); });
+  copyDirectory(source, target);
+  assert.deepEqual(flushed.sort(), [inner, 'user.txt'].sort());
+  assert.equal(fs.readFileSync(path.join(target, inner), 'utf8'), '只读');
+  assert.equal(fs.statSync(path.join(target, inner)).mode & 0o200, 0);
+  for (const dir of [source, target]) fs.chmodSync(path.join(dir, inner), 0o644);
+});

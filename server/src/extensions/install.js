@@ -75,6 +75,15 @@ function checkTotal(total, count) {
   if (count > MAX_ENTRIES) rejectExtension('包内文件过多', 'E_LIMIT');
 }
 
+/** 写实到磁盘才返回，不留在系统缓存里。只读文件要先放开才能写实，之后恢复原样。 */
+function flush(file, mode) {
+  const locked = !(mode & 0o200);
+  if (locked) fs.chmodSync(file, 0o600);
+  const fd = fs.openSync(file, 'r+');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  if (locked) fs.chmodSync(file, mode & 0o777);
+}
+
 export function copyDirectory(source, destination, packageCopy = false) {
   if (contains(source, destination) || contains(destination, source)) rejectExtension('源目录和目标目录不能相互包含');
   let size = 0, count = 0;
@@ -94,6 +103,8 @@ export function copyDirectory(source, destination, packageCopy = false) {
       } else {
         fs.copyFileSync(full, target, fs.constants.COPYFILE_EXCL);
         if (fs.statSync(target).size !== stat.size) rejectExtension('复制期间文件已改变，请重试');
+        // 新版随后就会改数据。备份没写实就断电，重启后会拿残缺的备份换掉原来的数据。
+        if (!packageCopy) flush(target, stat.mode);
       }
     }
   }
