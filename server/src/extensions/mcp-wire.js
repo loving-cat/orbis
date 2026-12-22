@@ -148,7 +148,7 @@ export function createWire(cfg, api, proxy, { log, onClose }) {
     command: process.execPath,
     args: [...permissionArgs, ...allow, '--import', BOOT, '--', main],
     cwd: packageDir, env,
-    inheritEnv: false, stderr: 'pipe', closeTimeoutMs: 500,
+    inheritEnv: false, stderr: 'pipe', closeTimeoutMs: 1500,
     maxMessageBytes: 16 * 1024 * 1024, maxStderrBytes: 1, onStderr: lineLog(redact, log),
   });
   const client = new McpClient({ name: 'orbis', version: '1', protocolVersion: VERSION,
@@ -165,8 +165,8 @@ export function createWire(cfg, api, proxy, { log, onClose }) {
     get pid() { return transport.pid; },
     get canCheck() { return names.has('orbis_action_check'); },
     async close(force = false) {
-      // 常规停止仍给 stdin 关闭后的 0.5 秒收尾。超时动作可能完全忽略取消，
-      // 甚至阻塞事件循环，必须先终止实际执行的进程，再等传输关闭。
+      // 常规停止先关 stdin，0.5 秒后结束整个进程树，再过 1.5 秒仍没退出就不再等。超时动作可能
+      // 完全忽略取消，甚至阻塞事件循环，必须先终止实际执行的进程，再等传输关闭。
       const pid = transport.pid;
       if (force && Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid) {
         if (process.platform === 'win32' && permissionArgs.includes('--allow-child-process')) {

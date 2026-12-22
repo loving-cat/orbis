@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createExtensionHost } from '../src/extensions/host.js';
+import { createWire } from '../src/extensions/mcp-wire.js';
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-lifecycle-')));
 const secret = 'sk-' + randomUUID();
@@ -44,6 +45,16 @@ async function until(check, ms = 5000) {
   while (!check() && Date.now() < end) await sleep(25);
   assert.ok(check(), '等待超时');
 }
+// 经命令行窗口启动，中间多隔一层，父进程先退出就再也找不到它。
+const RUN_KID = `import { exec } from 'node:child_process';
+async function runKid(c) {
+  const file = path.join(c.dataDir, 'kid.cjs'), pid = path.join(c.dataDir, 'pid');
+  fs.writeFileSync(file, 'require("node:fs").writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);');
+  exec('"' + process.execPath + '" "' + file + '" "' + pid + '"');
+  while (!fs.existsSync(pid) || !fs.readFileSync(pid, 'utf8')) await new Promise(resolve => setTimeout(resolve, 20));
+}
+`;
+const read = (cfg, name) => { try { return fs.readFileSync(path.join(cfg.dataDir, name), 'utf8'); } catch { return ''; } };
 const gone = pid => { try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; } };
 
 await test('启动失败说得出原因：自己抛的、缺依赖的、写错语法的，都不带密钥和安装目录', async () => {
@@ -82,6 +93,102 @@ await test('工具和动作的错误带着位置写进日志，超时也有记�
   assert.ok(logs.some(line => /work.*超过 1 秒/.test(line)));
   assert.ok(!JSON.stringify(logs).includes(secret));
   await host.stop(cfg.id);
+});
+
+await test('停止时先让正在做的事收尾，再结束它启动的程序，经命令行窗口启动的也不留下', async () => {
+  const cfg = fixture('closing', HEAD + RUN_KID + `defineExtension({
+    start: runKid,
+    tools: { work: tool(async (_, c) => {
+      const file = path.join(c.dataDir, 'items.json');
+      fs.writeFileSync(file, '{"items":[');
+      await new Promise(resolve => setTimeout(resolve, 200));
+      fs.writeFileSync(file, '{"items":[1]}');
+    }) },
+    actions: { share: { execute() {} } },
+  });`, { processes: true });
+  await host.start(cfg);
+  const pid = Number(read(cfg, 'pid'));
+  try {
+    const call = assert.rejects(host.call(cfg.id, 'work', {}, { caller }));
+    await until(() => read(cfg, 'items.json'));
+    await host.stop(cfg.id);
+    await call;
+    assert.equal(read(cfg, 'items.json'), '{"items":[1]}');
+    await until(() => gone(pid), 3000);
+  } finally { if (!gone(pid)) process.kill(pid, 'SIGKILL'); }
+});
+
+await test('核心突然消失时，正在对外执行的动作立刻停手，不会和重启后的核对撞上', async () => {
+  const cfg = fixture('cutoff', HEAD + `defineExtension({
+    tools: { work: tool(() => 1) },
+    actions: { share: { async execute(action, c) {
+      fs.writeFileSync(path.join(c.dataDir, 'begin'), '1');
+      await new Promise(resolve => setTimeout(resolve, 200));
+      fs.writeFileSync(path.join(c.dataDir, 'sent'), '1');
+      return { status: 'done' };
+    } } },
+  });`);
+  const grant = { url: 'http://127.0.0.1:' + api.address().port + '/api/ext/v1', token: randomUUID() };
+  const wire = createWire(cfg, grant, '', { log() {}, onClose() {} });
+  await wire.open(AbortSignal.timeout(10_000));
+  const run = assert.rejects(wire.action({ type: 'share' }, false, { timeoutMs: 5000 }));
+  await until(() => read(cfg, 'begin'));
+  await wire.close(); // 只关输入，和核心消失时扩展看到的一样
+  await run;
+  assert.equal(read(cfg, 'sent'), '');
+});
+
+await test('扩展崩溃时也不留下它启动的程序，日志里看得到崩溃的原因', async () => {
+  const cfg = fixture('crashing', HEAD + RUN_KID + `defineExtension({
+    start: runKid,
+    tools: { work: tool(() => { setTimeout(() => { throw Error('登录信息突然失效'); }); return 1; }) },
+    actions: { share: { execute() {} } },
+  });`, { processes: true });
+  await host.start(cfg);
+  const pid = Number(read(cfg, 'pid'));
+  try {
+    await host.call(cfg.id, 'work', {}, { caller });
+    await until(() => host.get(cfg.id).status === 'error');
+    await until(() => gone(pid), 3000);
+    assert.ok(logs.some(line => line.includes('登录信息突然失效')));
+  } finally { if (!gone(pid)) process.kill(pid, 'SIGKILL'); }
+  await host.stop(cfg.id);
+});
+
+await test('用 fork 开的子进程正常退出，不会报成失败，也不连累扩展', async () => {
+  const cfg = fixture('forking', HEAD + `import { fork } from 'node:child_process';
+  import { once } from 'node:events';
+  defineExtension({
+    tools: { work: tool(async (_, c) => {
+      const file = path.join(c.dataDir, 'helper.mjs');
+      fs.writeFileSync(file, 'process.send("ok", () => process.disconnect());');
+      const kid = fork(file);
+      const [[message], [code]] = await Promise.all([once(kid, 'message'), once(kid, 'exit')]);
+      return message + ' ' + code;
+    }) },
+    actions: { share: { execute() {} } },
+  });`, { processes: true });
+  cfg.manifest.tools.work.timeoutSec = 20;
+  await host.start(cfg);
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await host.call(cfg.id, 'work', {}, { caller })).content[0].text, 'ok 0');
+  }
+  await host.stop(cfg.id);
+});
+
+await test('不肯停下的扩展到点就结束，不拖住后面的操作', async () => {
+  const cfg = fixture('stubborn', HEAD + `defineExtension({
+    tools: { work: tool(() => { for (;;); }) }, actions: { share: { execute() {} } },
+  });`);
+  await host.start(cfg);
+  const { pid } = host.get(cfg.id);
+  const call = assert.rejects(host.call(cfg.id, 'work', {}, { caller }));
+  await sleep(200);
+  const began = Date.now();
+  await host.stop(cfg.id);
+  await call;
+  assert.ok(Date.now() - began < 5000);
+  await until(() => gone(pid));
 });
 
 await host.dispose();

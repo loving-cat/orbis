@@ -111,6 +111,7 @@ function output(result) {
 export function defineExtension(definition) {
   const tools = describe(definition);
   const running = new Map();
+  let publishing = 0;
   const logger = new Console({ stdout: process.stderr, stderr: process.stderr });
   globalThis.console = logger;
   let grant = null;
@@ -158,10 +159,14 @@ export function defineExtension(definition) {
     if (name === 'orbis_action_execute' || name === 'orbis_action_check') {
       if (!has(definition.actions, args.type)) throw Error('没有这个动作');
       const action = definition.actions[args.type];
-      if (name === 'orbis_action_check' && !action.check) return record({ status: 'unknown' });
-      const fn = name === 'orbis_action_execute' ? action.execute : action.check;
-      const outcome = await fn(args, context(signal));
-      return record(name === 'orbis_action_check' && typeof outcome === 'string' ? { status: outcome } : outcome);
+      if (name === 'orbis_action_execute') {
+        publishing++;
+        try { return record(await action.execute(args, context(signal))); }
+        finally { publishing--; }
+      }
+      if (!action.check) return record({ status: 'unknown' });
+      const outcome = await action.check(args, context(signal));
+      return record(typeof outcome === 'string' ? { status: outcome } : outcome);
     }
     if (!has(definition.tools, name) || name.startsWith('orbis_')) throw Error('没有这个工具');
     const caller = params?._meta?.['orbis/caller'];
@@ -207,7 +212,10 @@ export function defineExtension(definition) {
     void receive(value);
   });
   io.once('close', () => {
+    // 正在对外发布的立刻停手，结果已经没人接收，多跑一会儿就可能和重启后的核对撞上，造成重复发布。
+    if (publishing) process.exit(0);
+    // 其余的只通知停下，写到一半的文件才来得及写完。
     for (const ctrl of running.values()) ctrl.abort();
-    process.exit(0);
+    setTimeout(() => process.exit(0), 500).unref();
   });
 }
