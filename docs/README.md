@@ -47,6 +47,7 @@
 
 | 文件 | 讲什么 |
 |---|---|
+| [`SPEC-2.2.md`](SPEC-2.2.md) | **2.2.0 规格评审稿** · 工作区、MainBot 与 Bot 复用、扩展 SDK、Social 自动化运营、旧数据保护和分阶段验收 |
 | [`COMPACTION-AND-BUDGET.md`](COMPACTION-AND-BUDGET.md) | 上下文压缩与预算 |
 | [`AGENT-MODEL.md`](AGENT-MODEL.md) | 模型角色与分工 |
 | [`AGENT-PATTERNS.md`](AGENT-PATTERNS.md) | 派活 / 协作的既有模式 |
