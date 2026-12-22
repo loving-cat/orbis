@@ -342,3 +342,127 @@ await test('密钥改为公开字段时不得自动承接旧值，更新后授�
   assert.equal(f.registry.resolve(f.id).settings.code, undefined);
   assert.deepEqual(f.registry.get(f.id).secretKeys, []);
 });
+
+/** 只在临时数据根重建断电后的磁盘布局。重启时只认已持久化的安装记录。 */
+async function interrupted() {
+  const f = make();
+  const first = await f.registry.install(f.writePack('1.0.0'), f.cfg);
+  const home = path.join(f.dataDir, 'extensions', f.id);
+  const data = f.registry.resolve(f.id).dataDir;
+  const state = path.join(data, 'version.txt');
+  fs.writeFileSync(state, 'old');
+  const source = f.writePack('2.0.0', { dataVersion: 2 });
+  const snapshot = path.join(home, '.rollback-' + first.revision);
+  const content = () => fs.readFileSync(state, 'utf8');
+  const copy = () => fs.cpSync(data, snapshot, { recursive: true });
+  return { ...f, first, home, data, state, source, snapshot, copy, content };
+}
+
+await test('更新途中掉电，先还原旧数据，残留的新包不阻止重装', async () => {
+  const f = await interrupted();
+  await f.registry.close();
+  f.copy();
+  fs.writeFileSync(f.state, 'half');
+  fs.cpSync(f.source, path.join(f.home, '2.0.0'), { recursive: true });
+  const opened = [];
+  f.hook(cfg => opened.push([cfg.version, f.content()]));
+  const fresh = f.reopen();
+  await fresh.startAll();
+  assert.deepEqual(opened, [['1.0.0', 'old']]);
+  await fresh.install(f.source);
+  assert.equal(fresh.get(f.id).version, '2.0.0');
+  await fresh.close();
+});
+
+await test('复制到一半的草稿不能覆盖原件', async () => {
+  const f = await interrupted();
+  await f.registry.close();
+  const draft = path.join(f.home, '.copying-interrupted');
+  fs.mkdirSync(draft);
+  fs.writeFileSync(path.join(draft, 'version.txt'), 'half');
+  await f.reopen().startAll();
+  assert.equal(f.content(), 'old');
+  assert.equal(fs.existsSync(draft), false);
+});
+
+await test('还原时已移走半成品但未换回副本，重启接续还原', async () => {
+  const f = await interrupted();
+  await f.registry.close();
+  f.copy();
+  fs.writeFileSync(f.state, 'half');
+  fs.renameSync(f.data, f.snapshot + '-failed');
+  const fresh = f.reopen();
+  await fresh.startAll();
+  assert.equal(f.content(), 'old');
+  assert.equal(fs.existsSync(f.snapshot + '-failed'), false);
+});
+
+await test('新记录落盘后断电，旧副本不能回盖新版数据', async () => {
+  const f = await interrupted();
+  await f.registry.install(f.source);
+  await f.registry.close();
+  f.copy();
+  fs.writeFileSync(f.state, 'new');
+  const fresh = f.reopen();
+  await fresh.startAll();
+  assert.equal(f.content(), 'new');
+  assert.equal(fresh.get(f.id).version, '2.0.0');
+  assert.equal(fs.existsSync(f.snapshot), false);
+});
+
+await test('停用时更新，首次启用中断，按实际持久化的停用版本恢复', async () => {
+  const f = await interrupted();
+  await f.registry.disable(f.id);
+  const pending = await f.registry.install(f.source);
+  await f.registry.close();
+  fs.cpSync(f.data, path.join(f.home, '.rollback-' + pending.revision), { recursive: true });
+  fs.writeFileSync(f.state, 'half');
+  f.calls.length = 0;
+  const fresh = f.reopen();
+  await fresh.startAll();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.content(), 'old');
+  await fresh.enable(f.id);
+  assert.equal(fresh.get(f.id).version, '2.0.0');
+});
+
+await test('退回同一数据格式的旧版本后重启，不能重放此前残留的旧副本', async () => {
+  const f = await interrupted();
+  await f.registry.install(f.writePack('1.1.0'));
+  f.copy();
+  fs.writeFileSync(f.state, 'latest');
+  await f.registry.install(path.join(f.dir, 'source-1.0.0'));
+  await f.registry.close();
+  const fresh = f.reopen();
+  await fresh.startAll();
+  assert.equal(fresh.get(f.id).version, '1.0.0');
+  assert.equal(f.content(), 'latest');
+  assert.equal(fs.existsSync(f.snapshot), false);
+});
+
+await test('还原被占用时禁止运行、改配置、重装和卸载，释放后可重启恢复', async () => {
+  const f = await interrupted();
+  await f.registry.close();
+  f.copy();
+  fs.writeFileSync(f.state, 'half');
+  const rename = fs.renameSync;
+  const fresh = f.reopen();
+  f.calls.length = 0;
+  try {
+    fs.renameSync = (a, b) => {
+      if (a === f.snapshot) throw Object.assign(Error('in use'), { code: 'EIO' });
+      return rename(a, b);
+    };
+    await fresh.startAll();
+    assert.deepEqual(f.calls, []);
+    assert.match(fresh.get(f.id).error, /占用.*重启/);
+    assert.equal(fresh.resolve(f.id), null);
+    for (const action of [() => fresh.enable(f.id), () => fresh.disable(f.id),
+      () => fresh.install(f.source), () => fresh.uninstall(f.id)]) {
+      await assert.rejects(action, /占用.*重启/);
+    }
+    assert.equal(fs.readFileSync(path.join(f.snapshot, 'version.txt'), 'utf8'), 'old');
+  } finally { fs.renameSync = rename; }
+  await f.reopen().startAll();
+  assert.equal(f.content(), 'old');
+});

@@ -13,6 +13,8 @@ import { contains, copyDirectory, manifestAt, realDir, removeChild, stagePackage
 import { damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
 
 const RECORD = 'registry.json';
+const RECOVERY_ERROR = '无法还原升级前的数据。请关闭占用文件的程序并重启 Orbis，再尝试更新。';
+const REVISION = /^[a-zA-Z0-9-]{1,80}$/;
 
 function readRecord(directory) {
   const file = path.join(directory, RECORD);
@@ -38,6 +40,12 @@ export function createExtensionRegistry({
   const running = new Map();
   const errors = new Map();
   const pending = new Map();
+  const blocked = new Set();
+
+  function blockRecovery(id) {
+    blocked.add(id);
+    errors.set(id, RECOVERY_ERROR);
+  }
   let ready = false;
   let closed = false;
   let packageRoot;
@@ -98,6 +106,8 @@ export function createExtensionRegistry({
         const entry = loadedItem(id, raw);
         if (raw.previous) entry.previous = loadedItem(id, raw.previous);
         records.set(id, entry);
+        try { recover(entry, folder); }
+        catch { blockRecovery(id); continue; }
         checkEngine(id);
       } catch {
         // 不加载无法核实的代码，也不覆盖原来的配置或中止其他扩展。
@@ -127,6 +137,7 @@ export function createExtensionRegistry({
 
   function resolve(id) {
     load();
+    if (blocked.has(id)) return null;
     if (running.has(id)) return running.get(id);
     const item = records.get(id);
     if (!item || errors.has(id)) return null;
@@ -136,6 +147,7 @@ export function createExtensionRegistry({
   function serialize(id, action) {
     const run = (pending.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
       if (closed) rejectExtension('扩展管理器已关闭', 'E_STATE');
+      if (blocked.has(id)) rejectExtension(RECOVERY_ERROR, 'E_STATE');
       try { return await action(); }
       catch (err) { return safeError(err); }
     });
@@ -171,21 +183,48 @@ export function createExtensionRegistry({
     writeJsonAtomic(path.join(packageHome(item.id), RECORD), item);
   }
 
-  /** 版本更新前在包树中留副本，运行中的扩展只能读自己的版本目录。 */
-  function backup(folder, cfg) {
-    const saved = fs.mkdtempSync(path.join(folder, '.rollback-'));
-    try { copyDirectory(cfg.dataDir, saved); }
-    catch (err) { removeChild(folder, saved); throw err; }
+  /**
+   * 版本更新前在包树中留副本，运行中的扩展只能读自己的版本目录。
+   * 先复制再改名，名字带上当时安装记录的编号：重启后看到它，就知道副本完整，而且那次更新没有完成。
+   */
+  function backup(folder, cfg, revision) {
+    if (!REVISION.test(revision)) rejectExtension('安装记录的版本标识无效', 'E_STATE');
+    const draft = fs.mkdtempSync(path.join(folder, '.copying-'));
+    const saved = path.join(folder, '.rollback-' + revision);
+    try {
+      copyDirectory(cfg.dataDir, draft);
+      renameWithRetry(draft, saved);
+    } catch (err) { removeChild(folder, draft); throw err; }
     return saved;
   }
 
-  function restore(snapshot, cfg) {
-    const original = realDir(cfg.dataDir);
+  function restore(snapshot, original, folder) {
     const parked = snapshot + '-failed';
-    renameWithRetry(original, parked);
+    realDir(snapshot);
+    const kept = fs.lstatSync(original, { throwIfNoEntry: false });
+    if (kept) {
+      realDir(original);
+      removeChild(folder, parked);
+      renameWithRetry(original, parked);
+    }
     try { renameWithRetry(snapshot, original); }
-    catch (err) { renameWithRetry(parked, original); throw err; }
-    removeChild(packageHome(cfg.id), parked);
+    catch (err) { if (kept) renameWithRetry(parked, original); throw err; }
+    try { removeChild(folder, parked); } catch { /* 已还原，清理留给下次启动。 */ }
+  }
+
+  /** 上次更新途中断电。记录还是旧版，说明新版没有启动成功，但可能已经改过数据，用更新前的副本换回来。 */
+  function recover(item, folder) {
+    if (!REVISION.test(item.revision)) throw Error('安装记录的版本标识无效');
+    const names = fs.readdirSync(folder);
+    const saved = '.rollback-' + item.revision;
+    if (names.includes(saved)) {
+      const parent = realDir(path.join(dataDir, 'extension-data'), true);
+      restore(path.join(folder, saved), path.join(parent, item.id), folder);
+    }
+    for (const name of names) {
+      if (name === saved || !/^\.(?:copying|rollback)-/.test(name)) continue;
+      try { removeChild(folder, path.join(folder, name)); } catch { /* 旧记录不能妨碍已恢复的版本。 */ }
+    }
   }
 
   async function apply(next, previous) {
@@ -198,7 +237,7 @@ export function createExtensionRegistry({
     await halt(id);
     let snapshot;
     try {
-      if (cfg && fallback) snapshot = backup(packageHome(id), cfg);
+      if (cfg && fallback) snapshot = backup(packageHome(id), cfg, previous.revision);
       // orbis_start 中就能回调本地接口。必须先切换可见身份，失败则立即撤销。
       records.set(id, next);
       if (cfg) await launch(next, cfg);
@@ -208,7 +247,15 @@ export function createExtensionRegistry({
       const original = fallback ?? previous;
       if (original) records.set(id, original);
       else records.delete(id);
-      if (snapshot) restore(snapshot, cfg);
+      if (snapshot) {
+        try { restore(snapshot, cfg.dataDir, packageHome(id)); }
+        catch {
+          records.set(id, previous);
+          blockRecovery(id);
+          notify(id);
+          rejectExtension(RECOVERY_ERROR, 'E_STATE');
+        }
+      }
       if (previous?.previous) persist(original);
       if (wasRunning && original?.enabled) {
         try { await launch(original, runtime(original)); }
@@ -250,7 +297,9 @@ export function createExtensionRegistry({
       if (damaged) renameWithRetry(packageHome(id), damaged);
       const home = packageHome(id, true);
       const destination = versionPath(id, manifest.version);
-      if (fs.lstatSync(destination, { throwIfNoEntry: false })) rejectExtension('此版本已经安装', 'E_STATE');
+      if ([old?.version, old?.previous?.version].includes(manifest.version)) rejectExtension('此版本已经安装', 'E_STATE');
+      // 上次没装完，或很早以前用过的同一版本留下的。
+      if (fs.lstatSync(destination, { throwIfNoEntry: false })) removeChild(home, destination);
       try {
         renameWithRetry(staged.root, destination);
         return await apply(next, old);
@@ -295,7 +344,7 @@ export function createExtensionRegistry({
 
   async function startAll() {
     load();
-    return Promise.all([...records.keys()].map(id => serialize(id, async () => {
+    return Promise.all([...records.keys()].filter(id => !blocked.has(id)).map(id => serialize(id, async () => {
       const item = records.get(id);
       if (!item?.enabled || running.has(id)) return;
       try { await launch(item, runtime(item)); }
