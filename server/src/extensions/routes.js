@@ -42,7 +42,7 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
     if (method === 'POST' && verb === 'enable') return ok(await system.enable(id));
     if (method === 'POST' && verb === 'disable') return ok(await system.disable(id));
     if (verb !== 'actions') return missing();
-    const ledger = system.userLedger ? await system.userLedger(id) : system.ledger(id);
+    const ledger = system.ledger(id);
     if (!ledger) return missing();
     if (method === 'GET') {
       if (!ref) return ok({ actions: await ledger.listAsync({ open: url.searchParams.get('open') === '1' }) });
@@ -59,7 +59,7 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
     if (method === 'POST' && operation === 'decide') {
       const body = await readBody(req);
       // 等请求正文期间可能已停用或换版。只允许本次读到的台账接收决定。
-      if (system.userLedger && await system.userLedger(id) !== ledger) return error(409, 'E_STATE', '扩展已变化，请重新核对');
+      if (system.ledger(id) !== ledger) return error(409, 'E_STATE', '扩展已变化，请重新核对');
       const proof = device?.isStatic || device?.isLocal ? 'local' : channel;
       return ok(await ledger.decideAsync(ref, body?.decision, { channel: proof }));
     }

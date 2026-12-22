@@ -11,7 +11,7 @@ import { writeJsonAtomic, renameWithRetry } from '../util.js';
 import { authorizationChanged, engineProblem, isExtensionId, record, rejectExtension } from './manifest.js';
 import { contains, manifestAt, realDir } from './install.js';
 import { stageAsync, backupAsync, retireTree } from './package-worker.js';
-import { damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
+import { approvalGrant, damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
 
 const RECORD = 'registry.json';
 const RECOVERY_ERROR = '无法还原升级前的数据。请关闭占用文件的程序并重启 Orbis，再尝试更新。';
@@ -160,6 +160,13 @@ export function createExtensionRegistry({
     const item = records.get(id), error = errors.get(id);
     if (!item) return error ? damagedEntry(id, error) : null;
     return { ...publicEntry(item), ...(error ? { error } : {}) };
+  }
+
+  /** 台账判断用户的选择要用。停用、异常或版本不合时也有，记录读不出来或已卸载时没有。 */
+  function grant(id) {
+    load();
+    const item = records.get(id);
+    return item ? { actions: item.manifest.actions, ...approvalGrant(item) } : null;
   }
 
   function list() {
@@ -425,7 +432,7 @@ export function createExtensionRegistry({
   }
 
   return {
-    get, list, resolve, install, configure, startAll, uninstall, close,
+    get, grant, list, resolve, install, configure, startAll, uninstall, close,
     enable: id => configure(id, { enabled: true }),
     disable: id => configure(id, { enabled: false }),
   };

@@ -60,7 +60,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     if (!corrupt && !stale) void host.event(extensionId, { type: 'action.changed', id, status });
   }
 
-  // 只开放用户清理和人工核对。不能使用不可运行的包、解开旧密钥或发出外部请求。
+  // 没在运行时，用户照样能批准、拒绝和核对，恢复运行后再执行。只看安装记录，不启动代码、不解开密钥、不外发。
   function offlineLedger(id) {
     if (!isExtensionId(id)) rejectExtension('扩展编号无效', 'E_NOT_FOUND');
     const parent = path.join(dataDir, 'extension-actions');
@@ -70,14 +70,17 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
       if (stat && !stat.isDirectory()) unavailable('无法确认动作记录目录');
       if (!stat && !registry.get(id)) rejectExtension('没有这份动作记录', 'E_NOT_FOUND');
     }
+    const grant = registry.grant(id);
+    const revision = grant?.approvalRevision;
     const cached = entries.get(id);
-    if (cached?.offline) return cached.ledger;
+    if (cached?.offline && cached.revision === revision) return cached.ledger;
     stopLedger(id);
     const entry = createActionLedger({
       extensionId: id, dataDir, offline: true, onChange: actionChanged,
+      actions: grant?.actions, revision, scope: grant?.installScope,
       allowLocal: () => store.desktopSettings().allowLocalApproval === true,
     });
-    entries.set(id, { offline: true, ledger: entry });
+    entries.set(id, { offline: true, revision, ledger: entry });
     return entry;
   }
 
@@ -144,7 +147,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   const registry = createExtensionRegistry({
     dataDir, workspace, version, secretsKey,
     async beforeUninstall(id) {
-      await offlineLedger(id).offlineReview({ remove: true });
+      await offlineLedger(id).retire();
     },
     async start(cfg, options) {
       if (closing) unavailable('扩展服务正在关闭');
@@ -204,11 +207,6 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
 
   return {
     bind: tools.bind, ledger, get, canUse,
-    async userLedger(id) {
-      const records = ledger(id);
-      if (entries.get(id)?.offline) await records.offlineReview();
-      return records;
-    },
     list: () => registry.list().map(item => get(item.id)),
     async start() {
       const result = await registry.startAll();

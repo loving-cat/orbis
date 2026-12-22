@@ -112,6 +112,11 @@ function approvalFields(item) {
   return fields;
 }
 
+/** 动作归哪次安装、批准还算不算数，只看安装记录就能判断，扩展没在运行时也一样。 */
+export function approvalGrant(item) {
+  return { approvalRevision: withEpoch(approvalFields(item), item), installScope: hash([item.installId]) };
+}
+
 /** 配置变化时保留未提交密钥。更新不能自动把原密钥降级成公开文本。 */
 export function nextEntry(previous, manifest, patch, roots) {
   if (!record(patch) || (patch.settings !== undefined && !record(patch.settings))) rejectExtension('扩展配置格式无效');
@@ -172,8 +177,8 @@ export function runtimeEntry(item, roots, packageDir) {
   const storage = realDir(path.join(dataDir, 'extension-data', id), true);
   const exchangeDir = realDir(path.join(workspace, '_extensions', id), true);
   // 审批副本按安装分目录。换版本后仍读得到已批准的附件，重装后的同名扩展读不到。
-  const installScope = hash([item.installId]);
-  const snapshotDir = realDir(path.join(dataDir, 'extension-actions', id, 'snapshots', installScope), true);
+  const grant = approvalGrant(item);
+  const snapshotDir = realDir(path.join(dataDir, 'extension-actions', id, 'snapshots', grant.installScope), true);
   const ignore = path.join(exchangeDir, '.gitignore');
   if (!fs.lstatSync(ignore, { throwIfNoEntry: false })) fs.writeFileSync(ignore, '*\r\n', { flag: 'wx' });
   const reads = new Set([packageDir, storage, exchangeDir]), writes = new Set([storage, exchangeDir]);
@@ -185,7 +190,7 @@ export function runtimeEntry(item, roots, packageDir) {
   }
   const unrestricted = manifest.permissions.includes('files');
   const runtime = {
-    ...publicEntry(item), approvalRevision: withEpoch(approvalFields(item), item), installScope,
+    ...publicEntry(item), ...grant,
     packageDir, workspace, dataDir: storage, exchangeDir, snapshotDir,
     settings: { ...settings, ...secrets },
     readRoots: unrestricted ? ['*'] : [...reads], writeRoots: unrestricted ? ['*'] : [...writes],

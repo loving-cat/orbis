@@ -90,9 +90,17 @@ export function createActionLedger(options) {
     return item;
   }
 
+  /** 停下来等用户判断。扩展没在运行时没人能核对，中断的和结果不明的都算。 */
+  function undecided(item) {
+    return options.offline ? ['executing', 'unknown'].includes(item.status) : item.status === 'unknown' && item.manual;
+  }
+
   function project(item) {
     const { revision: _, scope: _scope, fingerprint, sequence, nextAt, ...fields } = item;
-    return structuredClone({ ...fields, ...(!item.corrupt && !supported(item) ? { stale: true } : {}) });
+    if (!item.corrupt && !supported(item)) fields.stale = true;
+    // 只是显示。用户没作选择就不改记录，恢复运行后照常自动核对。
+    if (options.offline && undecided(item)) Object.assign(fields, { status: 'unknown', manual: true, message: item.message || CUT });
+    return structuredClone(fields);
   }
 
   function emit(item) {
@@ -247,7 +255,7 @@ export function createActionLedger(options) {
       if (checked === undefined) paths(item);
       return { status: 'approved', approvedBy: 'user', approvedAt: clock(), nextAt: item.runAt, revision, message: '' };
     }
-    if (item.status !== 'unknown' || (!item.manual && !options.offline)) invalidState();
+    if (!undecided(item)) invalidState();
     if (decision === 'done') return { status: 'done', manual: false, nextAt: null, message: '' };
     if (decision !== 'not_done') invalidState();
     const blocked = !supported(item) ? REPLACED : (checked ?? intact(item)) ? '' : '附件副本已损坏，需要重新提交';
@@ -296,7 +304,7 @@ export function createActionLedger(options) {
       check();
       const item = authorize(id, decision, channel);
       const approving = decision === 'approve' && item.status === 'pending';
-      const resolving = decision === 'not_done' && item.status === 'unknown' && item.manual;
+      const resolving = decision === 'not_done' && undecided(item);
       if ((!approving && !resolving) || !supported(item)) return decideNow(item, decision);
       let checked = true;
       try { await pathsAsync(item, check); }
@@ -450,17 +458,16 @@ export function createActionLedger(options) {
     }
   }
 
-  /** 离线时只有用户可以处置，不能沿用外发通道。卸载时仅取消还没开始的动作。 */
-  async function offlineReview({ remove = false } = {}) {
-    if (!options.offline) invalidState('必须使用离线台账');
+  /** 卸载时取消还没开始的动作。中断和结果不明的改由用户核对，以后没有扩展能替它们查了。 */
+  async function retire() {
     const check = guardEpoch();
     await ready();
     check();
     for (const item of records(true)) {
       if (item.corrupt) continue;
-      if (remove && ['pending', 'approved'].includes(item.status)) {
+      if (['pending', 'approved'].includes(item.status)) {
         write(item, { status: 'cancelled', nextAt: null, message: '扩展已卸载，动作已取消' });
-      } else if (item.status === 'executing' || (item.status === 'unknown' && !item.manual)) {
+      } else if (item.status === 'executing' || !item.manual) {
         write(item, { status: 'unknown', manual: true, nextAt: null, message: item.message || CUT });
       }
     }
@@ -477,7 +484,7 @@ export function createActionLedger(options) {
   }
 
   return {
-    submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready, offlineReview,
+    submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready, retire,
     submitAsync, decideAsync, listAsync, pruneSnapshots,
     fileAsync: (id, i) => guardedAsync(() => storage.fileAsync(read(id), i, guardEpoch())),
     get: id => guarded(() => project(read(id))),
