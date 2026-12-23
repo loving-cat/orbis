@@ -15,20 +15,15 @@ import { confirmGroupAmends, finishGroupAmends, prepareManagedAmends } from './g
 import { extractContinuation, shouldContinueAfterSlice, wantsAskFirst, wrapUpPrompt } from '../turn-continuation.js';
 import { stripPassMarkers, hasPassMarker } from '../pass-marker.js';
 import { scheduleRunSettled } from './run-settled.js';
-import { readBrandEnv } from '../brand.js';
 import { readForModel } from '../attachments.js';
-import { turnAttachmentSaver } from './claimed-artifacts.js';
 import { createAbortRace, withTimeout } from '../session-refresh.js';
-import { mergeBorrowedAttachments } from './sent-attachments.js';
 import { RunUsage, RunTiming } from '../run-stats.js';
 import { providerLeaseScope } from '../provider-updates.js';
 import {
   assistantFailure, fallbackModels, modelFailure, recoverModelReply,
 } from '../model-reply.js';
 import { claimOrderTarget } from './stream-order.js';
-import { collectNewImages, snapshotImages } from '../image-watch.js';
-import { snapshotWorkspace, diffSnapshots, summarizeChanges } from '../change-watch.js';
-import { collectDedupedArtifacts } from '../artifact-watch.js';
+import { openTurnFiles } from './turn-artifacts.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
 import { createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
 import { createReportCollector } from '../tasks/task-report.js';
@@ -249,9 +244,7 @@ async function runWithLease(
   let stepCapHit = false;
   let toolCalls = 0;
   let unsubscribe = null;
-  let beforeFiles = null;
-  let afterFiles = null;
-  let changes = () => null;
+  let files = null;
   let timeoutHandle = null;
   let continuationPlan = null;
   let nextBeforeFiles = null;
@@ -655,18 +648,7 @@ async function runWithLease(
 
   unsubscribe = entry.session.subscribe(onEvent);
   entry.unsubscribe = unsubscribe;
-  const fileRoot = isManaged && workDir ? workDir : runner.config.workspace;
-  const save = isManaged && runner.store.memory ? null : turnAttachmentSaver(isManaged, fileRoot, roomId, runner);
-  changes = () => {
-    if (!beforeFiles) return null;
-    try {
-      afterFiles = snapshotWorkspace(fileRoot); // 这一段结束时的快照也是下一段的基线
-      const diff = diffSnapshots(beforeFiles, afterFiles);
-      return diff.total ? summarizeChanges(diff) : null;
-    } catch {
-      return null;
-    }
-  };
+  files = openTurnFiles({ runner, entry, roomId, isManaged, workDir });
 
   timeoutHandle = null;
   /** 这一轮收尾后要不要自动接着跑下一段（非受管私聊在 finally 里排续段） */
@@ -687,11 +669,7 @@ async function runWithLease(
       const img = readForModel(id);
       if (img) images.push(img);
     }
-    const beforeImages = save && runner.config.autoAttachImages ? snapshotImages(fileRoot) : null;
-    const watchChanges = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
-    // ★ 续段沿用上一段开跑前的快照（执行器回传 beforeFiles）：每段从零算，
-    //   「改了 0 个文件」会被推进器当成卡住。
-    beforeFiles = (isManaged && workDir ? null : beforeFilesSnapshot) ?? (watchChanges ? snapshotWorkspace(fileRoot) : null);
+    files.start(beforeFilesSnapshot);
     checkCancelled();
 
     const remainingMs = deadline ? Math.max(1, deadline - Date.now()) : 0;
@@ -952,37 +930,8 @@ async function runWithLease(
     if (lengthNotice && !emptyRecovered) finalText = `${finalText}${LENGTH_NOTICE}`.trim();
     checkCancelled();
 
-    // ★ 这一轮已经用 send_image 手动发过的文件不再自动带（Mac 实机 UX-2）
-    const sentFiles = entry?.sentFiles instanceof Set ? entry.sentFiles : null;
-    const produced = beforeImages
-      ? collectNewImages(fileRoot, beforeImages, {
-          save,
-          excludePaths: sentFiles,
-          onError: (err) => log('自动附图失败：', err?.message || err),
-        })
-      : [];
-
-    if (save && runner.config.autoAttachArtifacts !== false && beforeFiles) {
-      // ★ 去重与覆盖：内容没变就不再挂第二份，改了用新的覆盖旧的
-      //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
-      try {
-        produced.push(...collectDedupedArtifacts({ root: fileRoot, before: beforeFiles,
-          excludePaths: sentFiles, roomMessages: runner.store.listMessages(roomId, { limit: 200 }),
-          save, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
-      } catch (err) { log('自动带产物失败：', err?.message || err); }
-    }
-
-    // ★ 借来的附件（同步/异步派活、汇总轮）在工作区外，收尾扫描看不到：
-    //   并进回复气泡，并按 id/sha256 去重 —— 共享工作区里的那份两边都有，
-    //   不去重就是一条气泡挂两张一样的图。
-    const replyAttachments = mergeBorrowedAttachments(produced, [
-      ...(Array.isArray(borrowedAttachments) ? borrowedAttachments : []),
-      ...(Array.isArray(entry?.borrowedAttachments) ? entry.borrowedAttachments : []),
-    ]);
-
-    // 交付记录（任务回执 / SDK artifacts）要包含手动 send_image 的那几张：
-    // 它们确实交付了，只是不该在聊天里再出现一次。
-    collectedArtifacts = [...replyAttachments, ...(Array.isArray(entry?.sentMetas) ? entry.sentMetas : [])];
+    const { reply: replyAttachments, all: everything } = files.collect(borrowedAttachments);
+    collectedArtifacts = everything;
 
     // ★ 没有正文、只产出了附件（例如只跑了一个工具就结束）：同样要落位。
     //   否则这条"只有图/文件"的气泡会插在正在流式的 bot 上面（P2-2）。
@@ -1062,7 +1011,7 @@ async function runWithLease(
     if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : sliceReason };
 
     settleRunningSteps(steps, '本轮结束，这一步没有返回结果');
-    const changed = changes();
+    const changed = files.changes();
     const hasLead = Boolean(room?.leadBotId);
     const isLead = Boolean(hasLead && bot.id === room.leadBotId);
     turnGroupInternal = isGroupInternalReply({
@@ -1074,7 +1023,7 @@ async function runWithLease(
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
       continuing, artifacts: replyAttachments.length, hasVisibleText, steps, usage, attachments: replyAttachments,
       text: continuing || !stepCapHit ? finalText : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
-      claimOrder: finalText ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
+      claimOrder: finalText ? claimOrder : null, beforeFiles: files.before, afterFiles: files.after, continuationPlan,
       meta: {
         ...(botMsg.meta ?? {}),
         ...(changed ? { changed } : {}),
@@ -1106,12 +1055,12 @@ async function runWithLease(
     const handled = handleTurnFailure(err, {
       runner, roomId, botId, bot, groupTurn, botMsg, draft, timedOut, idle, entry,
       turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
-      toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles, afterFiles,
+      toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles: files?.before ?? null, afterFiles: files?.after ?? null,
       collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged,
       // ★ 按值传会把 changes() 之前的旧值（null）固定下来：用 getter 读实时绑定
-      getAfterFiles: () => afterFiles,
+      getAfterFiles: () => files?.after ?? null,
       hardCapToolStreak: Number(meta?.hardCapToolStreak ?? 0),
-      continuationPlan, nextBeforeFiles, withAttempt, changes,
+      continuationPlan, nextBeforeFiles, withAttempt, changes: () => files?.changes() ?? null,
     });
     continuationPlan = handled.continuationPlan;
     nextBeforeFiles = handled.nextBeforeFiles;

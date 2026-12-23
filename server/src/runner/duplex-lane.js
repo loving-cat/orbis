@@ -23,7 +23,7 @@ import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { releaseEntry } from '../session-pool.js';
 import { createSessionBuilder } from '../session-factory.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
-import { classifyBusyInputSync, DUPLEX_KIND, hasVisibleBody, looksLikeSupplement, routeBusyInput } from '../duplex-router.js';
+import { classifyBusyInputSync, DUPLEX_KIND, looksLikeSupplement, routeBusyInput } from '../duplex-router.js';
 import {
   buildLiveWorkSnapshot,
   formatLiveWorkSnapshotPrompt,
@@ -31,33 +31,7 @@ import {
   formatGroupWorkSnapshotPrompt,
 } from '../live-work-snapshot.js';
 import { hydrate, sessionKey, sleep, textOf, throttle } from './runner-utils.js';
-
-/**
- * 插话之后，把「这一轮的在途气泡」安置到正确位置（P0-2）。
- *
- * 两种情形：
- * - 气泡还没有可见正文 → 直接挪到 userMessage 之后（用户看不到跳动）；
- * - 已经写出半截 → 原地封口，并给这一轮打 `pendingReseat`，
- *   由 turn-executor 在下次输出前另起一条排在 userMessage 之后（FD-0 不破）。
- *
- * @returns {'moved'|'reseat'|'none'}
- */
-function settleLiveAfterInsert(runner, { roomId, entry, userMessage }) {
-  const liveMsgId = entry?.liveMsgId;
-  if (!liveMsgId || liveMsgId === userMessage?.id) return 'none';
-  const live = runner.store.getMessage(roomId, liveMsgId);
-  if (!live) return 'none';
-  // ★ 不能只看 store（D3 第 2 条）：pushDelta 有 80ms 节流，首包可能是空白
-  //   （例如只发了一个空格 / 换行），此时正文还在 entry.liveDraft 的缓冲里没落库。
-  //   只判 store 会把“已经写出来了”误判成空占位，直接挪走已显示的气泡（FD-0 破）。
-  const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
-  if (hasVisibleBody(live) || hasVisibleBody({ text: draftText })) {
-    entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId };
-    return 'reseat';
-  }
-  runner.store.moveMessageAfter(roomId, liveMsgId, userMessage.id, { touch: true });
-  return 'moved';
-}
+import { settleLiveAfterInsert } from './stream-bubbles.js';
 
 export function recordSideContext(runner, roomId, botId, userText, replyText) {
   const key = sessionKey(roomId, botId);

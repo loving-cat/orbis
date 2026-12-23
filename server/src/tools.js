@@ -36,7 +36,7 @@ import { buildIslandTools } from './desktop-island-tools.js';
 import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
 import { buildReactionTools } from './reaction-tool.js';
-import { collectDelegatedArtifacts, mirrorDelegatedResult } from './delegated-delivery.js';
+import { createDelegatedRun } from './delegated-run.js';
 import {
   validateDelegationTarget, findTargetTeamGroup, redirectToTeamGroup,
   registerChiefGroupSummaryTarget, failChiefGroupSummaryTarget,
@@ -44,7 +44,7 @@ import {
 } from './team-delegation-route.js';
 import { verdictForTool, commitStdin, resetStdin } from './shell-policy.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, isLeadOfRoom } from './role-tools.js';
-import { log, now, newId, isBusyError, planDispatchRetry } from './util.js';
+import { log, now, newId, isBusyError } from './util.js';
 import { siteDrafts, describeDraftForConfirm, draftConfirmOptions } from './site-draft.js';
 import { readManagedSubmission, SUBMISSION } from './coordination/task-context.js';
 import { makeSpecPreparer } from './coordination/department-spec.js';
@@ -302,89 +302,7 @@ export function buildCommonTools({
 
   const isChiefInMainDm = () => isChiefDM({ store, roomId, botId });
 
-  async function executeDelegatedRun({ target, dm, task, timeoutMs, via, extraMeta = {}, mirror = true }) {
-    let result = null;
-    let waitedMs = 0;
-    let lastWhy = '';
-    /** 实际跑了几次。回执里写的次数必须数真的，不能写死 3。 */
-    let attemptsTried = 0;
-    const startedAt = Date.now();
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      attemptsTried = attempt;
-      result = await runner.runBotOnce({
-        roomId: dm.id,
-        botId: target.id,
-        prompt: task,
-        timeoutMs: timeoutMs ?? 300_000,
-        meta: { via, from: botId, attempt, progress: true, ...extraMeta },
-      });
-      if (result.ok) break;
-      const plan = planDispatchRetry({
-        attempt,
-        error: result.error,
-        waitedMs,
-      });
-      lastWhy = plan.why;
-      if (!plan.retry) break;
-      const deadline = Date.now() + plan.waitMs;
-      log(`${target.name} 还在忙，等它空下来再派（第 ${attempt + 1} 次，最多等 ${Math.round(plan.waitMs / 1000)}s）`);
-      while (runner.isBusy(dm.id, target.id) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-      waitedMs += Date.now() - (deadline - plan.waitMs);
-    }
-
-    if (!result?.ok) {
-      const reason = result?.error || '没跑成';
-      reportDispatchFailure({
-        targetName: target.name,
-        task,
-        reason,
-        // ★ 以前写死 3：第 1 次就因超时/终止退出时，回执会自相矛盾地说
-        //   「（试了 3 次，不是排队问题，重试没用）」。数实际跑过的次数。
-        attempts: attemptsTried,
-        why: lastWhy,
-      });
-      return { ok: false, reason, lastWhy, attempts: attemptsTried };
-    }
-
-    // ★ mirror=false：不进"直投一条 delegated 气泡"的路径。
-    //   主控私聊里派活要的是「一轮一条汇总」，直投会把同一件事劈成两段。
-    //   这里仍然算一次产出（附件要被主控本轮回复带上），只是不落盘成独立消息，
-    //   也不把成员私聊原稿标 internal（用户点 refs 要能看到完整原稿）。
-    if (mirror === false) {
-      let artifacts = { text: '', attachments: [] };
-      try {
-        artifacts = collectDelegatedArtifacts({
-          messages: store.listMessages?.(dm.id, { limit: 500 }) ?? [],
-          workerId: target.id,
-          since: startedAt,
-          finalText: result.text,
-        });
-      } catch (err) {
-        log('收集派活产物失败：', err?.message || err);
-      }
-      return {
-        ok: true,
-        result,
-        mirrored: {
-          messageId: null, attachments: artifacts.attachments.length, marked: 0, text: artifacts.text,
-        },
-        artifacts,
-      };
-    }
-
-    const mirrored = mirrorDelegatedResult({
-      store,
-      callerRoomId: roomId,
-      workerRoomId: dm.id,
-      worker: target,
-      callerId: botId,
-      since: startedAt,
-      finalText: result.text,
-    });
-    return { ok: true, result, mirrored, artifacts: null };
-  }
+  const executeDelegatedRun = createDelegatedRun({ runner, store, roomId, botId, reportFailure: reportDispatchFailure });
 
   return [
     // 表态是「零成本回应」：群聊/私聊都有，不触发新一轮执行。

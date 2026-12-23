@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（351 个文件）
+### 服务端 `server/src`（353 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -58,6 +58,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/decision-credentials.js` | (无文件头说明) |
 | `server/src/decision-router.js` | 快速决策路由框架 |
 | `server/src/delegated-delivery.js` | 派活的**交付落点**（规格之外，产品决定 2026-11-16） |
+| `server/src/delegated-run.js` | 把一件事派给另一个 Bot：在它的私聊里跑一次，忙就排队，跑成了把结果交还给派活人 |
 | `server/src/department-preview.js` | 部门模板预览（纯逻辑）：**开之前先看清会开出来什么样** |
 | `server/src/desktop-helper-mac.js` | macOS 桌面助手客户端：常驻 NDJSON 进程（对齐 Windows 阶段 B） |
 | `server/src/desktop-helper-win.js` | Windows 桌面助手客户端（阶段 A：单次进程） |
@@ -237,13 +238,14 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/model-idle.js` | 「等模型」的两种可见性（SPEC-PERF-V1 §4.2 b / §4.2 c） |
 | `server/src/runner/run-settled.js` | `run.settled` 终态事件（路线图 §4 T2.4，对齐 pi 的 `agent_settled`） |
 | `server/src/runner/runner-utils.js` | 运行器共享常量与无状态工具函数 |
-| `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」去重表（Mac 实机 UX-2） |
+| `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」：主动发图与去重表（Mac 实机 UX-2） |
 | `server/src/runner/session-injection.js` | T2.3 注入点的归一化（纯逻辑，不读盘、不建实例） |
 | `server/src/runner/session-keys.js` | 会话键的构造和解析集中在一个无状态模块，避免会话释放和运行器工具互相导入 |
 | `server/src/runner/session-lanes.js` | 会话泳道的释放和退订 |
 | `server/src/runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出的自包含部分） |
 | `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
 | `server/src/runner/task-bridge.js` | 任务上下文、请求作用域、阶段报告核验与看门狗升级桥接 |
+| `server/src/runner/turn-artifacts.js` | 一轮执行里跟文件打交道的部分：开跑前拍基线，收尾时算改了什么、收要带给用户的附件 |
 | `server/src/runner/turn-attempt.js` | 一轮执行的「受管尝试」适配层：把执行结果翻译成推进器认识的 attempt 事件 |
 | `server/src/runner/turn-draft.js` | 单轮回复草稿状态机（纯逻辑，无 IO）： |
 | `server/src/runner/turn-executor.js` | 单 Bot 单轮会话执行循环子模块 |

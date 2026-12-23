@@ -28,9 +28,8 @@ import { PRIORITY, RunSlots } from './run-slots.js';
 import { ModelHealth } from './model-health.js';
 import { defaultMenuSlug, logMenu, menuSlugs, resolveMenu } from './model-menu.js';
 import { attachmentBlock } from './extract.js';
-import { inboxPath, metaFor, normalizeAttachmentPath } from './attachments.js';
-import { turnAttachmentSaver } from './runner/claimed-artifacts.js';
-import { recordSentAttachment } from './runner/sent-attachments.js';
+import { inboxPath, metaFor } from './attachments.js';
+import { sendImage } from './runner/sent-attachments.js';
 import { RunStats } from './run-stats.js';
 import { log } from './util.js';
 import { readContext } from './context-budget.js';
@@ -597,23 +596,7 @@ export class PiRunner {
     return this.__buildInput(clean, files, { roomId });
   }
 
-  sendImage({ roomId, botId, filePath, caption, laneKey, workDir }) {
-    const bot = this.store.getBot(botId);
-    const entry = this.sessions.get(laneKey ?? `${roomId}:${botId}`);
-    const meta = turnAttachmentSaver(entry?.managedContext, workDir || this.config.workspace, roomId, this, { botId, mode: entry?.execMode })(filePath);
-    recordSentAttachment(entry, filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
-    const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
-    const msg = this.store.appendMessage({
-      roomId, authorType: 'bot', authorId: botId,
-      authorName: bot?.name ?? botId,
-      authorEmoji: bot?.emoji,
-      text: caption ?? '',
-      status: 'done',
-      attachments: [attachment],
-      meta: { via: 'send_image' },
-    });
-    return { meta, msg };
-  }
+  sendImage(args) { return sendImage(this, args); }
 
   async greetDm(roomId, botId) {
     const room = this.store.getRoom(roomId);

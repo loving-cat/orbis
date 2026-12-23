@@ -11,9 +11,11 @@
  * ## 各自的职责
  *
  * · `settleRunningSteps`：把残留的 `running` 步骤收敛成 `error`；
+ * · `settleLiveAfterInsert`：用户插话后，把在途气泡挪到那句话下面，或标记「换条」；
  * · `applyPendingReseat`：把「换条」请求执行掉（封口旧气泡、按需新建下一个）；
  * · `finishOrSilenceTurnBubble`：结算本轮气泡（自动续段时静默删掉占位，不刷「这一段用完了」）。
  */
+import { hasVisibleBody } from '../duplex-router.js';
 import { shouldSilenceContinuationBubble } from '../turn-continuation.js';
 import { mentionsPeerMember } from './turn-slicing.js';
 import { log } from '../util.js';
@@ -40,6 +42,33 @@ export function settleRunningSteps(steps, reason = '这一步没有返回结果�
     step.durationMs = Math.max(0, now - Number(step.startedAt ?? now));
   }
   return steps;
+}
+
+/**
+ * 插话之后，把「这一轮的在途气泡」安置到正确位置（P0-2）。
+ *
+ * 两种情形：
+ * - 气泡还没有可见正文 → 直接挪到 userMessage 之后（用户看不到跳动）；
+ * - 已经写出半截 → 原地封口，并给这一轮打 `pendingReseat`，
+ *   由 turn-executor 在下次输出前另起一条排在 userMessage 之后（FD-0 不破）。
+ *
+ * @returns {'moved'|'reseat'|'none'}
+ */
+export function settleLiveAfterInsert(runner, { roomId, entry, userMessage }) {
+  const liveMsgId = entry?.liveMsgId;
+  if (!liveMsgId || liveMsgId === userMessage?.id) return 'none';
+  const live = runner.store.getMessage(roomId, liveMsgId);
+  if (!live) return 'none';
+  // ★ 不能只看 store（D3 第 2 条）：pushDelta 有 80ms 节流，首包可能是空白
+  //   （例如只发了一个空格 / 换行），此时正文还在 entry.liveDraft 的缓冲里没落库。
+  //   只判 store 会把“已经写出来了”误判成空占位，直接挪走已显示的气泡（FD-0 破）。
+  const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
+  if (hasVisibleBody(live) || hasVisibleBody({ text: draftText })) {
+    entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId };
+    return 'reseat';
+  }
+  runner.store.moveMessageAfter(roomId, liveMsgId, userMessage.id, { touch: true });
+  return 'moved';
 }
 
 /**

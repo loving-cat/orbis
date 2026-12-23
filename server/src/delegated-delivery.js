@@ -36,6 +36,7 @@
  * 纯函数：给一批消息 + 时间窗 + 干活的人 → 算出最终答复和附件。
  * 落盘在 `mirrorDelegatedResult`，那一步很薄，一眼能看完。
  */
+import { log } from './util.js';
 
 /**
  * 从一段消息里挑出"这次执行的交付物"。
@@ -147,5 +148,41 @@ export function mirrorDelegatedResult({
     attachments: art.attachments.length,
     marked,
     text: art.text,
+  };
+}
+
+/**
+ * 一次派活跑成之后，把结果交还给派活人。
+ *
+ * ★ mirror=false：不进"直投一条 delegated 气泡"的路径。
+ *   主控私聊里派活要的是「一轮一条汇总」，直投会把同一件事劈成两段。
+ *   这里仍然算一次产出（附件要被主控本轮回复带上），只是不落盘成独立消息，
+ *   也不把成员私聊原稿标 internal（用户点 refs 要能看到完整原稿）。
+ *
+ * @returns {{mirrored: object, artifacts: object|null}} artifacts 只在 mirror=false 时有
+ */
+export function deliverDelegated({
+  store, mirror = true, callerRoomId, workerRoomId, worker, callerId, since, finalText = '',
+}) {
+  if (mirror !== false) {
+    return {
+      mirrored: mirrorDelegatedResult({ store, callerRoomId, workerRoomId, worker, callerId, since, finalText }),
+      artifacts: null,
+    };
+  }
+  let artifacts = { text: '', attachments: [] };
+  try {
+    artifacts = collectDelegatedArtifacts({
+      messages: store.listMessages?.(workerRoomId, { limit: 500 }) ?? [],
+      workerId: worker.id,
+      since,
+      finalText,
+    });
+  } catch (err) {
+    log('收集派活产物失败：', err?.message || err);
+  }
+  return {
+    mirrored: { messageId: null, attachments: artifacts.attachments.length, marked: 0, text: artifacts.text },
+    artifacts,
   };
 }
