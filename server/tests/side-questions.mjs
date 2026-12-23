@@ -157,4 +157,39 @@ await test('★ 排着的几句里有带要求的、有带附件的：要求照�
   assert.ok(workSince(one.from)[0].said.some((text) => text.includes('不要提交')));
 });
 
+await test('旁路无正文时，不能用模板把两条不同的问题都算成已回答', async () => {
+  const one = await askedOnce(busyDm, '空正文');
+  const queries = [await send('ws', one.roomId, MORE[0]), await send('http', one.roomId, MORE[1])];
+  lab.setReply((call) => call.kind === '旁路' && call.ask.includes(MORE[1]) ? '' : null);
+  one.talk.release();
+  for (const { requestId } of queries) {
+    await settled(requestId);
+    assert.equal((await onDisk(requestId)).status, 'failed');
+  }
+  one.gate.release();
+  await quiet(one.roomId);
+});
+
+for (const [kind, enter] of [['私聊', busyDm], ['受管群', busyTask]]) {
+  await test(kind + '混合请求：转交要求后，旁路失败不会谎称已经答过', async () => {
+    const one = await enter('混合失败' + kind);
+    const talk = hold('进度怎么样', { kind: '旁路' });
+    lab.setReply((c) => c.kind === '旁路' ? { status: 503 } : null);
+    const { requestId } = await send('ws', one.roomId, '进度怎么样了？不要提交');
+    await talk.seen;
+    if (one.id) assert.doesNotMatch(JSON.stringify(lab.load(one.id).blackboard), /已经另外答过/);
+    else assert.equal((await onDisk(requestId)).status, 'pending');
+    talk.release();
+    await until(() => messages(one.roomId).some((m) => m.meta?.duplex === 'side_reply' && m.status === 'error'), '显示旁路失败');
+    one.gate.release();
+    await quiet(one.roomId);
+    assert.equal(await settled(requestId), 'amend');
+    const next = workSince(one.from).find((c) => c.ask.includes('不要提交'));
+    assert.ok(next);
+    assert.doesNotMatch(next.ask, /已经另外回答/);
+    await send('http', one.roomId, '进度怎么样了？不要提交', { requestId });
+    assert.equal(messages(one.roomId).filter((m) => m.authorType === 'user' && m.text.includes('不要提交')).length, 1);
+  });
+}
+
 await lab.finish('旁路连问');

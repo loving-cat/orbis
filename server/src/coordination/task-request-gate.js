@@ -105,7 +105,7 @@ export function closeRequest({ receipts, taskRuns = null, scope, error = null, e
   }
   // 只有明确 answer/clarification 才算 answered；只给计划/无结构 → 明确失败，不默认当接单完成。
   // cancelled 是用户叫停，没有答：同样到此为止（客户端清掉原信封，不再重发），kind 照实写
-  if (!['answer', 'clarification', 'cancelled'].includes(verdict)) {
+  if (!['answer', 'clarification', 'cancelled', 'amend_only'].includes(verdict)) {
     return receipts.finish({
       requesterId: scope.requesterId, requestId: scope.requestId, fingerprint: scope.fingerprint,
       stage: 'failed', error: 'NO_INTAKE_VERDICT', kind: 'no_verdict',

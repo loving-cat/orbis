@@ -328,9 +328,8 @@ async function routeMessage(runner, roomId, text,
         emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId: entry.liveMsgId });
       }
       if (aside) {
-        answerAside(runner, { roomId, botId, userMessage, cleanText: clean, files, view, duringMsgId });
-      }
-      if (request?.scope) {
+        answerAside(runner, { roomId, botId, userMessage, cleanText: clean, files, view, duringMsgId, scope: request?.scope });
+      } else if (request?.scope) {
         runner.requestLifecycle?.close?.(request.scope, null, 'answer');
       }
       return {

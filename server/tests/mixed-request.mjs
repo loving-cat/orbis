@@ -51,7 +51,7 @@ for (const [kind, enter] of [['私聊', busyDm], ['部门受管任务', busyTask
       assert.equal(heard(one.from, MIXED), 1);
       const told = workSince(one.from)[0];
       assert.ok(told.said.at(-1).includes(MIXED), '手上这一步之后的第一次决策就要看到');
-      assert.match(told.said.at(-1), /提问已经另外回答/, '免得同一个问题答两遍');
+      assert.match(told.said.at(-1), /提问由旁路另行回答/, '免得同一个问题答两遍');
       assert.equal(asides(one.from).length, 1);
       assert.equal(await lab.until(() => lab.resultOf(sent.requestId), '回执结清'), kind === '私聊' ? 'answer' : 'amend');
       if (one.id) {

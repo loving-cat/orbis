@@ -61,7 +61,12 @@ export function restoreSideContext(runner, roomId, botId, items) {
  *   连问四句只答了最后一句，前面几句的回执却都说答过了。
  */
 function settleAsked(runner, asked, err, kind) {
-  for (const one of asked) if (one.scope) runner.requestLifecycle?.close?.(one.scope, err, kind);
+  for (const one of asked) {
+    if (!one.scope) continue;
+    // 混合请求的工作部分已转交。旁路失败或被停时，不能让客户端重发整条工作。
+    if (one.forwarded && kind !== 'answer') runner.requestLifecycle?.close?.(one.scope, null, 'amend_only');
+    else runner.requestLifecycle?.close?.(one.scope, err, kind);
+  }
 }
 
 function abortTalkEntry(runner, key, inflight) {
@@ -310,7 +315,10 @@ export async function executeTalkItem(runner, item, inflight) {
       );
       return render().trim();
     };
-    let finalText = await ask(talkPrompt, images) || view.plain();
+    let finalText = await ask(talkPrompt, images);
+    if (!finalText && !responseFailure && !inflight.aborted && !runner.aborting.has(roomId)) {
+      throw new Error('旁路没有返回答复，请稍后重新提问。');
+    }
     const stopped = () => inflight.aborted || runner.aborting.has(roomId);
     if (!stopped() && !responseFailure && view.changed()) {
       quietly = true;
@@ -426,8 +434,8 @@ export async function executeTalkItem(runner, item, inflight) {
   }
 }
 
-/** 放在给工作会话的那句话前面：问的部分已经有人答了。 */
-export const ASKED_ASIDE = '（这句话里的提问已经另外回答，你只照其中的要求做，不用再答。）';
+/** 放在给工作会话的那句话前面：问的部分由旁路处理，不能预言成功。 */
+export const ASKED_ASIDE = '（这句话里的提问由旁路另行回答，你只照其中的要求做，不用再答。）';
 
 /** 要求送到哪了，照实写给旁路：它看不到投递结果，容易顺口说成「已经照办」。 */
 function relayNote(status, kept) {
@@ -441,7 +449,7 @@ function relayNote(status, kept) {
 
 /** 一句话里既在问、又有要求：要求已经送去正在干的那一轮（status 是投递结果），问的部分由旁路马上答。 */
 export function answerAside(runner, item, status = 'sent') {
-  runTalkTurn(runner, { ...item, note: relayNote(status, Boolean(item.userMessage.meta?.keptIn)), scope: null })
+  runTalkTurn(runner, { ...item, note: relayNote(status, Boolean(item.userMessage.meta?.keptIn)), forwarded: true })
     .catch((err) => log('旁路回答失败：', err?.message || err));
 }
 

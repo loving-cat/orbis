@@ -189,6 +189,23 @@ await test('FD-1 私聊阻塞工具运行期间：side_reply 秒回且不打断 
   assert.match(workPrompts[1], /现在什么进度了/, '备忘应包含刚刚问过的内容');
 });
 
+// 给混合请求一个有正文的真实终态，避免只检查到空占位或错误气泡。
+function answerMixed(runner, bot) {
+  runner.__buildSession = async (_room, _bot, opts) => {
+    assert.equal(opts.talkLane, true);
+    let listener;
+    return { bot, session: {
+      model,
+      subscribe(fn) { listener = fn; return () => {}; },
+      dispose() {},
+      async prompt() {
+        listener({ type: 'message_end', message: { role: 'assistant',
+          content: [{ type: 'text', text: '正在核对。' }] } });
+      },
+    } };
+  };
+}
+
 await test('FD-0 非受管态下带 requestId 忙时 amend 不再死进 requestQueues，而是立即 steer 且不重排气泡', async () => {
   const bot = store.createBot({ name: '工匠B', persona: '认真' });
   const dm = store.ensureDm(bot.id);
@@ -235,12 +252,15 @@ await test('FD-0 非受管态下带 requestId 忙时 amend 不再死进 requestQ
   assert.ok(ids.indexOf(workMsg.id) < ids.indexOf(res.userMessage.id), '不应调用 moveMessageAfter 乱挪旧气泡');
   assert.equal(terminals.find((t) => t.scope.requestId === 'req_amend_003')?.out?.receipt?.stage, 'answered');
 
+  answerMixed(runner, bot);
   const mixed = '做到哪一步了？先把现有结果发给我';
   const next = openRequest({ receipts, requesterId: 'dev_1', requestId: 'req_amend_mixed', roomId: dm.id, text: mixed });
   const sent = await runner.send(dm.id, mixed, { request: { scope: next.scope } });
   assert.equal(sent.duplex, 'amend');
   assert.equal(steered.length, 2);
   assert.ok(steered[1].includes(mixed), '后台应完整收到进度问题和后面的要求');
+  await Promise.all([...runner.talkInflight.values()].map((t) => t.promise));
+  assert.equal(terminals.find((t) => t.scope.requestId === 'req_amend_mixed')?.out?.receipt?.kind, 'answer');
   assert.equal(terminals.find((t) => t.scope.requestId === 'req_amend_mixed')?.out?.receipt?.stage, 'answered');
 });
 
@@ -692,6 +712,7 @@ await test('FD-3 群聊忙时补一句要求（amend）：只 steer 负责人，
   assert.equal(out.duplex, 'amend', '应是补充要求而不是打断重来');
   assert.equal(out.steered, 'amend');
 
+  answerMixed(runner, lead);
   const mixed = '到哪步了？直接按默认值继续';
   const next = await runner.send(group.id, mixed);
   assert.equal(next.steered, 'amend');
@@ -707,8 +728,11 @@ await test('FD-3 群聊忙时补一句要求（amend）：只 steer 负责人，
   const last = store.listMessages(group.id).findLast((m) => m.authorType === 'user');
   assert.equal(last.meta?.duplex, 'amend');
   // 「到哪步了？」这一问由旁路另外答，要求照样进负责人那一轮
-  await sleep(60);
-  assert.equal(store.listMessages(group.id).at(-1).meta?.duplex, 'side_reply');
+  await Promise.all([...runner.talkInflight.values()].map((t) => t.promise));
+  const reply = store.listMessages(group.id).at(-1);
+  assert.equal(reply.meta?.duplex, 'side_reply');
+  assert.equal(reply.status, 'done');
+  assert.equal(reply.text, '正在核对。');
 
   runner.roundLocks.delete(group.id);
   runner.roundQueue.delete(group.id);
