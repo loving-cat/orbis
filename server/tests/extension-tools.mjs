@@ -5,7 +5,7 @@ import os from 'node:os';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-tools-ext-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-tools-ext-')));
 process.once('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 Object.assign(process.env, { ORBIS_HOME: root, ORBIS_WORKSPACE: path.join(root, 'work'),
   PI_CODING_AGENT_DIR: path.join(root, 'agent'), ORBIS_PROBE: '0' });
@@ -23,7 +23,13 @@ const item = {
 };
 const registry = { list: () => [item], get: id => id === item.id ? item : null };
 const history = [];
+let redactions = 0;
 const host = {
+  redact(id, text) {
+    assert.equal(id, 'assets');
+    redactions++;
+    return text.replaceAll('fixture-value', '[已隐藏]').replaceAll('private'.repeat(12), '[已隐藏]');
+  },
   get: () => ({ status: 'running', tools: ['find','edit','send','hidden'].map(name =>
     ({ name, description: '用法', inputSchema: { type: 'object', properties: {} } })) }),
   async call(id, name, input, { caller }) {
@@ -88,14 +94,22 @@ await test('只读只给 read，ask 写入须逐次批准，outbound 只提交�
   assert.ok((await readonly.invoke('edit','x')).block);
   store.updatePolicy({ dangerous: 'ask' });
   const active = session(a, rooms[0]);
-  const input = { text: '不要记录原始参数' };
+  const input = { title: '新品海报', tags: ['不回显', '标签'], memo: 'fixture-value', password: '不要记录原始参数' };
+  assert.equal(redactions, 0);
   store.grantApproval({ roomId: rooms[0].id, botId: a.id });
   assert.ok((await active.invoke('edit', 'e1', input)).block);
   const pending = store.listApprovals({ roomId: rooms[0].id, status: 'pending' }).at(-1);
   assert.match(pending.summary, /素材库.*登记素材/);
-  assert.ok(!JSON.stringify(pending).includes(input.text));
+  assert.match(pending.summary, /title=新品海报, tags=\[2 项\]/);
+  assert.doesNotMatch(JSON.stringify(pending), /fixture-value|不要记录原始参数|不回显/);
+  const afterRequest = redactions;
+  assert.ok(afterRequest > 0);
   store.decideApproval(pending.id, { approved: true });
   assert.equal((await active.invoke('edit', 'e2', input)).content[0].text, a.name);
+  assert.equal(redactions, afterRequest, '消费已有许可不再生成参数摘要');
+  const show = active.bindings.describe('ext__assets__edit').summary;
+  assert.doesNotMatch(show({ ['x'.repeat(370) + 'private'.repeat(12)]: '内容' }), /private/);
+  assert.doesNotMatch(show({ ['private'.repeat(12)]: '不能显示这个值' }), /不能显示这个值/);
   assert.ok((await active.invoke('edit', 'e3', input)).block);
   assert.equal((await active.invoke('send','s1')).content[0].text, a.name);
 });

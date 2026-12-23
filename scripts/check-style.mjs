@@ -78,6 +78,7 @@ const PURE_MODULES = [
   // 完成申请只从本任务的候选列表选择，文件读取留在宿主。
   'tasks/claim-match.js',
   'tasks/task-result.js',
+  'text-tokens.js',
   'extensions/manifest.js',
   'extensions/action-contract.js',
   'tool-approval-summary.js',
@@ -139,6 +140,7 @@ const TEST_OVERRIDES = new Map([
   ['tasks/task-blackboard.js', 'long-task-dag-blackboard.mjs'],
   // 评审回路的纯逻辑与端到端回路在同一个文件里（同一套账本夹具）
   ['tasks/task-critic.js', 'long-task-critic.mjs'],
+  ['text-tokens.js', 'extension-runtime.mjs'],
   ['extensions/manifest.js', 'extensions/manifest.mjs'],
   ['tool-approval-summary.js', 'approvals.mjs'],
   // 分身与分档也在同一个回归文件（同一条调度/执行链）

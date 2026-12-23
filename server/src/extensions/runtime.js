@@ -6,7 +6,7 @@ import { maintainStorage } from './snapshot-maintenance.js';
 import { createExtensionRegistry } from './registry.js';
 import { createExtensionHost } from './host.js';
 import { createExtensionApi, extensionCaller } from './api.js';
-import { createExtensionTools } from './tool-bindings.js';
+import { createExtensionTools, toolTokens } from './tool-bindings.js';
 import { createActionLedger } from './action-ledger.js';
 import { createActionWaiting } from './waiting.js';
 
@@ -179,7 +179,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     return { ...item, status: item.error ? 'error' : status,
       reason: item.error || reason, activity: activity.get(id) ?? null,
       logs: [...(logs.get(id) ?? [])],
-      tools: tools.map(({ name }) => name),
+      tools: tools.map(({ name }) => name), toolTokens: toolTokens(tools, item.manifest),
       toolBytes: tools.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t.inputSchema)) + Buffer.byteLength(t.description), 0) };
   }
 

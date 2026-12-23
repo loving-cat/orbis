@@ -625,7 +625,7 @@ export function createPolicyExtension({
           const mcpOpts = isExternalMcpTool(tool)
             ? { secretKeys: mcpServerSecretKeys(tool, store) }
             : null;
-          const summary = extension?.label ?? summarizeToolCall(tool, event?.input, mcpOpts);
+          const summary = extension?.summary(event?.input) ?? summarizeToolCall(tool, event?.input, mcpOpts);
           const approval = store.createApproval({
             roomId,
             botId: bot?.id ?? null,

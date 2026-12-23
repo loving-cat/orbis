@@ -56,11 +56,11 @@ fs.writeFileSync(path.join(dir, 'main.js'), `
         const rooms = await c.tasks.rooms();
         return (await c.tasks.submit({key:'ext-1',title:'整理反馈',roomId:rooms[0].roomId,acceptance:['有结论']})).id;
       }),
-      peek: tool(async ({ id }, c) => {
+      peek: { ...tool(async ({ id }, c) => {
         const view = await c.tasks.get(id);
         const item = view.result.files[0];
         return fs.readFileSync(item.path, 'utf8');
-      }),
+      }), description: '' },
     },
     actions: { share: { async execute(action,c) {
       const value = fs.readFileSync(action.files[0], 'utf8');
@@ -92,6 +92,12 @@ await test('安装后任务与动作可分别回连核心，批准内容不会�
   assert.ok(!JSON.stringify(host.get('demo')).includes(secret));
   const active = host.bind({ roomId: room.id, botId: main.id, isChief: true });
   assert.equal(active.tools.length, 3);
+  assert.equal(active.tools.find(t => t.name.endsWith('__peek')).description, '用例 · 读取回执');
+  const content = active.tools.map(t => t.name + t.description + JSON.stringify(t.parameters)).join('');
+  const chinese = (content.match(/[㐀-鿿豈-﫿＀-￯　-〿]/g) ?? []).length;
+  const expected = Math.ceil(chinese + (content.length - chinese) / 4);
+  assert.equal(host.get('demo').toolTokens, expected);
+  assert.equal(host.list()[0].toolTokens, expected);
   assert.deepEqual([main.id, 'bot_other'].map(id => host.canUse('demo', id)), [true, false]);
   const use = (name, params = {}) => active.tools.find(t => t.name === 'ext__demo__' + name).execute(name, params);
   store.updatePolicy({ dangerous: 'allow' });

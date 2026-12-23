@@ -1,5 +1,15 @@
 /** 已分配扩展到会话工具的适配。缓存的工具句柄每次按版本、授权和执行通道重新核对。 */
 import { randomUUID } from 'node:crypto';
+import { estimateTextTokens } from '../text-tokens.js';
+import { mcpApprovalSummary } from '../mcp-approval-summary.js';
+
+/** 与会话实际可见的工具名一致。对整个集合只向上取整一次。 */
+export function toolTokens(tools, manifest) {
+  return estimateTextTokens(tools.map(t => {
+    const description = t.description || manifest.name + ' · ' + manifest.tools[t.name].title;
+    return 'ext__' + manifest.id + '__' + t.name + description + JSON.stringify(t.inputSchema);
+  }).join(''));
+}
 
 function failure(text) {
   return { isError: true, content: [{ type: 'text', text }], details: {} };
@@ -91,7 +101,17 @@ export function createExtensionTools({ registry, host, store }) {
         if (effect !== 'read' && store.policy().dangerous === 'deny') continue;
         const name = 'ext__' + item.id + '__' + tool.name;
         const label = item.manifest.name + ' · ' + title;
-        entries.set(name, { id: item.id, effect, local: tool.name, revision: item.revision, label });
+        // 只有策略钩子决定发卡时才读取参数。先掩掉值再截断，避免长密钥只剩前缀时漏出。
+        const summary = input => {
+          const mask = value => host.redact(item.id, value);
+          const fields = Object.fromEntries(Object.entries(input ?? {}).map(([key, value]) => {
+            const safeKey = mask(key);
+            if (safeKey !== key) return [safeKey, '[已隐藏]'];
+            return [key, typeof value === 'string' ? mask(value) : value];
+          }));
+          return mask(label + '：' + mcpApprovalSummary(fields, { secretKeys: item.secretKeys }));
+        };
+        entries.set(name, { id: item.id, effect, local: tool.name, revision: item.revision, label, summary });
         tools.push({
           name, label, description: tool.description || label, parameters: tool.inputSchema,
           execute: async (toolCallId, params, signal) => dispatch(name, toolCallId, params, signal),

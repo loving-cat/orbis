@@ -11,6 +11,7 @@
  */
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 
+import { estimateTextTokens } from './text-tokens.js';
 import { config } from './config.js';
 import { log } from './util.js';
 import { applyContextHygiene, resolveHygiene } from './context-hygiene.js';
@@ -298,9 +299,7 @@ function conservativeMessageTokens(message) {
       .map((p) => (typeof p === 'string' ? p : (typeof p?.text === 'string' ? p.text : '')))
       .join('\n');
     if (!text) return base;
-    const cjk = (text.match(/[㐀-鿿豈-﫿＀-￯　-〿]/g) ?? []).length;
-    const rest = text.length - cjk;
-    return Math.max(base, Math.ceil(cjk + rest / 4));
+    return Math.max(base, estimateTextTokens(text));
   } catch {
     return base;
   }
