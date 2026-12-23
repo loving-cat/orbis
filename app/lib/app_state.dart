@@ -2550,7 +2550,7 @@ class AppState extends ChangeNotifier {
       entry.text,
       mode: entry.mode,
       attachments: entry.attachmentIds.map((id) => Attachment(id: id, name: id)).toList(),
-      requestId: requestId,
+      requestId: requestId, askId: entry.askId,
     );
   }
 
@@ -2571,7 +2571,7 @@ class AppState extends ChangeNotifier {
         duplexMode: duplexMode,
       );
 
-  /// 可指定 requestId 的发送入口：仅原操作重传时复用。
+  /// 可指定 requestId 的发送入口：仅原操作重传时复用。[askId] = 在回答哪张询问卡。
   Future<void> sendMessageTracked(
     String roomId,
     String text, {
@@ -2579,6 +2579,7 @@ class AppState extends ChangeNotifier {
     List<Attachment> attachments = const [],
     bool flushMerge = true,
     String? requestId,
+    String? askId,
     String duplexMode = 'auto',
   }) async {
     final trimmed = text.trim();
@@ -2589,7 +2590,7 @@ class AppState extends ChangeNotifier {
     try {
       await outbox.remember(
         requestId: effectiveRequestId, roomId: roomId, text: trimmed, mode: mode,
-        attachmentIds: ids, serverIdentity: identityAtSend,
+        attachmentIds: ids, serverIdentity: identityAtSend, askId: askId,
         privacyMasking: desktopSettings['privacyMasking'],
       );
     } catch (err) {
@@ -2601,33 +2602,26 @@ class AppState extends ChangeNotifier {
     if (_serviceIdentity != identityAtSend) {
       throw StateError('发送期间服务连接已变化，原请求未发送；切回原服务后可重试');
     }
+    final body = {
+      'text': trimmed,
+      'mode': mode,
+      'requestId': effectiveRequestId,
+      if (duplexMode != 'auto') 'duplexMode': duplexMode,
+      if (askId != null) 'askId': askId,
+      if (ids.isNotEmpty) 'attachments': ids,
+    };
     final channel = _channel;
     if (channel != null && link == LinkState.online) {
-      channel.sink.add(
-        jsonEncode({
-          't': 'send',
-          'roomId': roomId,
-          'text': trimmed,
-          'mode': mode,
-          if (duplexMode != 'auto') 'duplexMode': duplexMode,
-          if (flushMerge) 'flushMerge': true,
-          if (ids.isNotEmpty) 'attachments': ids,
-          'clientId': DateTime.now().microsecondsSinceEpoch.toString(),
-          'requestId': effectiveRequestId,
-        }),
-      );
+      final clientId = DateTime.now().microsecondsSinceEpoch.toString();
+      channel.sink.add(jsonEncode({
+        't': 'send', 'roomId': roomId, 'clientId': clientId, if (flushMerge) 'flushMerge': true, ...body,
+      }));
       return;
     }
     final client = api;
     if (client == null) return;
     try {
-      await client.post('/api/rooms/$roomId/send', {
-        'text': trimmed,
-        'mode': mode,
-        if (duplexMode != 'auto') 'duplexMode': duplexMode,
-        'requestId': effectiveRequestId,
-        if (ids.isNotEmpty) 'attachments': ids,
-      });
+      await client.post('/api/rooms/$roomId/send', body);
       unawaited(_pollRequestResult(effectiveRequestId));
     } catch (err) {
       lastError = '$err';

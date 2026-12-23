@@ -3568,10 +3568,10 @@ class _MessageRow extends StatelessWidget {
   /// @提及 → chip/悬停卡要用的信息（名字换成 bot）
   final MentionInfo? Function(String name)? mentionOf;
 
-  /// 用户在卡片上选了/自己写了 → **原样当成一条普通消息发回去**。
-  /// 这样服务端不用多一套协议，bot 拿到的就是"用户说话了"。
+  /// 用户在卡片上选了/自己写了 → **原样当成一条普通消息发回去**，bot 拿到的就是"用户说话了"。
+  /// 带上卡片编号：同时有几张没答时只收这一张，选项叫「取消」也不会被当成叫停。
   Future<void> _answerAsk(BuildContext context, String text) async {
-    await AppScope.read(context).sendMessage(msg.roomId, text);
+    await AppScope.read(context).sendMessageTracked(msg.roomId, text, askId: msg.id);
   }
 
   /// 这条消息在回应谁 —— 找出被引用的那条，渲染成引用条。

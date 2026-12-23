@@ -2071,7 +2071,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           const result = await runner.send(roomId, body.text, {
             mode: body.mode,
             attachments: body.attachments,
-            duplexMode: body?.duplexMode,
+            duplexMode: body?.duplexMode, askId: body?.askId,
           });
           return send(res, 200, { ok: true, message: result.userMessage, steered: result.steered ?? null });
         }
@@ -2105,7 +2105,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           try {
             const result = await runner.send(roomId, body.text, {
               mode: body.mode, attachments: body.attachments, requestId,
-              groupScope: scope, duplexMode: body?.duplexMode,
+              groupScope: scope, duplexMode: body?.duplexMode, askId: body?.askId,
             });
             handledAsync = result?.scopeHandled === true;
             return send(res, 200, { ok: true, message: result.userMessage, steered: result.steered ?? null, requestId });
@@ -2125,7 +2125,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
             attachments: body.attachments,
             requestId,
             request: { scope },
-            duplexMode: body?.duplexMode,
+            duplexMode: body?.duplexMode, askId: body?.askId,
           });
           const status = result.queued === true ? 202 : 200;
           return send(res, status, {

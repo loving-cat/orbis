@@ -14,6 +14,7 @@ import { anyoneWorking, deliverGroupAmend, groupAmendTarget, hasGroupWork } from
 import { parseLaneKey } from './session-lanes.js';
 import { modelFailure } from '../model-reply.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
+import { askCards } from './ask-cards.js';
 import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
 import { asksToo, classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
@@ -228,7 +229,7 @@ export async function sendUserMessage(
   runner,
   roomId,
   text,
-  { mode = 'steer', attachments = [], flushMerge = true, request = null, groupScope = null, duplexMode = 'auto' } = {},
+  { mode = 'steer', attachments = [], flushMerge = true, request = null, groupScope = null, duplexMode = 'auto', askId = null } = {},
 ) {
   const room = runner.store.getRoom(roomId);
   if (!room) throw Object.assign(new Error('会话不存在'), { code: 'NO_ROOM' });
@@ -245,6 +246,7 @@ export async function sendUserMessage(
     runner, room, roomId, botId, text, files, flushMerge, request, groupScope, issue: issuePrivateLogin,
   }));
   const clean = text.trim();
+  const cards = askCards(runner, roomId, clean, askId);
   // 叫停、继续只有这一个出口；停完要做别的，就按这句话重新开始一轮
   const control = {
     room, bot, clean, attachments: files, scope: request?.scope ?? groupScope ?? null,
@@ -254,7 +256,7 @@ export async function sendUserMessage(
           roomId, botId, clean, files, userMessage, request, mode, ready, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
         })),
   };
-  const idle = runner.fullDuplexEnabled && (duplexMode === 'auto' || duplexMode === DUPLEX_KIND.abortReplace)
+  const idle = runner.fullDuplexEnabled && !cards.picked && (duplexMode === 'auto' || duplexMode === DUPLEX_KIND.abortReplace)
     ? controlIdleTasks(runner, control) : null;
   if (idle) return idle;
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
@@ -266,7 +268,8 @@ export async function sendUserMessage(
           botId,
           text: clean,
           hasAttachments: files.length > 0,
-          duplexMode,
+          // 在回答卡片：交给正在干的那一轮，哪怕选项叫「取消」、写的是个问句
+          duplexMode: cards.picked && duplexMode === 'auto' ? DUPLEX_KIND.amend : duplexMode,
           mode,
           roomKind: 'dm',
           workSnapshot: snapshot,
@@ -293,16 +296,10 @@ export async function sendUserMessage(
           },
           attachments: hydrate(files),
         });
-        runner.store.answerPendingAsk(roomId, clean);
         emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.sideReply, decision, duringMsgId });
         void runTalkTurn(runner, {
-          roomId,
-          botId,
-          userMessage,
-          cleanText: clean,
+          roomId, botId, userMessage, cleanText: clean, duringMsgId, scope: request?.scope ?? null,
           snapshotPrompt: formatLiveWorkSnapshotPrompt(snapshot),
-          duringMsgId,
-          scope: request?.scope ?? null,
         });
         return { userMessage, bot, duplex: DUPLEX_KIND.sideReply, scopeHandled: Boolean(request?.scope) };
       }
@@ -319,7 +316,7 @@ export async function sendUserMessage(
           roomId, authorType: 'user', authorName: '我', text: clean, status: 'done', attachments: hydrate(files),
           meta: { duplex: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, ...(request ? { requestId: request.scope.requestId } : {}) },
         });
-        runner.store.answerPendingAsk(roomId, clean);
+        cards.settle();
         emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId });
         control.restart(userMessage);
         return { userMessage, bot, duplex: DUPLEX_KIND.amend, scopeHandled: Boolean(request?.scope) };
@@ -331,6 +328,7 @@ export async function sendUserMessage(
           meta: { queued: 'request', requestId: request.scope.requestId },
           attachments: hydrate(files),
         });
+        cards.settle({ busy: true });
         runner.enqueueRequest(roomId, { request, text: clean, files, messageId: userMessage.id });
         runner.bus.emit('event', {
           t: 'request.queued', roomId, requestId: request.scope.requestId,
@@ -384,6 +382,7 @@ export async function sendUserMessage(
         text: clean,
         messageId: userMessage.id,
       });
+      cards.settle({ busy: true });
       // ★ 不管全双工开没开，在途气泡都要安置到插话之后（P0-2）。
       //
       //   以前全双工开着就完全跳过这一步（为了 FD-0「不挪已写出的文字」），
@@ -426,7 +425,7 @@ export async function sendUserMessage(
       mode,
       roomKind: 'group',
       workSnapshot: groupSnap.members[0] ?? null,
-      openAsk: runner.store.listMessages?.(roomId, { limit: 200 }).some((m) => m.kind === 'ask' && m.meta?.answer == null),
+      openAsk: cards.open,
     });
     if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
       return stopByMessage(runner, { ...control, decision, duringMsgId: groupSnap.members[0]?.workMsgId ?? null });
@@ -491,7 +490,7 @@ export async function sendUserMessage(
     attachments: hydrate(files),
   });
 
-  runner.store.answerPendingAsk(roomId, clean);
+  cards.settle();
   if (room.kind === 'group') {
     runner.dispatchGroupRound(roomId, clean, files, {
       patient: runner.fullDuplexEnabled, messageId: working ? userMessage.id : null,

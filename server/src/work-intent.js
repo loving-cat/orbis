@@ -168,13 +168,14 @@ export function hasConstraint(text) {
   return clausesOf(text).some((one) => kindOf(one) === 'demand' && (BAN_RE.test(one.text) || ASK_FIRST_RE.test(one.text)));
 }
 
-export function isRemark(text) {
+/** 整句只是一句反应。acks：「好的」「可以」、光一个表情也算进来（有卡片在等回答时，那是在回答）。 */
+export function isRemark(text, { acks = true } = {}) {
   const said = String(text ?? '').trim();
   const clean = said.replace(/[@＠]\S+|[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]+/gu, ' ').trim();
   // 只有表情、省略号
-  if (!/[\p{L}\p{N}]/u.test(clean)) return said.length > 0;
+  if (!/[\p{L}\p{N}]/u.test(clean)) return acks && said.length > 0;
   const clauses = splitClauses(clean).map((one) => one.text);
-  if (clauses.every((one) => ACK_RE.test(one))) return true;
+  if (clauses.every((one) => ACK_RE.test(one))) return acks;
   return clauses.some((one) => REMARK_RE.test(one))
     && clauses.every((one) => REMARK_RE.test(one) || ACK_RE.test(one) || isResumeWord(one));
 }

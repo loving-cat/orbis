@@ -228,6 +228,7 @@ const TESTS = [
   'work-intent',
   'mixed-request',
   'side-questions',
+  'ask-answers',
   'group-amend',
   'group-amend-routing',
   'dm-blackhole',

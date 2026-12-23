@@ -3740,9 +3740,10 @@ export class Store {
    * 「待回复」。所以这里把所有未答卡一起标上同一个回答，
    * 返回**最新被更新的那张**（既有断言按“最近一次提问”的语义写）。
    *
+   * only：知道在回答哪张就只标那张（怎么认见 runner/ask-cards.js）。
    * @returns {object|null} 被更新的消息（最新一张）
    */
-  answerPendingAsk(roomId, answer, { silent = false } = {}) {
+  answerPendingAsk(roomId, answer, { silent = false, only = null } = {}) {
     const list = this.messages.get(roomId);
     if (!Array.isArray(list)) return null;
     const answered = String(answer ?? '').slice(0, 500);
@@ -3750,9 +3751,7 @@ export class Store {
     let newest = null;
     for (let i = list.length - 1; i >= 0; i--) {
       const msg = list[i];
-      if (msg?.kind !== 'ask') continue;
-      // 已答过的跳过，继续往前找
-      if (msg.meta?.answer != null) continue;
+      if (msg?.kind !== 'ask' || msg.meta?.answer != null || (only && msg.id !== only)) continue;
       const next = this.updateMessage(
         roomId,
         msg.id,
