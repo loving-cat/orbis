@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DUPLEX_KIND, looksLikeSupplement, routeBusyInput } from '../src/duplex-router.js';
-import { hasConstraint, readBusyText } from '../src/work-intent.js';
+import { hasConstraint, readBusyText, saysWhatToDo } from '../src/work-intent.js';
 
 const { sideReply, amend } = DUPLEX_KIND;
 /** 判定器没开：一句话最后走哪条路。 */
@@ -28,7 +28,7 @@ const ONLY_ASK = [
   '进度怎么样？', '标题改成蓝色了吗？', '提交了没有？', '测试通过了吗？没有提交吧？', '把数据导出来了吗？', '汇报一下进度', '说下进展',
   '辛苦了，进度怎么样了？', '进度怎么样了？谢谢', '进度怎么样了？我有点急', '好了吗？老板在催', '我刚回来，现在到哪了？',
   '不用急，到哪一步了？', '不急，慢慢来，到哪了', '不好意思问一下，到哪一步了？', '上午那份报表，到哪了？',
-  '先回答我 你现在正在做什么', '你先回答我的问题，到哪了', '我问你，到哪一步了？',
+  '先回答我 你现在正在做什么', '你先回答我的问题，到哪了', '我问你，到哪一步了？', '现在在干嘛',
   '能做完吗？', '今天能做完吗？', '能跑通吗？', '这样可以吗？', '你能说一下为什么吗？', '能解释一下这个字段吗？', '能看到进度吗？',
 ];
 /** 出现了禁止词，但那是在引用、举例、否定或者在问。 */
@@ -88,4 +88,13 @@ test('★ 判定器说「只是在问」，话里却有要求：不采信；判�
   assert.equal((await routeBusyInput({ text: '进度怎么样了？不要提交' }, says(sideReply))).kind, amend);
   assert.equal((await routeBusyInput({ text: '上午那份报表，到哪了？' }, says(sideReply))).decidedBy, 'jev');
   assert.equal((await routeBusyInput({ text: '到哪了？不要发布' }, { askJev: async () => { throw new Error('断网'); } })).kind, amend);
+});
+
+test('★ 哪些话要记进任务：要照着做的才记，提问、道谢、催一句、「继续」不记', () => {
+  for (const text of [...BOTH, ...ONLY_DEMAND, '可以提交了', '算了不用改了', '参考这个', '颜色不对', '辛苦，标题改蓝', '对的，就这样做']) {
+    assert.equal(saysWhatToDo(text), true, text);
+  }
+  for (const text of ['到哪一步了？', '为什么是红色？', '现在在干嘛', '谢谢', '辛苦了', '好的', '嗯嗯', '？？？', '加油', '再快点', '快点快点', '催一下', '不用了', '我先去吃饭了', '继续', '好的，继续']) {
+    assert.equal(saysWhatToDo(text), false, text);
+  }
 });

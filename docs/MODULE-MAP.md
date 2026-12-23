@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（362 个文件）
+### 服务端 `server/src`（363 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -250,6 +250,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
 | `server/src/runner/talk-lane.js` | 旁路问答（Talk）：工作在跑时，另开一条只读会话回答用户，不碰工作会话 |
 | `server/src/runner/task-bridge.js` | 任务上下文、请求作用域、阶段报告核验与看门狗升级桥接 |
+| `server/src/runner/task-notes.js` | 用户对正在跑的任务补充的要求，记到任务自己身上 |
 | `server/src/runner/turn-artifacts.js` | 一轮执行里跟文件打交道的部分：开跑前拍基线，收尾时算改了什么、收要带给用户的附件 |
 | `server/src/runner/turn-attempt.js` | 一轮执行的「受管尝试」适配层：把执行结果翻译成推进器认识的 attempt 事件 |
 | `server/src/runner/turn-draft.js` | 单轮回复草稿状态机（纯逻辑，无 IO）： |

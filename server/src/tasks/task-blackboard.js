@@ -37,6 +37,9 @@ export const BLACKBOARD_LIMITS = Object.freeze({
   maxRenderChars: 1200,
 });
 
+/** 用户本人说的那几条署这个名：读的人据此知道前后不一致时听后一句。 */
+export const BY_USER = '用户';
+
 const KIND_LABEL = Object.freeze({
   decision: '决定',
   constraint: '约束',
@@ -143,37 +146,43 @@ function oldestEvictableIndex(entries) {
   return softest >= 0 ? softest : oldest;
 }
 
+const byUser = (entry) => entry.kind === 'constraint' && !entry.authorBotId && entry.authorName === BY_USER;
+const USER_NOTE = '（「用户」那几条是他中途说的原话：前后不一致以靠后的为准，一次性的要求照办过就不用再做。）';
+
+function lineOf(entry) {
+  const who = String(entry.authorName ?? '').trim();
+  const ref = String(entry.ref ?? '').trim();
+  return '· ' + (KIND_LABEL[entry.kind] ?? '事实') + '｜' + (who || '系统') + '：'
+    + String(entry.text ?? '') + (ref ? '（' + ref + '）' : '');
+}
+
 /**
  * 渲染成给模型看的短块（总共硬控 ≤ maxChars）。
  *
- * 顺序：**约束优先**（它们是全组的规矩），其余按时间新→旧。
- * 装不下就丢掉尾部（最旧的普通条目），绝不截断约束之后的内容逻辑 ——
- * 因为截断发生在"这一行放不下"的边界上。
+ * 顺序：约束优先（它们是全组的规矩），按说的先后排；其余按时间新→旧。
+ * 装不下时先保用户说过的，再保别的约束，最后才是其余条目；同一类里先保新的 ——
+ * 以前是从尾部丢，用户刚说的那条恰好排在约束的最后，第一个被丢掉。
  *
  * @param {object|null} blackboard
- * @param {{maxChars?:number}} [opts]
+ * @param {{maxChars?:number, kinds?:string[]}} [opts] kinds：只要这几类（评审另有产物清单，不看产物条）
  * @returns {string} 空黑板返回空串
  */
-export function renderBlackboard(blackboard, { maxChars = BLACKBOARD_LIMITS.maxRenderChars } = {}) {
-  const board = normalizeBlackboard(blackboard);
-  if (!board.entries.length) return '';
-  const limit = Math.max(1, Number(maxChars) || BLACKBOARD_LIMITS.maxRenderChars);
-  const ordered = [
-    ...board.entries.filter((e) => e.kind === 'constraint'),
-    ...board.entries.filter((e) => e.kind !== 'constraint').slice().reverse(),
-  ];
-  const lines = ['【共享黑板】'];
-  let used = lines[0].length;
-  for (const entry of ordered) {
-    const who = String(entry.authorName ?? '').trim();
-    const ref = String(entry.ref ?? '').trim();
-    const line = '· ' + (KIND_LABEL[entry.kind] ?? '事实') + '｜' + (who || '系统') + '：'
-      + String(entry.text ?? '') + (ref ? '（' + ref + '）' : '');
-    if (used + line.length + 1 > limit) break;
-    lines.push(line);
-    used += line.length + 1;
+export function renderBlackboard(blackboard, { maxChars = BLACKBOARD_LIMITS.maxRenderChars, kinds = BLACKBOARD_KINDS } = {}) {
+  const lines = normalizeBlackboard(blackboard).entries
+    .filter((entry) => kinds.includes(entry.kind ?? 'fact'))
+    .map((entry, at) => ({ at, rule: entry.kind === 'constraint', mine: byUser(entry), text: lineOf(entry) }));
+  const title = '【共享黑板】';
+  const note = lines.some((line) => line.mine) ? USER_NOTE : '';
+  let left = Math.max(1, Number(maxChars) || BLACKBOARD_LIMITS.maxRenderChars) - title.length - (note ? note.length + 1 : 0);
+  const kept = [];
+  for (const line of [...lines].sort((a, b) => b.mine - a.mine || b.rule - a.rule || b.at - a.at)) {
+    left -= line.text.length + 1;
+    if (left < 0) break;
+    kept.push(line);
   }
-  return lines.length > 1 ? lines.join('\n') : '';
+  if (!kept.length) return '';
+  kept.sort((a, b) => b.rule - a.rule || (a.rule ? a.at - b.at : b.at - a.at));
+  return [title, ...kept.map((line) => line.text), ...(kept.some((line) => line.mine) ? [note] : [])].join('\n');
 }
 
 /**

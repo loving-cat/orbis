@@ -20,6 +20,7 @@ import { hydrate, sessionKey, sleep } from './runner-utils.js';
 import { controlIdleTasks, stopByMessage } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
 import { answerAside, ASKED_ASIDE, runTalkTurn } from './talk-lane.js';
+import { keepSupplement } from './task-notes.js';
 
 // 旁路问答已搬到 talk-lane：这里原样转出，外层与既有测试的导入路径不变。
 export {
@@ -286,8 +287,10 @@ export async function sendUserMessage(
       const effective = mode === 'followUp' ? 'followUp' : 'steer';
       const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
       let queued;
+      let keptIn = null;
       try {
         const { promptText } = await runner.buildInput(clean, files, roomId);
+        keptIn = await keepSupplement(runner, entry.managedContext?.taskRunId, { roomId, text: clean, files, asked: aside });
         if (runner.aborting.has(roomId)) throw Object.assign(new Error('已终止'), { name: 'AbortError' });
         queued = await entry.session[effective](aside ? `${ASKED_ASIDE}\n${promptText}` : promptText, files.map(readForModel).filter(Boolean));
       } catch (err) {
@@ -309,6 +312,7 @@ export async function sendUserMessage(
               decidedBy: decision.decidedBy,
               duringMsgId: entry.liveMsgId ?? null,
             } : {}),
+            ...(keptIn ? { keptIn } : {}),
             ...(request ? { requestId: request.scope.requestId } : {}),
           },
           attachments: hydrate(files),

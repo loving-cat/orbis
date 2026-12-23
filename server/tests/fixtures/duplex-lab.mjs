@@ -11,13 +11,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-duplex-lab-'));
+// 给了 DUPLEX_LAB_ROOT 就用那份数据（上一个进程被强制结束之后接着用），由给的人负责删
+const given = process.env.DUPLEX_LAB_ROOT;
+const root = given || fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-duplex-lab-'));
 export const workspace = path.join(root, 'workspace');
 const agent = path.join(root, 'agent');
-for (const dir of [workspace, agent]) fs.mkdirSync(dir);
+for (const dir of [workspace, agent]) fs.mkdirSync(dir, { recursive: true });
 // SDK 自己的重试照常走，只是不真等 2 / 4 / 8 秒
 fs.writeFileSync(path.join(agent, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 20 } }));
-process.once('exit', () => fs.rmSync(root, { force: true, recursive: true, maxRetries: 4 }));
+if (!given) process.once('exit', () => fs.rmSync(root, { force: true, recursive: true, maxRetries: 4 }));
 for (const key of Object.keys(process.env)) {
   if (!['PATH', 'TMPDIR', 'TMP', 'TEMP', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'DUPLEX_LAB_LOG'].includes(key.toUpperCase())) {
     delete process.env[key];

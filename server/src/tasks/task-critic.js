@@ -26,6 +26,7 @@
  */
 import { readBrandEnv } from '../brand.js';
 import { isLocalEndpoint, providerOfSlug } from '../runner/model-fallback.js';
+import { renderBlackboard } from './task-blackboard.js';
 import { artifactRefs } from './task-dag.js';
 import { CRITIC_REPLY_SHAPE } from './task-critic-reply.js';
 import { clampCriticText as clamp, normalizeDefects } from './task-critic-verdict.js';
@@ -228,7 +229,8 @@ export function buildCriticPrompt({
     '只输出一个 JSON 对象，前后不要有其它文字。',
     CRITIC_REPLY_SHAPE,
     '判 passed 时 defects 必须为空数组，summary 说明核对过什么。',
-    '判 failed 时至少写一条可执行的缺陷，指明位置和缺失事项。只按目标、条件和黑板约束判断。',
+    '判 failed 时至少写一条可执行的缺陷，指明位置和缺失事项。只按目标、条件和黑板约束判断；'
+      + '用户原话里催一句、要先看一眼这类跟交付内容无关的，不算缺陷。',
   ].join('\n');
 
   if (hasFiles) {
@@ -249,20 +251,10 @@ export function buildCriticPrompt({
   }
 
   const room = maxChars - lines.join('\n').length - output.length - 2;
-  const board = renderBoardLines(blackboard);
-  if (board && room > 40) lines.push('', clamp('## 全组共享的约束与决定\n' + board, room));
+  // 产物条已经单独列过了
+  const board = room > 40 ? renderBlackboard(blackboard, { maxChars: Math.min(2400, room - 20), kinds: ['constraint', 'decision', 'fact'] }) : '';
+  if (board) lines.push('', '## 全组共享的约束与决定', board);
   return [...lines, output].join('\n');
-}
-
-/** 黑板 → 纯文本（只取约束/决定/事实，产物条已经单独列过了）。 */
-function renderBoardLines(blackboard) {
-  const entries = Array.isArray(blackboard?.entries) ? blackboard.entries : [];
-  const useful = entries.filter((e) => e?.kind !== 'artifact' && String(e?.text ?? '').trim());
-  if (!useful.length) return '';
-  return useful
-    .slice(-12)
-    .map((e) => '· [' + String(e.kind ?? 'fact') + '] ' + String(e.text ?? '').slice(0, 200))
-    .join('\n');
 }
 
 /**

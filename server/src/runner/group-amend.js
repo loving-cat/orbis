@@ -1,17 +1,20 @@
 /** 群聊补充只投递给一个确定的执行轮。SDK 入队和目标消费是两个独立事件。 */
 import { readForModel } from '../attachments.js';
 import { parseMentions } from '../mentions.js';
-import { STATE } from '../tasks/task-contract.js';
+import { isTerminal, STATE } from '../tasks/task-contract.js';
 import { MANAGED, resolveManagedContext } from '../tasks/task-progress.js';
 import { log, newId } from '../util.js';
-import { hydrate, textOf } from './runner-utils.js';
+import { hydrate, readRun, textOf } from './runner-utils.js';
 import { parseLaneKey } from './session-lanes.js';
 import { ASKED_ASIDE } from './talk-lane.js';
+import { keepSupplement } from './task-notes.js';
 
 const CLARIFY = '这条补充尚未送达。请 @ 一位正在执行的成员，并说明要补充的是哪项任务。';
 const EXITED = '目标执行轮已经变化或结束，补充未送达。请核对当前任务后重新指定。';
 const FAILED = '补充未送达，目标未接收本次投递。请核对任务和附件后重试。';
 const UNCERTAIN = '目标尚未确认收到补充，请核对执行情况。这条要求不会自动转发到其他轮次。';
+/** 当时那一轮没赶上看，但任务记着（`task-notes.js`）。任务还没交付才能这么说。 */
+const KEPT = '这一轮没来得及看这条补充。它已经记进任务，后面返工、接着做都会照着来；任务要是就此交付，请再说一声。';
 const observers = new WeakMap();
 
 export function hasGroupWork(runner, roomId) {
@@ -146,6 +149,7 @@ function delivery(runner, target, scope, item) {
         state = 'uncertain';
         text = UNCERTAIN;
       }
+      if (item.keptIn && [EXITED, UNCERTAIN].includes(text) && !isTerminal(readRun(runner, item.keptIn)?.state)) text = KEPT;
       const result = scope ? lifecycle.moveAmend(scope, state, state === 'clarification' ? null : text) : { ok: true };
       if (!result.ok) {
         if (!result.duplicate) feedback(runner, roomId, UNCERTAIN);
@@ -281,12 +285,16 @@ export async function deliverGroupAmend(runner, {
     }
     if (!begun?.ok) throw Object.assign(new Error('无法登记补充要求，未投递'), { code: begun?.code ?? 'amend_unavailable' });
   }
+  // 先记到任务上再送：不管这一轮赶不赶得上看，后面都在
+  const keptIn = await keepSupplement(runner, item.taskRunId, { roomId, text, files: attachments, asked: aside });
+  if (keptIn) item.keptIn = keptIn;
   const op = delivery(runner, target, scope, item);
   const botId = target?.binding.botId ?? null;
   const duringMsgId = target?.duringMsgId ?? null;
   const userMessage = runner.store.appendMessage({ id: item.messageId, roomId, authorType: 'user', authorName: '我',
     text: text.trim(), status: 'done', attachments: hydrate(attachments),
-    meta: { duplex: 'amend', decidedBy: decision.decidedBy, duringMsgId, ...(groupScope ? { requestId: groupScope.requestId } : {}) },
+    meta: { duplex: 'amend', decidedBy: decision.decidedBy, duringMsgId,
+      ...(groupScope ? { requestId: groupScope.requestId } : {}), ...(keptIn ? { keptIn } : {}) },
   });
   runner.bus.emit('event', { t: 'duplex.routed', roomId, messageId: item.messageId, requestId: groupScope?.requestId ?? null,
     kind: 'amend', decidedBy: decision.decidedBy, botId, duringMsgId });

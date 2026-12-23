@@ -430,16 +430,18 @@ export async function executeTalkItem(runner, item, inflight) {
 export const ASKED_ASIDE = '（这句话里的提问已经另外回答，你只照其中的要求做，不用再答。）';
 
 /** 要求送到哪了，照实写给旁路：它看不到投递结果，容易顺口说成「已经照办」。 */
-function relayNote(status) {
+function relayNote(status, kept) {
+  const late = status === 'failed' || status === 'uncertain';
   const then = status === 'clarification' ? '还没有送到任何人手上：同时有几位在干，系统已经请用户 @ 其中一位。回答时照实说还没生效、需要点名'
-    : status === 'failed' || status === 'uncertain' ? '没能确认送到，系统已经请用户核对。回答时照实说'
-      : '已经转给正在干活的那一轮，等手上这一步跑完才看得到，同一步里已经发出去的操作拦不住。回答时说已转达、从下一步起生效，不要说已经照办或已经拦下';
+    : late && kept ? '已经记进任务，但正在干的那一轮没赶上看，后面接着做时才照着来。回答时照实说'
+      : late ? '没能确认送到，系统已经请用户核对。回答时照实说'
+        : '已经转给正在干活的那一轮，等手上这一步跑完才看得到，同一步里已经发出去的操作拦不住。回答时说已转达、从下一步起生效，不要说已经照办或已经拦下';
   return `【用户这句话里还带着要求】${then}。`;
 }
 
 /** 一句话里既在问、又有要求：要求已经送去正在干的那一轮（status 是投递结果），问的部分由旁路马上答。 */
 export function answerAside(runner, item, status = 'sent') {
-  runTalkTurn(runner, { ...item, note: relayNote(status), scope: null })
+  runTalkTurn(runner, { ...item, note: relayNote(status, Boolean(item.userMessage.meta?.keptIn)), scope: null })
     .catch((err) => log('旁路回答失败：', err?.message || err));
 }
 

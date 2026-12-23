@@ -230,6 +230,8 @@ const TESTS = [
   'side-questions',
   'ask-answers',
   'live-view',
+  'kept-supplement',
+  'supplement-restart',
   'group-amend',
   'group-amend-routing',
   'dm-blackhole',

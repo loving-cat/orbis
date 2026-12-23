@@ -16,7 +16,6 @@ import { READONLY_ALLOW } from '../capabilities.js';
 import { DUPLEX_KIND } from '../duplex-router.js';
 import { cancelPrivateLogin } from '../private-login.js';
 import { isResumeWord, pointsAtWaiting, STOP_ACT, stopDirective } from '../stop-intent.js';
-import { appendEntry } from '../tasks/task-blackboard.js';
 import { STATE } from '../tasks/task-contract.js';
 import { taskQuery } from '../tasks/task-run-query.js';
 import { log } from '../util.js';
@@ -26,6 +25,7 @@ import { hydrate, readRun, sleep } from './runner-utils.js';
 import { baseBotIdOfKey } from './session-lanes.js';
 import { settleStoppedBubbles } from './stream-bubbles.js';
 import { abortTalkInRoom, recordSideContext } from './talk-lane.js';
+import { noteForTask } from './task-notes.js';
 
 /** 会话中止有 3 秒强退兜底（abortGraceMs），再留点余量。 */
 const EXIT_WAIT_MS = 8000;
@@ -98,11 +98,7 @@ async function settleRoot(runner, root, { act, words, note }) {
       if (act === STOP_ACT.cancel) await runtime.onCancel({ taskRunId, reason: '用户取消' });
     }
     // 「停止，别发布」：后半句是规矩，接着做的时候还得守
-    if (note) {
-      await runner.store.taskRuns.mutate(taskRunId, { mutate: (cur) => ({
-        ...cur, blackboard: appendEntry(cur.blackboard, { kind: 'constraint', text: note, authorName: '用户' }).blackboard,
-      }) });
-    }
+    if (note) await noteForTask(runner, taskRunId, note);
   } catch (err) {
     failed = { text: err?.message || String(err) };
     log('叫停时任务记账失败：', taskRunId, failed.text);
