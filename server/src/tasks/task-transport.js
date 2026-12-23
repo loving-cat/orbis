@@ -121,6 +121,9 @@ export function projectTaskRun(taskRun, {
   const state = issue ? 'blocked' : userStateOf(taskRun);
   return {
     id: taskRun.id,
+    ...(taskRun.source?.kind === 'extension' && typeof taskRun.source.id === 'string'
+      && typeof taskRun.source.name === 'string'
+      ? { source: { kind: 'extension', id: taskRun.source.id, name: taskRun.source.name } } : {}),
     roomId: taskRun.origin?.roomId ?? taskRun.request?.roomId ?? null,
     // ★ 执行部门：任务可能在 mainbot 私聊里发起、由某个部门群执行。
     //   客户端据此在部门群的任务栏里也看得到它（并在卡片上标出归属部门）。

@@ -78,6 +78,7 @@ const PURE_MODULES = [
   // 完成申请只从本任务的候选列表选择，文件读取留在宿主。
   'tasks/claim-match.js',
   'tasks/task-result.js',
+  'services/task-input.js',
   'text-tokens.js',
   'extensions/manifest.js',
   'extensions/action-contract.js',
@@ -130,6 +131,7 @@ const PURE_MODULES = [
 const TEST_OVERRIDES = new Map([
   ['tasks/legacy-task-migration.js', 'tasks/legacy-task-migration.mjs'],
   ['group-round.js', 'closing-turn.mjs'],
+  ['services/task-input.js', 'task-service.mjs'],
   ['brand.js', 'sdk-runtime.mjs'],
   ['chat-redact.js', 'jarvis-mode.mjs'],
   // 复盘提示词/解析的回归测试在 lesson-reflect.mjs（同一个文件覆盖 build + parse）

@@ -1,5 +1,5 @@
 /** 任务服务。入口提供可信身份，服务统一校验、串行接单、恢复交接并投影本人的任务。 */
-import { createHash } from 'node:crypto';
+import { validId, parseTaskInput } from './task-input.js';
 import { newId } from '../util.js';
 import { admissionBudget, resumeAdmission } from '../coordination/task-admission.js';
 import { resolveAutonomy } from '../tasks/task-autonomy.js';
@@ -15,9 +15,7 @@ const STATUS = {
   E_INVALID: 400, E_PERMISSION: 403, E_ROOM: 403, E_NOT_FOUND: 404,
   E_KEY_CONFLICT: 409, E_STATE: 409, E_LIMIT: 429, E_INTERNAL: 500,
 };
-const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const EXT_ID = /^[a-z][a-z0-9-]{1,23}$/;
-const validId = id => typeof id === 'string' && ID.test(id);
 const retry = () => fail('E_INTERNAL', '任务记录暂时无法读写，请稍后用相同编号重试');
 const missing = () => fail('E_NOT_FOUND', '找不到任务');
 const conflict = () => fail('E_KEY_CONFLICT', '这个编号已对应其他任务内容，请换一个编号');
@@ -46,33 +44,6 @@ function identity(caller) {
   if (![maxOpen, maxRuns].every(n => Number.isSafeInteger(n) && n > 0)) fail('E_PERMISSION', '扩展额度无效');
   return { requesterId: id, source: { kind: 'extension', id: source.id, name },
     rooms: new Set(caller.rooms), maxOpen, maxRuns: Math.min(30, maxRuns) };
-}
-
-function parseInput(input) {
-  const { key, roomId, title, detail = '', deliverables = [], acceptance = [] } = input ?? {};
-  if (!validId(key)) fail('E_INVALID', 'key 需要 1 到 80 个英文字母、数字、短横线或下划线');
-  if (!validId(roomId)) fail('E_INVALID', '需要有效的会话编号');
-  if (typeof title !== 'string' || !title.trim() || /[\r\n\u2028\u2029]/.test(title) || title.length > 200) {
-    fail('E_INVALID', '标题应为一行，不能为空或超过 200 字');
-  }
-  if (typeof detail !== 'string' || detail.length > 2000) fail('E_INVALID', '说明应为不超过 2000 字的文本');
-  function texts(value, size, label) {
-    if (!Array.isArray(value) || value.length > 20) fail('E_INVALID', label + '最多 20 条');
-    return Array.from(value, item => {
-      if (typeof item !== 'string' || !item.trim() || item.length > size) {
-        fail('E_INVALID', label + '每条必须是非空文本且不超过 ' + size + ' 字');
-      }
-      return item;
-    });
-  }
-  const files = texts(deliverables, 300, '交付物');
-  const checks = texts(acceptance, 500, '验收条件');
-  const fingerprint = createHash('sha256').update(JSON.stringify([key, roomId, title, detail, files, checks])).digest('hex');
-  return { key, roomId, fingerprint, defaultAcceptance: !checks.length, goal: {
-    requirement: title, scope: detail, deliverables: files,
-    verification: (checks.length ? checks : ['已按要求交付']).map((description, i) =>
-      ({ id: 'vc' + (i + 1), kind: 'expert', description, required: true })),
-  } };
 }
 
 /** 2.1.5 的手建任务只指纹化标题前缀。必须再比对旧版实际保存的全量输入。 */
@@ -282,7 +253,7 @@ export function createTaskService({ store, taskRuns, runtime, access, clock = Da
 
   async function submit(caller, input) {
     const who = callerOf(caller);
-    const spec = parseInput(input);
+    const spec = parseTaskInput(input);
     return serial(who.requesterId, async () => {
       const { task } = await enqueue(refresh(who, caller), spec);
       if (!visible(refresh(who, caller), task)) missing();

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（355 个文件）
+### 服务端 `server/src`（356 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -273,6 +273,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/services/model-service.js` | 模型组、默认模型与快决策路由（Jev）领域服务（SDK / HTTP / Jarvis 工具共用） |
 | `server/src/services/policy-service.js` | 策略与桌面设置领域服务（SDK / HTTP / Jarvis 工具三端共用） |
 | `server/src/services/summary-service.js` | 主控总汇总的领域服务（HTTP / SDK / 将来的界面共用这一份） |
+| `server/src/services/task-input.js` | 任务提交字段的白名单、默认验收条件和幂等指纹 |
 | `server/src/services/task-service.js` | 任务服务 |
 | `server/src/session-factory.js` | 建会话（执行层）：把一个 bot 在某房间里"跑起来"需要的全部准备工作 |
 | `server/src/session-loader.js` | 建会话时交给 pi 资源加载器的默认参数：扩展、扩展黑名单、附加系统提示与资源开关 |

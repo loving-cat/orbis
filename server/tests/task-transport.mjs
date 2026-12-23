@@ -89,3 +89,11 @@ test('未提供子任务或扫描不全不能假装已查询到空集合', () =>
   assert.equal(dto.childrenComplete, false);
   assert.equal(dto.childrenVersion, null);
 });
+
+test('扩展任务的列表和详情只返回来源三字段，普通任务没有来源标记', () => {
+  const source = { kind: 'extension', id: 'assets', name: '素材库' };
+  const task = { ...root, source: { ...source, scope: 'hidden' } };
+  assert.deepEqual(projectTaskRunList([task])[0].source, source);
+  assert.deepEqual(projectTaskRun(task, { includeDetail: true }).source, source);
+  for (const kind of ['client', 'sdk']) assert.ok(!('source' in projectTaskRun({ ...root, source: { kind } })));
+});
