@@ -32,6 +32,8 @@ export function createDelegatedRun({ runner, store, roomId, botId, turnEntry, re
         prompt: task,
         timeoutMs: timeoutMs ?? 300_000,
         meta: { via, from: botId, attempt, progress: true, dispatchId },
+        // 等着要结果的，成员写的文件算派活人这一轮的；后台派的另行送达，可能还没写完
+        parentWrites: via === 'message_bot' ? turnEntry()?.writes : null,
       });
       if (result.ok) break;
       const plan = planDispatchRetry({

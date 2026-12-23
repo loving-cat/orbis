@@ -1,8 +1,8 @@
 /**
  * 一轮执行里跟文件打交道的部分：开跑前拍基线，收尾时算改了什么、收要带给用户的附件。
  *
- * 从 `turn-executor.js` 原样搬出（那边贴着行预算）。执行器只管什么时候拍、什么时候收，
- * 这里管收哪些、怎么去重。
+ * 从 `turn-executor.js` 搬出（那边贴着行预算）。执行器只管什么时候拍、什么时候收，
+ * 这里管收哪些、怎么去重。别人同时写的文件不算这一轮的，谁写的见 `write-log.js`。
  */
 import { collectNewImages, snapshotImages } from '../image-watch.js';
 import { collectDedupedArtifacts } from '../artifact-watch.js';
@@ -11,8 +11,17 @@ import { readBrandEnv } from '../brand.js';
 import { log } from '../util.js';
 import { turnAttachmentSaver } from './claimed-artifacts.js';
 import { mergeBorrowedAttachments } from './sent-attachments.js';
+import { openWrites } from './write-log.js';
 
 const list = (value) => (Array.isArray(value) ? value : []);
+/** 快照是什么时候拍的。续段沿用上一段的快照，"谁写的"也要从那时候看起 */
+const takenAt = new WeakMap();
+function snapshot(root) {
+  const at = Date.now();
+  const snap = snapshotWorkspace(root);
+  takenAt.set(snap, at);
+  return snap;
+}
 
 /**
  * @param {object} p
@@ -21,17 +30,37 @@ const list = (value) => (Array.isArray(value) ? value : []);
  * @param {string} p.roomId
  * @param {boolean} p.isManaged
  * @param {string|null} p.workDir worktree 子任务自己的工作目录
+ * @param {string} p.lane 泳道键
+ * @param {object|null} [p.parentWrites] 同步派活的那一轮：这一轮写的文件也算它的
  */
-export function openTurnFiles({ runner, entry, roomId, isManaged, workDir }) {
+export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane, parentWrites = null }) {
   const root = isManaged && workDir ? workDir : runner.config.workspace;
   const save = isManaged && runner.store.memory ? null : turnAttachmentSaver(isManaged, root, roomId, runner);
+  const writes = openWrites(runner, { root, lane, parent: parentWrites });
+  entry.writes = writes.turn;
+  const opened = Date.now();
   let beforeImages = null;
+  /** 开跑前到现在，别人动过手吗；没有是 null */
+  const others = () => writes.judge(takenAt.get(files.before) ?? opened);
 
   const files = {
     /** 开跑前的快照；没拍（关了变更监视）是 null */
     before: null,
     /** 收尾时的快照，也是下一段的基线；`changes()` 跑过才有 */
     after: null,
+
+    /** 订阅这一轮的会话事件，顺带记下什么时候在写文件。返回退订函数 */
+    watch(onEvent) {
+      const off = entry.session.subscribe((event) => {
+        writes.note(event);
+        onEvent(event);
+      });
+      return () => {
+        off?.();
+        writes.close();
+        entry.writes = null;
+      };
+    },
 
     /**
      * 开跑前拍基线。
@@ -42,15 +71,18 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir }) {
     start(inherited) {
       beforeImages = save && runner.config.autoAttachImages ? snapshotImages(root) : null;
       const watch = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
-      files.before = (isManaged && workDir ? null : inherited) ?? (watch ? snapshotWorkspace(root) : null);
+      files.before = (isManaged && workDir ? null : inherited) ?? (watch ? snapshot(root) : null);
     },
 
     /** 这一段改了哪些文件（没有就是 null） */
     changes() {
       if (!files.before) return null;
       try {
-        files.after = snapshotWorkspace(root);
-        const diff = diffSnapshots(files.before, files.after);
+        files.after = snapshot(root);
+        const who = others();
+        const diff = diffSnapshots(files.before, files.after, {
+          whose: who && ((rel, info) => (who.wrote(rel) ? 'mine' : who.whose(rel, info))),
+        });
         return diff.total ? summarizeChanges(diff) : null;
       } catch {
         return null;
@@ -66,10 +98,18 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir }) {
     collect(borrowed) {
       // ★ 这一轮已经用 send_image 手动发过的文件不再自动带（Mac 实机 UX-2）
       const sentFiles = entry?.sentFiles instanceof Set ? entry.sentFiles : null;
+      const who = others();
+      const left = new Set();
+      const whose = who && ((rel, info) => {
+        const owner = who.whose(rel, info);
+        if (owner === 'theirs') left.add(rel);
+        return owner;
+      });
       const images = beforeImages
         ? collectNewImages(root, beforeImages, {
             save,
             excludePaths: sentFiles,
+            whose,
             onError: (err) => log('自动附图失败：', err?.message || err),
           })
         : [];
@@ -84,10 +124,13 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir }) {
         //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
         try {
           produced.push(...collectDedupedArtifacts({ root, before: files.before,
-            excludePaths: sentFiles, roomMessages,
+            excludePaths: sentFiles, roomMessages, whose,
             save, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
         } catch (err) { log('自动带产物失败：', err?.message || err); }
       }
+
+      // 留个底：用户说"东西没发过来"时，日志里要查得到
+      if (left.size) log(`收尾时没带上别人写的 ${left.size} 个文件：`, [...left].slice(0, 5).join('、'));
 
       // ★ 借来的附件（同步/异步派活、汇总轮）在工作区外，收尾扫描看不到：
       //   并进回复气泡，并按 id/sha256 去重 —— 共享工作区里的那份两边都有，

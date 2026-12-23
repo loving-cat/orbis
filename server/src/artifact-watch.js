@@ -46,7 +46,7 @@ export function collectArtifacts(root, before, opts = {}) {
 
   let diff;
   try {
-    diff = diffSnapshots(before, opts.after ?? snapshotWorkspace(root));
+    diff = diffSnapshots(before, opts.after ?? snapshotWorkspace(root), { whose: opts.whose });
   } catch {
     return [];
   }
@@ -71,12 +71,15 @@ export function collectArtifacts(root, before, opts = {}) {
   for (const f of candidates) {
     const abs = path.join(root, ...f.path.split('/'));
     try {
-      withTime.push({ file: abs, rel: f.path, size: f.size, mtime: fs.statSync(abs).mtimeMs });
+      const { mtimeMs: mtime, ctimeMs: ctime } = fs.statSync(abs);
+      const unsure = opts.whose?.(f.path, { mtime, ctime }) === 'unsure';
+      withTime.push({ file: abs, rel: f.path, size: f.size, mtime, unsure });
     } catch {
       // 刚被删了 / 没权限：跳过
     }
   }
-  withTime.sort((a, b) => b.mtime - a.mtime);
+  // ★ 说不清是谁写的排最后：名额不够时不能挤掉确定是自己的
+  withTime.sort((a, b) => a.unsure - b.unsure || b.mtime - a.mtime);
 
   const out = [];
   let total = 0;
@@ -115,6 +118,7 @@ function sha256Of(file) {
  * @param {string} p.root 工作目录
  * @param {Map} p.before 跑之前的工作目录快照
  * @param {Set<string>|null} [p.excludePaths] 这一轮手动发过的文件
+ * @param {(path:string, info:object)=>string} [p.whose] 谁写的（见 runner/write-log.js）
  * @param {Array<object>} [p.roomMessages] 房间消息（用来建已有附件索引）
  * @param {(file:string, opts:object)=>object} p.save 保存函数（通常是 saveFromPath）
  * @param {(err:Error, rel?:string)=>void} [p.onError]
@@ -125,12 +129,13 @@ export function collectDedupedArtifacts({
   before,
   after = null,
   excludePaths = null,
+  whose = null,
   roomMessages = [],
   save,
   onError = null,
 } = {}) {
   if (typeof save !== 'function') return [];
-  const items = collectArtifacts(root, before, { excludePaths, after });
+  const items = collectArtifacts(root, before, { excludePaths, whose, after });
   if (!items.length) return [];
 
   const index = buildRoomArtifactIndex(roomMessages);

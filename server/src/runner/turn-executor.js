@@ -76,7 +76,7 @@ async function runWithLease(
   {
     timeoutMs = runner.config.runTimeoutMs,
     modelIdleMs = undefined, modelOverride = null, cloneId = null, // 阈值 / 临时模型（§4.2 d）/ 分身槽位
-    workDir = null, beforeFilesSnapshot = null, // C4：worktree 子任务的工作目录（null = config.workspace）
+    workDir = null, beforeFilesSnapshot = null, parentWrites = null, // C4：worktree 子任务的工作目录（null = config.workspace）
     meta = null,
     skipUserMessage = false,
     attachments = [],
@@ -646,9 +646,9 @@ async function runWithLease(
     }
   };
 
-  unsubscribe = entry.session.subscribe(onEvent);
+  files = openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane: scopeKey, parentWrites });
+  unsubscribe = files.watch(onEvent);
   entry.unsubscribe = unsubscribe;
-  files = openTurnFiles({ runner, entry, roomId, isManaged, workDir });
 
   timeoutHandle = null;
   /** 这一轮收尾后要不要自动接着跑下一段（非受管私聊在 finally 里排续段） */

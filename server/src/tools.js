@@ -1237,7 +1237,7 @@ export function buildCommonTools({
             roomId: dm.id,
             botId: target.id,
             prompt,
-            timeoutMs: 120_000,
+            timeoutMs: 120_000, parentWrites: turnEntry()?.writes,
             meta: {
               via: 'reply_bot',
               from: botId,

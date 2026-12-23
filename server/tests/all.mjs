@@ -208,6 +208,8 @@ const TESTS = [
   'grant-reconcile',
   'delegated-delivery',
   'delegated-isolation',
+  'write-log',
+  'shared-workspace',
   'room-activity',
   'preferences',
   'grant-generation',
