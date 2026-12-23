@@ -172,10 +172,11 @@ test('★ 分身并发插话：liveDraft 按 liveMsgId 精确匹配，绝不把�
   assert.equal(msgOther.status, 'done');
 });
 
-test('★ 打断保留正文：另外两条路径（abortReplace / 收尾 catch）也守住了', () => {
-  const dl = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'duplex-lane.js'), 'utf8');
-  assert.match(dl, /interrupted: true/, 'abortReplace 要把已吐正文保住并标 interrupted');
-  assert.match(dl, /entry\.liveDraft/, '要从 liveDraft 取最后未落库的那截');
+test('★ 打断保留正文：另外两条路径（叫停 / 收尾 catch）也守住了', () => {
+  // 叫停和插话打断共用 stream-bubbles 的一份收气泡逻辑；叫停本身见 stop-work.mjs 的行为用例。
+  const dl = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'stream-bubbles.js'), 'utf8');
+  assert.match(dl, /interrupted: true/, '叫停要把已吐正文保住并标 interrupted');
+  assert.match(dl, /lane\?\.liveDraft/, '要从 liveDraft 取最后未落库的那截');
   // 收尾 catch 已整体搬到 runner/turn-failure.js（纯搬迁），守门跟着搬。
   const te = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runner', 'turn-failure.js'), 'utf8');
   assert.match(te, /const preserved =/, '收尾 catch 要认已保留的正文');
@@ -183,7 +184,8 @@ test('★ 打断保留正文：另外两条路径（abortReplace / 收尾 catch�
 });
 
 test('★ 旁路 Talk：上游 AbortError 必须标 error（不能当用户取消整条藏掉）', () => {
-  const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'duplex-lane.js');
+  // 旁路执行已整体搬到 runner/talk-lane.js（纯搬迁），守门跟着搬。
+  const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'talk-lane.js');
   const text = fs.readFileSync(file, 'utf8');
   // cancelled 只能来自"真的被打断"
   assert.equal(

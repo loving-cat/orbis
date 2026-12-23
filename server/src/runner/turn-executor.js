@@ -15,22 +15,19 @@ import { confirmGroupAmends, finishGroupAmends, prepareManagedAmends } from './g
 import { extractContinuation, shouldContinueAfterSlice, wantsAskFirst, wrapUpPrompt } from '../turn-continuation.js';
 import { stripPassMarkers, hasPassMarker } from '../pass-marker.js';
 import { scheduleRunSettled } from './run-settled.js';
-import { readBrandEnv } from '../brand.js';
 import { readForModel } from '../attachments.js';
-import { turnAttachmentSaver } from './claimed-artifacts.js';
 import { createAbortRace, withTimeout } from '../session-refresh.js';
-import { mergeBorrowedAttachments } from './sent-attachments.js';
 import { RunUsage, RunTiming } from '../run-stats.js';
 import { providerLeaseScope } from '../provider-updates.js';
 import {
   assistantFailure, fallbackModels, modelFailure, recoverModelReply,
 } from '../model-reply.js';
 import { claimOrderTarget } from './stream-order.js';
-import { collectNewImages, snapshotImages } from '../image-watch.js';
-import { snapshotWorkspace, diffSnapshots, summarizeChanges } from '../change-watch.js';
-import { collectDedupedArtifacts } from '../artifact-watch.js';
+import { recordDelivery, releaseDelivery, trackTurnBubble } from '../delegated-delivery.js';
+import { openTurnFiles } from './turn-artifacts.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
-import { createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
+import { openTurnInputs, queueTurnInput, finishTurnInputs } from './turn-input-queue.js';
+import { trackTurnStart, createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
 import { createReportCollector } from '../tasks/task-report.js';
 import { STOP } from '../tasks/task-contract.js';
 import { autonomyByDefault } from '../tasks/task-autonomy.js';
@@ -41,7 +38,7 @@ import {
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { artifactPathsOf, createLessonSplicer, createSkillSplicer } from './turn-injection.js';
-import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
+import { emitContext, summarizeArgs, textOf, throttle, finishWorkTyping } from './runner-utils.js';
 import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { isDelegatingLead } from '../role-tools.js';
@@ -81,17 +78,15 @@ async function runWithLease(
   {
     timeoutMs = runner.config.runTimeoutMs,
     modelIdleMs = undefined, modelOverride = null, cloneId = null, // 阈值 / 临时模型（§4.2 d）/ 分身槽位
-    workDir = null, beforeFilesSnapshot = null, // C4：worktree 子任务的工作目录（null = config.workspace）
-    meta = null,
-    skipUserMessage = false,
+    workDir = null, beforeFilesSnapshot = null, parentWrites = null, // C4：worktree 子任务的工作目录（null = config.workspace）
+    meta = null, delegation = null, skipUserMessage = false,
     attachments = [],
     /**
      * 外部借来的附件（汇总轮把各部门交回的图借过来）。
      * 与收尾扫描的产物按 id/sha256 去重后一起挂本轮回复气泡。
      */
     borrowedAttachments = [],
-    groupTurn = false,
-    groupPeerTurn = false,
+    groupTurn = false, groupPeerTurn = false,
     groupClosing = false,
     retryManaged = false,
     taskRunId = newId('run_'),
@@ -203,15 +198,21 @@ async function runWithLease(
     }, {});
   }
 
-  let entry;
-  let collectedArtifacts = [];
+  let entry, collectedArtifacts = [];
   // worktree 独占临时泳道，避免编码任务写进主持久化会话。
   const effectiveCloneId = cloneId || (workDir ? (managed.context?.taskRunId || taskRunId) : null);
+  const scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
+  const start = trackTurnStart(runner, managed, { key: scopeKey, roomId, botId, cloneId: effectiveCloneId });
+  const stopped = () => withAttempt({ ok: false, code: 'ALREADY_CANCELLED', text: '', ms: Date.now() - started,
+    error: '已终止', messageId: '' }, { cancelled: true });
   try {
     entry = await runner.ensureSession(roomId, botId, (modelOverride || effectiveCloneId || workDir)
       ? { modelOverride, cloneId: effectiveCloneId, workDir, persist: false }
       : {});
   } catch (err) {
+    const cancelledDuringBuild = start.stopped();
+    start.release();
+    if (cancelledDuringBuild) return stopped();
     if (runner.taskSignal?.aborted) return { ok: false, stop: STOP.cancelled };
     if (err?.code === 'SESSION_BUSY') {
       return withAttempt({
@@ -232,49 +233,35 @@ async function runWithLease(
   }
 
   // 取得会话后连初始化异常也要归还 busy 和槽位。
-  let scopeKey = '';
-  let managedCancelTask = null;
+  if (start.stopped()) {
+    start.release();
+    entry.busy = false;
+    if (effectiveCloneId || modelOverride) await releaseTurnLane(runner, { roomId, botId, cloneId: effectiveCloneId, modelOverride });
+    return stopped();
+  }
+  start.attach(entry);
   let turnController = null;
   let cancelled = () => runner.aborting.has(roomId);
   let bot = entry.bot;
-  let botMsg;
-  let draft = null;
+  let botMsg, draft = null;
   let leadDispatch = null;
-  let usage = null;
-  let meter = null;
-  let timing = null;
+  let usage = null, meter = null, timing = null;
   let responseFailure = null;
-  let steps = [];
+  let steps = [], stepCapHit = false, toolCalls = 0;
   let claimOrder = () => {};
-  let stepCapHit = false;
-  let toolCalls = 0;
   let unsubscribe = null;
-  let beforeFiles = null;
-  let afterFiles = null;
-  let changes = () => null;
+  let files = null;
   let timeoutHandle = null;
-  let continuationPlan = null;
-  let nextBeforeFiles = null;
+  let continuationPlan = null, nextBeforeFiles = null;
   let deliveryEpochAtStart = 0;
-  let idle = null;
-  let sdkWatch = null;
-  let abortRace = null;
+  let idle = null, sdkWatch = null;
+  let abortRace = null, runPromise = null;
   try {
-    // ★ 泳道键：主会话 / #fb / #clone_<id> / #clone_<id>#fb —— 分身 A/B 的报告互不覆盖
-  scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
   const scopeReady = runner.activateReportScope(scopeKey, reports);
   if (!scopeReady && isManaged) {
     // 只有受管轮真的需要报告通道；非受管普通轮没人订阅，这条日志只会刷屏。
     log('报告通道未能激活，本轮不接受阶段报告：', scopeKey);
   }
-  managedCancelTask = managed.kind === 'managed' ? (managed.context?.taskRunId ?? null) : null;
-  if (managedCancelTask) {
-    runner.managedInflight.set(managedCancelTask, {
-      key: scopeKey, botId, roomId, cloneId: effectiveCloneId,
-      session: entry?.session ?? null, attemptId: managed.context?.attemptId ?? null,
-    });
-  }
-
   if (managed.kind === MANAGED.managed) {
     const ctx = managed.context;
     entry.managedContext = {
@@ -316,14 +303,9 @@ async function runWithLease(
 
   try {
     botMsg = runner.store.appendMessage({
-      roomId,
-      authorType: 'bot',
-      authorId: bot.id,
-      authorName: bot.name,
-      authorEmoji: bot.emoji,
-      text: '',
-      status: 'streaming',
-      meta,
+      roomId, authorType: 'bot', authorId: bot.id,
+      authorName: bot.name, authorEmoji: bot.emoji,
+      text: '', status: 'streaming', meta,
     });
   } catch (err) {
     try { runner.releaseReportScope(scopeKey, reports); } catch {}
@@ -331,9 +313,7 @@ async function runWithLease(
     try { entry.busy = false; } catch {}
     try { entry.slotTicket?.release?.(); } catch {}
     try { entry.slotTicket = null; } catch {}
-    if (managedCancelTask) {
-      try { runner.managedInflight.delete(managedCancelTask); } catch {}
-    }
+    start.release();
     log('建消息失败，已归还执行权：', roomId, botId, err?.message || err);
     return withAttempt({
       ok: false, code: 'MESSAGE_WRITE_FAILED', text: '', ms: Date.now() - started,
@@ -341,6 +321,7 @@ async function runWithLease(
     }, {});
   }
   entry.liveMsgId = botMsg.id;
+  trackTurnBubble(entry, delegation, botMsg);
   // ★ 聚合键在轮次开始时钉死，换条也不改（否则派活与封口 key 对不上，批次永远不收敛）
   entry.originTurnKey = `msg:${botMsg.id}`;
   if (room.kind === 'group') entry.amendPhase = 'preparing';
@@ -355,7 +336,7 @@ async function runWithLease(
   leadDispatch = createLeadDispatchGuard({
     enabled: groupTurn && !isManaged && isDelegatingLead(room, bot),
     hasPeerMention: (text) => peerTargets(text).length > 0,
-    steer: (text) => { if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') void Promise.resolve(entry.session.steer(text)).catch(() => {}); },
+    steer: (text) => { if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') void queueTurnInput(entry, 'steer', text).catch(() => {}); },
     abort: () => { entry.session.abort().catch(() => {}); },
     log, botName: bot.name,
   });
@@ -372,6 +353,7 @@ async function runWithLease(
   entry.liveSteps = steps;
   entry.liveDraft = () => draft.interruptText();
   entry.turnAmends = [];
+  const turnInputs = openTurnInputs(entry);
   /**
    * 插话换条（P0-2 情形 B），**只能在消息轮次边界调用**。
    *
@@ -395,7 +377,10 @@ async function runWithLease(
         steps.length = 0;
       },
     });
-    if (next) botMsg = next;
+    if (next) {
+      botMsg = next;
+      trackTurnBubble(entry, delegation, next);
+    }
   };
 
   /**
@@ -653,20 +638,9 @@ async function runWithLease(
     }
   };
 
-  unsubscribe = entry.session.subscribe(onEvent);
+  files = openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane: scopeKey, parentWrites });
+  unsubscribe = files.watch(onEvent);
   entry.unsubscribe = unsubscribe;
-  const fileRoot = isManaged && workDir ? workDir : runner.config.workspace;
-  const save = isManaged && runner.store.memory ? null : turnAttachmentSaver(isManaged, fileRoot, roomId, runner);
-  changes = () => {
-    if (!beforeFiles) return null;
-    try {
-      afterFiles = snapshotWorkspace(fileRoot); // 这一段结束时的快照也是下一段的基线
-      const diff = diffSnapshots(beforeFiles, afterFiles);
-      return diff.total ? summarizeChanges(diff) : null;
-    } catch {
-      return null;
-    }
-  };
 
   timeoutHandle = null;
   /** 这一轮收尾后要不要自动接着跑下一段（非受管私聊在 finally 里排续段） */
@@ -687,11 +661,7 @@ async function runWithLease(
       const img = readForModel(id);
       if (img) images.push(img);
     }
-    const beforeImages = save && runner.config.autoAttachImages ? snapshotImages(fileRoot) : null;
-    const watchChanges = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
-    // ★ 续段沿用上一段开跑前的快照（执行器回传 beforeFiles）：每段从零算，
-    //   「改了 0 个文件」会被推进器当成卡住。
-    beforeFiles = (isManaged && workDir ? null : beforeFilesSnapshot) ?? (watchChanges ? snapshotWorkspace(fileRoot) : null);
+    files.start(beforeFilesSnapshot);
     checkCancelled();
 
     const remainingMs = deadline ? Math.max(1, deadline - Date.now()) : 0;
@@ -799,7 +769,8 @@ async function runWithLease(
         nudge: (text) => runner.providerUpdates.withLease(() => entry.session.prompt(text), providerScope),
       });
     };
-    const runPromise = runWithGuard().finally(() => {
+    runPromise = runWithGuard().finally(() => {
+      turnInputs.closing = true;
       runFinished = true;
       if (entry.turnController === turnController && entry.amendPhase) entry.amendPhase = 'exiting';
     });
@@ -952,37 +923,8 @@ async function runWithLease(
     if (lengthNotice && !emptyRecovered) finalText = `${finalText}${LENGTH_NOTICE}`.trim();
     checkCancelled();
 
-    // ★ 这一轮已经用 send_image 手动发过的文件不再自动带（Mac 实机 UX-2）
-    const sentFiles = entry?.sentFiles instanceof Set ? entry.sentFiles : null;
-    const produced = beforeImages
-      ? collectNewImages(fileRoot, beforeImages, {
-          save,
-          excludePaths: sentFiles,
-          onError: (err) => log('自动附图失败：', err?.message || err),
-        })
-      : [];
-
-    if (save && runner.config.autoAttachArtifacts !== false && beforeFiles) {
-      // ★ 去重与覆盖：内容没变就不再挂第二份，改了用新的覆盖旧的
-      //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
-      try {
-        produced.push(...collectDedupedArtifacts({ root: fileRoot, before: beforeFiles,
-          excludePaths: sentFiles, roomMessages: runner.store.listMessages(roomId, { limit: 200 }),
-          save, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
-      } catch (err) { log('自动带产物失败：', err?.message || err); }
-    }
-
-    // ★ 借来的附件（同步/异步派活、汇总轮）在工作区外，收尾扫描看不到：
-    //   并进回复气泡，并按 id/sha256 去重 —— 共享工作区里的那份两边都有，
-    //   不去重就是一条气泡挂两张一样的图。
-    const replyAttachments = mergeBorrowedAttachments(produced, [
-      ...(Array.isArray(borrowedAttachments) ? borrowedAttachments : []),
-      ...(Array.isArray(entry?.borrowedAttachments) ? entry.borrowedAttachments : []),
-    ]);
-
-    // 交付记录（任务回执 / SDK artifacts）要包含手动 send_image 的那几张：
-    // 它们确实交付了，只是不该在聊天里再出现一次。
-    collectedArtifacts = [...replyAttachments, ...(Array.isArray(entry?.sentMetas) ? entry.sentMetas : [])];
+    const { reply: replyAttachments, all: everything } = files.collect(borrowedAttachments);
+    collectedArtifacts = everything;
 
     // ★ 没有正文、只产出了附件（例如只跑了一个工具就结束）：同样要落位。
     //   否则这条"只有图/文件"的气泡会插在正在流式的 bot 上面（P2-2）。
@@ -1062,7 +1004,7 @@ async function runWithLease(
     if (continueWanted) continuationPlan = { reason: stepCapHit ? 'steps' : sliceReason };
 
     settleRunningSteps(steps, '本轮结束，这一步没有返回结果');
-    const changed = changes();
+    const changed = files.changes();
     const hasLead = Boolean(room?.leadBotId);
     const isLead = Boolean(hasLead && bot.id === room.leadBotId);
     turnGroupInternal = isGroupInternalReply({
@@ -1074,7 +1016,7 @@ async function runWithLease(
       store: runner.store, bus: runner.bus, roomId, botId, msgId: botMsg.id, groupTurn,
       continuing, artifacts: replyAttachments.length, hasVisibleText, steps, usage, attachments: replyAttachments,
       text: continuing || !stepCapHit ? finalText : `${finalText}\n\n_（已达到本轮步数上限，回复「继续」可接着做）_`,
-      claimOrder: finalText ? claimOrder : null, beforeFiles, afterFiles, continuationPlan,
+      claimOrder: finalText ? claimOrder : null, beforeFiles: files.before, afterFiles: files.after, continuationPlan,
       meta: {
         ...(botMsg.meta ?? {}),
         ...(changed ? { changed } : {}),
@@ -1085,6 +1027,8 @@ async function runWithLease(
         ...(groupTurn && groupClosing ? { groupClosing: true } : {}),
       },
     });
+    // 历史已裁掉这条气泡时，自动附件仍属于实际执行的这一单。
+    if (!settled.bubble.msg && replyAttachments.length) recordDelivery(delegation, { ...botMsg, attachments: replyAttachments });
     nextBeforeFiles = settled.nextBeforeFiles;
     runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
       taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride, ...(sliceEnding ? { kind: 'slice' } : {}),
@@ -1102,17 +1046,17 @@ async function runWithLease(
     });
   } catch (err) {
     if (runner.taskSignal?.aborted) return { ok: false, stop: STOP.cancelled };
-    // 失败收尾整体搬到 ./turn-failure.js（纯搬迁，行为零变化）：这里只装上下文、接回三个被写的变量。
     const handled = handleTurnFailure(err, {
       runner, roomId, botId, bot, groupTurn, botMsg, draft, timedOut, idle, entry,
       turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
-      toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles, afterFiles,
+      toolCalls, isManaged, autoContinueOn, leadDispatch, claimOrder, beforeFiles: files?.before ?? null, afterFiles: files?.after ?? null,
       collectedArtifacts, taskRunId, attemptIndex, modelOverride, retryManaged,
       // ★ 按值传会把 changes() 之前的旧值（null）固定下来：用 getter 读实时绑定
-      getAfterFiles: () => afterFiles,
+      getAfterFiles: () => files?.after ?? null,
       hardCapToolStreak: Number(meta?.hardCapToolStreak ?? 0),
-      continuationPlan, nextBeforeFiles, withAttempt, changes,
+      continuationPlan, nextBeforeFiles, withAttempt, changes: () => files?.changes() ?? null,
     });
+    if (handled.failureBubble) botMsg = handled.failureBubble;
     continuationPlan = handled.continuationPlan;
     nextBeforeFiles = handled.nextBeforeFiles;
     turnSucceeded = handled.turnSucceeded;
@@ -1122,6 +1066,10 @@ async function runWithLease(
     // 定时器回调可能还挂着：标记结束，回调里一律不再动会话（不再 steer / abort）
     runFinished = true;
     if (entry.amendPhase) finishGroupAmends(entry, runner, scopeKey);
+    unsubscribe?.();
+    // 硬截止先按时间上限结算。等旧 SDK 退出再续，超出中止宽限则换会话。
+    if (timedOut) await Promise.race([runPromise, abortRace.promise]).catch(() => {});
+    finishTurnInputs(runner, roomId, entry);
     abortRace?.cancel?.();
     idle?.stop?.();
     if (effectiveCloneId || modelOverride) {
@@ -1130,15 +1078,9 @@ async function runWithLease(
     runner.releaseReportScope(scopeKey, reports);
     if (entry) entry.managedContext = null;
     if (timeoutHandle) clearTimeout(timeoutHandle);
-    unsubscribe?.();
     entry.unsubscribe = null;
     entry.busy = false;
-    if (managedCancelTask) {
-      const current = runner.managedInflight.get(managedCancelTask);
-      if (!current || current.attemptId === (managed.context?.attemptId ?? null)) {
-        runner.managedInflight.delete(managedCancelTask);
-      }
-    }
+    start.release();
     // ★ 先**取出**本轮聚合键再清理（顺序反了就永远是空串 —— 封口变死代码，
     //   所有直派批次都会永久卡在 dispatchOpen=true）。
     const originTurnKey = entry.originTurnKey || '';
@@ -1161,7 +1103,7 @@ async function runWithLease(
     // ★ 非受管私聊到点让出 → 自动续段（群聊由编排器排队、受管由推进器按「让出」续跑）
     if (continuationPlan && !groupTurn && !isManaged) {
       scheduleDmContinuation(runner, roomId, botId, {
-        epoch: deliveryEpochAtStart,
+        epoch: deliveryEpochAtStart, delegation, parentWrites,
         n: Number(meta?.continuation ?? 0) + 1,
         reason: continuationPlan.reason,
         beforeFilesSnapshot: nextBeforeFiles,
@@ -1175,6 +1117,7 @@ async function runWithLease(
       setTimeout(() => { if (!runner.taskSignal?.aborted) void runner.drainChiefSummaries?.().catch?.(() => {}); }, 0);
     }
     entry.turnController = null;
+    releaseDelivery(runner.store, roomId, entry);
     entry.liveMsgId = null;
     entry.startedAt = null;
     entry.toolsRunning = 0;
@@ -1191,7 +1134,7 @@ async function runWithLease(
     entry.borrowedAttachments = null;
     entry.slotTicket?.release?.();
     entry.slotTicket = null;
-    runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: false, lane: 'work', msgId: botMsg?.id ?? null });
+    finishWorkTyping(runner, roomId, bot.id, botMsg?.id);
     emitContext(roomId, bot.id, entry.session, runner.bus);
     // SIM-Lite：本轮注入过经验才做一次独立评估（win/fail 的唯一合法来源之一）。
     // 先把快照摘走再交给后台：`drainRequestQueue` 会立刻起下一轮，

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（357 个文件）
+### 服务端 `server/src`（370 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -58,6 +58,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/decision-credentials.js` | (无文件头说明) |
 | `server/src/decision-router.js` | 快速决策路由框架 |
 | `server/src/delegated-delivery.js` | 派活的**交付落点**（规格之外，产品决定 2026-11-16） |
+| `server/src/delegated-run.js` | 把一件事派给另一个 Bot：在它的私聊里跑一次，忙就排队，跑成了把结果交还给派活人 |
 | `server/src/department-preview.js` | 部门模板预览（纯逻辑）：**开之前先看清会开出来什么样** |
 | `server/src/desktop-helper-mac.js` | macOS 桌面助手客户端：常驻 NDJSON 进程（对齐 Windows 阶段 B） |
 | `server/src/desktop-helper-win.js` | Windows 桌面助手客户端（阶段 A：单次进程） |
@@ -226,35 +227,44 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/room-activity.js` | 房间侧栏使用聊天顺序选预览，使用实际创建时间排活动 |
 | `server/src/run-slots.js` | 全局**运行槽位**（纯逻辑，无副作用）：限制同时开跑的 agent 轮次数量 |
 | `server/src/run-stats.js` | 运行统计：已报告用量、请求恢复次数及有界日汇总 |
+| `server/src/runner/ask-cards.js` | 用户这句话在回答哪张询问卡 |
 | `server/src/runner/bystander-catchup.js` | 旁观成员回归补课：没被叫到的成员游标在轮末会被推进，回来时按内存缺口补一次无模型摘要 |
 | `server/src/runner/chief-summary-runner.js` | 主控总汇总的**执行**薄层（Stage 2） |
 | `server/src/runner/claimed-artifacts.js` | 受管任务申请完成时，只把本次工作目录中实际存在的点名文件登记为交付证据 |
-| `server/src/runner/duplex-lane.js` | 全双工双轨旁路与消息入口分流子模块 |
+| `server/src/runner/duplex-lane.js` | 消息入口：统一发信分流（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答），连发合并（`deliverMerged`） |
 | `server/src/runner/group-amend.js` | 群聊补充只投递给一个确定的执行轮 |
 | `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
 | `server/src/runner/group-orchestrator.js` | 群组（部门）多智能体并发轮次编排子模块 |
 | `server/src/runner/group-retry.js` | 群聊上游故障的**分钟级延时续派**（T4.1） |
 | `server/src/runner/idle-compaction.js` | 后台压缩：房间真正安静下来之后，在空闲时把超过预算的会话压回预算以内 |
+| `server/src/runner/live-view.js` | 旁路看到的工作台：开口前才看，答完再核对一次 |
 | `server/src/runner/managed-once.js` | 受管任务在部门群里的「单次执行」：只跑受管上下文指定的那一个 Bot |
 | `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
 | `server/src/runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d / §11·3） |
 | `server/src/runner/model-idle.js` | 「等模型」的两种可见性（SPEC-PERF-V1 §4.2 b / §4.2 c） |
+| `server/src/runner/round-queue.js` | 群轮的房间级串行：锁、等待队列、排空、打断 |
 | `server/src/runner/run-settled.js` | `run.settled` 终态事件（路线图 §4 T2.4，对齐 pi 的 `agent_settled`） |
 | `server/src/runner/runner-utils.js` | 运行器共享常量与无状态工具函数 |
-| `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」去重表（Mac 实机 UX-2） |
+| `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」：主动发图与去重表（Mac 实机 UX-2） |
 | `server/src/runner/session-injection.js` | T2.3 注入点的归一化（纯逻辑，不读盘、不建实例） |
 | `server/src/runner/session-keys.js` | 会话键的构造和解析集中在一个无状态模块，避免会话释放和运行器工具互相导入 |
 | `server/src/runner/session-lanes.js` | 会话泳道的释放和退订 |
+| `server/src/runner/stop-work.js` | 「停」只走这一条路：停止按钮、HTTP、WS、聊天里说「停」 |
 | `server/src/runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出的自包含部分） |
 | `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
+| `server/src/runner/talk-lane.js` | 旁路问答（Talk）：工作在跑时，另开一条只读会话回答用户，不碰工作会话 |
 | `server/src/runner/task-bridge.js` | 任务上下文、请求作用域、阶段报告核验与看门狗升级桥接 |
+| `server/src/runner/task-notes.js` | 用户对正在跑的任务补充的要求，记到任务自己身上 |
+| `server/src/runner/turn-artifacts.js` | 一轮执行里跟文件打交道的部分：开跑前拍基线，收尾时算改了什么、收要带给用户的附件 |
 | `server/src/runner/turn-attempt.js` | 一轮执行的「受管尝试」适配层：把执行结果翻译成推进器认识的 attempt 事件 |
 | `server/src/runner/turn-draft.js` | 单轮回复草稿状态机（纯逻辑，无 IO）： |
 | `server/src/runner/turn-executor.js` | 单 Bot 单轮会话执行循环子模块 |
 | `server/src/runner/turn-failure.js` | 单轮失败收尾子模块（纯搬迁自 turn-executor.js 的 catch 块，行为零变化） |
 | `server/src/runner/turn-injection.js` | 单轮提示词的两类「按需注入」：技能库（skills）与经验库（lessons） |
+| `server/src/runner/turn-input-queue.js` | SDK 会复用同一条会话 |
 | `server/src/runner/turn-length-recovery.js` | 「被模型长度上限截断」的抢救（从 `turn-executor.js` 抽出的接线级逻辑） |
 | `server/src/runner/turn-slicing.js` | 长任务的分段与续跑（单轮执行的「时间片」机制） |
+| `server/src/runner/write-log.js` | 谁在什么时候动过工作目录 |
 | `server/src/sandbox-win.js` | Windows 沙箱：Node 侧对 `orbis-sandbox.exe` 的封装 |
 | `server/src/sandbox.js` | 挂了 MCP 的 bot，shell 类工具要跑在沙箱里 |
 | `server/src/sandboxed-shell.js` | 挂了 MCP 的 bot：把 pi 自带的 bash / powershell 换成沙箱版 |
@@ -291,6 +301,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
 | `server/src/state-guard.js` | state.json 的读写关口：只有数据目录真的是空的，才允许新建一份空白数据 |
 | `server/src/state-recovery.js` | 启动前的关口：数据还不能用时停在这里，只说明原因，不碰任何持久化状态 |
+| `server/src/stop-intent.js` | 听懂「停」：把一句话判成 停下 / 取消 / 重来 / 换成别的，或者都不是（纯逻辑、零 IO、不读时钟） |
 | `server/src/storage-housekeeping.js` | 运行数据的**执行**层：真正删文件（路线图之外的运维需求） |
 | `server/src/storage-retention.js` | 运行数据的保留策略（**纯逻辑**，零 IO |
 | `server/src/store.js` | 内存态 + 落盘持久化 |
@@ -369,6 +380,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/version.js` | 服务端版本：唯一来源是 package.json |
 | `server/src/watchdog.js` | 心跳看门狗：让"我还活着"这件事可观测，让"卡死了"这件事被发现 |
 | `server/src/web.js` | 联网：搜索 + 抓网页 |
+| `server/src/work-intent.js` | 听懂正忙时的一句话：在问什么、有没有提要求、还是只是一句反应（纯逻辑、零 IO、不读时钟） |
+| `server/src/worktree-writes.js` | 跟踪 Git 把子任务文件写回主目录的过程 |
 | `server/src/ws-delta-coalescer.js` | WS 流式增量合并器（v2.1.4 手机端省流） |
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |

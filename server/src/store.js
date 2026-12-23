@@ -28,7 +28,7 @@ import { normalizeRules } from './shell-policy.js';
 import * as preferencesDomain from './preferences.js';
 import { sanitizeMemoryText } from './memory-sanitize.js';
 import { memoryKeyFor } from './memory-persistence.js';
-import { roomActivity, roomsByActivity } from './room-activity.js';
+import { roomActivity, roomsByActivity, trimRoomMessages } from './room-activity.js';
 import { normalizeGroupChatMode } from './group-mode.js';
 import { redactChatSecrets } from './chat-redact.js';
 import { TaskRunStore } from './tasks/task-run-store.js';
@@ -613,7 +613,9 @@ export class Store {
 
   #loadRoomMessages(roomId) {
     const list = readJson(path.join(this.roomsDir, `${roomId}.json`), []);
-    return Array.isArray(list) ? list.slice(-this.config.maxMessagesPerRoom) : [];
+    if (!Array.isArray(list)) return [];
+    trimRoomMessages(list, this.config.maxMessagesPerRoom);
+    return list;
   }
 
   // 写失败保留 dirty，下次 saveNow 仍会重试。接单时必须把失败传给任务写入器。
@@ -3622,13 +3624,10 @@ export class Store {
     const reactions = normalizeReactionsMap(partial.reactions);
     if (Object.keys(reactions).length) msg.reactions = reactions;
     const list = this.messages.get(roomId);
-    // 插队：落在"正在写的那条"之前；没有正在写的就按普通追加
     const at = beforeStreaming ? insertionPoint(list) : list.length;
     const insertBefore = list[at]?.id ?? null;
     list.splice(at, 0, msg);
-    const excess = list.length - this.config.maxMessagesPerRoom;
-    const evicted = excess > 0 ? list.splice(0, excess) : null;
-    const evictedActivity = evicted?.some((m) => m && m.meta?.progress !== true);
+    const evictedActivity = trimRoomMessages(list, this.config.maxMessagesPerRoom);
     this.dirtyRooms.add(roomId);
     const room = this.state.rooms[roomId];
     let roomPreview;
@@ -3740,9 +3739,10 @@ export class Store {
    * 「待回复」。所以这里把所有未答卡一起标上同一个回答，
    * 返回**最新被更新的那张**（既有断言按“最近一次提问”的语义写）。
    *
+   * only：知道在回答哪张就只标那张（怎么认见 runner/ask-cards.js）。
    * @returns {object|null} 被更新的消息（最新一张）
    */
-  answerPendingAsk(roomId, answer, { silent = false } = {}) {
+  answerPendingAsk(roomId, answer, { silent = false, only = null } = {}) {
     const list = this.messages.get(roomId);
     if (!Array.isArray(list)) return null;
     const answered = String(answer ?? '').slice(0, 500);
@@ -3750,9 +3750,7 @@ export class Store {
     let newest = null;
     for (let i = list.length - 1; i >= 0; i--) {
       const msg = list[i];
-      if (msg?.kind !== 'ask') continue;
-      // 已答过的跳过，继续往前找
-      if (msg.meta?.answer != null) continue;
+      if (msg?.kind !== 'ask' || msg.meta?.answer != null || (only && msg.id !== only)) continue;
       const next = this.updateMessage(
         roomId,
         msg.id,

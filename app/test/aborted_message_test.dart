@@ -60,10 +60,14 @@ void main() {
     expect(RegExp(r'if \(msg\.isAborted\) return const SizedBox\.shrink\(\);').hasMatch(app), isFalse,
         reason: '裸判 isAborted 会把有正文的气泡也藏掉');
 
-    // v2.1.2：interruptRoundForUser 从编排器搬到了 group-dispatch（编排器行预算贴上限），
-    // 守的东西不变：用户插话打断时，已经吐出来的正文要保住并标 interrupted。
-    final dispatch = File('../server/src/runner/group-dispatch.js').readAsStringSync();
-    expect(dispatch.contains('interrupted: true'), isTrue, reason: 'interruptRoundForUser 要保住正文');
+    // v2.2：保住正文搬到了 stream-bubbles，叫停和用户插话打断共用这一处。守的东西不变：
+    // 已经吐出来的正文要保住并标 interrupted。
+    final bubbles = File('../server/src/runner/stream-bubbles.js').readAsStringSync();
+    expect(bubbles.contains('interrupted: true'), isTrue, reason: '被叫停的气泡要保住正文');
+    for (final caller in ['round-queue.js', 'stop-work.js']) {
+      final source = File('../server/src/runner/$caller').readAsStringSync();
+      expect(source.contains('settleStoppedBubbles(runner, roomId'), isTrue, reason: '$caller 要走这一处');
+    }
     final orch = File('../server/src/runner/group-orchestrator.js').readAsStringSync();
     expect(orch.contains('interruptRoundForUser'), isTrue, reason: '编排器仍要原样转出这个入口');
     // v2.1.4：收尾 catch 整体搬到 turn-failure.js（纯搬迁），守门跟着搬。

@@ -10,7 +10,7 @@
 import { log, newId } from '../util.js';
 import { STOP } from '../tasks/task-contract.js';
 import { composeGroupPrompt, departmentOf, isStrictlyAfter, transcriptFor } from '../group-prompt.js';
-import { decorateGroupPrompt, takeBystanderCatchup } from './bystander-catchup.js';
+import { decorateGroupPrompt, groupReadCursor, takeBystanderCatchup } from './bystander-catchup.js';
 import { sessionLaneKey } from './session-lanes.js';
 
 export async function runManagedOnce(runner, {
@@ -57,14 +57,8 @@ export async function runManagedOnce(runner, {
   // ★ 泳道键：分身走自己的会话与自己的 dispatching 槽位，
   //   主会话的 busy/中止判定不受分身影响，分身之间也互不阻塞。
   const key = sessionLaneKey({ roomId, botId, cloneId, modelOverride });
-  const managedTaskRun = managedContext?.taskRunId ?? null;
+  // 在建会话前由执行器按尝试登记。这里不重复登记，免得旧执行退出时删掉新尝试。
   runner.dispatching.add(key);
-  if (managedTaskRun) {
-    const entry = runner.sessions.get(key);
-    runner.managedInflight.set(managedTaskRun, {
-      key, botId, roomId, session: entry?.session ?? null, attemptId: managedContext?.attemptId ?? null,
-    });
-  }
   try {
     const res = await runner.run(roomId, botId, attachmentContext ? attachmentContext + '\n\n' + composed : composed, {
       groupTurn: true,
@@ -97,7 +91,6 @@ export async function runManagedOnce(runner, {
     };
   } finally {
     runner.dispatching.delete(key);
-    if (managedTaskRun) runner.managedInflight.delete(managedTaskRun);
   }
 }
 
@@ -106,6 +99,7 @@ export async function runManagedOnce(runner, {
  * 结束时把旁观者推到了最后），就不回拉，否则会把已读的消息再读一遍。
  */
 export function advanceCursorTo(store, roomId, botId, messageId) {
+  if (messageId) messageId = groupReadCursor(store, roomId, messageId);
   if (!messageId) return false;
   const current = store.seenCursor(roomId, botId);
   if (current === messageId) return false;

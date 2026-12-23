@@ -29,3 +29,21 @@ export function roomsByActivity(rooms, mainId, previewFor, summarize) {
     return a.value.id < b.value.id ? -1 : 1;
   }).map(({ value }) => value);
 }
+
+/**
+ * 房间记录按聊天顺序保留最近 limit 条，窗口之前尚未派送的用户消息也留到出队。
+ * 在原列表里压紧前缀，避免换掉其他调用方持有的数组。返回侧栏预览是否可能受影响。
+ */
+export function trimRoomMessages(list, limit) {
+  const excess = list.length - Math.max(1, Math.trunc(limit) || list.length);
+  if (excess <= 0) return false;
+  let kept = 0;
+  let activityRemoved = false;
+  for (let i = 0; i < excess; i++) {
+    const m = list[i];
+    if (m?.authorType === 'user' && m.meta?.waits === 'round') list[kept++] = m;
+    else if (m && m.meta?.progress !== true) activityRemoved = true;
+  }
+  list.splice(kept, excess - kept);
+  return activityRemoved;
+}

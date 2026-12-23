@@ -2,7 +2,7 @@
  * 群组（部门）多智能体并发轮次编排子模块。
  *
  * 收敛：
- *   1. 房间级串行锁与代数失效（`dispatchGroupRound` / `drainGroupRounds` / `interruptRoundForUser`）；
+ *   1. 房间级串行锁与代数失效（`dispatchGroupRound` / `drainGroupRounds` / `interruptRoundForUser`，实现在 `round-queue.js`）；
  *   2. 便宜同步 + Jev 兜底的发言判断（`shouldBotReplySync` / `askShouldReply`）；
  *   3. 受管单次执行（`runManagedOnce`，实现在 `managed-once.js`）与非受管群波次并发调度、熔断重试、PASS 剔除及老大收尾轮（`executeGroupRound`）。
  *
@@ -16,11 +16,10 @@ import { shouldMirrorProgress } from '../dm.js';
 import { settleRetryMessage } from '../retry-messages.js';
 import { decideRetry, failureNote, retryHint, transientBackoffMs } from '../retry-policy.js';
 import { planFallbackForBot, hasImageAttachments } from './model-fallback.js';
-import { decorateGroupPrompt, noteBystanderGap, takeBystanderCatchup } from './bystander-catchup.js';
+import { decorateGroupPrompt, groupReadCursor, noteBystanderGap, takeBystanderCatchup } from './bystander-catchup.js';
 import {
   isUpstreamTransient,
   retrySchedulerFor,
-  cancelGroupRetries,
   resetGroupRetryBackoff,
   describeWait,
 } from './group-retry.js';
@@ -37,15 +36,12 @@ import { shouldRunLeadFollowUp } from '../group-mode.js';
 
 import {
   queueWaveReviewItem,
-  drainGroupRounds,
   mirrorGroupProgress,
   notifyRoundCapStop,
-  clearPendingGroupDispatches,
   markGroupEpoch,
   clearGroupEpoch,
   isStaleGroupSession,
   formatTurnBudgetSkipNotice,
-  interruptRoundForUser,
   awaitPendingGroupSettles,
   shouldBotReplySync,
   askShouldReply,
@@ -66,71 +62,15 @@ import { parseSingleEmojiReaction } from '../reactions.js';
 import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
 import { runManagedOnce } from './managed-once.js';
+import { busyNames, dispatchGroupRound, interruptRoundForUser, queueBusyHandoff } from './round-queue.js';
 
 // 供外观层（`pi-runner.js` 的 abort / disposeAll）直接取消挂起的续派，不必再造入口
 export { cancelGroupRetries, cancelAllGroupRetries } from './group-retry.js';
-// 用户插话打断已搬到 group-dispatch（编排器行预算贴着上限）：这里只原样转出，
-// 保持外层与既有测试的导入路径不变。
-export { interruptRoundForUser };
+// 锁、排队、打断在 round-queue：这里只原样转出，外层与既有测试的导入路径不变。
+export { dispatchGroupRound, interruptRoundForUser };
 
 export function roundEpoch(runner, roomId) {
   return runner.roundEpochs.get(roomId) ?? 0;
-}
-
-export async function dispatchGroupRound(
-  runner,
-  roomId,
-  text,
-  files,
-  { fromUpstreamRetry = false } = {},
-) {
-  const roomName = runner.store.getRoom(roomId)?.name ?? roomId;
-  // 来了新消息（或本函数自己就是续派）：先把旧的挂起续派撤掉，一轮只留一个。
-  // ★ 续派自己进来时**不能清退避累计** —— 清了就等于每轮都从第一档重来，
-  //   持续限流时永远走不到上限，也没有真正的退避。
-  cancelGroupRetries(runner, roomId, '本轮重新开始', { resetBackoff: !fromUpstreamRetry });
-  // ★ 只有「已经有 drainGroupRounds 在跑」才允许入队。
-  //
-  //   以前条件是 `roundLocks.has || isRoomBusy`，而 `isRoomBusy` 可能是真的忙、
-  //   却没有 drain 循环在消费队列（受管 TaskRun 在跑、或上一轮 awaitPending 5s
-  //   超时放锁后残留的忙会话）。那种情况下把消息塞进 `roundQueue` 再返回，
-  //   等于扔进黑洞：用户 @ 完 bot 直接"断开"、连一条错误气泡都没有
-  //   （Mac 实机 UX-3 根因 1）。
-  if (runner.roundLocks.has(roomId)) {
-    log(`【${roomName}】用户插话 → 打断进行中的一轮，按新要求重来`);
-    interruptRoundForUser(runner, roomId);
-    runner.roundQueue.delete(roomId);
-    runner.mergeQueue.drop(roomId);
-    runner.roundQueue.set(roomId, { text, files: [...files] });
-    return;
-  }
-
-  // ★ 先加锁、再做任何 `await`。
-  //
-  //   以前是"检查忙 → await 一下 → 才加锁"：两个并发调用都能在加锁前通过上面的
-  //   `roundLocks.has` 检查，各自起一轮 drain —— 双锁并发、消息互相 steer。
-  runner.roundLocks.add(roomId);
-  let handedOff = false;
-  try {
-    if (runner.isRoomBusy(roomId)) {
-      // 忙，但没有 drain 循环：打断旧会话后**自己持锁起一轮**，绝不入队。
-      log(`【${roomName}】房间里还有会话在忙（没有 drain 循环）→ 打断它并直接开新的一轮`);
-      interruptRoundForUser(runner, roomId);
-      runner.roundQueue.delete(roomId);
-      runner.mergeQueue.drop(roomId);
-      // 有界短轮询等旧会话真的退出（最多 1.5s，每 25ms 看一次）：
-      //   只 `setTimeout(0)` 不够 —— 旧轮可能还在收尾，新轮会和它抢同一个 entry
-      //   （被当成"插话"steer 进去，用户看到新消息没被单独回）。
-      const deadline = Date.now() + 1500;
-      while (runner.isRoomBusy(roomId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-    }
-    handedOff = true;
-    await drainGroupRounds(runner, roomId, { text, files });
-  } finally {
-    // ★ handedOff 之后锁归 drainGroupRounds 管：它可能已经把新一波接力加锁了，
-    //   外层再 delete 一次会把那一波刚上的锁反手删掉（并发缝隙）。
-    if (!handedOff) runner.roundLocks.delete(roomId);
-  }
 }
 
 /** 群（部门）一轮并发波次编排入口。 */
@@ -139,6 +79,7 @@ export async function executeGroupRound(
   roomId,
   {
     openerText = '',
+    opening: queuedOpening = null,
     openerBotId = null,
     groupPeerTurn = false,
     openerMessageId = null,
@@ -151,6 +92,7 @@ export async function executeGroupRound(
     cloneId = null,
     modelOverride = null,
     workDir = null,
+    patient = false, // 用户没叫停：这一轮叫到正忙的人，等他忙完，不打断（见 round-queue）
   } = {},
 ) {
   const room = runner.store.getRoom(roomId);
@@ -207,8 +149,9 @@ export async function executeGroupRound(
   const epoch = roundEpoch(runner, roomId);
   const stale = () => roundEpoch(runner, roomId) !== epoch;
 
-  const openingPlan = planOpeningWave(room, { text: openerText, openerBotId, kickoff, store: runner.store });
-  const opening = openingPlan.speakers;
+  const openingPlan = queuedOpening ?? planOpeningWave(room, { text: openerText, openerBotId, kickoff, store: runner.store });
+  // 旧队列里的名字不能覆盖当前的成员边界。移出群的成员不再接收这条消息。
+  const opening = openingPlan.speakers.filter((id) => members.some((m) => m.id === id));
   const openingSet = new Set(opening);
   if (!opening.length) return;
 
@@ -217,12 +160,14 @@ export async function executeGroupRound(
   const used = new Map();
   const called = new Set(opening);
   const chiefId = runner.store.mainBot()?.id ?? null;
+  const occupied = patient ? busyNames(runner, roomId) : '';
   const queue = opening.map((botId) => ({
     botId,
     reason: kickoff
       ? '部门刚成立，先由你安排'
       : openingPlan.broadcast ? '全员群聊，大家都看到了'
-      : openerBotId ? `${openerName} 叫了你` : '用户发了新消息',
+      : openerBotId ? `${openerName} 叫了你`
+      : occupied ? `用户发了新消息（${occupied}还在做之前的活，别叫停；要派给他们的，等他们忙完会看到）` : '用户发了新消息',
     fromId: openerBotId ?? null,
     fromName: openerName,
     fromText: openerText,
@@ -311,12 +256,8 @@ export async function executeGroupRound(
     if (!bot) continue;
     const done = used.get(item.botId) ?? 0;
     const busyNow = runner.isBusy(roomId, bot.id);
-    const superior = isSuperiorCall({
-      fromId: item.fromId,
-      fromRole: item.fromId ? 'bot' : 'user',
-      leadId,
-      chiefId,
-      selfId: bot.id,
+    const superior = !patient && isSuperiorCall({
+      fromId: item.fromId, fromRole: item.fromId ? 'bot' : 'user', leadId, chiefId, selfId: bot.id,
     });
     const plan = planItem({
       item,
@@ -325,7 +266,7 @@ export async function executeGroupRound(
       budget: budget(bot.id),
       busy: busyNow,
       superior,
-      userRound: !item.fromId && isUserInitiatedRound({ openerBotId }),
+      userRound: !patient && !item.fromId && isUserInitiatedRound({ openerBotId }),
     });
     if (plan.kind === 'skip') {
       log(`【${room.name}】${plan.why} → 不再叫它`);
@@ -479,12 +420,7 @@ export async function executeGroupRound(
       log(`【${room.name}】${bot.name} 还在忙 → 等它空下来再派（${item.reason}）`);
       if (!waitingCompaction && sameEpoch && entry?.session?.followUp) {
         try {
-          await entry.session.followUp(
-            `【${item.fromName || '同事'} 找你】${item.fromName || '同事'} 刚在群里说：\n` +
-              `${(item.fromText || '').slice(0, 1200) || '（看群里的最新消息）'}\n\n` +
-              '你手上那件做完之后再处理这条（不急，但也别忘了）。',
-          );
-          log(`【${room.name}】把话投进 ${bot.name} 的 inbox（它在忙，忙完自己看）`);
+          await queueBusyHandoff(runner, roomId, item, entry, { patient, attachments, attachmentContext });
           runner.store.appendMessage(
             {
               roomId,
@@ -865,7 +801,7 @@ export async function executeGroupRound(
             if (res.messageId) runner.store.deleteMessage(roomId, res.messageId);
             log(`【${room.name}】${bot.name} 只回了 ${solo} → 记为表态`);
             // ★ 单表情回复也要推进游标：否则下一轮还会读到同一条用户消息，重复表态
-            if (!overrideModel) runner.store.setCursor(roomId, bot.id, lastMessageId(roomId, runner.store));
+            if (!overrideModel) runner.store.setCursor(roomId, bot.id, groupReadCursor(runner.store, roomId));
             return;
           }
           // 纯表态不写私聊进度回执：那会变成一条「已完成。」的假消息
@@ -891,7 +827,7 @@ export async function executeGroupRound(
             }, { silent: true });
           }
           if (!overrideModel) {
-            runner.store.setCursor(roomId, bot.id, lastMessageId(roomId, runner.store));
+            runner.store.setCursor(roomId, bot.id, groupReadCursor(runner.store, roomId));
           }
 
           if (!res.ok) {
@@ -1123,7 +1059,7 @@ export async function executeGroupRound(
         } else {
           log(`【${room.name}】收尾没跑成：${res.error ?? '空回复'}`);
         }
-        runner.store.setCursor(roomId, lead.id, lastMessageId(roomId, runner.store));
+        runner.store.setCursor(roomId, lead.id, groupReadCursor(runner.store, roomId));
       } catch (err) {
         log(`【${room.name}】收尾异常：`, err?.message || err);
       } finally {
@@ -1163,7 +1099,7 @@ export async function executeGroupRound(
     }
   }
 
-  const lastId = lastMessageId(roomId, runner.store);
+  const lastId = groupReadCursor(runner.store, roomId);
   for (const m of members) {
     if (used.has(m.id) || called.has(m.id)) continue;
     noteBystanderGap(runner, roomId, m.id, runner.store.seenCursor(roomId, m.id), lastId);

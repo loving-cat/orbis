@@ -34,7 +34,7 @@ export function projectRequestResult({ requesterId, requestId, receipt = null, t
     };
   }
   // 旧客户端用 answer 结束原信封。kind 区分补充已送达和问答，绝不冒充新任务 accepted。
-  if (stage === 'delivered') {
+  if (stage === 'delivered' || (stage === 'answered' && receipt.kind === 'amend_only')) {
     return { requesterId, requestId, status: 'answer', kind: 'amend', accepted: false,
       retryable: false, taskRunId: null, source: 'receipt' };
   }
@@ -50,7 +50,7 @@ export function projectRequestResult({ requesterId, requestId, receipt = null, t
     return {
       requesterId, requestId, status: 'failed', accepted: false,
       kind: receipt.kind ?? null, error: receipt.error ?? null,
-      taskRunId: null, retryable: !receipt.amend, source: 'receipt',
+      taskRunId: null, retryable: !receipt.amend && receipt.kind !== 'ask_unavailable', source: 'receipt',
     };
   }
   return { requesterId, requestId, status: 'pending', accepted: false, retryable: false, taskRunId: null, source: 'receipt',

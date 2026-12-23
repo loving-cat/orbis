@@ -1,23 +1,29 @@
 /** 群聊补充只投递给一个确定的执行轮。SDK 入队和目标消费是两个独立事件。 */
 import { readForModel } from '../attachments.js';
 import { parseMentions } from '../mentions.js';
-import { STATE } from '../tasks/task-contract.js';
+import { isTerminal, STATE } from '../tasks/task-contract.js';
 import { MANAGED, resolveManagedContext } from '../tasks/task-progress.js';
 import { log, newId } from '../util.js';
-import { hydrate, textOf } from './runner-utils.js';
+import { hydrate, readRun, textOf } from './runner-utils.js';
 import { parseLaneKey } from './session-lanes.js';
+import { ASKED_ASIDE } from './talk-lane.js';
+import { keepSupplement } from './task-notes.js';
 
 const CLARIFY = '这条补充尚未送达。请 @ 一位正在执行的成员，并说明要补充的是哪项任务。';
 const EXITED = '目标执行轮已经变化或结束，补充未送达。请核对当前任务后重新指定。';
 const FAILED = '补充未送达，目标未接收本次投递。请核对任务和附件后重试。';
 const UNCERTAIN = '目标尚未确认收到补充，请核对执行情况。这条要求不会自动转发到其他轮次。';
+/** 当时那一轮没赶上看，但任务记着（`task-notes.js`）。任务还没交付才能这么说。 */
+const KEPT = '这一轮没来得及看这条补充。它已经记进任务，后面返工、接着做都会照着来；任务要是就此交付，请再说一声。';
 const observers = new WeakMap();
 
 export function hasGroupWork(runner, roomId) {
-  if (runner.roundLocks.has(roomId)) return true;
+  // 刚叫停、正在退出的不算：接下来这句话要另起一轮，不能当补充塞给它
+  if (runner.aborting.has(roomId)) return false;
+  if (runner.roundLocks?.has(roomId)) return true;
   // 压缩中的会话也意味着不能走整轮中断，选执行者时再排除它。
   for (const [key, entry] of runner.sessions) {
-    if (entry.busy && parseLaneKey(key).roomId === roomId) return true;
+    if (entry.busy && !entry.turnController?.signal?.aborted && parseLaneKey(key).roomId === roomId) return true;
   }
   return false;
 }
@@ -85,7 +91,14 @@ export function groupAmendTarget(runner, room, leadId, text) {
   const leads = active.filter(({ binding }) => binding.botId === leadId);
   const candidates = leads.length ? leads : active;
   const target = candidates.length === 1 ? candidates[0] : null;
-  return (target?.binding.taskRunId || target?.turnKey) ? target : null;
+  if (!target?.binding.taskRunId && !target?.turnKey) return null;
+  return { ...target, direct: named.size > 0 || leads.length > 0 };
+}
+
+/** 还有没有人在干：全都在收尾或已经停了，补充就该另起一轮，而不是让用户去 @ 一个已经不在干的人。 */
+export function anyoneWorking(runner, roomId) {
+  return [...runner.sessions].some(([key, entry]) => parseLaneKey(key).roomId === roomId && entry.busy
+    && entry.amendPhase !== 'exiting' && !entry.turnController?.signal?.aborted);
 }
 
 function current(runner, target) {
@@ -104,7 +117,12 @@ function current(runner, target) {
     return result?.taskRun?.state === STATE.running ? result : null;
   };
   return resolveManagedContext(ctx, { actualBotId: b.botId, actualRoomId: b.roomId,
-    loadTaskRun: active, loadRootTaskRun: read }).kind === MANAGED.managed;
+    loadTaskRun: active,
+    loadRootTaskRun(id) {
+      const root = read(id);
+      return [STATE.paused_user, STATE.paused_budget].includes(root?.taskRun?.state) ? null : root;
+    },
+  }).kind === MANAGED.managed;
 }
 
 function feedback(runner, roomId, text) {
@@ -136,6 +154,7 @@ function delivery(runner, target, scope, item) {
         state = 'uncertain';
         text = UNCERTAIN;
       }
+      if (item.keptIn && [EXITED, UNCERTAIN].includes(text) && !isTerminal(readRun(runner, item.keptIn)?.state)) text = KEPT;
       const result = scope ? lifecycle.moveAmend(scope, state, state === 'clarification' ? null : text) : { ok: true };
       if (!result.ok) {
         if (!result.duplicate) feedback(runner, roomId, UNCERTAIN);
@@ -159,7 +178,7 @@ async function build(runner, item) {
   const { promptText } = await runner.buildInput(item.text.trim(), attachments, roomId);
   const images = attachments.map(readForModel).filter(Boolean);
   if (!promptText || images.length !== metadata.filter((m) => m.kind === 'image').length) throw new Error('补充内容缺失');
-  return { text: `【群聊补充 ${item.messageId}】\n${promptText}`, images };
+  return { text: `【群聊补充 ${item.messageId}】${item.aside ? ASKED_ASIDE : ''}\n${promptText}`, images };
 }
 
 function observe(entry, op, expected, onStart = null) {
@@ -252,9 +271,9 @@ async function sendToSession(runner, target, op, item, prepared = null) {
   }
 }
 
-/** 不论是否成功，补充均在这里结束分流，绝不落到整轮中断。 */
+/** 不论是否成功，补充均在这里结束分流，绝不落到整轮中断。aside：话里的提问由旁路另外答。 */
 export async function deliverGroupAmend(runner, {
-  room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
+  room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert, aside = false,
 }) {
   const roomId = room.id;
   const response = { bot, group: true, duplex: 'amend', scopeHandled: Boolean(groupScope) };
@@ -263,7 +282,7 @@ export async function deliverGroupAmend(runner, {
   const input = { roomId, text, attachments, mode: groupScope?.mode ?? mode };
   const local = !groupScope && lifecycle?.openLocalAmend?.(input);
   const scope = groupScope ?? local?.scope;
-  const item = { ...input, ...target?.binding, method: mode === 'followUp' ? 'followUp' : 'steer', messageId: newId('m_') };
+  const item = { ...input, ...target?.binding, method: mode === 'followUp' ? 'followUp' : 'steer', messageId: newId('m_'), ...(aside ? { aside } : {}) };
   if (scope || local) {
     const begun = scope && lifecycle?.beginAmend?.(scope, item);
     if (begun?.duplicate) {
@@ -271,12 +290,16 @@ export async function deliverGroupAmend(runner, {
     }
     if (!begun?.ok) throw Object.assign(new Error('无法登记补充要求，未投递'), { code: begun?.code ?? 'amend_unavailable' });
   }
+  // 先记到任务上再送：不管这一轮赶不赶得上看，后面都在
+  const keptIn = await keepSupplement(runner, item.taskRunId, { roomId, text, files: attachments, asked: aside, scope, messageId: item.messageId });
+  if (keptIn) item.keptIn = keptIn;
   const op = delivery(runner, target, scope, item);
   const botId = target?.binding.botId ?? null;
   const duringMsgId = target?.duringMsgId ?? null;
   const userMessage = runner.store.appendMessage({ id: item.messageId, roomId, authorType: 'user', authorName: '我',
     text: text.trim(), status: 'done', attachments: hydrate(attachments),
-    meta: { duplex: 'amend', decidedBy: decision.decidedBy, duringMsgId, ...(groupScope ? { requestId: groupScope.requestId } : {}) },
+    meta: { duplex: 'amend', decidedBy: decision.decidedBy, duringMsgId,
+      ...(groupScope ? { requestId: groupScope.requestId } : {}), ...(keptIn ? { keptIn } : {}) },
   });
   runner.bus.emit('event', { t: 'duplex.routed', roomId, messageId: item.messageId, requestId: groupScope?.requestId ?? null,
     kind: 'amend', decidedBy: decision.decidedBy, botId, duringMsgId });

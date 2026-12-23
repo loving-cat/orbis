@@ -54,12 +54,12 @@ async function delegatedFrames() {
   append(b, 'other', 200);
   const before = snapshot(a, b);
   const source = store.ensureDm(worker.id);
-  append(source, 'result', 250, { authorId: worker.id, text: 'delivered' });
+  append(source, 'result', 250, { authorId: worker.id, text: 'delivered', meta: { dispatchId: 'dsp_1', progress: true } });
   const realNow = Date.now;
   let id;
   try {
     Date.now = () => 300;
-    id = mirrorDelegatedResult({ store, callerRoomId: a.id, workerRoomId: source.id, worker, callerId: lead.id, since: 200 }).messageId;
+    id = mirrorDelegatedResult({ store, callerRoomId: a.id, workerRoomId: source.id, worker, callerId: lead.id, dispatchId: 'dsp_1' }).messageId;
   } finally { Date.now = realNow; }
   const inserted = await receive('msg.new');
   const after = snapshot(a, b);

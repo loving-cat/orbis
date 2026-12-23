@@ -18,7 +18,8 @@
  * 黑板会进每一轮成员提示词，所以它**必须**有硬上限：
  *   · 最多 24 条（超了先淘汰最旧的非约束条目 —— 约束是规矩，不该被时间挤掉）；
  *   · 单条正文 ≤ 240 字、引用 ≤ 160 字；
- *   · 渲染成提示词时总共 ≤ 1200 字。
+ *   · 渲染摘要时总共 ≤ 1200 字。
+ * 用户原话另有有界的 supplements，按发送顺序保留；工作和评审共用原话，不依赖摘要。
  * 没有这些上限，黑板会随着任务推进慢慢长成吃光上下文的东西，
  * 而"吃光上下文"的表现是任务开始胡说 —— 比没有黑板更糟。
  *
@@ -35,7 +36,12 @@ export const BLACKBOARD_LIMITS = Object.freeze({
   maxTextChars: 240,
   maxRefChars: 160,
   maxRenderChars: 1200,
+  maxSupplements: 128,
+  maxSupplementChars: 12000,
 });
+
+/** 用户本人说的那几条署这个名：读的人据此知道前后不一致时听后一句。 */
+export const BY_USER = '用户';
 
 const KIND_LABEL = Object.freeze({
   decision: '决定',
@@ -57,10 +63,12 @@ export function emptyBlackboard(at = 0) {
  */
 export function normalizeBlackboard(raw) {
   const entries = Array.isArray(raw?.entries) ? raw.entries : [];
-  return {
-    entries: entries.filter((e) => e && typeof e === 'object' && String(e.text ?? '').trim()),
-    updatedAt: Number(raw?.updatedAt) || 0,
-  };
+  const summary = entries.filter((e) => e && typeof e === 'object' && String(e.text ?? '').trim());
+  // 老版本只写了摘要。在 Bot 下一次写黑板、淘汰旧摘要之前也要接住这些要求。
+  const supplements = Array.isArray(raw?.supplements)
+    ? raw.supplements.filter((e) => e && byUser(e) && typeof e.text === 'string' && e.text.trim())
+    : summary.filter(byUser);
+  return { entries: summary, updatedAt: Number(raw?.updatedAt) || 0, ...(supplements.length ? { supplements } : {}) };
 }
 
 /** 稳定短指纹（只用于生成幂等的条目 id）。 */
@@ -84,17 +92,18 @@ function clamp(text, maxChars) {
 /**
  * 追加一条（幂等 + 有界）。
  *
- * ★ 幂等判据是 `taskRunId + kind + text`：同一份交付被重复收口时，
+ * ★ Bot 的幂等判据是 `taskRunId + kind + text`：同一份交付被重复收口时，
  *   黑板里不该出现两条一模一样的「产物」；而两个不同任务写下同一句话
  *   （例如各自都声明"用 addMoney"）则各留一条 —— 那是两次独立的决定。
  *
+ * 用户按发送操作去重，不能按原话去重：改回原值或同文换附件都是独立的要求。
  * ★ 淘汰顺序：先扔**最旧的非约束**条目，实在全是约束才扔最旧的那条。
  *   约束是"不许做的事"，被时间挤掉等于规矩悄悄失效。
  *
  * @param {object} blackboard 当前黑板（可空/可为脏数据）
- * @param {object} entry { kind, text, ref?, authorBotId?, authorName?, taskRunId?, at? }
+ * @param {object} entry { id?, kind, text, ref?, attachmentIds?, authorBotId?, authorName?, taskRunId?, at? }
  * @param {{now?:number, maxEntries?:number}} [opts]
- * @returns {{blackboard:object, entry:object|null, added:boolean, duplicate:boolean, evicted:Array<object>}}
+ * @returns {{blackboard:object, entry:object|null, added:boolean, duplicate:boolean, evicted:Array<object>, full?:boolean}}
  */
 export function appendEntry(blackboard, entry, { now = Date.now(), maxEntries = BLACKBOARD_LIMITS.maxEntries } = {}) {
   const board = normalizeBlackboard(blackboard);
@@ -102,14 +111,19 @@ export function appendEntry(blackboard, entry, { now = Date.now(), maxEntries = 
   const text = clamp(String(entry?.text ?? '').replace(/\s+/g, ' ').trim(), BLACKBOARD_LIMITS.maxTextChars);
   if (!text) return { blackboard: board, entry: null, added: false, duplicate: false, evicted: [] };
   const taskRunId = entry?.taskRunId ? String(entry.taskRunId) : null;
-  const existing = board.entries.find((e) => String(e.text ?? '') === text
-    && (e.kind ?? 'fact') === kind
-    && (taskRunId ? String(e.taskRunId ?? '') === taskRunId : !e.taskRunId));
+  const mine = byUser(entry);
+  const notes = board.supplements ?? [];
+  const existing = mine ? notes.find(e => entry.id && e.id === entry.id)
+    : board.entries.find((e) => !byUser(e) && String(e.text ?? '') === text
+      && (e.kind ?? 'fact') === kind
+      && (taskRunId ? String(e.taskRunId ?? '') === taskRunId : !e.taskRunId));
   if (existing) return { blackboard: board, entry: existing, added: false, duplicate: true, evicted: [] };
 
   const at = Number.isFinite(Number(entry?.at)) ? Number(entry.at) : Number(now) || 0;
+  const autoId = mine ? 'bb_u_' + at + '_' + notes.length
+    : 'bb_' + fingerprint(kind + '|' + (taskRunId ?? '') + '|' + text);
   const record = {
-    id: entry?.id ? String(entry.id) : 'bb_' + fingerprint(kind + '|' + (taskRunId ?? '') + '|' + text),
+    id: entry?.id ? String(entry.id) : autoId,
     kind,
     authorBotId: entry?.authorBotId ? String(entry.authorBotId) : null,
     authorName: clamp(String(entry?.authorName ?? '').trim(), 40),
@@ -119,6 +133,19 @@ export function appendEntry(blackboard, entry, { now = Date.now(), maxEntries = 
     at,
   };
 
+  if (mine) {
+    const note = {
+      ...record, text: String(entry.text).trim(), ref: String(entry.ref ?? '').trim(),
+      attachmentIds: Array.isArray(entry.attachmentIds) ? [...entry.attachmentIds] : [],
+    };
+    // 限制存储与整段提示的总量。新要求不能完整传递时，拒绝整条，绝不挤掉已有要求。
+    const cost = notes.reduce((n, e) => n + lineOf(e).length + 1, lineOf(note).length + 1);
+    if (notes.length >= BLACKBOARD_LIMITS.maxSupplements || cost > BLACKBOARD_LIMITS.maxSupplementChars) {
+      return { blackboard: board, entry: null, added: false, duplicate: false, evicted: [], full: true };
+    }
+    board.supplements = [...notes, note];
+  }
+
   const entries = [...board.entries, record];
   const evicted = [];
   const limit = Math.max(1, Number(maxEntries) || BLACKBOARD_LIMITS.maxEntries);
@@ -127,7 +154,7 @@ export function appendEntry(blackboard, entry, { now = Date.now(), maxEntries = 
     if (index < 0) break;
     evicted.push(...entries.splice(index, 1));
   }
-  return { blackboard: { entries, updatedAt: at }, entry: record, added: true, duplicate: false, evicted };
+  return { blackboard: { ...board, entries, updatedAt: at }, entry: record, added: true, duplicate: false, evicted };
 }
 
 /** 该淘汰哪一条：最旧的非约束；全是约束才动约束本身。 */
@@ -143,37 +170,54 @@ function oldestEvictableIndex(entries) {
   return softest >= 0 ? softest : oldest;
 }
 
+const byUser = (entry) => entry?.kind === 'constraint' && !entry.authorBotId && entry.authorName === BY_USER;
+const USER_NOTE = '（「用户」那几条是他中途说的原话：前后不一致以靠后的为准，一次性的要求照办过就不用再做。）';
+
+function lineOf(entry) {
+  const who = String(entry.authorName ?? '').trim();
+  const ref = String(entry.ref ?? '').trim();
+  return '· ' + (KIND_LABEL[entry.kind] ?? '事实') + '｜' + (who || '系统') + '：'
+    + String(entry.text ?? '') + (ref ? '（' + ref + '）' : '');
+}
+
 /**
  * 渲染成给模型看的短块（总共硬控 ≤ maxChars）。
  *
- * 顺序：**约束优先**（它们是全组的规矩），其余按时间新→旧。
- * 装不下就丢掉尾部（最旧的普通条目），绝不截断约束之后的内容逻辑 ——
- * 因为截断发生在"这一行放不下"的边界上。
+ * 顺序：约束优先（它们是全组的规矩），按说的先后排；其余按时间新→旧。
+ * 装不下时先保用户说过的，再保别的约束，最后才是其余条目；同一类里先保新的 ——
+ * 以前是从尾部丢，用户刚说的那条恰好排在约束的最后，第一个被丢掉。
  *
  * @param {object|null} blackboard
- * @param {{maxChars?:number}} [opts]
+ * @param {{maxChars?:number, kinds?:string[]}} [opts] kinds：只要这几类（评审另有产物清单，不看产物条）
  * @returns {string} 空黑板返回空串
  */
-export function renderBlackboard(blackboard, { maxChars = BLACKBOARD_LIMITS.maxRenderChars } = {}) {
-  const board = normalizeBlackboard(blackboard);
-  if (!board.entries.length) return '';
-  const limit = Math.max(1, Number(maxChars) || BLACKBOARD_LIMITS.maxRenderChars);
-  const ordered = [
-    ...board.entries.filter((e) => e.kind === 'constraint'),
-    ...board.entries.filter((e) => e.kind !== 'constraint').slice().reverse(),
-  ];
-  const lines = ['【共享黑板】'];
-  let used = lines[0].length;
-  for (const entry of ordered) {
-    const who = String(entry.authorName ?? '').trim();
-    const ref = String(entry.ref ?? '').trim();
-    const line = '· ' + (KIND_LABEL[entry.kind] ?? '事实') + '｜' + (who || '系统') + '：'
-      + String(entry.text ?? '') + (ref ? '（' + ref + '）' : '');
-    if (used + line.length + 1 > limit) break;
-    lines.push(line);
-    used += line.length + 1;
+export function renderBlackboard(blackboard, { maxChars = BLACKBOARD_LIMITS.maxRenderChars, kinds = BLACKBOARD_KINDS } = {}) {
+  const lines = normalizeBlackboard(blackboard).entries
+    .filter((entry) => kinds.includes(entry.kind ?? 'fact'))
+    .map((entry, at) => ({ at, rule: entry.kind === 'constraint', mine: byUser(entry), text: lineOf(entry) }));
+  const title = '【共享黑板】';
+  const note = lines.some((line) => line.mine) ? USER_NOTE : '';
+  let left = Math.max(1, Number(maxChars) || BLACKBOARD_LIMITS.maxRenderChars) - title.length - (note ? note.length + 1 : 0);
+  const kept = [];
+  for (const line of [...lines].sort((a, b) => b.mine - a.mine || b.rule - a.rule || b.at - a.at)) {
+    if (line.text.length + 1 > left) continue;
+    left -= line.text.length + 1;
+    kept.push(line);
   }
-  return lines.length > 1 ? lines.join('\n') : '';
+  if (!kept.length) return '';
+  kept.sort((a, b) => b.rule - a.rule || (a.rule ? a.at - b.at : b.at - a.at));
+  return [title, ...kept.map((line) => line.text), ...(kept.some((line) => line.mine) ? [note] : [])].join('\n');
+}
+
+/**
+ * 负责人、成员、独立评审统一取这里的用户补充。maxChars 只管其余黑板摘要。
+ * 原话独立成段，不能被简报去重或长交付挤掉，也不再重复注入截断的摘要。
+ */
+export function renderTaskBlackboard(blackboard, { maxChars = BLACKBOARD_LIMITS.maxRenderChars, kinds } = {}) {
+  const { entries, supplements = [] } = normalizeBlackboard(blackboard);
+  const board = maxChars > 0 ? renderBlackboard({ entries: entries.filter(e => !byUser(e)) }, { maxChars, kinds }) : '';
+  if (!supplements.length) return board;
+  return [board, '【任务补充】', ...supplements.map(lineOf), USER_NOTE].filter(Boolean).join('\n');
 }
 
 /**

@@ -28,14 +28,12 @@ import { PRIORITY, RunSlots } from './run-slots.js';
 import { ModelHealth } from './model-health.js';
 import { defaultMenuSlug, logMenu, menuSlugs, resolveMenu } from './model-menu.js';
 import { attachmentBlock } from './extract.js';
-import { inboxPath, metaFor, normalizeAttachmentPath } from './attachments.js';
-import { turnAttachmentSaver } from './runner/claimed-artifacts.js';
-import { recordSentAttachment } from './runner/sent-attachments.js';
+import { inboxPath, metaFor } from './attachments.js';
+import { sendImage } from './runner/sent-attachments.js';
 import { RunStats } from './run-stats.js';
 import { log } from './util.js';
 import { readContext } from './context-budget.js';
 import { disposeAll, disposeMatching, evictIdle } from './session-pool.js';
-import { DUPLEX_KIND } from './duplex-router.js';
 import { modelLabel, resolveModel, syncModelGroups } from './model-registry.js';
 import { modelChangeAffectsSession } from './model-dispatch.js';
 import { availableThinkingLevels } from './model-thinking.js';
@@ -53,7 +51,8 @@ import { createBuildInput } from './prompt-input.js';
 import { departmentOf } from './group-prompt.js';
 import { intakeEnabled } from './coordination/intake-tool.js';
 import { sessionKey } from './runner/runner-utils.js';
-import { sessionLaneKey, baseBotIdOfKey } from './runner/session-lanes.js';
+import { sessionLaneKey } from './runner/session-lanes.js';
+import { abortByUser } from './runner/stop-work.js';
 import {
   MEMORY_WINDOW, TARGET_RECENT_TOKENS, COMPACT_PROMPT,
   planCompaction, maybeAutoSummarize, summarizeMemory, compactIfNeeded,
@@ -66,14 +65,11 @@ import {
   notePolicyBlocked, collectReport,
 } from './runner/task-bridge.js';
 import {
-  consumeSideContext, restoreSideContext, abortTalkInRoom, deliverMerged, sendUserMessage,
+  consumeSideContext, restoreSideContext, deliverMerged, sendUserMessage,
 } from './runner/duplex-lane.js';
-import { roundEpoch, dispatchGroupRound, executeGroupRound, cancelGroupRetries, cancelAllGroupRetries } from './runner/group-orchestrator.js';
-import {
-  dispatchLockedGroupRound,
-  resumeApprovalInRunner,
-  clearPendingGroupDispatches,
-} from './runner/group-dispatch.js';
+import { dispatchGroupRound, executeGroupRound, cancelAllGroupRetries } from './runner/group-orchestrator.js';
+import { resumeApprovalInRunner } from './runner/group-dispatch.js';
+import { dispatchLockedGroupRound } from './runner/round-queue.js';
 import { executeTurn } from './runner/turn-executor.js';
 import { cancelPrivateLogin, resumePrivateLogin } from './private-login.js';
 
@@ -597,23 +593,7 @@ export class PiRunner {
     return this.__buildInput(clean, files, { roomId });
   }
 
-  sendImage({ roomId, botId, filePath, caption, laneKey, workDir }) {
-    const bot = this.store.getBot(botId);
-    const entry = this.sessions.get(laneKey ?? `${roomId}:${botId}`);
-    const meta = turnAttachmentSaver(entry?.managedContext, workDir || this.config.workspace, roomId, this, { botId, mode: entry?.execMode })(filePath);
-    recordSentAttachment(entry, filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
-    const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
-    const msg = this.store.appendMessage({
-      roomId, authorType: 'bot', authorId: botId,
-      authorName: bot?.name ?? botId,
-      authorEmoji: bot?.emoji,
-      text: caption ?? '',
-      status: 'done',
-      attachments: [attachment],
-      meta: { via: 'send_image' },
-    });
-    return { meta, msg };
-  }
+  sendImage(args) { return sendImage(this, args); }
 
   async greetDm(roomId, botId) {
     const room = this.store.getRoom(roomId);
@@ -640,16 +620,16 @@ export class PiRunner {
   compactIfNeeded(entry, bot, roomId = null, opts = {}) { return compactIfNeeded(this, entry, bot, roomId, opts); }
   consumeSideContext(roomId, botId) { return consumeSideContext(this, roomId, botId); }
   restoreSideContext(roomId, botId, items) { return restoreSideContext(this, roomId, botId, items); }
-  dispatchGroupRound(roomId, text, files) { return dispatchGroupRound(this, roomId, text, files); }
+  dispatchGroupRound(roomId, text, files, opts = {}) { return dispatchGroupRound(this, roomId, text, files, opts); }
   runRound(roomId, opts = {}) { return executeGroupRound(this, roomId, opts); }
   send(roomId, text, opts = {}) { return sendUserMessage(this, roomId, text, opts); }
   run(roomId, botId, prompt, options = {}) { return executeTurn(this, roomId, botId, prompt, options); }
 
-  async runBotOnce({ roomId, botId, prompt, timeoutMs, meta, summaryTurn = false, borrowedAttachments = [] }) {
+  async runBotOnce({ roomId, botId, prompt, timeoutMs, meta, summaryTurn = false, borrowedAttachments = [], parentWrites = null, delegation = null }) {
     if (this.isBusy(roomId, botId)) {
       return { ok: false, text: '', ms: 0, error: `${this.store.getBot(botId)?.name ?? botId} 正在忙` };
     }
-    return this.run(roomId, botId, prompt, { timeoutMs, meta, summaryTurn, borrowedAttachments });
+    return this.run(roomId, botId, prompt, { timeoutMs, meta, summaryTurn, borrowedAttachments, parentWrites, delegation });
   }
 
   /**
@@ -731,62 +711,9 @@ export class PiRunner {
     return { ok: true, messageId: msg.id };
   }
 
-  async abort(roomId, { scope = 'all' } = {}) {
-    const cleanScope = scope === 'work' || scope === 'talk' ? scope : 'all';
-    if (cleanScope !== 'talk') {
-      cancelPrivateLogin(this.store, roomId);
-      this.directDeliveryEpochs.set(roomId, (this.directDeliveryEpochs.get(roomId) ?? 0) + 1);
-      this.roundQueue.delete(roomId);
-      clearPendingGroupDispatches(this, roomId);
-      cancelGroupRetries(this, roomId, '用户终止了这一轮');
-      this.mergeQueue.drop(roomId);
-      if (cleanScope === 'all') {
-        this.aborting.add(roomId);
-      } else {
-        this.roundEpochs.set(roomId, roundEpoch(this, roomId) + 1);
-      }
-    }
-
-    let aborted = false;
-    const live = [];
-    if (cleanScope !== 'talk') {
-      for (const [key, entry] of this.sessions) {
-        if (key.startsWith(`${roomId}:`) && entry.session && entry.busy) {
-          live.push({ key, entry });
-          entry.turnController?.abort();
-          entry.session.abort().catch(() => {});
-          aborted = true;
-        }
-      }
-      const botIds = live.map((x) => baseBotIdOfKey(roomId, x.key));
-      for (const msg of this.store.listMessages(roomId, { limit: 200 })) {
-        if (msg.status !== 'streaming') continue;
-        if (!botIds.includes(msg.authorId)) continue;
-        if (cleanScope === 'work' && msg.meta?.duplex === DUPLEX_KIND.sideReply) continue;
-        this.store.updateMessage(
-          roomId,
-          msg.id,
-          {
-            status: 'aborted',
-            error: '已按你的要求终止',
-            steps: (msg.steps ?? []).map((s) =>
-              s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-            ),
-          },
-          { silent: false },
-        );
-      }
-      for (const id of botIds) {
-        this.bus.emit('event', { t: 'typing', roomId, botId: id, active: false, lane: 'work' });
-      }
-    }
-
-    if (cleanScope !== 'work') {
-      if (abortTalkInRoom(this, roomId)) aborted = true;
-    }
-
-    log(`⏹ 收到终止（${cleanScope}）：${roomId}（停了 ${live.length} 个后台会话）`);
-    return { aborted };
+  /** 停止按钮 / HTTP / WS / SDK。聊天里说「停」走同一条路，见 runner/stop-work.js */
+  abort(roomId, { scope = 'all' } = {}) {
+    return abortByUser(this, roomId, { scope });
   }
 
   // ---------------------------------------------------------------- 会话回收与清理
@@ -835,11 +762,10 @@ export class PiRunner {
     this.watchdog?.stop?.();
     this.health?.stop?.();
     this.mergeQueue?.clearAll?.();
+    this.pendingGroupDispatches?.clear(); // 用户排着的要求还标在消息上，下次启动接着排；收工后不能再起新的一轮
     cancelAllGroupRetries(this, '进程收工'); // unref 只保证不阻塞退出，不清就是悬空 timer
-    if (this.#onBusEvent) {
-      this.bus.off('event', this.#onBusEvent);
-      this.#onBusEvent = null;
-    }
+    if (this.#onBusEvent) this.bus.off('event', this.#onBusEvent);
+    this.#onBusEvent = null;
     disposeAll(this.sessions);
   }
 }

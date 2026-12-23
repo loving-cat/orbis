@@ -19,13 +19,13 @@ import { maskedGroupFingerprint } from '../privacy-history.js';
  *   |{status:'inflight'|'done'|'conflict'|'corrupt', code?:string, text?:string, receipt?:object}}
  */
 export function openRequest({
-  receipts, taskRuns = null, requesterId, requestId, roomId, text, attachments = [], mode = 'auto', clock = () => Date.now(),
+  receipts, taskRuns = null, requesterId, requestId, roomId, askId, text, attachments = [], mode = 'auto', clock = () => Date.now(),
 }) {
   if (!requesterId || !requestId) {
     return { status: 'corrupt', code: 'bad_request_identity', text: '请求缺少认证身份或 requestId' };
   }
   const base = createRequestScope({
-    requesterId, requestId, roomId, text, attachments, mode, at: clock(),
+    requesterId, requestId, roomId, askId, text, attachments, mode, at: clock(),
   });
   if (!base) return { status: 'corrupt', code: 'bad_request_scope', text: '请求作用域不合法' };
   // 允许理解/预约之前先查接受事实：任务已存在就恢复，不再重跑理解
@@ -61,7 +61,7 @@ export function openRequest({
 }
 
 /** 理解轮结束：没接单的请求记为 answered；异常记为 failed（允许同 ID 重试）。 */
-export function closeRequest({ receipts, taskRuns = null, scope, error = null, verdict = null }) {
+export function closeRequest({ receipts, taskRuns = null, scope, error = null, errorCode = null, verdict = null }) {
   // 权威事实优先：已持久接管的 TaskRun 不因回执缺失/滞后被降级
   let found = null;
   try {
@@ -100,11 +100,12 @@ export function closeRequest({ receipts, taskRuns = null, scope, error = null, v
   if (error) {
     return receipts.finish({
       requesterId: scope.requesterId, requestId: scope.requestId, fingerprint: scope.fingerprint,
-      stage: 'failed', error,
+      stage: 'failed', error, ...(errorCode === 'ASK_UNAVAILABLE' ? { kind: 'ask_unavailable' } : {}),
     });
   }
-  // 只有明确 answer/clarification 才算 answered；只给计划/无结构 → 明确失败，不默认当接单完成
-  if (verdict !== 'answer' && verdict !== 'clarification') {
+  // 只有明确 answer/clarification 才算 answered；只给计划/无结构 → 明确失败，不默认当接单完成。
+  // cancelled 是用户叫停，没有答：同样到此为止（客户端清掉原信封，不再重发），kind 照实写
+  if (!['answer', 'clarification', 'cancelled', 'amend_only'].includes(verdict)) {
     return receipts.finish({
       requesterId: scope.requesterId, requestId: scope.requestId, fingerprint: scope.fingerprint,
       stage: 'failed', error: 'NO_INTAKE_VERDICT', kind: 'no_verdict',
@@ -178,7 +179,7 @@ export function createRequestLifecycle({ receipts, taskRuns = null, onTerminal =
     },
     close(scope, error = null, verdict = null) {
       if (!scope) return;
-      const out = closeRequest({ receipts, taskRuns, scope, error: error ? String(error?.message || error) : null, verdict });
+      const out = closeRequest({ receipts, taskRuns, scope, error: error ? String(error?.message || error) : null, errorCode: error?.code, verdict });
       if (!out.scopeHandled) publish(scope, out);
       return out;
     },

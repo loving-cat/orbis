@@ -401,10 +401,11 @@ await test('★ 用户插话：已写出的正文保留（done+interrupted），
     session: { abort: async () => {} },
     turnController: new AbortController(),
   });
-  // 假装这一轮还占着锁（#dispatchGroupRound 靠它判断“用户插话”）
+  // 假装这一轮还占着锁
   runner.roundLocks.add(room.id);
 
-  await runner.send(room.id, '改个需求');
+  // 明说停下才打断；只说新需求是排在后面（见 group-busy-routing.mjs）
+  await runner.send(room.id, '停下，改个需求');
 
   // ★ 已写出正文 → done + interrupted（App 只隐藏“空壳”的 aborted，品质不能丢）
   const after = store.getMessage(room.id, streaming.id);
@@ -423,16 +424,15 @@ await test('★ 用户插话：已写出的正文保留（done+interrupted），
     status: 'streaming',
   });
   runner.roundEpochs.set(room.id, (runner.roundEpochs.get(room.id) ?? 0) + 1);
-  await runner.send(room.id, '再插一句');
+  await runner.send(room.id, '停');
   const shell = store.getMessage(room.id, emptyShell.id);
   assert.equal(shell.status, 'aborted', `空壳要标 aborted，实际 ${shell.status}`);
 
   // 清理：这轮没人来 drain，别把锁和队列留给后面的用例
   runner.roundLocks.delete(room.id);
-  runner.roundQueue.delete(room.id);
 });
 
-await test('★★ 用户插话：旧轮不重试、不留失败回执、不再派下一波', async () => {
+await test('★★ 用户叫停换活：旧轮不重试、不留失败回执、不再派下一波', async () => {
   const { room, lead, member } = makeDept('J');
   const member2 = store.createBot({ name: '成员J2', persona: '干活' });
   const mate = store.createBot({ name: '同事J', persona: '干活' });
@@ -476,7 +476,7 @@ await test('★★ 用户插话：旧轮不重试、不留失败回执、不再�
 
   const first = runner.send(room.id, '第一轮需求');
   await sleep(40);
-  await runner.send(room.id, '第二轮需求');
+  await runner.send(room.id, '停下，改做第二轮需求');
   await first;
   await sleep(700);
 

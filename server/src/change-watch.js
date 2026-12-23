@@ -10,6 +10,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { WORKTREE_DIR_NAME } from './tasks/task-worktree-policy.js';
 
 /** 不参与对比的目录：依赖、构建产物、版本库内部 */
 export const SKIP_DIRS = new Set([
@@ -26,6 +27,7 @@ export const SKIP_DIRS = new Set([
   '.nuxt',
   'target',
   '.orbis',
+  WORKTREE_DIR_NAME, // 主目录扫描不进入子任务自己的副本
   'out',
   '.vs',
   'coverage',
@@ -36,7 +38,7 @@ export const SKIP_DIRS = new Set([
 /**
  * 拍快照。
  *
- * @returns {Map<string, {size:number, mtime:number}>} key 是相对 root 的 posix 路径
+ * @returns {Map<string, {size:number, mtime:number, ctime:number}>} key 是相对 root 的 posix 路径
  */
 export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {}) {
   const out = new Map();
@@ -55,7 +57,9 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
       if (out.size >= maxFiles) return;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name) || entry.name.toLowerCase() === '_extensions') continue;
+        // Windows 和部分 macOS 卷保留目录原大小写。旧目录名也必须在递归、计算扫描上限前排除。
+        const lower = entry.name.toLowerCase();
+        if (SKIP_DIRS.has(entry.name) || lower === WORKTREE_DIR_NAME || lower === '_extensions') continue;
         walk(path.join(dir, entry.name), depth + 1);
         continue;
       }
@@ -64,7 +68,7 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
       try {
         const st = fs.statSync(full);
         const rel = path.relative(root, full).split(path.sep).join('/');
-        out.set(rel, { size: st.size, mtime: st.mtimeMs });
+        out.set(rel, { size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs });
       } catch {
         /* 刚好被删掉：跳过 */
       }
@@ -79,6 +83,8 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
  *
  * 修改判定：大小变了，或 mtime 变了超过 1ms（文件系统精度不足时留一点容差）。
  *
+ * @param {object} [opts]
+ * @param {(path:string, info:object)=>string} [opts.whose] 谁写的（见 runner/write-log.js）。截断之前先剔除别人的，说不清的排最后，免得挤掉自己的
  * @returns {{
  *   added: Array<{path:string,size:number}>,
  *   modified: Array<{path:string,size:number}>,
@@ -87,21 +93,22 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
  *   truncated: boolean
  * }}
  */
-export function diffSnapshots(before, after, { limit = 50 } = {}) {
+export function diffSnapshots(before, after, { limit = 50, whose = null } = {}) {
   const added = [];
   const modified = [];
   const removed = [];
+  const unsure = new Set();
 
   if (before && after) {
     for (const [file, info] of after) {
       const prev = before.get(file);
-      if (!prev) {
-        added.push({ path: file, size: info.size });
-        continue;
-      }
-      const touched = prev.size !== info.size || Math.abs(prev.mtime - info.mtime) > 1;
       // 大小和 mtime 都没变，但时间戳被写过又改回去的极端情况无法识别，接受这个盲区
-      if (touched) modified.push({ path: file, size: info.size });
+      if (prev && prev.size === info.size && Math.abs(prev.mtime - info.mtime) <= 1) continue;
+      const owner = whose?.(file, info);
+      if (owner === 'theirs') continue;
+      const row = { path: file, size: info.size };
+      if (owner === 'unsure') unsure.add(row);
+      (prev ? modified : added).push(row);
     }
     for (const file of before.keys()) {
       if (!after.has(file)) removed.push({ path: file });
@@ -109,7 +116,7 @@ export function diffSnapshots(before, after, { limit = 50 } = {}) {
   }
 
   const total = added.length + modified.length + removed.length;
-  const cap = (list) => list.slice(0, limit);
+  const cap = (list) => list.sort((a, b) => unsure.has(a) - unsure.has(b)).slice(0, limit);
   return {
     added: cap(added),
     modified: cap(modified),

@@ -36,7 +36,7 @@ import { buildIslandTools } from './desktop-island-tools.js';
 import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
 import { buildReactionTools } from './reaction-tool.js';
-import { collectDelegatedArtifacts, mirrorDelegatedResult } from './delegated-delivery.js';
+import { createDelegatedRun } from './delegated-run.js';
 import {
   validateDelegationTarget, findTargetTeamGroup, redirectToTeamGroup,
   registerChiefGroupSummaryTarget, failChiefGroupSummaryTarget,
@@ -44,7 +44,7 @@ import {
 } from './team-delegation-route.js';
 import { verdictForTool, commitStdin, resetStdin } from './shell-policy.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, isLeadOfRoom } from './role-tools.js';
-import { log, now, newId, isBusyError, planDispatchRetry } from './util.js';
+import { log, now, newId, isBusyError } from './util.js';
 import { siteDrafts, describeDraftForConfirm, draftConfirmOptions } from './site-draft.js';
 import { readManagedSubmission, SUBMISSION } from './coordination/task-context.js';
 import { makeSpecPreparer } from './coordination/department-spec.js';
@@ -302,89 +302,9 @@ export function buildCommonTools({
 
   const isChiefInMainDm = () => isChiefDM({ store, roomId, botId });
 
-  async function executeDelegatedRun({ target, dm, task, timeoutMs, via, extraMeta = {}, mirror = true }) {
-    let result = null;
-    let waitedMs = 0;
-    let lastWhy = '';
-    /** 实际跑了几次。回执里写的次数必须数真的，不能写死 3。 */
-    let attemptsTried = 0;
-    const startedAt = Date.now();
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      attemptsTried = attempt;
-      result = await runner.runBotOnce({
-        roomId: dm.id,
-        botId: target.id,
-        prompt: task,
-        timeoutMs: timeoutMs ?? 300_000,
-        meta: { via, from: botId, attempt, progress: true, ...extraMeta },
-      });
-      if (result.ok) break;
-      const plan = planDispatchRetry({
-        attempt,
-        error: result.error,
-        waitedMs,
-      });
-      lastWhy = plan.why;
-      if (!plan.retry) break;
-      const deadline = Date.now() + plan.waitMs;
-      log(`${target.name} 还在忙，等它空下来再派（第 ${attempt + 1} 次，最多等 ${Math.round(plan.waitMs / 1000)}s）`);
-      while (runner.isBusy(dm.id, target.id) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-      waitedMs += Date.now() - (deadline - plan.waitMs);
-    }
-
-    if (!result?.ok) {
-      const reason = result?.error || '没跑成';
-      reportDispatchFailure({
-        targetName: target.name,
-        task,
-        reason,
-        // ★ 以前写死 3：第 1 次就因超时/终止退出时，回执会自相矛盾地说
-        //   「（试了 3 次，不是排队问题，重试没用）」。数实际跑过的次数。
-        attempts: attemptsTried,
-        why: lastWhy,
-      });
-      return { ok: false, reason, lastWhy, attempts: attemptsTried };
-    }
-
-    // ★ mirror=false：不进"直投一条 delegated 气泡"的路径。
-    //   主控私聊里派活要的是「一轮一条汇总」，直投会把同一件事劈成两段。
-    //   这里仍然算一次产出（附件要被主控本轮回复带上），只是不落盘成独立消息，
-    //   也不把成员私聊原稿标 internal（用户点 refs 要能看到完整原稿）。
-    if (mirror === false) {
-      let artifacts = { text: '', attachments: [] };
-      try {
-        artifacts = collectDelegatedArtifacts({
-          messages: store.listMessages?.(dm.id, { limit: 500 }) ?? [],
-          workerId: target.id,
-          since: startedAt,
-          finalText: result.text,
-        });
-      } catch (err) {
-        log('收集派活产物失败：', err?.message || err);
-      }
-      return {
-        ok: true,
-        result,
-        mirrored: {
-          messageId: null, attachments: artifacts.attachments.length, marked: 0, text: artifacts.text,
-        },
-        artifacts,
-      };
-    }
-
-    const mirrored = mirrorDelegatedResult({
-      store,
-      callerRoomId: roomId,
-      workerRoomId: dm.id,
-      worker: target,
-      callerId: botId,
-      since: startedAt,
-      finalText: result.text,
-    });
-    return { ok: true, result, mirrored, artifacts: null };
-  }
+  // ★ 按泳道取：临时换了模型的那一轮不在主泳道上
+  const turnEntry = () => runner?.sessions?.get?.(laneKey ?? `${roomId}:${botId}`) ?? null;
+  const executeDelegatedRun = createDelegatedRun({ runner, store, roomId, botId, turnEntry, reportFailure: reportDispatchFailure });
 
   return [
     // 表态是「零成本回应」：群聊/私聊都有，不触发新一轮执行。
@@ -1083,17 +1003,7 @@ export function buildCommonTools({
           );
         }
         if (chiefDirect) {
-          // 轻量挂载点：收尾时与自动产物去重合并后挂气泡（不能塞 sentMetas：语义相反）
-          const entry = runner?.sessions?.get?.(`${roomId}:${botId}`) ?? null;
           const borrowed = out.artifacts?.attachments ?? [];
-          if (entry && borrowed.length) {
-            try {
-              if (!Array.isArray(entry.borrowedAttachments)) entry.borrowedAttachments = [];
-              entry.borrowedAttachments.push(...borrowed);
-            } catch {
-              // 挂不上最多是少一张图，不能让这一轮失败
-            }
-          }
           return ok(`【${target.name} 的回复】\n${out.result.text}`, {
             botId: target.id,
             ms: out.result.ms,
@@ -1176,11 +1086,12 @@ export function buildCommonTools({
           task: params.task,
           timeoutMs: params.timeoutMs,
           via: 'dispatch_bot',
-          extraMeta: { dispatchId },
+          dispatchId,
           // 进了汇总批次就不直投（否则又会多出一条"消息来自 XX"把事劈成两段）
           mirror: !summary,
         }).then((out) => {
           if (!summary) return;
+          let recorded;
           try {
             const okRun = out?.ok === true;
             const text = String((okRun ? out.result?.text : out?.reason) ?? '').slice(0, 1200);
@@ -1192,7 +1103,7 @@ export function buildCommonTools({
               mime: String(a?.mime ?? '').trim(), size: Number(a?.size) || 0, sha256: String(a?.sha256 ?? '').trim(),
             })).filter((a) => a.id);
             const mainBusy = isMainChatBusy(runner, roomId, store.mainBot()?.id ?? botId);
-            store.noteChiefSummaryTarget(
+            recorded = store.noteChiefSummaryTarget(
               summary.batchId,
               {
                 key: summary.targetKey,
@@ -1213,6 +1124,7 @@ export function buildCommonTools({
           } catch (err) {
             log('回填主控汇总失败：', err?.message || err);
           }
+          out?.completeSummary?.(recorded?.batch?.targets?.find(t => t.key === summary.targetKey)?.attachmentMetas ?? []);
         }).catch((err) => {
           log(`异步派活失败（${target.name} / ${dispatchId}）：`, err?.message || err);
           // ★ 抛异常时 .then 不会跑：不标 failed，整批汇总会永远停在 collecting。
@@ -1325,7 +1237,7 @@ export function buildCommonTools({
             roomId: dm.id,
             botId: target.id,
             prompt,
-            timeoutMs: 120_000,
+            timeoutMs: 120_000, parentWrites: turnEntry()?.writes,
             meta: {
               via: 'reply_bot',
               from: botId,

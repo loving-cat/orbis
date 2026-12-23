@@ -108,7 +108,7 @@ test('★ 旁路 Talk 在上游 message_end 报错时：不抛、气泡标 error
     botId: 'b1',
     userMessage: { id: 'u1' },
     cleanText: '现在到哪了？',
-    snapshotPrompt: '快照',
+    view: { prompt: () => '快照', changed: () => false, plain: () => '还在做' },
     duringMsgId: 'msg_during',
     scope: { id: 'scope1' },
   }, inflight);
@@ -135,7 +135,7 @@ test('★ 连会话都没起来就失败（prompt 抛错）也不能把异常吞
     botId: 'b1',
     userMessage: { id: 'u1' },
     cleanText: '在吗？',
-    snapshotPrompt: '',
+    view: { prompt: () => '', changed: () => false, plain: () => '还在做' },
     duringMsgId: null,
     scope: null,
   }, inflight);

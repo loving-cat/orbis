@@ -212,7 +212,7 @@ await test('(d) 旁路 prompt 假死 → talkTimeoutMs 后收口成错误气泡�
     botId: bot.id,
     userMessage,
     cleanText: '现在在干什么',
-    snapshotPrompt: '（快照）',
+    view: { prompt: () => '（快照）', changed: () => false, plain: () => '还在做' },
     duringMsgId: null,
     scope: { requesterId: 'u1', requestId: 'r_talk' },
   }, inflight);

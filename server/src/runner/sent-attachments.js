@@ -1,5 +1,5 @@
 /**
- * 「这一轮已经手动发过的附件」去重表（Mac 实机 UX-2）。
+ * 「这一轮已经手动发过的附件」：主动发图与去重表（Mac 实机 UX-2）。
  *
  * 背景：bot 用 `send_image` 发了一张图之后，回合收尾的自动附图 / 产物发现
  * 又会把同一个文件带上一次 —— 聊天里出现两份一模一样的图。
@@ -10,7 +10,9 @@
  *
  * 单独成模块的原因：`pi-runner.js` 是外观层，行数有预算（见 check-style）。
  */
-import { metaFor } from '../attachments.js';
+import { metaFor, normalizeAttachmentPath } from '../attachments.js';
+import { recordDelivery, runIdentity } from '../delegated-delivery.js';
+import { turnAttachmentSaver } from './claimed-artifacts.js';
 
 /**
  * @param {object} entry 当前 session entry（可能没有）
@@ -29,6 +31,38 @@ export function recordSentAttachment(entry, filePath, meta, normalize) {
   } catch {
     // 去重失败不该让发图失败 —— 最坏结果是多带一份图
   }
+}
+
+/**
+ * 同步派活拿回来的附件记到派活人这一轮，收尾时和自动产物去重合并后挂上它的气泡。
+ * 不能记进 `sentMetas`：那边是"已经发过，别再挂"，语义相反。
+ */
+export function borrowAttachments(entry, attachments) {
+  if (!entry || !attachments?.length) return;
+  if (!Array.isArray(entry.borrowedAttachments)) entry.borrowedAttachments = [];
+  entry.borrowedAttachments.push(...attachments);
+}
+
+/** Bot 主动把一个文件发进聊天（`send_image`）：存成附件、记进去重表、落一条带附件的消息。 */
+export function sendImage(runner, { roomId, botId, filePath, caption, laneKey, workDir }) {
+  const bot = runner.store.getBot(botId);
+  const entry = runner.sessions.get(laneKey ?? `${roomId}:${botId}`);
+  const meta = turnAttachmentSaver(entry?.managedContext, workDir || runner.config.workspace, roomId, runner, { botId, mode: entry?.execMode })(filePath);
+  entry?.writes?.noteSent?.(filePath);
+  recordSentAttachment(entry, filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
+  const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
+  const msg = runner.store.appendMessage({
+    roomId, authorType: 'bot', authorId: botId,
+    authorName: bot?.name ?? botId,
+    authorEmoji: bot?.emoji,
+    text: caption ?? '',
+    status: 'done',
+    attachments: [attachment],
+    // ★ 替别人干活时发的图是交付的一部分：不带上身份，成员私聊会挂一个点进去什么都没有的红点
+    meta: { via: 'send_image', ...runIdentity(runner.store, roomId, entry) },
+  });
+  recordDelivery(entry?.delegation, msg);
+  return { meta, msg };
 }
 
 /**

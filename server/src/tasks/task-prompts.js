@@ -10,13 +10,13 @@
  *   · 成员开工时能看到**前置的交付**（上游产物路径 + 摘要）与**全组黑板**；
  *   · 负责人每一轮都能看到黑板与**待放行的 checkpoint** 清单。
  * 不注入的话，前置产物与全组约束等于不存在，成员会把同一件事重做一遍。
- * 两份注入都走纯函数（`collectUpstreamContext` / `renderBlackboard`），
+ * 两份注入都走纯函数（`collectUpstreamContext` / `renderTaskBlackboard`），
  * 且只在该出现的时候出现（没有前置 / 黑板空就一个字都不加）。
  */
 import {
   collectUpstreamContext, pendingCheckpointKids, planStepBindings, planStepNote, planWaitingSteps,
 } from './task-dag.js';
-import { renderBlackboard } from './task-blackboard.js';
+import { renderTaskBlackboard } from './task-blackboard.js';
 import { renderCriticFeedback } from './task-critic.js';
 import { worktreePromptNote } from './task-worktree-policy.js';
 export const LEAD_PHASE = Object.freeze({
@@ -128,7 +128,7 @@ export function buildLeadPrompt({
 
   // ★ 共享黑板：全组共用的事实与约束。每轮都读一遍，按它对齐 ——
   //   否则同一件事会被不同人按不同口径做一遍。
-  const board = renderBlackboard(blackboard ?? taskRun?.blackboard ?? null);
+  const board = renderTaskBlackboard(blackboard ?? taskRun?.blackboard ?? null);
   if (board) {
     lines.push(board);
     lines.push('上面是全组共用的事实与约束，按它对齐；有新的决定/约束用 task_blackboard 记下来（自动给所有人看）。');
@@ -286,7 +286,7 @@ export function buildMemberPrompt({
   const upstream = collectUpstreamContext(childTaskRun, siblings, { nameOf });
   if (upstream) lines.push(upstream);
   // ★ 全组黑板：约束/决定/事实/别人交了什么。
-  const board = renderBlackboard(blackboard ?? parentTaskRun?.blackboard ?? null);
+  const board = renderTaskBlackboard(blackboard ?? parentTaskRun?.blackboard ?? null);
   if (board) lines.push(board);
   // ★ 还缺什么（机械验收未通过的条目）：不写的话执行者只能从上一轮的
   //   对话里自己猜哪里不对，于是改错地方、反复交同一份东西。

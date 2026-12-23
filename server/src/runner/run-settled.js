@@ -43,7 +43,7 @@ function timersOf(runner) {
  * 只看 `isBusy` 不够：`roundQueue` 里还有排队轮次时，房间马上会被拉起来。
  */
 export function isRoomQuiet(runner, roomId) {
-  if (runner?.roundQueue?.has?.(roomId)) return false;
+  if (runner?.roundQueue?.has?.(roomId) || runner?.pendingGroupDispatches?.has?.(roomId)) return false;
   // 用户在合并窗里刚发了新消息：合并窗 > 150ms 时不能提前报"安静"
   if (runner?.mergeQueue?.hasPending?.(roomId)) return false;
   for (const bot of runner?.store?.listBots?.() ?? []) {

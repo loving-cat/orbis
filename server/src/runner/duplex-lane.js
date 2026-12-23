@@ -1,218 +1,31 @@
 /**
- * 全双工双轨旁路与消息入口分流子模块。
+ * 消息入口：统一发信分流（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答），连发合并（`deliverMerged`）。
  *
- * 收敛：
- *   1. 旁路备忘沉淀/消费（`recordSideContext` / `consumeSideContext` / `restoreSideContext`）；
- *   2. 旁路 Talk 单飞会话执行与实时快照构造（`runTalkTurn` / `executeTalkItem` / `collectLiveSnapshot`）；
- *   3. 统一发信分流入口（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答 / 连发合并 `deliverMerged` / `abortTalkFor` / `abortTalkInRoom`）。
+ * 工作台快照在 `live-view.js`，旁路问答在 `talk-lane.js`。
  */
 import { log } from '../util.js';
 import { privateUserInput } from '../privacy-history.js';
 import { issuePrivateLogin } from '../private-login.js';
-import { shells } from '../shells.js';
 import { readForModel } from '../attachments.js';
-import { withTimeout } from '../session-refresh.js';
-import { deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
-import { parseLaneKey } from './session-lanes.js';
-import { RunUsage } from '../run-stats.js';
-import { providerLeaseScope } from '../provider-updates.js';
-import { assistantFailure, formatFailureDetail, modelFailure, withModelHint } from '../model-reply.js';
-import { recordFailure } from '../diagnostics-log.js';
+import { anyoneWorking, deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
+import { modelFailure } from '../model-reply.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
+import { askCards, withAskTarget } from './ask-cards.js';
 import { yieldDmCompactionIfActive } from './idle-compaction.js';
-import { releaseEntry } from '../session-pool.js';
-import { createSessionBuilder } from '../session-factory.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
-import { classifyBusyInputSync, DUPLEX_KIND, hasVisibleBody, looksLikeSupplement, routeBusyInput } from '../duplex-router.js';
-import {
-  buildLiveWorkSnapshot,
-  formatLiveWorkSnapshotPrompt,
-  buildGroupWorkSnapshot,
-  formatGroupWorkSnapshotPrompt,
-} from '../live-work-snapshot.js';
-import { hydrate, sessionKey, sleep, textOf, throttle } from './runner-utils.js';
+import { asksToo, classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
+import { liveView } from './live-view.js';
+import { startNext } from './round-queue.js';
+import { hydrate, sessionKey, sleep } from './runner-utils.js';
+import { controlIdleTasks, stopByMessage, trackDmReplacement } from './stop-work.js';
+import { settleLiveAfterInsert } from './stream-bubbles.js';
+import { answerAside, ASKED_ASIDE, runTalkTurn } from './talk-lane.js';
+import { captureDmTurn, checkDmRoute, sendDmAmend } from './turn-input-queue.js';
 
-/**
- * 插话之后，把「这一轮的在途气泡」安置到正确位置（P0-2）。
- *
- * 两种情形：
- * - 气泡还没有可见正文 → 直接挪到 userMessage 之后（用户看不到跳动）；
- * - 已经写出半截 → 原地封口，并给这一轮打 `pendingReseat`，
- *   由 turn-executor 在下次输出前另起一条排在 userMessage 之后（FD-0 不破）。
- *
- * @returns {'moved'|'reseat'|'none'}
- */
-function settleLiveAfterInsert(runner, { roomId, entry, userMessage }) {
-  const liveMsgId = entry?.liveMsgId;
-  if (!liveMsgId || liveMsgId === userMessage?.id) return 'none';
-  const live = runner.store.getMessage(roomId, liveMsgId);
-  if (!live) return 'none';
-  // ★ 不能只看 store（D3 第 2 条）：pushDelta 有 80ms 节流，首包可能是空白
-  //   （例如只发了一个空格 / 换行），此时正文还在 entry.liveDraft 的缓冲里没落库。
-  //   只判 store 会把“已经写出来了”误判成空占位，直接挪走已显示的气泡（FD-0 破）。
-  const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
-  if (hasVisibleBody(live) || hasVisibleBody({ text: draftText })) {
-    entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId };
-    return 'reseat';
-  }
-  runner.store.moveMessageAfter(roomId, liveMsgId, userMessage.id, { touch: true });
-  return 'moved';
-}
-
-export function recordSideContext(runner, roomId, botId, userText, replyText) {
-  const key = sessionKey(roomId, botId);
-  const list = runner.pendingSideContext.get(key) ?? [];
-  list.push({
-    userText: String(userText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
-    replyText: String(replyText ?? '').replace(/\s+/g, ' ').trim().slice(0, 220),
-    ts: Date.now(),
-  });
-  while (list.length > 6) list.shift();
-  let total = list.reduce((n, item) => n + item.userText.length + item.replyText.length, 0);
-  while (list.length > 1 && total > 1200) {
-    const drop = list.shift();
-    total -= drop.userText.length + drop.replyText.length;
-  }
-  runner.pendingSideContext.set(key, list);
-}
-
-export function consumeSideContext(runner, roomId, botId) {
-  const key = sessionKey(roomId, botId);
-  const items = runner.pendingSideContext.get(key) ?? [];
-  runner.pendingSideContext.delete(key);
-  if (!items.length) return { items: [], promptBlock: '' };
-  const lines = [
-    '【此前后台干活期间的旁路沟通备忘】',
-    ...items.map((x) => `- 用户问「${x.userText}」→ 你当时回答「${x.replyText}」`),
-  ];
-  return { items, promptBlock: lines.join('\n') };
-}
-
-export function restoreSideContext(runner, roomId, botId, items) {
-  if (!Array.isArray(items) || !items.length) return;
-  const key = sessionKey(roomId, botId);
-  const current = runner.pendingSideContext.get(key) ?? [];
-  runner.pendingSideContext.set(key, [...items, ...current].slice(-6));
-}
-
-function abortTalkEntry(runner, key, inflight) {
-  const split = key.indexOf(':');
-  const roomId = split >= 0 ? key.slice(0, split) : '';
-  const botId = split >= 0 ? key.slice(split + 1) : '';
-  inflight.aborted = true;
-  try {
-    inflight.turnController?.abort(Object.assign(new Error('已终止'), { name: 'AbortError' }));
-  } catch {}
-  try {
-    inflight.session?.abort?.().catch(() => {});
-  } catch {}
-  if (inflight.next?.scope) {
-    runner.requestLifecycle?.close?.(inflight.next.scope, null, 'answer');
-  }
-  inflight.next = null;
-  if (roomId && botId) {
-    runner.bus.emit('event', { t: 'typing', roomId, botId, active: false, lane: 'talk' });
-  }
-  return Boolean(roomId);
-}
-
-function markTalkStreamingAborted(runner, roomId, botId = null) {
-  for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
-    if (msg.status !== 'streaming') continue;
-    if (msg.meta?.duplex !== DUPLEX_KIND.sideReply) continue;
-    if (botId && msg.authorId !== botId) continue;
-    runner.store.updateMessage(
-      roomId,
-      msg.id,
-      { status: 'aborted', error: '已按你的要求终止' },
-      { silent: false },
-    );
-  }
-}
-
-export function abortTalkFor(runner, roomId, botId) {
-  const key = sessionKey(roomId, botId);
-  runner.pendingSideContext.delete(key);
-  const inflight = runner.talkInflight.get(key);
-  markTalkStreamingAborted(runner, roomId, botId);
-  if (!inflight) return false;
-  return abortTalkEntry(runner, key, inflight);
-}
-
-export function abortTalkInRoom(runner, roomId) {
-  let any = false;
-  const prefix = `${roomId}:`;
-  for (const key of [...runner.pendingSideContext.keys()]) {
-    if (key.startsWith(prefix)) runner.pendingSideContext.delete(key);
-  }
-  for (const [key, inflight] of [...runner.talkInflight.entries()]) {
-    if (!key.startsWith(prefix)) continue;
-    if (abortTalkEntry(runner, key, inflight)) any = true;
-  }
-  markTalkStreamingAborted(runner, roomId, null);
-  return any;
-}
-
-function collectLiveSnapshot(runner, roomId, botId, entry = runner.sessions.get(sessionKey(roomId, botId))) {
-  const bot = runner.store.getBot(botId);
-  const roomShells = shells.list({ roomId });
-  const activeShells = roomShells
-    .filter((s) => s.running)
-    .slice(0, 3)
-    .map((s) => ({
-      id: s.id,
-      command: s.command,
-      running: s.running,
-      tail: shells.output(s.id) ?? '',
-    }));
-  const taskId = entry?.managedContext?.taskRunId ?? null;
-  let activeTaskRun = null;
-  if (taskId) {
-    const readRes = runner.store.taskRuns?.read?.(taskId);
-    if (readRes?.status === 'found') activeTaskRun = readRes.taskRun;
-  }
-  const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
-  return buildLiveWorkSnapshot({
-    roomId,
-    botId,
-    botName: bot?.name ?? botId,
-    goalText: entry?.goalText ?? '',
-    workMsgId: entry?.liveMsgId ?? null,
-    workStartedAt: entry?.startedAt ?? 0,
-    nowMs: Date.now(),
-    recentSteps: entry?.liveSteps ?? [],
-    draftText,
-    activeShells,
-    sideNotes: entry?.turnAmends ?? [],
-    activeTaskRun,
-  });
-}
-
-function collectGroupSnapshot(runner, room) {
-  const memberSnapshots = [];
-  for (const [key, entry] of runner.sessions) {
-    const { roomId, botId } = parseLaneKey(key);
-    if (roomId !== room.id || !room.botIds.includes(botId) || !entry?.busy || entry.compactingOnly) continue;
-    memberSnapshots.push(collectLiveSnapshot(runner, room.id, botId, entry));
-  }
-  return buildGroupWorkSnapshot({
-    roomName: room?.name ?? room?.id ?? '',
-    leadName: runner.store.getBot(room?.leadBotId)?.name ?? '',
-    memberSnapshots,
-    queuedCount: runner.roundQueue.has(room?.id) ? 1 : 0,
-  });
-}
-
-// 只有 fallback 的 amend 同时代表无特征的新需求。显式选择和通过置信度门槛的判定直接生效。
-// 部分「先问进度，再要求继续或追加」没有独立的补充关键词，分别核对两句，避免整轮重派。
-const CONTINUE_CLAUSE = /^(?:请|麻烦)?(?:还要(?:加|补|改|删|做|写|发)|(?:按|用).+(?:往下做|往下跑|继续))/;
-function isGroupAmend(decision, text) {
-  if (decision.kind !== DUPLEX_KIND.amend) return false;
-  if (decision.decidedBy !== 'fallback' || looksLikeSupplement(text)) return true;
-  const parts = text.split(/(?<=[？?！!。，,；;\r\n])/).map(part => part.trim()).filter(Boolean);
-  return parts.length === 2 && parts.some((part, index) => CONTINUE_CLAUSE.test(part)
-    && classifyBusyInputSync({ text: parts[1 - index], roomKind: 'group' }).kind === DUPLEX_KIND.sideReply);
-}
+// 旁路问答已搬到 talk-lane：这里原样转出，外层与既有测试的导入路径不变。
+export {
+  abortTalkFor, abortTalkInRoom, consumeSideContext, executeTalkItem, recordSideContext, restoreSideContext,
+} from './talk-lane.js';
 
 async function routeBusyMessage(runner, {
   roomId,
@@ -223,6 +36,7 @@ async function routeBusyMessage(runner, {
   mode = 'steer',
   roomKind = 'dm',
   workSnapshot = null,
+  openAsk = false,
 }) {
   const askJev = async () => {
     const settings = (() => {
@@ -250,319 +64,22 @@ async function routeBusyMessage(runner, {
       mode,
       workSnapshot,
       roomKind,
+      openAsk,
     },
     { askJev },
   );
 }
 
-function ensureTalkBuilder(runner) {
-  runner.__buildSession ??= createSessionBuilder({
-    runner,
-    health: runner.health,
-    resolveModel: (slug) => runner.resolveModel(slug),
-    modelLabel: () => runner.modelLabel(),
-    config: runner.config,
-    store: runner.store,
-    bus: runner.bus,
-    ...(runner.sessionApi ? { sessionApi: runner.sessionApi } : {}),
+/** 告诉客户端这句话怎么分的流。 */
+function emitRouted(runner, { roomId, userMessage, scope, kind, decision, duringMsgId }) {
+  runner.bus.emit('event', {
+    t: 'duplex.routed', roomId, messageId: userMessage.id, requestId: scope?.requestId ?? null,
+    kind, decidedBy: decision.decidedBy, duringMsgId: duringMsgId ?? null,
   });
-  return runner.__buildTalkSession ?? ((roomId, botId, opts = {}) =>
-    runner.__buildSession(roomId, botId, { ...opts, talkLane: true }));
 }
 
-export async function executeTalkItem(runner, item, inflight) {
-  const { roomId, botId, userMessage, cleanText, snapshotPrompt, duringMsgId, scope } = item;
-  const startedAt = Date.now();
-  const bot = runner.store.getBot(botId);
-  if (!bot) {
-    runner.requestLifecycle?.close?.(scope, new Error('找不到 bot'), null);
-    return;
-  }
-
-  let slotTicket = null;
-  let talkEntry = null;
-  let talkMsg = null;
-  let talkErr = null;
-  let unsubscribe = null;
-  let pushDelta = null;
-  // ★ 必须在这里声明（try 外面）：catch 里要读它拿到上游 detail/code/status。
-  //   放在 try 块里的话，catch 访问 `responseFailure?.detail` 会当场
-  //   ReferenceError（TDZ）—— 日志与诊断记录都会被跳过。
-  let responseFailure = null;
-
-  try {
-    if (inflight.aborted || runner.aborting.has(roomId)) return;
-    slotTicket = await runner.acquireRunSlot({
-      roomId,
-      botId,
-      human: true,
-      signal: inflight.turnController.signal,
-      timeoutMs: 5000,
-    });
-    if (slotTicket && !slotTicket.ok) {
-      throw new Error('旁路对话等待运行槽位超时');
-    }
-    if (inflight.aborted || runner.aborting.has(roomId)) return;
-
-    talkMsg = runner.store.appendMessage({
-      roomId,
-      authorType: 'bot',
-      authorId: bot.id,
-      authorName: bot.name,
-      authorEmoji: bot.emoji,
-      text: '',
-      status: 'streaming',
-      meta: {
-        duplex: DUPLEX_KIND.sideReply,
-        duringMsgId: duringMsgId ?? null,
-        re: userMessage?.id ?? null,
-      },
-    });
-    runner.bus.emit('event', {
-      t: 'typing',
-      roomId,
-      botId: bot.id,
-      active: true,
-      lane: 'talk',
-      msgId: talkMsg.id,
-    });
-
-    const buildTalk = ensureTalkBuilder(runner);
-    talkEntry = await withTimeout(
-      buildTalk(roomId, botId, { talkLane: true, snapshotPrompt }),
-      runner.config?.sessionBuildTimeoutMs ?? 30_000,
-      '旁路会话初始化超时',
-    );
-    if (!talkEntry?.session) throw new Error('旁路会话初始化失败');
-    inflight.session = talkEntry.session;
-    if (inflight.aborted || runner.aborting.has(roomId)) return;
-
-    let committed = [];
-    let buffer = '';
-    let usage = null;
-    const meter = new RunUsage();
-    const render = () => {
-      const parts = [...committed];
-      if (buffer) parts.push(buffer);
-      return parts.join('\n\n');
-    };
-    pushDelta = throttle(() => {
-      if (inflight.aborted || !talkMsg) return;
-      runner.bus.emit('event', { t: 'msg.delta', roomId, msgId: talkMsg.id, text: render() });
-    }, 80);
-
-    unsubscribe = talkEntry.session.subscribe?.((event) => {
-      switch (event.type) {
-        case 'message_start':
-          if (event.message?.role === 'assistant') buffer = '';
-          break;
-        case 'message_update':
-          if (event.assistantMessageEvent?.type === 'text_delta') {
-            buffer += event.assistantMessageEvent.delta;
-            pushDelta?.();
-          }
-          break;
-        case 'message_end':
-          if (event.message?.role === 'assistant') {
-            meter.add(event.message.usage);
-            usage = meter.snapshot();
-            const failure = assistantFailure(event.message);
-            if (failure) {
-              responseFailure = failure;
-              buffer = '';
-              pushDelta?.flush?.();
-              break;
-            }
-            responseFailure = null;
-            const finalText = textOf(event.message) || buffer;
-            if (finalText.trim()) committed.push(finalText.trim());
-            buffer = '';
-            pushDelta?.flush?.();
-          }
-          break;
-        default:
-          break;
-      }
-    }) ?? null;
-
-    const memText = String(runner.store.memorySummaryFor(roomId, botId)?.text ?? '').trim().slice(0, 600);
-    const recentDone = runner.store.listMessages(roomId, { limit: 12 })
-      .filter((m) => m.authorType !== 'system' && m.status === 'done' && m.id !== userMessage?.id && m.id !== talkMsg.id)
-      .slice(-8)
-      .map((m) => `${m.authorName || (m.authorType === 'user' ? '用户' : bot.name)}：${String(m.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)}`)
-      .filter(Boolean);
-
-    const files = item.files ?? [];
-    const question = files.length ? (await runner.buildInput(cleanText, files, roomId)).promptText : cleanText;
-    const images = files.map(readForModel).filter(Boolean);
-    const promptParts = [
-      memText ? `【历史记忆摘要】\n${memText}` : '',
-      recentDone.length ? `【近期对话片段】\n${recentDone.join('\n')}` : '',
-      snapshotPrompt || '',
-      `用户刚问：\n${question}\n\n请直接结合上面的实时工作台快照与上下文，用 1～4 句自然口吻回答用户。`,
-    ].filter(Boolean);
-    const talkPrompt = promptParts.join('\n\n');
-
-    const providerScope = providerLeaseScope(talkEntry.session.model, runner.model);
-    await runner.providerUpdates.withLease(
-      () => withTimeout(
-        images.length ? talkEntry.session.prompt(talkPrompt, { images }) : talkEntry.session.prompt(talkPrompt),
-        runner.config?.talkTimeoutMs ?? 60_000,
-        '旁路回复超时，请稍后重试',
-        { onTimeout: () => { try { talkEntry?.session?.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },
-      ),
-      providerScope,
-    );
-
-    if (inflight.aborted || runner.aborting.has(roomId)) {
-      const msg = runner.store.updateMessage(
-        roomId,
-        talkMsg.id,
-        { status: 'aborted', error: '已按你的要求终止' },
-        { silent: true },
-      );
-      runner.bus.emit('event', { t: 'msg.updated', roomId, msgId: talkMsg.id, msg });
-      return;
-    }
-
-    if (responseFailure) throw new Error(responseFailure.error);
-    const finalText = render().trim() || '后台正在推进当前任务，稍后给你同步最新进展。';
-    const msg = runner.store.updateMessage(
-      roomId,
-      talkMsg.id,
-      { text: finalText, status: 'done', usage },
-      { silent: true },
-    );
-    runner.bus.emit('event', { t: 'msg.done', msg });
-    recordSideContext(runner, roomId, botId, cleanText, finalText);
-  } catch (err) {
-    talkErr = err;
-    // ★ 只有「用户真的取消」才算 aborted。
-    //
-    //   以前把裸 `err.name === 'AbortError'` 也算取消：上游网络栈/SDK 自己抛的
-    //   AbortError（超时、连接被重置）会被标成 aborted，而客户端对 aborted
-    //   消息是**整条隐藏**的 —— 用户 @ 完 bot 只看到"什么都没发生"
-    //   （Mac 实机 UX-3 根因 2）。
-    const cancelled = inflight.aborted || runner.aborting.has(roomId);
-    const modelLabel = runner.store.getBot(botId)?.model || runner.modelLabel?.() || '';
-    if (talkMsg) {
-      const message = cancelled ? '已按你的要求终止' : withModelHint(modelFailure(err).error, modelLabel);
-      const msg = runner.store.updateMessage(
-        roomId,
-        talkMsg.id,
-        { status: cancelled ? 'aborted' : 'error', error: message },
-        { silent: true },
-      );
-      runner.bus.emit('event', {
-        t: cancelled ? 'msg.updated' : 'msg.error',
-        roomId,
-        msgId: talkMsg.id,
-        error: message,
-        msg,
-      });
-    } else if (!cancelled) {
-      // 连气泡都还没建就失败了（等运行槽位超时 / 会话建不起来）：
-      // 必须留一条**看得见**的错误，不能让用户以为 bot 断线（根因 2 的另一半）。
-      const message = withModelHint(modelFailure(err).error, modelLabel);
-      try {
-        const msg = runner.store.appendMessage({
-          roomId,
-          authorType: 'bot',
-          authorId: bot.id,
-          authorName: bot.name,
-          authorEmoji: bot.emoji,
-          text: '',
-          status: 'error',
-          error: message,
-          meta: {
-            duplex: DUPLEX_KIND.sideReply,
-            duringMsgId: duringMsgId ?? null,
-            re: userMessage?.id ?? null,
-          },
-        });
-        runner.bus.emit('event', { t: 'msg.error', roomId, msgId: msg.id, error: message, msg });
-      } catch (appendErr) {
-        log('旁路对话失败且错误气泡也发不出去：', appendErr?.message || appendErr);
-      }
-    }
-    if (!cancelled) {
-      // 同 turn-executor：上游原文在 responseFailure 上（抛出来的 Error 只有人话）
-      const diagDetail = responseFailure?.detail || formatFailureDetail(err);
-      const diagCode = responseFailure?.code || err?.code || err?.cause?.code || '';
-      log(`旁路对话失败：${withModelHint(modelFailure(err).error, modelLabel)}${diagDetail ? ` [${diagDetail}]` : ''}`);
-      recordFailure(runner.diagnostics ?? null, {
-        phase: 'talk',
-        roomId,
-        roomName: runner.store.getRoom(roomId)?.name ?? '',
-        botId: bot.id,
-        botName: bot.name,
-        model: modelLabel,
-        status: responseFailure?.status ?? modelFailure(err).status ?? null,
-        code: diagCode,
-        summary: withModelHint(modelFailure(err).error, modelLabel),
-        detail: diagDetail,
-        ms: Date.now() - startedAt,
-      });
-    }
-  } finally {
-    try { unsubscribe?.(); } catch {}
-    inflight.session = null;
-    try { releaseEntry(talkEntry); } catch {}
-    try { slotTicket?.release?.(); } catch {}
-    runner.bus.emit('event', {
-      t: 'typing',
-      roomId,
-      botId: bot.id,
-      active: false,
-      lane: 'talk',
-      msgId: talkMsg?.id ?? null,
-    });
-    runner.requestLifecycle?.close?.(scope, talkErr, talkErr ? null : 'answer');
-  }
-}
-
-async function runTalkTurn(runner, item) {
-  const key = sessionKey(item.roomId, item.botId);
-  const existing = runner.talkInflight.get(key);
-  if (existing) {
-    if (existing.next?.scope) {
-      runner.requestLifecycle?.close?.(existing.next.scope, null, 'answer');
-    }
-    existing.next = item;
-    return existing.promise;
-  }
-
-  const inflight = {
-    aborted: false,
-    turnController: new AbortController(),
-    next: null,
-    promise: null,
-  };
-  const promise = (async () => {
-    let current = item;
-    try {
-      while (current) {
-        inflight.turnController = new AbortController();
-        await executeTalkItem(runner, current, inflight);
-        if (inflight.aborted || runner.aborting.has(item.roomId) || !inflight.next) break;
-        current = inflight.next;
-        inflight.next = null;
-      }
-    } finally {
-      if (inflight.next?.scope) {
-        runner.requestLifecycle?.close?.(inflight.next.scope, null, 'answer');
-      }
-      if (runner.talkInflight.get(key) === inflight) {
-        runner.talkInflight.delete(key);
-      }
-    }
-  })();
-  inflight.promise = promise;
-  runner.talkInflight.set(key, inflight);
-  return promise;
-}
-
-async function replaceDmWorkTurn(runner, { roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch }) {
+async function replaceDmWorkTurn(runner, { roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch, ready = null }) {
+  await ready;
   const deadline = Date.now() + 5000;
   while (
     runner.isBusy(roomId, botId) &&
@@ -650,11 +167,9 @@ export async function deliverMerged(runner, roomId, merged) {
 }
 
 /** 用户发消息总入口（私聊 / 群聊、全双工三路分流、插话 / 合并）。 */
-export async function sendUserMessage(
-  runner,
-  roomId,
-  text,
-  { mode = 'steer', attachments = [], flushMerge = true, request = null, groupScope = null, duplexMode = 'auto' } = {},
+export const sendUserMessage = withAskTarget(routeMessage);
+async function routeMessage(runner, roomId, text,
+  { mode = 'steer', attachments = [], flushMerge = true, request = null, groupScope = null, duplexMode = 'auto', askId = null } = {},
 ) {
   const room = runner.store.getRoom(roomId);
   if (!room) throw Object.assign(new Error('会话不存在'), { code: 'NO_ROOM' });
@@ -671,24 +186,45 @@ export async function sendUserMessage(
     runner, room, roomId, botId, text, files, flushMerge, request, groupScope, issue: issuePrivateLogin,
   }));
   const clean = text.trim();
+  const cards = askCards(runner, roomId, clean, askId);
+  // 叫停、继续只有这一个出口；停完要做别的，就按这句话重新开始一轮
+  const control = {
+    room, bot, clean, attachments: files, scope: request?.scope ?? groupScope ?? null,
+    restart: (userMessage, { instead = null, ready = null } = {}) => (room.kind === 'group'
+      ? startNext(runner, roomId, {
+          text: instead?.text ?? clean, files: instead?.files ?? files, ready,
+          opening: instead?.opening, messageId: instead?.messageId,
+        })
+      : void trackDmReplacement(runner, roomId, replaceDmWorkTurn(runner, {
+          roomId, botId, clean, files, userMessage, request, mode, ready, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
+        }))),
+  };
+  const idle = runner.fullDuplexEnabled && !cards.picked && (duplexMode === 'auto' || duplexMode === DUPLEX_KIND.abortReplace)
+    ? controlIdleTasks(runner, control) : null;
+  if (idle) return idle;
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
   if (room.kind !== 'group' && runner.isBusy(roomId, botId) && !yieldDmCompactionIfActive(runner, roomId, botId)) {
-    const snapshot = runner.fullDuplexEnabled ? collectLiveSnapshot(runner, roomId, botId) : null;
+    const target = captureDmTurn(runner, roomId, botId);
+    const view = runner.fullDuplexEnabled ? liveView(runner, room, botId) : null;
     const decision = runner.fullDuplexEnabled
       ? await routeBusyMessage(runner, {
           roomId,
           botId,
           text: clean,
           hasAttachments: files.length > 0,
-          duplexMode,
+          // 在回答卡片：交给正在干的那一轮，哪怕选项叫「取消」、写的是个问句
+          duplexMode: cards.picked ? DUPLEX_KIND.amend : duplexMode,
           mode,
           roomKind: 'dm',
-          workSnapshot: snapshot,
+          workSnapshot: view.first,
         })
       : { kind: DUPLEX_KIND.amend, decidedBy: 'rules', confidence: 1, reason: 'duplex_disabled' };
 
-    if (runner.isBusy(roomId, botId)) {
+    const amend = decision.kind === DUPLEX_KIND.amend;
+    if (amend) checkDmRoute(runner, target);
+    if (runner.isBusy(roomId, botId) || (amend && target.taskRunId && !target.stopping)) {
       const entry = runner.sessions.get(sessionKey(roomId, botId));
+      const duringMsgId = view?.first?.workMsgId ?? entry?.liveMsgId ?? null;
 
       if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.sideReply) {
         runner.aborting.delete(roomId);
@@ -701,105 +237,34 @@ export async function sendUserMessage(
           meta: {
             duplex: DUPLEX_KIND.sideReply,
             decidedBy: decision.decidedBy,
-            duringMsgId: snapshot?.workMsgId ?? entry?.liveMsgId ?? null,
+            duringMsgId,
             ...(request ? { requestId: request.scope.requestId } : {}),
           },
           attachments: hydrate(files),
         });
-        runner.store.answerPendingAsk(roomId, clean);
-        runner.bus.emit('event', {
-          t: 'duplex.routed',
-          roomId,
-          messageId: userMessage.id,
-          requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.sideReply,
-          decidedBy: decision.decidedBy,
-          duringMsgId: snapshot?.workMsgId ?? entry?.liveMsgId ?? null,
-        });
+        emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.sideReply, decision, duringMsgId });
         void runTalkTurn(runner, {
-          roomId,
-          botId,
-          userMessage,
-          cleanText: clean,
-          snapshotPrompt: formatLiveWorkSnapshotPrompt(snapshot),
-          duringMsgId: snapshot?.workMsgId ?? entry?.liveMsgId ?? null,
-          scope: request?.scope ?? null,
+          roomId, botId, userMessage, cleanText: clean, duringMsgId, scope: request?.scope ?? null, view,
         });
         return { userMessage, bot, duplex: DUPLEX_KIND.sideReply, scopeHandled: Boolean(request?.scope) };
       }
 
-      // ★ 正在退出中的旧轮不能再塞 steer：它已经 abort 了，steer 进去会跟着旧会话
-      //   一起消失（用户以为发出去了）。当成 abortReplace，等它退出后起一个干净的新轮。
-      const amendingExitingTurn = runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.amend
-        && entry?.turnController?.signal?.aborted === true;
-      if (runner.fullDuplexEnabled && (decision.kind === DUPLEX_KIND.abortReplace || amendingExitingTurn)) {
-        runner.aborting.delete(roomId);
-        const deliveryEpoch = runner.directDeliveryEpochs.get(roomId) ?? 0;
-        const liveMsgId = entry?.liveMsgId;
-        const activeTaskRunId = entry?.managedContext?.taskRunId ?? null;
-        if (liveMsgId) {
-          const cur = runner.store.getMessage(roomId, liveMsgId);
-          if (cur?.status === 'streaming') {
-            const steps = (cur.steps ?? []).map((s) =>
-              s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-            );
-            // ★ 已吐出的正文不跟着气泡一起消失：从 liveDraft 取最完整的一份
-            //   （pushDelta 有 80ms 节流，最后几个字可能还没落库）。
-            const draft = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
-            const savedText = String(draft || cur.text || '').trim();
-            runner.store.updateMessage(roomId, liveMsgId, savedText
-              ? { text: savedText, status: 'done', error: null, steps, meta: { ...(cur.meta ?? {}), interrupted: true } }
-              : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
-          }
-        }
-        entry?.turnController?.abort(Object.assign(new Error('已按你的要求终止'), { name: 'AbortError' }));
-        entry?.session?.abort?.().catch(() => {});
-        abortTalkFor(runner, roomId, botId);
-        if (activeTaskRunId) {
-          if (typeof runner.taskRuntime?.onCancel === 'function') {
-            await runner.taskRuntime.onCancel({
-              taskRunId: activeTaskRunId,
-              reason: '用户发新指令，终止并替换原任务',
-            }).catch(() => {});
-          } else {
-            runner.abortManagedTask?.(activeTaskRunId);
-          }
-        }
+      if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
+        return stopByMessage(runner, { ...control, decision, duringMsgId });
+      }
 
+      // ★ 正在退出中的旧轮不能再塞 steer：它已经 abort 了，steer 进去会跟着旧会话
+      //   一起消失（用户以为发出去了）。等它退出后，用这句话起一个干净的新轮。
+      if (runner.fullDuplexEnabled && entry?.turnController?.signal?.aborted) {
+        runner.aborting.delete(roomId);
         const userMessage = runner.store.appendMessage({
-          roomId,
-          authorType: 'user',
-          authorName: '我',
-          text: clean,
-          status: 'done',
-          meta: {
-            duplex: DUPLEX_KIND.abortReplace,
-            decidedBy: decision.decidedBy,
-            ...(request ? { requestId: request.scope.requestId } : {}),
-          },
-          attachments: hydrate(files),
+          roomId, authorType: 'user', authorName: '我', text: clean, status: 'done', attachments: hydrate(files),
+          meta: { duplex: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, ...(request ? { requestId: request.scope.requestId } : {}) },
         });
-        runner.store.answerPendingAsk(roomId, clean);
-        runner.bus.emit('event', {
-          t: 'duplex.routed',
-          roomId,
-          messageId: userMessage.id,
-          requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.abortReplace,
-          decidedBy: decision.decidedBy,
-          duringMsgId: snapshot?.workMsgId ?? liveMsgId ?? null,
-        });
-        void replaceDmWorkTurn(runner, {
-          roomId,
-          botId,
-          clean,
-          files,
-          userMessage,
-          request,
-          mode,
-          deliveryEpoch,
-        });
-        return { userMessage, bot, duplex: DUPLEX_KIND.abortReplace, scopeHandled: Boolean(request?.scope) };
+        cards.settle();
+        emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId });
+        control.restart(userMessage);
+        return { userMessage, bot, duplex: DUPLEX_KIND.amend, scopeHandled: Boolean(request?.scope) };
       }
 
       if (request && runner.taskIntakeEnabled && !runner.fullDuplexEnabled) {
@@ -808,6 +273,7 @@ export async function sendUserMessage(
           meta: { queued: 'request', requestId: request.scope.requestId },
           attachments: hydrate(files),
         });
+        cards.settle({ busy: true });
         runner.enqueueRequest(roomId, { request, text: clean, files, messageId: userMessage.id });
         runner.bus.emit('event', {
           t: 'request.queued', roomId, requestId: request.scope.requestId,
@@ -823,61 +289,47 @@ export async function sendUserMessage(
         throw Object.assign(new Error('会话还没就绪，稍后再发'), { code: 'NOT_READY' });
       }
       const effective = mode === 'followUp' ? 'followUp' : 'steer';
-      let queued;
+      const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
+      let accepted;
       try {
-        const { promptText } = await runner.buildInput(clean, files, roomId);
-        if (runner.aborting.has(roomId)) throw Object.assign(new Error('已终止'), { name: 'AbortError' });
-        queued = await entry.session[effective](promptText, files.map(readForModel).filter(Boolean));
+        accepted = await sendDmAmend(runner, target, {
+          text: clean, files, aside, mode: effective, scope: request?.scope, prefix: aside ? ASKED_ASIDE + '\n' : '',
+        });
       } catch (err) {
         throw Object.assign(new Error(`插话失败：${modelFailure(err).error}`), { code: 'STEER_FAILED' });
       }
-      if (entry.turnAmends) entry.turnAmends.push(clean.slice(0, 160));
-      const userMessage = runner.store.appendMessage(
-        {
-          roomId,
-          authorType: 'user',
-          authorName: '我',
-          text: clean,
-          status: 'done',
-          meta: {
-            queued: effective,
-            queuedState: queued ?? 'queued',
-            ...(runner.fullDuplexEnabled ? {
-              duplex: DUPLEX_KIND.amend,
-              decidedBy: decision.decidedBy,
-              duringMsgId: entry.liveMsgId ?? null,
-            } : {}),
-            ...(request ? { requestId: request.scope.requestId } : {}),
-          },
-          attachments: hydrate(files),
+      const { messageId, keptIn, queued, restart } = accepted;
+      const userMessage = runner.store.appendMessage({
+        id: messageId, roomId, authorType: 'user', authorName: '我', text: clean, status: 'done', attachments: hydrate(files),
+        meta: {
+          ...(restart ? {} : { queued: effective, queuedState: queued ?? 'queued' }),
+          ...(runner.fullDuplexEnabled ? {
+            duplex: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, duringMsgId: target.duringMsgId,
+          } : {}),
+          ...(keptIn ? { keptIn } : {}),
+          ...(request ? { requestId: request.scope.requestId } : {}),
         },
-        {},
-      );
-      runner.bus.emit('event', {
-        t: 'steer.accepted',
-        roomId,
-        mode: effective,
-        text: clean,
-        messageId: userMessage.id,
       });
-      // ★ 不管全双工开没开，在途气泡都要安置到插话之后（P0-2）。
-      //
-      //   以前全双工开着就完全跳过这一步（为了 FD-0「不挪已写出的文字」），
-      //   结果连**空占位**（还在思考、一个字没写）也不挪 —— 于是回复排到了
-      //   用户插话的上面。现在交给 settleLiveAfterInsert 按“有没有正文”分流。
-      settleLiveAfterInsert(runner, { roomId, entry, userMessage });
-      if (runner.fullDuplexEnabled) {
-        runner.bus.emit('event', {
-          t: 'duplex.routed',
-          roomId,
-          messageId: userMessage.id,
-          requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.amend,
-          decidedBy: decision.decidedBy,
-          duringMsgId: entry.liveMsgId ?? null,
-        });
+      if (restart) {
+        cards.settle();
+        control.restart(userMessage);
+        return { userMessage, bot, scopeHandled: Boolean(request?.scope) };
       }
-      if (request?.scope) {
+      cards.settle({ busy: true });
+      if (queued === 'kept') {
+        runner.store.appendMessage({ roomId, authorType: 'system', authorName: '补充',
+          text: '本轮已结束，补充已记在原任务上。', status: 'done' });
+      } else {
+        entry.turnAmends?.push(clean.slice(0, 160));
+        runner.bus.emit('event', { t: 'steer.accepted', roomId, mode: effective, text: clean, messageId });
+        settleLiveAfterInsert(runner, { roomId, entry, userMessage });
+      }
+      if (runner.fullDuplexEnabled) {
+        emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId: entry.liveMsgId });
+      }
+      if (aside) {
+        answerAside(runner, { roomId, botId, userMessage, cleanText: clean, files, view, duringMsgId, scope: request?.scope });
+      } else if (request?.scope) {
         runner.requestLifecycle?.close?.(request.scope, null, 'answer');
       }
       return {
@@ -894,7 +346,7 @@ export async function sendUserMessage(
   const explicitAmend = duplexMode === DUPLEX_KIND.amend || (duplexMode === 'auto' && mode === 'followUp');
   if (room.kind === 'group' && (explicitAmend || (runner.fullDuplexEnabled && hasGroupWork(runner, roomId)))) {
     const target = groupAmendTarget(runner, room, room.leadBotId ?? bot.id, clean);
-    const groupSnap = collectGroupSnapshot(runner, room);
+    const view = liveView(runner, room, botId);
     // 带附件的进度提问也只读，不能被 has_attachments 的默认 amend 当成新活打断群轮。
     const query = files.length && clean
       ? classifyBusyInputSync({ text: clean, explicitMode: duplexMode, mode, roomKind: 'group' }) : null;
@@ -906,12 +358,24 @@ export async function sendUserMessage(
       duplexMode,
       mode,
       roomKind: 'group',
-      workSnapshot: groupSnap.members[0] ?? null,
+      workSnapshot: view.first,
+      openAsk: cards.open,
     });
-    if (isGroupAmend(decision, clean)) {
-      return deliverGroupAmend(runner, {
-        room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
+    const duringMsgId = view.first?.workMsgId ?? null;
+    if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
+      return stopByMessage(runner, { ...control, decision, duringMsgId });
+    }
+    if (joinsRunningWork({ decision, text: clean, direct: target?.direct }) && (explicitAmend || target || anyoneWorking(runner, roomId))) {
+      const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
+      const out = await deliverGroupAmend(runner, {
+        room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert, aside,
       });
+      if (aside && !out.duplicate) {
+        answerAside(runner, {
+          roomId, botId, userMessage: out.userMessage, cleanText: clean, files, view, duringMsgId,
+        }, out.amendStatus);
+      }
+      return out;
     }
     if (decision.kind === DUPLEX_KIND.sideReply) {
       const userMessage = runner.store.appendMessage({
@@ -927,23 +391,14 @@ export async function sendUserMessage(
         },
         attachments: hydrate(files),
       });
-      const duringMsgId = groupSnap.members[0]?.workMsgId ?? null;
-      runner.bus.emit('event', {
-        t: 'duplex.routed',
-        roomId,
-        messageId: userMessage.id,
-        requestId: groupScope?.requestId ?? null,
-        kind: DUPLEX_KIND.sideReply,
-        decidedBy: decision.decidedBy,
-        duringMsgId,
-      });
+      emitRouted(runner, { roomId, userMessage, scope: groupScope, kind: DUPLEX_KIND.sideReply, decision, duringMsgId });
       void runTalkTurn(runner, {
         roomId,
         botId,
         userMessage,
         cleanText: clean,
         files,
-        snapshotPrompt: formatGroupWorkSnapshotPrompt(groupSnap),
+        view,
         duringMsgId,
         scope: groupScope ?? null,
       });
@@ -957,6 +412,7 @@ export async function sendUserMessage(
     }
   }
 
+  // 群里没有明说停下，就不打断正在干的：能马上开始就开始，否则排在后面并告诉用户
   runner.aborting.delete(roomId);
   const userMessage = runner.store.appendMessage({
     roomId,
@@ -967,15 +423,13 @@ export async function sendUserMessage(
     attachments: hydrate(files),
   });
 
-  runner.store.answerPendingAsk(roomId, clean);
+  cards.settle();
   if (room.kind === 'group') {
-    runner.dispatchGroupRound(roomId, clean, files).catch((err) =>
-      log('runRound 异常：', err?.stack || err),
-    );
+    runner.dispatchGroupRound(roomId, clean, files, {
+      patient: runner.fullDuplexEnabled, messageId: userMessage.id,
+    }).catch((err) => log('runRound 异常：', err?.stack || err));
   } else {
-    const idle = !runner.isBusy(roomId, botId);
-
-    if (idle && !files.length && !flushMerge) {
+    if (!runner.isBusy(roomId, botId) && !files.length && !flushMerge) {
       runner.mergeQueue.push(roomId, clean);
       return { userMessage, bot, group: false, merging: true };
     }

@@ -54,27 +54,34 @@ export function snapshotImages(root, { maxDepth = 4, maxFiles = 400 } = {}) {
  *
  * `excludePaths`：这一轮已经用 `send_image` 手动发过的文件（规范化路径）。
  * 不排除的话，回合收尾的自动附图会把同一张图再发一遍（Mac 实机 UX-2）。
+ * `whose(rel, {mtime, ctime})`：谁写的（见 runner/write-log.js）。别人的不要，说不清的排最后，都不挤占自己的名额。
  */
-export function diffImages(root, before, { toleranceMs = 5, limit = 4, excludePaths = null } = {}) {
+export function diffImages(root, before, { toleranceMs = 5, limit = 4, excludePaths = null, whose = null } = {}) {
   const after = snapshotImages(root);
   const fresh = [];
   for (const [file, mtime] of after) {
-    if (excludePaths && excludePaths.has(normalizePath(file))) continue;
     const prev = before?.get?.(file);
     // 新出现的，或者比上次新了超过容差 —— 后者是"同名覆盖"，也得算新
-    if (prev === undefined || mtime > prev + toleranceMs) fresh.push({ file, mtime });
+    if (prev !== undefined && mtime <= prev + toleranceMs) continue;
+    if (excludePaths?.has(normalizePath(file))) continue;
+    const owner = whose?.(path.relative(root, file), { mtime, ctime: ctimeOf(file) });
+    if (owner !== 'theirs') fresh.push({ file, mtime, unsure: owner === 'unsure' });
   }
-  fresh.sort((a, b) => b.mtime - a.mtime);
+  fresh.sort((a, b) => a.unsure - b.unsure || b.mtime - a.mtime);
   return fresh.slice(0, limit);
+}
+
+function ctimeOf(file) {
+  try { return fs.statSync(file).ctimeMs; } catch { return NaN; }
 }
 
 /**
  * 发现新图并保存成附件（保存动作由调用方注入）。
  * 单张保存失败不影响其它张 —— 报个错就跳过。
  */
-export function collectNewImages(root, before, { save, onError = () => {}, limit = 4, excludePaths = null } = {}) {
+export function collectNewImages(root, before, { save, onError = () => {}, limit = 4, excludePaths = null, whose = null } = {}) {
   const out = [];
-  for (const item of diffImages(root, before, { limit, excludePaths })) {
+  for (const item of diffImages(root, before, { limit, excludePaths, whose })) {
     try {
       const meta = save(item.file);
       out.push({

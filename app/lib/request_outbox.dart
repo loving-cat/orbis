@@ -73,6 +73,7 @@ class RequestOutboxEntry {
     required this.attachmentIds,
     required this.serverIdentity,
     required this.createdAt,
+    this.askId,
     this.memoryOnly = false,
   });
 
@@ -83,6 +84,9 @@ class RequestOutboxEntry {
   final List<String> attachmentIds;
   final String serverIdentity;
   final int createdAt;
+
+  /// 在回答哪张询问卡。重发时要带着，否则服务端只能按文字猜。
+  final String? askId;
   final bool memoryOnly;
 
   Map<String, dynamic> toJson() => {
@@ -93,6 +97,7 @@ class RequestOutboxEntry {
     'attachments': attachmentIds,
     'serverIdentity': serverIdentity,
     'createdAt': createdAt,
+    if (askId != null) 'askId': askId,
   };
 
   static RequestOutboxEntry? fromJson(Object? raw) {
@@ -109,6 +114,7 @@ class RequestOutboxEntry {
       attachmentIds: ((raw['attachments'] as List?) ?? const []).whereType<String>().toList(),
       serverIdentity: raw['serverIdentity'] is String ? raw['serverIdentity'] as String : '',
       createdAt: raw['createdAt'] is int ? raw['createdAt'] as int : 0,
+      askId: raw['askId'] is String ? raw['askId'] as String : null,
     );
   }
 }
@@ -167,6 +173,7 @@ class RequestOutbox {
     required String mode,
     required List<String> attachmentIds,
     required String serverIdentity,
+    String? askId,
     Object? privacyMasking,
   }) {
     return _exclusive(() async {
@@ -179,6 +186,7 @@ class RequestOutbox {
         attachmentIds: attachmentIds,
         serverIdentity: serverIdentity,
         createdAt: previous?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+        askId: askId,
         memoryOnly: previous?.memoryOnly == true || keepCredentialInMemory(text, privacyMasking),
       );
       // 一旦被标为仅内存，原操作重试、开关切换和其他会话保存都不能让它重新落盘。

@@ -244,7 +244,7 @@ test('同毫秒跨部门交付插到已保存的 streaming 游标之前，仅补
   assert.equal(store.memorySummaryFor(room.id, lead.id).lastId, writing.id);
   const mirror = mirrorDelegatedResult({
     store, callerRoomId: room.id, workerRoomId: source.id, worker: member,
-    callerId: lead.id, since: Date.now(), finalText: '验收报告已交付',
+    callerId: lead.id, dispatchId: 'dsp_1', finalText: '验收报告已交付',
   });
   assert.deepEqual(store.listMessages(room.id).slice(-2).map((m) => m.id), [mirror.messageId, writing.id]);
   assert.equal((await read(room)).stale, true);

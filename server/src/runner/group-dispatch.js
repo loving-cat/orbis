@@ -2,14 +2,12 @@
  * 群聊「派活接力」的公共编排逻辑（不含单轮执行本身）。
  *
  * 为什么单独一个文件：`pi-runner.js`（行预算 850）和 `runner/group-orchestrator.js`
- * （1350）都已经贴着上限。这一波加固要新加四类逻辑 —— 波次复盘、房间级串行锁、
- * 升级/审批恢复后的 @ 接力、以及从编排器搬出来的 drain / 私聊回执 —— 全部放这里，
- * 编排器只留调用点。
+ * （1350）都已经贴着上限。波次复盘、升级/审批恢复后的 @ 接力、私聊回执这些放这里，
+ * 编排器只留调用点。房间级串行（锁、排队、打断）在 `round-queue.js`。
  *
  * 约定：
  *   · 这里**不实现**一轮群聊怎么跑，只决定「什么时候再起一轮」；
- *   · 所有真正执行都经由 `runner.runRound` / `runner.run`，保持测试桩可拦截；
- *   · 房间级串行：`roundLocks` 是唯一锁，`pendingGroupDispatches` 是这条锁的等待队列。
+ *   · 所有真正执行都经由 `runner.runRound` / `runner.run`，保持测试桩可拦截。
  */
 import { planClosing, leftBehind } from '../group-round.js';
 import { parseMentions } from '../mentions.js';
@@ -20,8 +18,7 @@ import { log } from '../util.js';
 import {
   decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev,
 } from '../decision-router.js';
-import { cancelGroupRetries } from './group-retry.js';
-import { baseBotIdOfKey } from './session-lanes.js';
+import { dispatchLockedGroupRound } from './round-queue.js';
 
 /**
  * 波次复盘：成员都交回这一波结果后，负责人还能不能再被叫一轮去派下一波。
@@ -109,6 +106,8 @@ export function clearGroupEpoch(runner, key, epoch) {
  *    mock entry.groupRoundEpoch —— 两个来源都认，`null` 一律当「没记过」保持旧语义。
  */
 export function isStaleGroupSession(runner, key, entry, epoch) {
+  // 已经被叫停、正在退出的也一样：受管执行不记代数，只能看它自己的中止信号
+  if (entry?.turnController?.signal?.aborted) return true;
   const recorded = runner.activeGroupEpochs?.get(key) ?? entry?.groupRoundEpoch ?? null;
   return recorded != null && recorded !== epoch;
 }
@@ -139,99 +138,6 @@ export function notifyRoundCapStop({ runner, roomId, roomName, why, queue, voide
       ? `${why}，${left} 还没完全收尾。回一句「继续」可接着做，或在「部门预算」里调高单次消息运行上限。`
       : `${why}，还有 ${left} 这一波被 @ 出来的活没轮到派发。回一句「继续」可接着做，或在「部门预算」里调高单次消息运行上限。`,
   });
-}
-
-/**
- * 房间级串行执行一轮群聊。
- *
- * 已在跑 → 排进 `pendingGroupDispatches`（**不覆盖**用户插话用的 `roundQueue`）；
- * 空闲 → 立刻加锁并**同步**发起 `runner.runRound`（进度流测试在返回前就能拿到 opener）。
- */
-export function dispatchLockedGroupRound(runner, roomId, opts = {}) {
-  if (!runner.pendingGroupDispatches) runner.pendingGroupDispatches = new Map();
-  if (runner.roundLocks?.has(roomId)) {
-    const list = runner.pendingGroupDispatches.get(roomId) ?? [];
-    list.push(opts);
-    runner.pendingGroupDispatches.set(roomId, list);
-    log(`群轮进行中：这一波接力排进队列（第 ${list.length} 个）`);
-    return { ok: true, queued: true };
-  }
-  return startLockedRound(runner, roomId, opts);
-}
-
-function startLockedRound(runner, roomId, opts) {
-  runner.roundLocks.add(roomId);
-  let promise;
-  try {
-    // ★ 同步调用：不能 await 之后再锁（两个并发调用会各起一轮）
-    promise = Promise.resolve(runner.runRound(roomId, opts));
-  } catch (err) {
-    promise = Promise.reject(err);
-  }
-  promise
-    .catch((err) => log('runRound 异常：', err?.stack || err))
-    .finally(() => {
-      // ★ 用户插话优先：roundQueue 里有新消息就**保持持锁**交给 drainGroupRounds，
-      //   由它自己的 finally 放锁并继续排空 —— 中间不放锁，杜绝并发缝隙。
-      const userNext = runner.roundQueue?.get(roomId) ?? null;
-      if (userNext) {
-        runner.roundQueue.delete(roomId);
-        drainGroupRounds(runner, roomId, userNext).catch((err) =>
-          log('drainGroupRounds 异常：', err?.stack || err),
-        );
-        return;
-      }
-      runner.roundLocks.delete(roomId);
-      drainNextGroupDispatch(runner, roomId);
-    });
-  return { ok: true, queued: false };
-}
-
-/** 释放锁之后把排队的那一波接力起来（没有积压就直接返回）。 */
-export function drainNextGroupDispatch(runner, roomId) {
-  const list = runner.pendingGroupDispatches?.get(roomId);
-  if (!list?.length) {
-    runner.pendingGroupDispatches?.delete(roomId);
-    return false;
-  }
-  const next = list.shift();
-  if (!list.length) runner.pendingGroupDispatches.delete(roomId);
-  startLockedRound(runner, roomId, next);
-  return true;
-}
-
-/** 用户插话 / 终止时把排队的接力清掉（用户消息优先）。 */
-export function clearPendingGroupDispatches(runner, roomId) {
-  runner.pendingGroupDispatches?.delete(roomId);
-}
-
-/**
- * 用户消息轮次的串行 drain（从 group-orchestrator 搬过来的实现）。
- *
- * `runner.roundQueue` 只存「用户插话的那一条」，drain 完释放 `roundLocks`，
- * 然后继续排空接力队列。
- */
-export async function drainGroupRounds(runner, roomId, first) {
-  let next = first;
-  try {
-    while (next) {
-      try {
-        const { promptText } = await runner.buildInput(next.text, next.files, roomId);
-        await runner.runRound(roomId, {
-          openerText: next.text,
-          attachmentContext: promptText,
-          attachments: next.files,
-        });
-      } catch (err) {
-        log('runRound 异常：', err?.stack || err);
-      }
-      next = runner.roundQueue.get(roomId) ?? null;
-      if (next) runner.roundQueue.delete(roomId);
-    }
-  } finally {
-    runner.roundLocks.delete(roomId);
-    drainNextGroupDispatch(runner, roomId);
-  }
 }
 
 /** 部门回执同步到负责人私聊（搬自编排器，逻辑未变）。 */
@@ -336,71 +242,6 @@ export function formatTurnBudgetSkipNotice({ botName, done, budget, isUser = fal
   return isUser
     ? `${name} 本轮已发言 ${used} 次（上限 ${cap} 次），这次没有派发。${tail}`
     : `${name} 本轮已发言 ${used} 次（上限 ${cap} 次），这条 @ 没有派发。${tail}`;
-}
-
-/**
- * 用户在群里插话：代数 +1，打断本轮在跑会话，当场把正在写消息标成 aborted。
- *
- * 搬到这里（编排器行预算贴着上限），语义与调用方完全不变：
- * `group-orchestrator` 仍原样导出它，外层与测试的导入路径不用改。
- */
-export function interruptRoundForUser(runner, roomId) {
-  runner.roundEpochs.set(roomId, (runner.roundEpochs.get(roomId) ?? 0) + 1);
-  // 用户插话 = 旧要求作废：挂着的上游续派必须跟着取消，否则会发「幽灵续派」
-  cancelGroupRetries(runner, roomId, '用户插话');
-  // 排队的群轮接力也一起清掉：它们属于旧要求，插话后继续派就是幽灵派发
-  clearPendingGroupDispatches(runner, roomId);
-
-  let n = 0;
-  const botIds = [];
-  for (const [key, entry] of runner.sessions) {
-    if (!key.startsWith(`${roomId}:`)) continue;
-    if (!entry.session || !entry.busy) continue;
-    // ★ 分身/临时模型的键带 `#clone_…` / `#fb` 后缀：直接用会得到不存在的 authorId
-    const botId = baseBotIdOfKey(roomId, key);
-    botIds.push(botId);
-    if (entry.compactingOnly) {
-      entry.turnController?.abort();
-      n++;
-      continue;
-    }
-    try {
-      entry.turnController?.abort();
-      entry.session.abort?.().catch(() => {});
-      n++;
-    } catch {}
-  }
-
-  if (botIds.length) {
-    for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
-      if (msg.status !== 'streaming') continue;
-      if (!botIds.includes(msg.authorId)) continue;
-      const steps = (msg.steps ?? []).map((s) =>
-        s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-      );
-      // ★ 已经吐出来的正文不许跟着气泡一起消失（真机：用户插话后整条回复当场不见）。
-      //   从会话拿 liveDraft：pushDelta 有 80ms 节流，最后几个字可能还没落库。
-      // ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的 liveDraft（缺 liveMsgId 且仅一条会话时才兜底兼容旧单测）。
-      const botLanes = [...runner.sessions].filter(([key]) =>
-        key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
-      const lane = botLanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
-        ?? (botLanes.length === 1 && !botLanes[0][1]?.liveMsgId ? botLanes[0][1] : null);
-      const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
-      const savedText = String(draft || msg.text || '').trim();
-      // ★ doneAt 必须回填成这条气泡自己的 createdAt：
-      //   默认 doneAt=now() 会让「开跑很早、被打断时已是 now」的保留气泡看起来是
-      //   刚说完的 → 用户在别的设备上看到红点，点进去却没有新内容（假未读）。
-      //   用 createdAt 保证它的完成时刻不晚于用户刚发的插话消息。
-      runner.store.updateMessage(roomId, msg.id, savedText
-        ? { text: savedText, status: 'done', error: null, steps, doneAt: msg.createdAt, meta: { ...(msg.meta ?? {}), interrupted: true } }
-        : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
-    }
-    for (const id of botIds) {
-      runner.bus.emit('event', { t: 'typing', roomId, botId: id, active: false });
-    }
-  }
-
-  if (n) log(`已打断 ${n} 个正在跑的会话（用户插话，旧轮作废）`);
 }
 
 export async function awaitPendingGroupSettles(pending, stale, { graceMs = 5000, pollMs = 100 } = {}) {

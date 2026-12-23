@@ -10,6 +10,7 @@ import { createTaskRuntime } from '../tasks/task-runtime.js';
 import { createTaskService } from '../services/task-service.js';
 import { scopedTaskRuns, stopTaskSessions, taskToolStore } from './task-lifetime.js';
 import { resumeAdmission } from '../coordination/task-admission.js';
+import { restoreWaitingRounds } from '../runner/round-queue.js';
 import { claimedArchive, sha256File } from '../attachments.js';
 import { isInside } from '../data-migration.js';
 import { config } from '../config.js';
@@ -175,6 +176,7 @@ export function createTaskHost({ store, runner, clock = () => Date.now(), log = 
         lifetime.signal.throwIfAborted();
         const taskRecovery = await runtime.recover();
         if (embedded && taskRecovery?.code === 'scan_incomplete') recoveryUnavailable();
+        if (!embedded) restoreWaitingRounds(runner); // 重启前排在后面、还没轮到的群消息
         return embedded ? { ok: true, already: false } : { ...taskRecovery, admissions };
       })();
       try { return await recovery; } catch (err) { recovery = null; throw err; }

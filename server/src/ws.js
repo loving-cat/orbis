@@ -31,14 +31,14 @@ import { liteMessage } from './message-payload.js';
  * 并发同 requestId 的第二个请求只会拿到 queued/inflight，不会起第二轮理解。
  */
 async function startAdmittedSend({
-  runner, store, taskRequestReceipts, socket, roomId, requestId, text, attachments = [], mode, clientId = null, duplexMode = 'auto',
+  runner, store, taskRequestReceipts, socket, roomId, requestId, text, attachments = [], mode, clientId = null, duplexMode = 'auto', askId = null,
 }) {
   const room = store.getRoom(roomId);
   if (room?.kind === 'group') {
     // 普通群聊保持原行为：requestId 只做同键去重，不把群消息当首次接单
     const opened = openRequest({
       receipts: taskRequestReceipts, taskRuns: store.taskRuns,
-      requesterId: socket.device?.id ?? 'device_unknown', requestId, roomId, text, attachments, mode,
+      requesterId: socket.device?.id ?? 'device_unknown', requestId, roomId, text, attachments, mode, askId,
     });
     if (opened.status === 'done') {
       // 重连重发可能来自澄清或投递失败。只向原设备重放回执，避免 ACK 误清待办信封。
@@ -53,7 +53,7 @@ async function startAdmittedSend({
     let handledAsync = false;
     try {
       const result = await runner.send(roomId, text, {
-        mode, attachments, flushMerge: true, requestId, groupScope: opened.scope, duplexMode,
+        mode, attachments, flushMerge: true, requestId, groupScope: opened.scope, duplexMode, askId,
       });
       handledAsync = result?.scopeHandled === true;
       if (clientId) socket.send(JSON.stringify({ t: 'ack', clientId, messageId: result.userMessage?.id, requestId }));
@@ -71,7 +71,7 @@ async function startAdmittedSend({
     receipts: taskRequestReceipts,
     taskRuns: store.taskRuns,
     requesterId: socket.device?.id ?? 'device_unknown',
-    requestId, roomId, text, attachments, mode,
+    requestId, roomId, text, attachments, mode, askId,
   });
   if (opened.status === 'done') {
     const resumed = await resumeAdmitted({ store, taskRuns: store.taskRuns, scope: opened.scope });
@@ -94,7 +94,7 @@ async function startAdmittedSend({
   try {
     // 信封交给 runner：真正取得执行权时才激活作用域，该轮真正结束时才收尾
     const result = await runner.send(roomId, text, {
-      mode, attachments, flushMerge: true, requestId, request: { scope: opened.scope }, duplexMode,
+      mode, attachments, flushMerge: true, requestId, request: { scope: opened.scope }, duplexMode, askId,
     });
     if (clientId) socket.send(JSON.stringify({
       t: 'ack', clientId, messageId: result.userMessage?.id, requestId,
@@ -267,6 +267,7 @@ export function attachWs(server, { runner }) {
                 attachments: cmd.attachments,
                 flushMerge: cmd.flushMerge === true,
                 duplexMode: cmd.duplexMode,
+                askId: cmd.askId,
               });
               if (cmd.clientId) socket.send(JSON.stringify({ t: 'ack', clientId: cmd.clientId, messageId: userMessage.id }));
               break;
@@ -277,6 +278,7 @@ export function attachWs(server, { runner }) {
               text: cmd.text, attachments: cmd.attachments, mode: cmd.mode,
               clientId: cmd.clientId ?? null,
               duplexMode: cmd.duplexMode ?? 'auto',
+              askId: cmd.askId, // 在回答哪张询问卡（卡片消息的 id）；不带就按文字认
             });
             break;
           }

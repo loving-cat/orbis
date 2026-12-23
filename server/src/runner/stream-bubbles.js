@@ -11,11 +11,14 @@
  * ## 各自的职责
  *
  * · `settleRunningSteps`：把残留的 `running` 步骤收敛成 `error`；
+ * · `settleLiveAfterInsert`：用户插话后，把在途气泡挪到那句话下面，或标记「换条」；
  * · `applyPendingReseat`：把「换条」请求执行掉（封口旧气泡、按需新建下一个）；
  * · `finishOrSilenceTurnBubble`：结算本轮气泡（自动续段时静默删掉占位，不刷「这一段用完了」）。
  */
+import { DUPLEX_KIND, hasVisibleBody } from '../duplex-router.js';
 import { shouldSilenceContinuationBubble } from '../turn-continuation.js';
 import { mentionsPeerMember } from './turn-slicing.js';
+import { baseBotIdOfKey } from './session-keys.js';
 import { log } from '../util.js';
 
 /**
@@ -40,6 +43,74 @@ export function settleRunningSteps(steps, reason = '这一步没有返回结果�
     step.durationMs = Math.max(0, now - Number(step.startedAt ?? now));
   }
   return steps;
+}
+
+/**
+ * 工作被叫停时，把这些 Bot 正在写的气泡收好。旁路问答的气泡由旁路自己收。
+ *
+ * ★ 已经吐出来的正文不许跟着气泡一起消失（App 会把 aborted 整条藏掉）：
+ *   从会话拿 liveDraft，pushDelta 有 80ms 节流，最后几个字可能还没落库。
+ * ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的草稿（只有一条会话且没记 liveMsgId 时才兜底）。
+ * ★ doneAt 回填成这条气泡自己的 createdAt：默认的 now() 会让它看起来是刚说完的，
+ *   用户在别的设备上看到红点，点进去却没有新内容（假未读）。
+ */
+export function settleStoppedBubbles(runner, roomId, botIds) {
+  if (!botIds.length) return;
+  for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
+    if (msg.status !== 'streaming' || !botIds.includes(msg.authorId) || msg.meta?.duplex === DUPLEX_KIND.sideReply) continue;
+    const steps = (msg.steps ?? []).map((s) =>
+      s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
+    );
+    const lanes = [...runner.sessions].filter(([key]) =>
+      key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
+    const lane = lanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
+      ?? (lanes.length === 1 && !lanes[0][1]?.liveMsgId ? lanes[0][1] : null);
+    const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
+    const savedText = String(draft || msg.text || '').trim();
+    runner.store.updateMessage(roomId, msg.id, savedText
+      ? { text: savedText, status: 'done', error: null, steps, doneAt: msg.createdAt, meta: { ...(msg.meta ?? {}), interrupted: true } }
+      : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
+  }
+}
+
+/**
+ * 用户插过话，接下来这条是在回答用户：去掉进度标记，它就不再折叠、照常算未读，收单时也不会被藏起来。
+ * 派活单号留着 —— 派活人照样要拿到这条里的结果和附件。
+ */
+function answering(meta) {
+  const { progress, ...rest } = meta ?? {};
+  return rest;
+}
+
+/**
+ * 插话之后，把「这一轮的在途气泡」安置到正确位置（P0-2）。
+ *
+ * 两种情形：
+ * - 气泡还没有可见正文 → 直接挪到 userMessage 之后（用户看不到跳动）；
+ * - 已经写出半截 → 原地封口，并给这一轮打 `pendingReseat`，
+ *   由 turn-executor 在下次输出前另起一条排在 userMessage 之后（FD-0 不破）。
+ *
+ * @returns {'moved'|'reseat'|'none'}
+ */
+export function settleLiveAfterInsert(runner, { roomId, entry, userMessage }) {
+  const liveMsgId = entry?.liveMsgId;
+  if (!liveMsgId || liveMsgId === userMessage?.id) return 'none';
+  const live = runner.store.getMessage(roomId, liveMsgId);
+  if (!live) return 'none';
+  // ★ 不能只看 store（D3 第 2 条）：pushDelta 有 80ms 节流，首包可能是空白
+  //   （例如只发了一个空格 / 换行），此时正文还在 entry.liveDraft 的缓冲里没落库。
+  //   只判 store 会把“已经写出来了”误判成空占位，直接挪走已显示的气泡（FD-0 破）。
+  const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
+  if (hasVisibleBody(live) || hasVisibleBody({ text: draftText })) {
+    // 模型异常的 message_end 会先清掉草稿再交给失败收尾，保留用户插话时看到的半句。
+    entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId, previousText: draftText || live.text };
+    return 'reseat';
+  }
+  if (live.meta?.progress === true) {
+    runner.store.updateMessage(roomId, liveMsgId, { meta: answering(live.meta) }, { silent: true });
+  }
+  runner.store.moveMessageAfter(roomId, liveMsgId, userMessage.id, { touch: true });
+  return 'moved';
 }
 
 /**
@@ -70,7 +141,8 @@ export function applyPendingReseat({
       status: 'done',
       // ★ 工具步骤属于这一轮：封口时一并写进去，别让随后的 resetDraft 把它们清丢
       ...(Array.isArray(steps) ? { steps: [...steps] } : {}),
-      meta: { ...(oldMsg?.meta ?? {}), reseatAfterId: pending.afterId },
+      // 不再另起一条时，这条就是用户能等到的全部回答
+      meta: { ...(createNext ? oldMsg?.meta : answering(oldMsg?.meta)), reseatAfterId: pending.afterId },
     }, { silent: false });
   } catch (err) {
     logFn('封口旧气泡失败：', err?.message || err);
@@ -91,7 +163,7 @@ export function applyPendingReseat({
       authorEmoji: bot?.emoji ?? null,
       text: '',
       status: 'streaming',
-      meta: { ...(meta ?? {}), continuedFrom: botMsgId },
+      meta: { ...answering(meta), continuedFrom: botMsgId },
     });
   } catch (err) {
     logFn('插话后新建气泡失败：', err?.message || err);
