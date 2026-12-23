@@ -37,6 +37,7 @@ import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
 import { buildReactionTools } from './reaction-tool.js';
 import { createDelegatedRun } from './delegated-run.js';
+import { borrowAttachments } from './runner/sent-attachments.js';
 import {
   validateDelegationTarget, findTargetTeamGroup, redirectToTeamGroup,
   registerChiefGroupSummaryTarget, failChiefGroupSummaryTarget,
@@ -302,7 +303,9 @@ export function buildCommonTools({
 
   const isChiefInMainDm = () => isChiefDM({ store, roomId, botId });
 
-  const executeDelegatedRun = createDelegatedRun({ runner, store, roomId, botId, reportFailure: reportDispatchFailure });
+  // ★ 按泳道取：临时换了模型的那一轮不在主泳道上
+  const turnEntry = () => runner?.sessions?.get?.(laneKey ?? `${roomId}:${botId}`) ?? null;
+  const executeDelegatedRun = createDelegatedRun({ runner, store, roomId, botId, turnEntry, reportFailure: reportDispatchFailure });
 
   return [
     // 表态是「零成本回应」：群聊/私聊都有，不触发新一轮执行。
@@ -1001,17 +1004,8 @@ export function buildCommonTools({
           );
         }
         if (chiefDirect) {
-          // 轻量挂载点：收尾时与自动产物去重合并后挂气泡（不能塞 sentMetas：语义相反）
-          const entry = runner?.sessions?.get?.(`${roomId}:${botId}`) ?? null;
           const borrowed = out.artifacts?.attachments ?? [];
-          if (entry && borrowed.length) {
-            try {
-              if (!Array.isArray(entry.borrowedAttachments)) entry.borrowedAttachments = [];
-              entry.borrowedAttachments.push(...borrowed);
-            } catch {
-              // 挂不上最多是少一张图，不能让这一轮失败
-            }
-          }
+          borrowAttachments(turnEntry(), borrowed);
           return ok(`【${target.name} 的回复】\n${out.result.text}`, {
             botId: target.id,
             ms: out.result.ms,
@@ -1094,7 +1088,7 @@ export function buildCommonTools({
           task: params.task,
           timeoutMs: params.timeoutMs,
           via: 'dispatch_bot',
-          extraMeta: { dispatchId },
+          dispatchId,
           // 进了汇总批次就不直投（否则又会多出一条"消息来自 XX"把事劈成两段）
           mirror: !summary,
         }).then((out) => {

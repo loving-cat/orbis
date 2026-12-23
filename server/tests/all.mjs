@@ -207,6 +207,7 @@ const TESTS = [
   'grant-request',
   'grant-reconcile',
   'delegated-delivery',
+  'delegated-isolation',
   'room-activity',
   'preferences',
   'grant-generation',

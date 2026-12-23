@@ -45,6 +45,15 @@ export function settleRunningSteps(steps, reason = '这一步没有返回结果�
 }
 
 /**
+ * 用户插过话，接下来这条是在回答用户：去掉进度标记，它就不再折叠、照常算未读，收单时也不会被藏起来。
+ * 派活单号留着 —— 派活人照样要拿到这条里的结果和附件。
+ */
+function answering(meta) {
+  const { progress, ...rest } = meta ?? {};
+  return rest;
+}
+
+/**
  * 插话之后，把「这一轮的在途气泡」安置到正确位置（P0-2）。
  *
  * 两种情形：
@@ -66,6 +75,9 @@ export function settleLiveAfterInsert(runner, { roomId, entry, userMessage }) {
   if (hasVisibleBody(live) || hasVisibleBody({ text: draftText })) {
     entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId };
     return 'reseat';
+  }
+  if (live.meta?.progress === true) {
+    runner.store.updateMessage(roomId, liveMsgId, { meta: answering(live.meta) }, { silent: true });
   }
   runner.store.moveMessageAfter(roomId, liveMsgId, userMessage.id, { touch: true });
   return 'moved';
@@ -99,7 +111,8 @@ export function applyPendingReseat({
       status: 'done',
       // ★ 工具步骤属于这一轮：封口时一并写进去，别让随后的 resetDraft 把它们清丢
       ...(Array.isArray(steps) ? { steps: [...steps] } : {}),
-      meta: { ...(oldMsg?.meta ?? {}), reseatAfterId: pending.afterId },
+      // 不再另起一条时，这条就是用户能等到的全部回答
+      meta: { ...(createNext ? oldMsg?.meta : answering(oldMsg?.meta)), reseatAfterId: pending.afterId },
     }, { silent: false });
   } catch (err) {
     logFn('封口旧气泡失败：', err?.message || err);
@@ -120,7 +133,7 @@ export function applyPendingReseat({
       authorEmoji: bot?.emoji ?? null,
       text: '',
       status: 'streaming',
-      meta: { ...(meta ?? {}), continuedFrom: botMsgId },
+      meta: { ...answering(meta), continuedFrom: botMsgId },
     });
   } catch (err) {
     logFn('插话后新建气泡失败：', err?.message || err);

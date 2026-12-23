@@ -483,7 +483,7 @@ await test('★ FD-2d 主控同步 message_bot：不重复插 delegated 气泡�
   // 造一个"当前这一轮的 session entry"：附件挂载点就在它上面
   const entry = { bot: chief, borrowedAttachments: [] };
   runner.sessions.set(`${dmChief.id}:${chief.id}`, entry);
-  runner.runBotOnce = async () => {
+  runner.runBotOnce = async ({ meta }) => {
     // 子 Bot 在自己的私聊里发了一张图（收尾产物扫描会把它算成交付物）
     store.appendMessage({
       roomId: store.ensureDm(worker.id).id,
@@ -492,6 +492,7 @@ await test('★ FD-2d 主控同步 message_bot：不重复插 delegated 气泡�
       authorName: worker.name,
       text: '',
       status: 'done',
+      meta,
       attachments: [{
         id: 'att_fd2c', name: 'report.png', kind: 'image', size: 12, mime: 'image/png',
       }],

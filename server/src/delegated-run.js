@@ -4,8 +4,8 @@
  * `message_bot`（等结果）和 `dispatch_bot`（后台跑）共用。从 `tools.js` 搬出：
  * 那边只留工具的入参、文案和汇总登记。
  */
-import { deliverDelegated } from './delegated-delivery.js';
-import { log, planDispatchRetry } from './util.js';
+import { deliverDelegated, keepUndelivered, runIdentity } from './delegated-delivery.js';
+import { log, newId, planDispatchRetry } from './util.js';
 
 /**
  * @param {object} p
@@ -13,16 +13,17 @@ import { log, planDispatchRetry } from './util.js';
  * @param {object} p.store
  * @param {string} p.roomId 派活的房间
  * @param {string} p.botId 派活的人
+ * @param {() => object|null} p.turnEntry 派活人此刻的会话条目
  * @param {(info:object)=>void} p.reportFailure 真没送出去时往上报（见 tools.js 的 reportDispatchFailure）
  */
-export function createDelegatedRun({ runner, store, roomId, botId, reportFailure }) {
-  return async function executeDelegatedRun({ target, dm, task, timeoutMs, via, extraMeta = {}, mirror = true }) {
+export function createDelegatedRun({ runner, store, roomId, botId, turnEntry, reportFailure }) {
+  return async function executeDelegatedRun({ target, dm, task, timeoutMs, via, dispatchId = newId('dsp_'), mirror = true }) {
     let result = null;
     let waitedMs = 0;
     let lastWhy = '';
     /** 实际跑了几次。回执里写的次数必须数真的，不能写死 3。 */
     let attemptsTried = 0;
-    const startedAt = Date.now();
+    const turnKey = turnEntry()?.originTurnKey ?? null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       attemptsTried = attempt;
       result = await runner.runBotOnce({
@@ -30,7 +31,7 @@ export function createDelegatedRun({ runner, store, roomId, botId, reportFailure
         botId: target.id,
         prompt: task,
         timeoutMs: timeoutMs ?? 300_000,
-        meta: { via, from: botId, attempt, progress: true, ...extraMeta },
+        meta: { via, from: botId, attempt, progress: true, dispatchId },
       });
       if (result.ok) break;
       const plan = planDispatchRetry({
@@ -49,6 +50,7 @@ export function createDelegatedRun({ runner, store, roomId, botId, reportFailure
     }
 
     if (!result?.ok) {
+      keepUndelivered({ store, workerRoomId: dm.id, dispatchId });
       const reason = result?.error || '没跑成';
       reportFailure({
         targetName: target.name,
@@ -62,6 +64,8 @@ export function createDelegatedRun({ runner, store, roomId, botId, reportFailure
       return { ok: false, reason, lastWhy, attempts: attemptsTried };
     }
 
+    // 派活人自己也在替别人干活：结果跟着它那一单走。那一轮已经结束就是一条普通消息，不能混进它的下一单。
+    const caller = turnEntry();
     const delivered = deliverDelegated({
       store,
       mirror,
@@ -69,7 +73,8 @@ export function createDelegatedRun({ runner, store, roomId, botId, reportFailure
       workerRoomId: dm.id,
       worker: target,
       callerId: botId,
-      since: startedAt,
+      dispatchId,
+      identity: turnKey && caller?.originTurnKey === turnKey ? runIdentity(store, roomId, caller) : {},
       finalText: result.text,
     });
     return { ok: true, result, ...delivered };

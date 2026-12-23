@@ -11,6 +11,7 @@
  * 单独成模块的原因：`pi-runner.js` 是外观层，行数有预算（见 check-style）。
  */
 import { metaFor, normalizeAttachmentPath } from '../attachments.js';
+import { runIdentity } from '../delegated-delivery.js';
 import { turnAttachmentSaver } from './claimed-artifacts.js';
 
 /**
@@ -32,6 +33,16 @@ export function recordSentAttachment(entry, filePath, meta, normalize) {
   }
 }
 
+/**
+ * 同步派活拿回来的附件记到派活人这一轮，收尾时和自动产物去重合并后挂上它的气泡。
+ * 不能记进 `sentMetas`：那边是"已经发过，别再挂"，语义相反。
+ */
+export function borrowAttachments(entry, attachments) {
+  if (!entry || !attachments?.length) return;
+  if (!Array.isArray(entry.borrowedAttachments)) entry.borrowedAttachments = [];
+  entry.borrowedAttachments.push(...attachments);
+}
+
 /** Bot 主动把一个文件发进聊天（`send_image`）：存成附件、记进去重表、落一条带附件的消息。 */
 export function sendImage(runner, { roomId, botId, filePath, caption, laneKey, workDir }) {
   const bot = runner.store.getBot(botId);
@@ -46,7 +57,8 @@ export function sendImage(runner, { roomId, botId, filePath, caption, laneKey, w
     text: caption ?? '',
     status: 'done',
     attachments: [attachment],
-    meta: { via: 'send_image' },
+    // ★ 替别人干活时发的图是交付的一部分：不带上身份，成员私聊会挂一个点进去什么都没有的红点
+    meta: { via: 'send_image', ...runIdentity(runner.store, roomId, entry) },
   });
   return { meta, msg };
 }

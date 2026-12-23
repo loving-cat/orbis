@@ -66,20 +66,25 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir }) {
     collect(borrowed) {
       // ★ 这一轮已经用 send_image 手动发过的文件不再自动带（Mac 实机 UX-2）
       const sentFiles = entry?.sentFiles instanceof Set ? entry.sentFiles : null;
-      const produced = beforeImages
+      const images = beforeImages
         ? collectNewImages(root, beforeImages, {
             save,
             excludePaths: sentFiles,
             onError: (err) => log('自动附图失败：', err?.message || err),
           })
         : [];
+      const roomMessages = runner.store.listMessages(roomId, { limit: 200 });
+      // 派出去的活已经带着图直投到这个房间：自己的气泡不再挂第二份（下面的文档本来就按房间去重）
+      const posted = new Set(roomMessages.filter((m) => m.kind === 'delegated' && m.createdAt >= entry?.startedAt)
+        .flatMap((m) => list(m.attachments)).map((a) => a.sha256).filter(Boolean));
+      const produced = images.filter((a) => !posted.has(a.sha256));
 
       if (save && runner.config.autoAttachArtifacts !== false && files.before) {
         // ★ 去重与覆盖：内容没变就不再挂第二份，改了用新的覆盖旧的
         //   （真机事故：一个房间堆了 22 份一模一样的同名产物）。
         try {
           produced.push(...collectDedupedArtifacts({ root, before: files.before,
-            excludePaths: sentFiles, roomMessages: runner.store.listMessages(roomId, { limit: 200 }),
+            excludePaths: sentFiles, roomMessages,
             save, onError: (err, rel) => log(`自动带产物失败（${rel ?? ''}）：`, err?.message || err) }));
         } catch (err) { log('自动带产物失败：', err?.message || err); }
       }
