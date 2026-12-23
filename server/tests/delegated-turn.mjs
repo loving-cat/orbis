@@ -71,6 +71,29 @@ await test('主控借图后模型失败，源图恢复可见且图注不进入�
   assert.ok(!names(shown(boss)).includes('已交给主控.svg'));
 });
 
+for (const role of ['主控', '普通 Bot']) {
+  await test('★ 成员写好文件后模型才断线，文件仍跟着派活人的回复到用户手里：' + role, async () => {
+    const runner = makeRunner({ attach: true });
+    const why = [];
+    runner.escalate = report => why.push(report.why);
+    const file = role + '-半成品.csv';
+    const worker = hire('制表', async me => {
+      await me.run('write', { path: file }, () => fs.writeFileSync(path.join(wsDir, file), role));
+      throw Error('模型连接中断');
+    });
+    let heard;
+    const script = async me => {
+      heard = (await call(me, worker)).content[0].text;
+      me.say('成员没做完，先给你已有的');
+    };
+    const boss = role === '主控' ? chief(script) : hire('派活人', script);
+    assert.ok((await ask(runner, boss)).ok);
+    assert.deepEqual(names(shown(boss)).filter(name => name === file), [file]);
+    assert.match(heard, /试了 1 次：不是排队问题/, '要告诉派活人为什么没有再试');
+    assert.deepEqual(why, ['不是排队问题，重试没用']);
+  });
+}
+
 await test('主控正常借图后仅主控回复可见，下一轮失败不恢复旧图', async () => {
   const runner = makeRunner({ attach: true });
   const worker = hire('画师', async me => {

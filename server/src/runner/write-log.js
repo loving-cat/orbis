@@ -103,21 +103,20 @@ function mentions(text, file) {
  * @param {string} p.root 这一轮的工作目录；不同目录（子任务副本）互不相干
  * @param {string} p.lane 泳道键
  * @param {object|null} [p.parent] 等着这一轮要结果的那一轮（同步派活）：这一轮写的也算它的
+ * @param {boolean} [p.strict] 文件要交到 Orbis 外面：只收核对得上的，替它干活的人也一样
  */
-export function openWrites(runner, { root, lane, parent = null, managed = false }) {
+export function openWrites(runner, { root, lane, parent = null, strict = false }) {
   if (!logs.has(runner)) logs.set(runner, { rows: [], horizon: 0 });
   const log = logs.get(runner);
   // 临时换模型（#fb）还是同一个人在干同一件事
-  const turn = { owner: sessionLaneKey(parseLaneKey(lane)), root, parent, managed };
-  const restricted = inChain(turn, t => t.managed);
+  const turn = { owner: sessionLaneKey(parseLaneKey(lane)), root, parent, strict };
+  const restricted = inChain(turn, t => t.strict);
   const confirmed = new Map();
   const open = [];
   const isMine = (row) => {
     if (row.turn.owner === turn.owner) return true;
-    for (let t = row.turn.parent; t; t = t.parent) {
-      if (t.failed) return false;
-      if (t === turn) return true;
-    }
+    // 只认正等着它的那一轮：派活人取消后新开的一轮，不能接手上一单的文件
+    for (let t = row.turn.parent; t; t = t.parent) if (t === turn) return true;
     return false;
   };
 
@@ -162,7 +161,8 @@ export function openWrites(runner, { root, lane, parent = null, managed = false 
         if (!row) return;
         row.end = Date.now();
         open.splice(open.indexOf(row), 1);
-        row.failed = isError === true || result?.isError === true;
+        // ★ 只有写文件的工具失败才等于没写。命令报错退出前往往已经写出了文件（生成完，后面的检查没过）
+        row.failed = Boolean(row.file) && (isError === true || result?.isError === true);
         if (row.file && !row.failed) {
           const stamp = version(row.file);
           // 同一时钟刻度内等长覆盖可能不改变时间。write 仍须与提交的正文哈希吻合。
@@ -193,7 +193,8 @@ export function openWrites(runner, { root, lane, parent = null, managed = false 
       const skipped = new Map();
       const rows = log.rows.filter((r) => {
         if (r.turn.root !== root || (r.end ?? now) < since - SLACK_MS) return false;
-        if (r.sent && !isMine(r)) skipped.set(r.sent, r.stamp);
+        // 别的一轮单独发出去的图已经有去处（跟着它那条消息走），替我干活的人发的也一样
+        if (r.sent && r.turn !== turn) skipped.set(r.sent, r.stamp);
         return !r.sent && !r.failed;
       });
       const mine = new Set(rows.filter(isMine));
@@ -228,7 +229,7 @@ export function openWrites(runner, { root, lane, parent = null, managed = false 
           // 写文件工具的路径可能有不同表示，只用同名保护本轮，不排除其他目录的真实作者。
           return writers.some(r => !mine.has(r) && named(r)) ? 'unsure' : 'mine';
         }
-        const who = [exact, explicit, writers, near].find(l => l.length) ?? [];
+        const who = [exact, explicit, writers].find(l => l.length) ?? [];
         const own = who.filter((r) => mine.has(r)).length;
         if (own) return own === who.length ? 'mine' : 'unsure';
         // 当时只有别人在跑，可他没提、我点名写过：批量格式化，或者我留下的活写完得晚

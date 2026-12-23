@@ -52,7 +52,7 @@ function someone(runner, who, { parent = null, dir = root } = {}) {
 }
 
 test('写文件工具说得准：谁写的就是谁的，哪怕我同时也在跑命令', () => {
-  for (const command of ['npm test', 'cat 报告.md']) {
+  for (const [command, rest] of [['npm test', 'mine'], ['cat 报告.md', 'unsure']]) {
     const runner = {};
     const me = someone(runner, 'me');
     const other = someone(runner, 'other');
@@ -60,7 +60,7 @@ test('写文件工具说得准：谁写的就是谁的，哪怕我同时也在�
     other.did('write', { path: '报告.md' }, 10, 10.01);
     assert.equal(me.whose('报告.md', 10), 'theirs', command);
     assert.equal(other.whose('报告.md', 10), 'mine', command);
-    assert.equal(me.whose('coverage.json', 10), 'mine', '同一时刻的其它文件是我的命令写的');
+    assert.equal(me.whose('coverage.json', 10), rest, '同一时刻的其它文件是我的命令写的；只读命令写不出文件');
   }
 });
 
@@ -204,7 +204,7 @@ test('★ 被中止的那条命令到收口为止，不会一直占着', () => {
   const runner = {};
   const me = someone(runner, 'me');
   const other = someone(runner, 'other');
-  other.did('bash', { command: 'sleep 999' }, 1);
+  other.did('bash', { command: 'npm run watch' }, 1);
   assert.equal(me.whose('x', 50), 'theirs', '对照：还在跑');
   at(60);
   other.close();

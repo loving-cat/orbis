@@ -46,12 +46,12 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
   const assigned = task?.worktree?.worktreePath;
   const main = task && rootTaskId && taskRunId !== rootTaskId
     ? runner.store.taskRuns.read(rootTaskId)?.taskRun : task;
-  // 仅当真实根记录明确属于旧聊天、没有其他写入者时，沿用单人工作区自动带文件的约定。
-  // 查不到根记录、普通委派借道或带 source 的 API 任务，均不能靠“没观察到并发”取得文件。
-  const legacy = main && main.id === (rootTaskId ?? taskRunId) && !main.parentTaskId && !Object.hasOwn(main, 'source');
+  // ★ 聊天里派的任务（根记录在、没有 source）是做给用户看的，照普通聊天判断：宁可多挂一份，不能丢自己的。
+  //   带 source 的任务要把文件交给扩展或 API，只收核对得上的；查不到根记录时也从严。
+  const forChat = main && main.id === (rootTaskId ?? taskRunId) && !main.parentTaskId && !Object.hasOwn(main, 'source');
   const dedicated = assigned && path.resolve(assigned) === path.resolve(root)
     && path.resolve(root) !== path.resolve(runner.config.workspace);
-  const writes = openWrites(runner, { root, lane, parent: parentWrites, managed: isManaged });
+  const writes = openWrites(runner, { root, lane, parent: parentWrites, strict: isManaged && !forChat });
   // 独立目录的例外只跟着本轮扫描的根，不能传给下一级共享目录的委派。
   const restricted = writes.restricted && !dedicated;
   entry.writes = writes.turn;
@@ -61,12 +61,12 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
   /** 开跑前到现在，别人动过手吗；没有是 null */
   const others = () => writes.judge(takenAt.get(files.before) ?? opened);
 
-  // 受管轮的自动附件会进入评审和扩展交换目录，不能把时间窗或命令参数当成交付凭据。
+  // 对外任务的自动附件会进入评审和扩展交换目录，不能把时间窗或命令参数当成交付凭据。
   // 点名补登记及显式 send_image 由各自的权限检查处理。
   function ownership(who, rel, info) {
     if (observer.foreign(rel, info)) return 'theirs';
     if (observer.owns(rel, info)) return 'mine';
-    if (restricted && !(legacy && !who)) return writes.confirms(rel) ? 'mine' : 'theirs';
+    if (restricted) return writes.confirms(rel) ? 'mine' : 'theirs';
     return who?.whose(rel, info);
   }
 
@@ -80,7 +80,6 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
     }
   }
   const save = !restricted || !persist ? persist : (file, opts) => {
-    if (legacy && !others()) return persist(file, opts);
     verified(file);
     const meta = persist(file, { ...opts, checkContent: sha => verified(file, sha) });
     verified(file, meta.sha256);

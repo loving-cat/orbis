@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ownership-')));
 process.once('exit', () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 4 }));
@@ -68,6 +69,31 @@ for (const tool of ['edit', 'write']) {
   });
 }
 
+await test('★ 命令报错退出前写出的文件仍是自己的，也不会挂到旁边的 Bot 上', t => {
+  for (const command of ['node export.mjs && node check.mjs', 'node export.mjs > failed-run.csv']) {
+    const file = path.join(root, 'failed-run.csv');
+    fs.rmSync(file, { force: true });
+    const host = runner(), writer = observe(t, host, 'writer'), other = observe(t, host, 'other');
+    const waiting = other.tool('bash', { command: 'sleep 4' });
+    const writing = writer.tool('bash', { command });
+    fs.writeFileSync(file, '生成好了，后面的检查没过');
+    writing(true); waiting();
+    assert.deepEqual(writer.names(), ['failed-run.csv'], command);
+    assert.deepEqual(writer.changes(), ['failed-run.csv'], command);
+    assert.deepEqual(other.names(), [], command);
+  }
+});
+
+await test('命令返回后才落盘的文件，不算当时只在读文件的 Bot 写的', async t => {
+  const host = runner(), writer = observe(t, host, 'writer'), reader = observe(t, host, 'reader');
+  writer.tool('bash', { command: 'node build.mjs &' })();
+  await sleep(200);
+  const reading = reader.tool('bash', { command: 'sleep 9' });
+  fs.writeFileSync(path.join(root, 'late-build.csv'), '晚到');
+  assert.deepEqual(writer.names(), ['late-build.csv']);
+  reading();
+});
+
 await test('受管执行不能把命令行里的输入文件或待确认输出算成自己的附件', t => {
   const host = runner(), writer = observe(t, host, 'writer'), reader = observe(t, host, 'reader', true);
   const checking = reader.tool('bash', { command: 'node inspect.js private.csv' });
@@ -98,28 +124,30 @@ await test('同名文件在写入完成后被替换，不能冒用这次写入�
   assert.deepEqual(job.names(), []);
 });
 
-await test('派活失败，已发的图仅能留在成员侧，父轮不能自动带走', t => {
+await test('派活失败，已发的图仅能留在成员侧，父轮不能自动带走；没发过的文档仍归父轮', t => {
   const host = runner(), parent = observe(t, host, 'chief');
-  const branch = { parent: parent.entry.writes, failed: false };
-  const worker = observe(t, host, 'worker', false, branch);
+  const worker = observe(t, host, 'worker', false, parent.entry.writes);
   const file = path.join(root, 'undelivered.svg');
   fs.writeFileSync(file, '<svg/>');
   worker.entry.sentFiles = new Set([file]);
+  const write = worker.tool('write', { path: 'half-done.csv' });
+  fs.writeFileSync(path.join(root, 'half-done.csv'), '1');
+  write();
   worker.stop();
-  branch.failed = true;
-  assert.deepEqual(parent.names(), []);
+  assert.deepEqual(parent.names(), ['half-done.csv']);
 });
 
-await test('上一轮取消后，成员还没结束就发出的图片不能被新一轮自动接收', t => {
+await test('上一轮取消后，成员还没结束就发出的图片、写好的文档，不能被新一轮自动接收', t => {
   const host = runner(), parent = observe(t, host, 'chief');
-  const branch = { parent: parent.entry.writes, failed: false };
-  const worker = observe(t, host, 'worker', false, branch);
+  const worker = observe(t, host, 'worker', false, parent.entry.writes);
   parent.stop();
-  branch.failed = true;
   const next = observe(t, host, 'chief');
   const file = path.join(root, 'late.svg');
   fs.writeFileSync(file, '<svg/>');
   worker.entry.writes.noteSent?.(file);
+  const write = worker.tool('write', { path: 'late.csv' });
+  fs.writeFileSync(path.join(root, 'late.csv'), '上一单的');
+  write();
   assert.deepEqual(next.names(), []);
   assert.deepEqual(next.changes(), []);
 });
@@ -146,7 +174,7 @@ await test('独立树成员再委派给共享目录里的 Bot，不把独立目�
   const files = openTurnFiles({ runner: host, entry, roomId: 'team', lane: 'team:b', isManaged: true, workDir: dir });
   t.after(files.watch(() => {}));
   files.start();
-  const child = observe(t, host, 'helper', false, { parent: entry.writes, failed: false });
+  const child = observe(t, host, 'helper', false, entry.writes);
   fs.writeFileSync(path.join(root, 'external.csv'), 'other');
   assert.deepEqual(child.names(), []);
 });
@@ -200,15 +228,25 @@ for (const kind of [null, 'extension', 'sdk', 'client']) {
     assert.deepEqual(job.names(), kind ? [] : [name]);
   });
 }
-await test('旧聊天与其他 Bot 并发时不能靠没有 source 接收他人的脚本产物', t => {
-  const host = runner();
-  host.store.taskRuns = { read: id => ({ status: 'found', taskRun: { id } }) };
-  const old = observe(t, host, 'owner', true);
-  const peer = observe(t, host, 'outside');
-  const start = old.tool('bash', { command: 'node scan.mjs' });
-  const build = peer.tool('bash', { command: 'node build.mjs' });
-  fs.writeFileSync(path.join(root, 'peer-output.csv'), 'peer');
-  build(); start();
-  assert.deepEqual(old.names(), []);
-  assert.deepEqual(peer.names(), ['peer-output.csv']);
-});
+for (const [mine, theirs, owner] of [
+  ['node report.mjs', 'node scan.mjs', '说不清'], // 两个脚本同时在跑：两边都带，不能丢自己的
+  ['node report.mjs > job-report.csv', 'node scan.mjs', '自己'],
+  ['node report.mjs', 'sleep 5', '自己'],
+  ['node scan.mjs', 'node report.mjs > job-report.csv', '别人'],
+]) {
+  await test('★ 聊天里派的任务跟普通聊天一样判断，自己脚本出的文件不能丢：' + mine + ' / ' + theirs, t => {
+    const host = runner();
+    host.store.taskRuns = { read: id => ({ status: 'found', taskRun: { id } }) };
+    const file = path.join(root, 'job-report.csv');
+    fs.rmSync(file, { force: true });
+    const job = observe(t, host, 'owner', true), peer = observe(t, host, 'outside');
+    const helper = observe(t, host, 'helper', false, job.entry.writes);
+    const beside = peer.tool('bash', { command: theirs });
+    const work = helper.tool('bash', { command: mine }); // 任务里同步派出去的成员也照这一条
+    fs.writeFileSync(file, '报表');
+    work(); beside();
+    const has = owner === '别人' ? [] : ['job-report.csv'];
+    assert.deepEqual([job.names(), helper.names()], [has, has]);
+    assert.deepEqual(peer.names(), owner === '自己' ? [] : ['job-report.csv']);
+  });
+}

@@ -42,20 +42,15 @@ export function createDelegatedRun({ runner, store, roomId, botId, turnEntry, re
     const signal = caller?.turnController?.signal;
     const current = () => !signal?.aborted && turnEntry() === caller && (caller?.originTurnKey ?? null) === turnKey;
     const sync = via === 'message_bot';
-    const parentWrites = sync && caller?.writes ? { parent: caller.writes, failed: false } : null;
-    // 成员尚在执行时发起人也能取消。新一轮收尾可能早于成员收尾，必须马上撤掉写入归属。
-    const revokeWrites = () => { if (parentWrites) parentWrites.failed = true; };
     const receipt = { dispatchId, messages: new Map(), current: () => !sync || current() };
     const recover = () => keepUndelivered({ store, workerRoomId: dm.id, dispatchId, receipt });
     const cancelled = () => {
-      revokeWrites();
       recover();
       return { ok: false, reason: '发起派活的轮次已结束', lastWhy: '不再交给新的轮次', attempts: attemptsTried };
     };
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (sync && !current()) return cancelled();
       attemptsTried = attempt;
-      if (parentWrites) signal?.addEventListener('abort', revokeWrites, { once: true });
       result = await completedRun(runner, {
         roomId: dm.id,
         botId: target.id,
@@ -63,21 +58,20 @@ export function createDelegatedRun({ runner, store, roomId, botId, turnEntry, re
         timeoutMs: timeoutMs ?? 300_000,
         meta: { via, from: botId, attempt, progress: true, dispatchId },
         // 等着要结果的，成员写的文件算派活人这一轮的；后台派的另行送达，可能还没写完
-        parentWrites, delegation: receipt,
+        parentWrites: sync ? caller?.writes ?? null : null, delegation: receipt,
       }).catch((err) => {
-        revokeWrites();
         recover();
         throw err;
-      }).finally(() => signal?.removeEventListener('abort', revokeWrites));
+      });
       if (sync && !current()) return cancelled();
-      if (result.ok || receipt.live) break;
+      if (result.ok) break;
       const plan = planDispatchRetry({
         attempt,
         error: result.error,
         waitedMs,
       });
       lastWhy = plan.why;
-      if (!plan.retry) break;
+      if (!plan.retry || receipt.live) break; // 已经开跑过的不重来
       const deadline = Date.now() + plan.waitMs;
       log(`${target.name} 还在忙，等它空下来再派（第 ${attempt + 1} 次，最多等 ${Math.round(plan.waitMs / 1000)}s）`);
       while (runner.isBusy(dm.id, target.id) && Date.now() < deadline) {
@@ -87,7 +81,6 @@ export function createDelegatedRun({ runner, store, roomId, botId, turnEntry, re
     }
 
     if (!result?.ok) {
-      revokeWrites();
       recover();
       const reason = result?.error || '没跑成';
       reportFailure({
