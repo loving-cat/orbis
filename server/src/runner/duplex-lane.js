@@ -193,7 +193,10 @@ export async function sendUserMessage(
   const control = {
     room, bot, clean, attachments: files, scope: request?.scope ?? groupScope ?? null,
     restart: (userMessage, { instead = null, ready = null } = {}) => (room.kind === 'group'
-      ? startNext(runner, roomId, { text: instead?.text ?? clean, files: instead?.files ?? files, ready })
+      ? startNext(runner, roomId, {
+          text: instead?.text ?? clean, files: instead?.files ?? files, ready,
+          opening: instead?.opening, messageId: instead?.messageId,
+        })
       : void trackDmReplacement(runner, roomId, replaceDmWorkTurn(runner, {
           roomId, botId, clean, files, userMessage, request, mode, ready, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
         }))),
@@ -413,7 +416,6 @@ export async function sendUserMessage(
   }
 
   // 群里没有明说停下，就不打断正在干的：能马上开始就开始，否则排在后面并告诉用户
-  const working = room.kind === 'group' && hasGroupWork(runner, roomId);
   runner.aborting.delete(roomId);
   const userMessage = runner.store.appendMessage({
     roomId,
@@ -427,7 +429,7 @@ export async function sendUserMessage(
   cards.settle();
   if (room.kind === 'group') {
     runner.dispatchGroupRound(roomId, clean, files, {
-      patient: runner.fullDuplexEnabled, messageId: working ? userMessage.id : null,
+      patient: runner.fullDuplexEnabled, messageId: userMessage.id,
     }).catch((err) => log('runRound 异常：', err?.stack || err));
   } else {
     if (!runner.isBusy(roomId, botId) && !files.length && !flushMerge) {

@@ -6,7 +6,7 @@
  *   · `roundQueue` 放打断之后马上要接上的那一条；`pendingGroupDispatches` 放排着等锁的几条，
  *     其中带 `waits` 的是用户的新要求：不打断别人，等手上的做完再开始。
  */
-import { openingSpeakers } from '../group-prompt.js';
+import { planOpeningWave } from '../group-prompt.js';
 import { log } from '../util.js';
 import { cancelGroupRetries } from './group-retry.js';
 import { sessionKey } from './runner-utils.js';
@@ -23,12 +23,15 @@ export function busyNames(runner, roomId) {
   return [...names].join('、');
 }
 
-/** 新要求现在能不能开始：上一轮还没完，或者要找的人手上都有活，就先排着。压缩中的不算忙，轮次自己会等它。 */
-function mustWait(runner, roomId, text) {
-  if (runner.roundLocks.has(roomId)) return true;
+/** 按收到消息时的成员 ID 排队，改名后不能把旧名字当成没点名，转给别人。 */
+function openingFor(runner, roomId, text) {
   const room = runner.store.getRoom(roomId);
-  const speakers = room ? openingSpeakers(room, { text, store: runner.store }) : [];
-  return speakers.length > 0 && speakers.every((id) => runner.isBusy(roomId, id)
+  return room ? planOpeningWave(room, { text, store: runner.store }) : null;
+}
+
+/** 多人点名也只能从独立的新一轮开始。压缩中的会话由轮次自己等。 */
+function targetsBusy(runner, roomId, opening) {
+  return opening?.speakers.some((id) => runner.isBusy(roomId, id)
     && !runner.sessions.get(sessionKey(roomId, id))?.compactingOnly);
 }
 
@@ -43,7 +46,9 @@ function waitBehind(runner, roomId, item) {
   runner.pendingGroupDispatches.set(roomId, [...(runner.pendingGroupDispatches.get(roomId) ?? []), { ...item, waits: true }]);
   const msg = item.messageId ? runner.store.getMessage(roomId, item.messageId) : null;
   if (!msg) return;
-  runner.store.updateMessage(roomId, msg.id, { meta: { ...(msg.meta ?? {}), queued: 'followUp', waits: 'round' } });
+  runner.store.updateMessage(roomId, msg.id, { meta: {
+    ...(msg.meta ?? {}), queued: 'followUp', waits: 'round', queuedOpening: item.opening,
+  } });
   runner.store.appendMessage({
     roomId, authorType: 'system', authorName: '投递回执', status: 'done', meta: { via: 'round_queued', messageId: msg.id },
     text: `${busyNames(runner, roomId) || '大家'}手上的活还没做完，这条排在后面，做完就接着做。想现在就换成这件，说「停下，先做这个」。`,
@@ -54,7 +59,7 @@ function waitBehind(runner, roomId, item) {
 function stopWaiting(runner, roomId, item) {
   const msg = item.messageId ? runner.store.getMessage(roomId, item.messageId) : null;
   if (!msg?.meta?.waits) return item;
-  const { queued, waits, ...meta } = msg.meta;
+  const { queued, waits, queuedOpening, ...meta } = msg.meta;
   runner.store.updateMessage(roomId, msg.id, { meta });
   return item;
 }
@@ -89,7 +94,11 @@ export function restoreWaitingRounds(runner) {
     for (const msg of runner.store.listMessages(room.id, { limit: Infinity })) {
       if (msg.authorType !== 'user' || msg.meta?.waits !== 'round' || !msg.id || known.has(msg.id)) continue;
       known.add(msg.id);
-      items.push({ waits: true, text: msg.text, files: (msg.attachments ?? []).map((one) => one.id), messageId: msg.id });
+      const saved = msg.meta.queuedOpening;
+      const opening = Array.isArray(saved?.speakers) && saved.speakers.every((id) => typeof id === 'string')
+        ? { speakers: [...new Set(saved.speakers)], broadcast: saved.broadcast === true, directMention: saved.directMention === true }
+        : openingFor(runner, room.id, msg.text);
+      items.push({ waits: true, text: msg.text, files: (msg.attachments ?? []).map((one) => one.id), messageId: msg.id, opening });
     }
     if (!items.length) continue;
     (runner.pendingGroupDispatches ??= new Map()).set(room.id, [...items, ...(runner.pendingGroupDispatches?.get(room.id) ?? [])]);
@@ -111,8 +120,9 @@ export async function dispatchGroupRound(
   files,
   { fromUpstreamRetry = false, patient = fromUpstreamRetry, messageId = null } = {},
 ) {
-  if (patient && mustWait(runner, roomId, text)) {
-    waitBehind(runner, roomId, { text, files: [...files], messageId });
+  const opening = patient ? openingFor(runner, roomId, text) : null;
+  if (patient && (runner.roundLocks.has(roomId) || targetsBusy(runner, roomId, opening))) {
+    waitBehind(runner, roomId, { text, files: [...files], messageId, opening });
     return;
   }
   const roomName = runner.store.getRoom(roomId)?.name ?? roomId;
@@ -156,7 +166,7 @@ export async function dispatchGroupRound(
       while (runner.isRoomBusy(roomId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
     }
     handedOff = true;
-    await drainGroupRounds(runner, roomId, { text, files, patient });
+    await drainGroupRounds(runner, roomId, { text, files, patient, opening, messageId });
   } finally {
     // ★ handedOff 之后锁归 drainGroupRounds 管：它可能已经把新一波接力加锁了，
     //   外层再 delete 一次会把那一波刚上的锁反手删掉（并发缝隙）。
@@ -210,6 +220,19 @@ function startLockedRound(runner, roomId, opts) {
   return { ok: true, queued: false };
 }
 
+/** 首发后负责人再点名，并不代表新一轮能借用对方手上旧任务的报告通道。 */
+export async function queueBusyHandoff(runner, roomId, item, entry, { patient, attachments, attachmentContext }) {
+  const name = item.fromName || '同事';
+  const text = `【${name} 找你】${name} 刚在群里说：\n${item.fromText || '（看群里的最新消息）'}\n\n` +
+    '你手上那件做完之后再处理这条（不急，但也别忘了）。';
+  if (!patient && !entry?.managedContext) return entry.session.followUp(text);
+  dispatchLockedGroupRound(runner, roomId, {
+    opening: { speakers: [item.botId], broadcast: false, directMention: !item.fromId },
+    openerBotId: item.fromId, openerName: name, openerMessageId: item.sourceMessageId, openerText: item.fromText,
+    patient: true, attachments, attachmentContext: [text, attachmentContext].filter(Boolean).join('\n\n'),
+  });
+}
+
 /** 放锁之后、或者有人忙完了：把排着的下一条接起来（没有轮到的就直接返回）。 */
 export function drainNextGroupDispatch(runner, roomId) {
   const list = runner.pendingGroupDispatches?.get(roomId);
@@ -218,8 +241,10 @@ export function drainNextGroupDispatch(runner, roomId) {
     return false;
   }
   if (runner.roundLocks.has(roomId)) return false;
-  // 用户的新要求要等它找的人空出来；同事之间的接力不用等，忙闲由轮次自己处理
-  const at = list.findIndex((one) => !one.waits || !mustWait(runner, roomId, one.text));
+  const at = list.findIndex((one) => {
+    const opening = one.opening ?? (one.waits ? openingFor(runner, roomId, one.text) : null);
+    return !targetsBusy(runner, roomId, opening);
+  });
   if (at < 0) return false;
   const [next] = list.splice(at, 1);
   if (!list.length) runner.pendingGroupDispatches.delete(roomId);
@@ -264,8 +289,15 @@ export async function drainGroupRounds(runner, roomId, first) {
       try {
         await next.ready;
         const { promptText } = await runner.buildInput(next.text, next.files, roomId);
+        // 读取附件期间，受管任务可能先占用了目标。此时还没有派出任何成员，整轮重新等待。
+        if (next.patient && targetsBusy(runner, roomId, next.opening)) {
+          waitBehind(runner, roomId, next);
+          return;
+        }
         await runner.runRound(roomId, {
           openerText: next.text,
+          opening: next.opening,
+          openerMessageId: next.messageId ?? null,
           attachmentContext: promptText,
           attachments: next.files,
           patient: next.patient === true && busyNames(runner, roomId) !== '',

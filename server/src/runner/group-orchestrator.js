@@ -62,7 +62,7 @@ import { parseSingleEmojiReaction } from '../reactions.js';
 import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
 import { runManagedOnce } from './managed-once.js';
-import { busyNames, dispatchGroupRound, interruptRoundForUser } from './round-queue.js';
+import { busyNames, dispatchGroupRound, interruptRoundForUser, queueBusyHandoff } from './round-queue.js';
 
 // 供外观层（`pi-runner.js` 的 abort / disposeAll）直接取消挂起的续派，不必再造入口
 export { cancelGroupRetries, cancelAllGroupRetries } from './group-retry.js';
@@ -79,6 +79,7 @@ export async function executeGroupRound(
   roomId,
   {
     openerText = '',
+    opening: queuedOpening = null,
     openerBotId = null,
     groupPeerTurn = false,
     openerMessageId = null,
@@ -148,8 +149,9 @@ export async function executeGroupRound(
   const epoch = roundEpoch(runner, roomId);
   const stale = () => roundEpoch(runner, roomId) !== epoch;
 
-  const openingPlan = planOpeningWave(room, { text: openerText, openerBotId, kickoff, store: runner.store });
-  const opening = openingPlan.speakers;
+  const openingPlan = queuedOpening ?? planOpeningWave(room, { text: openerText, openerBotId, kickoff, store: runner.store });
+  // 旧队列里的名字不能覆盖当前的成员边界。移出群的成员不再接收这条消息。
+  const opening = openingPlan.speakers.filter((id) => members.some((m) => m.id === id));
   const openingSet = new Set(opening);
   if (!opening.length) return;
 
@@ -418,12 +420,7 @@ export async function executeGroupRound(
       log(`【${room.name}】${bot.name} 还在忙 → 等它空下来再派（${item.reason}）`);
       if (!waitingCompaction && sameEpoch && entry?.session?.followUp) {
         try {
-          await entry.session.followUp(
-            `【${item.fromName || '同事'} 找你】${item.fromName || '同事'} 刚在群里说：\n` +
-              `${(item.fromText || '').slice(0, 1200) || '（看群里的最新消息）'}\n\n` +
-              '你手上那件做完之后再处理这条（不急，但也别忘了）。',
-          );
-          log(`【${room.name}】把话投进 ${bot.name} 的 inbox（它在忙，忙完自己看）`);
+          await queueBusyHandoff(runner, roomId, item, entry, { patient, attachments, attachmentContext });
           runner.store.appendMessage(
             {
               roomId,

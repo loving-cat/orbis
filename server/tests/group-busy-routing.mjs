@@ -129,8 +129,52 @@ await test('连着提两条新要求：按先后各做一次', async () => {
   assert.deepEqual(workSince(one.from).map((call) => call.ask.slice(0, 6)), ['写第一份介绍', '写第二份介绍']);
 });
 
+await test('点名忙、闲成员派新活：两人各收到原文及附件，不得借旧任务的报告通道', async () => {
+  const one = await busyMembers('混合点名', {
+    works: ['旧子活'],
+    reply: (call) => {
+      if (call.kind !== '工作' || !call.ask.includes('新单标记')) return null;
+      if (!call.tools.includes('task_report') || call.used.includes('task_report')) return '第二轮需求已处理';
+      return { tool: 'task_report', args: { phase: 'apply_completion', done: ['串单交付'], evidence: [{ ref: '串单交付' }] } };
+    },
+  });
+  const words = `@${one.bots[1].name} @${one.bots[2].name} 第二轮需求：${NEW} 新单标记${'甲'.repeat(1200)}全文末尾`;
+  await send('http', one.roomId, words, { attachments: [lab.upload('样稿.txt', '新单的文件内容')] });
+  release(one);
+  await quiet(one.roomId, 20000);
+  const tasks = [load(one.id), ...lab.childrenOf(one.id)];
+  assert.deepEqual(tasks.map((task) => task.state), ['completed', 'completed']);
+  assert.doesNotMatch(JSON.stringify(tasks), /串单交付|新单标记/);
+  const recipients = workSince(one.from).filter((call) => call.ask.includes('新单标记'));
+  assert.equal(recipients.length, 2);
+  for (const call of recipients) {
+    assert.equal(call.tools.includes('task_report'), false);
+    assert.match(call.ask, /全文末尾/);
+    assert.match(call.ask, /新单的文件内容/);
+  }
+  for (const bot of one.bots.slice(1)) {
+    assert.equal(lab.messages(one.roomId).filter((m) => m.authorId === bot.id && m.text.includes('第二轮需求')).length, 1);
+  }
+});
+
+await test('排队后改名：交给原来点名的成员，不能按旧名字改派负责人', async () => {
+  const one = await busyTalk('队里改名');
+  const target = one.bots[1];
+  await send('ws', one.roomId, `@${target.name} 第二轮需求：写一个简介`);
+  lab.store.updateBot(target.id, { name: '更新后的名字' });
+  release(one);
+  await quiet(one.roomId);
+  const answers = lab.messages(one.roomId).filter((m) => m.authorType === 'bot' && m.text.includes('第二轮需求'));
+  assert.deepEqual(answers.map((m) => m.authorId), [target.id]);
+});
+
 await test('★ 成员在做受管任务、负责人闲着：新要求马上开始，成员不停；负责人再叫到正忙的人也不打断他', async () => {
-  const one = await busyMembers('边做边接', { reply: (call, bots) => (call.ask.startsWith(NEW) && !call.said.some((t) => t.includes('做完之后再处理')) ? `@${bots[1].name} 你来写初稿` : null) });
+  const one = await busyMembers('边做边接', { reply: (call, bots) => {
+    // 群历史里可能引用「你被分配的子任务」。本轮接力应直接交稿，不能让默认替身误调任务工具。
+    if (call.kind !== '工作') return null;
+    if (call.ask.includes('你手上那件做完之后再处理这条')) return '新介绍的初稿已写好';
+    return call.ask.startsWith(NEW) ? '@' + bots[1].name + ' 你来写初稿' : null;
+  } });
   await send('http', one.roomId, NEW);
   await lab.until(() => said(one.roomId).some((text) => text.includes('正在忙：这句已经放进它的待办')), '把话放进正忙成员的待办');
   const [round] = roundsOf(one.from, NEW);
@@ -143,6 +187,12 @@ await test('★ 成员在做受管任务、负责人闲着：新要求马上开�
   assert.deepEqual(lab.childrenOf(one.id).map((run) => run.state), ['completed', 'completed']);
   assert.equal(deliveries(one.roomId, one.id).length, 1);
   assert.ok(calls.some((call) => call.said.some((text) => /你手上那件做完之后再处理这条/.test(text))));
+  const handoff = workSince(one.from).filter((call) => call.ask.includes('你手上那件做完之后再处理这条'));
+  const drafts = lab.messages(one.roomId).filter((m) => m.text === '新介绍的初稿已写好' && m.status === 'done');
+  assert.deepEqual(drafts.map((m) => m.authorId), [one.bots[1].id], '转派的甲只交一次，不能写入旧任务');
+  assert.doesNotMatch(JSON.stringify(lab.childrenOf(one.id)), /新介绍的初稿已写好/);
+  assert.equal(handoff.length, 1);
+  assert.equal(handoff[0].tools.includes('task_report'), false, '同事派来的新事也不能占用旧任务的验收通道');
 });
 
 await test('★ 点名找一个正在做受管任务的人提新要求：等他做完再开始', async () => {
