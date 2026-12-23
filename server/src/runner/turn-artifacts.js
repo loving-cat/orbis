@@ -4,6 +4,8 @@
  * 从 `turn-executor.js` 搬出（那边贴着行预算）。执行器只管什么时候拍、什么时候收，
  * 这里管收哪些、怎么去重。别人同时写的文件不算这一轮的，谁写的见 `write-log.js`。
  */
+import path from 'node:path';
+import fs from 'node:fs';
 import { collectNewImages, snapshotImages } from '../image-watch.js';
 import { collectDedupedArtifacts } from '../artifact-watch.js';
 import { diffSnapshots, snapshotWorkspace, summarizeChanges } from '../change-watch.js';
@@ -11,11 +13,13 @@ import { readBrandEnv } from '../brand.js';
 import { log } from '../util.js';
 import { turnAttachmentSaver } from './claimed-artifacts.js';
 import { mergeBorrowedAttachments } from './sent-attachments.js';
+import { trackWorktreeWrites } from '../worktree-writes.js';
 import { openWrites } from './write-log.js';
 
 const list = (value) => (Array.isArray(value) ? value : []);
 /** 快照是什么时候拍的。续段沿用上一段的快照，"谁写的"也要从那时候看起 */
 const takenAt = new WeakMap();
+const tracked = new WeakMap();
 function snapshot(root) {
   const at = Date.now();
   const snap = snapshotWorkspace(root);
@@ -35,13 +39,53 @@ function snapshot(root) {
  */
 export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane, parentWrites = null }) {
   const root = isManaged && workDir ? workDir : runner.config.workspace;
-  const save = isManaged && runner.store.memory ? null : turnAttachmentSaver(isManaged, root, roomId, runner);
-  const writes = openWrites(runner, { root, lane, parent: parentWrites });
+  const persist = isManaged && runner.store.memory ? null : turnAttachmentSaver(isManaged, root, roomId, runner);
+  // 独立树本身是本任务的产物目录，允许树内脚本输出。宿主必须能用任务记录核实实际根。
+  const { taskRunId, rootTaskId } = entry.managedContext ?? {};
+  const task = isManaged && taskRunId && runner.store.taskRuns?.read(taskRunId)?.taskRun;
+  const assigned = task?.worktree?.worktreePath;
+  const main = task && rootTaskId && taskRunId !== rootTaskId
+    ? runner.store.taskRuns.read(rootTaskId)?.taskRun : task;
+  // 仅当真实根记录明确属于旧聊天、没有其他写入者时，沿用单人工作区自动带文件的约定。
+  // 查不到根记录、普通委派借道或带 source 的 API 任务，均不能靠“没观察到并发”取得文件。
+  const legacy = main && main.id === (rootTaskId ?? taskRunId) && !main.parentTaskId && !Object.hasOwn(main, 'source');
+  const dedicated = assigned && path.resolve(assigned) === path.resolve(root)
+    && path.resolve(root) !== path.resolve(runner.config.workspace);
+  const writes = openWrites(runner, { root, lane, parent: parentWrites, managed: isManaged });
+  // 独立目录的例外只跟着本轮扫描的根，不能传给下一级共享目录的委派。
+  const restricted = writes.restricted && !dedicated;
   entry.writes = writes.turn;
   const opened = Date.now();
   let beforeImages = null;
+  let observer;
   /** 开跑前到现在，别人动过手吗；没有是 null */
   const others = () => writes.judge(takenAt.get(files.before) ?? opened);
+
+  // 受管轮的自动附件会进入评审和扩展交换目录，不能把时间窗或命令参数当成交付凭据。
+  // 点名补登记及显式 send_image 由各自的权限检查处理。
+  function ownership(who, rel, info) {
+    if (observer.foreign(rel, info)) return 'theirs';
+    if (observer.owns(rel, info)) return 'mine';
+    if (restricted && !(legacy && !who)) return writes.confirms(rel) ? 'mine' : 'theirs';
+    return who?.whose(rel, info);
+  }
+
+  // 冻结前后都要确认版本，尤其防止写入事件乱序导致另一个脚本的内容被记给自己。
+  function verified(file, sha) {
+    const rel = path.relative(root, file);
+    const st = fs.lstatSync(file);
+    const info = { mtime: st.mtimeMs, ctime: st.ctimeMs };
+    if (observer.foreign(rel, info) || !(observer.owns(rel, info) || writes.confirms(rel, sha))) {
+      throw Error('文件归属或内容已改变');
+    }
+  }
+  const save = !restricted || !persist ? persist : (file, opts) => {
+    if (legacy && !others()) return persist(file, opts);
+    verified(file);
+    const meta = persist(file, { ...opts, checkContent: sha => verified(file, sha) });
+    verified(file, meta.sha256);
+    return meta;
+  };
 
   const files = {
     /** 开跑前的快照；没拍（关了变更监视）是 null */
@@ -57,7 +101,7 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
       });
       return () => {
         off?.();
-        writes.close();
+        writes.close(entry.sentFiles);
         entry.writes = null;
       };
     },
@@ -69,9 +113,11 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
      *   「改了 0 个文件」会被推进器当成卡住。
      */
     start(inherited) {
+      observer = trackWorktreeWrites(root, entry.managedContext?.rootTaskId, inherited && tracked.get(inherited));
       beforeImages = save && runner.config.autoAttachImages ? snapshotImages(root) : null;
       const watch = readBrandEnv(process.env, 'WATCH_CHANGES') !== '0';
       files.before = (isManaged && workDir ? null : inherited) ?? (watch ? snapshot(root) : null);
+      if (files.before) tracked.set(files.before, observer);
     },
 
     /** 这一段改了哪些文件（没有就是 null） */
@@ -79,9 +125,11 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
       if (!files.before) return null;
       try {
         files.after = snapshot(root);
+        tracked.set(files.after, observer);
         const who = others();
         const diff = diffSnapshots(files.before, files.after, {
-          whose: who && ((rel, info) => (who.wrote(rel) ? 'mine' : who.whose(rel, info))),
+          whose: (rel, info) => !restricted && who?.wrote(rel) && !observer.foreign(rel, info)
+            ? 'mine' : ownership(who, rel, info),
         });
         return diff.total ? summarizeChanges(diff) : null;
       } catch {
@@ -100,11 +148,11 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
       const sentFiles = entry?.sentFiles instanceof Set ? entry.sentFiles : null;
       const who = others();
       const left = new Set();
-      const whose = who && ((rel, info) => {
-        const owner = who.whose(rel, info);
+      const whose = (rel, info) => {
+        const owner = ownership(who, rel, info);
         if (owner === 'theirs') left.add(rel);
         return owner;
-      });
+      };
       const images = beforeImages
         ? collectNewImages(root, beforeImages, {
             save,
@@ -130,7 +178,7 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
       }
 
       // 留个底：用户说"东西没发过来"时，日志里要查得到
-      if (left.size) log(`收尾时没带上别人写的 ${left.size} 个文件：`, [...left].slice(0, 5).join('、'));
+      if (left.size) log(`收尾时未确认归属，跳过 ${left.size} 个文件：`, [...left].slice(0, 5).join('、'));
 
       // ★ 借来的附件（同步/异步派活、汇总轮）在工作区外，收尾扫描看不到：
       //   并进回复气泡，并按 id/sha256 去重 —— 共享工作区里的那份两边都有，

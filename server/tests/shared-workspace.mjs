@@ -173,7 +173,7 @@ await test('★ 我在跑长命令时，别人写了一份（用写文件工具�
   for (const how of ['write', 'bash']) {
     const [doc, pic] = [`乙的说明-${how}.md`, `乙的配图-${how}.svg`];
     const { a, b } = await during(async (me) => {
-      if (how === 'bash') return bash(me, `python draw.py -o ${doc} ${pic}`, () => { put(doc); put(pic, svg(pic)); });
+      if (how === 'bash') return bash(me, `python draw.py -o ${doc} -o ${pic}`, () => { put(doc); put(pic, svg(pic)); });
       await write(me, doc);
       return write(me, pic, svg(pic));
     }, { last: () => put(`构建结果-${how}.csv`) });

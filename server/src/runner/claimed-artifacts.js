@@ -98,8 +98,10 @@ export function turnAttachmentSaver(managed, root, roomId, runner, sender = null
     if (!source) throw new Error('文件不属于本次任务的交付目录');
     const stat = fs.statSync(source.file);
     if (!stat.isFile()) throw new Error('交付目标必须是文件');
+    const sha256 = sha256File(source.file);
+    options?.checkContent?.(sha256);
     return archive.saveClaimedFile(source.file, {
-      relPath: source.relPath, size: stat.size, sha256: sha256File(source.file), supersedes: options?.supersedes,
+      relPath: source.relPath, size: stat.size, sha256, supersedes: options?.supersedes,
     });
   };
 }

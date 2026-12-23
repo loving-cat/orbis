@@ -628,11 +628,11 @@ export class PiRunner {
   send(roomId, text, opts = {}) { return sendUserMessage(this, roomId, text, opts); }
   run(roomId, botId, prompt, options = {}) { return executeTurn(this, roomId, botId, prompt, options); }
 
-  async runBotOnce({ roomId, botId, prompt, timeoutMs, meta, summaryTurn = false, borrowedAttachments = [], parentWrites = null }) {
+  async runBotOnce({ roomId, botId, prompt, timeoutMs, meta, summaryTurn = false, borrowedAttachments = [], parentWrites = null, delegation = null }) {
     if (this.isBusy(roomId, botId)) {
       return { ok: false, text: '', ms: 0, error: `${this.store.getBot(botId)?.name ?? botId} 正在忙` };
     }
-    return this.run(roomId, botId, prompt, { timeoutMs, meta, summaryTurn, borrowedAttachments, parentWrites });
+    return this.run(roomId, botId, prompt, { timeoutMs, meta, summaryTurn, borrowedAttachments, parentWrites, delegation });
   }
 
   /**

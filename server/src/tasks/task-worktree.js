@@ -36,6 +36,7 @@ import { spawn } from 'node:child_process';
 import { locateGit, resolveRepoLayout } from '../git-ops.js';
 import { repoTrustVerdict, insideRoot, insideRealRoot } from '../repo-trust.js';
 import { incompleteScan, taskQuery } from './task-run-query.js';
+import { changedFiles, observeWorktreeMerge, splitZ } from '../worktree-writes.js';
 import { acquireRepoWrite, releaseRepoWrite } from '../repo-lock.js';
 import {
   WORKTREE_DIR_NAME, worktreeBranchOf, worktreeRelPathOf,
@@ -53,15 +54,6 @@ const CONFIG_GUARDS = ['-c', 'core.pager=cat', '-c', 'core.quotepath=false', '-c
 const IN_PROGRESS_MARKERS = Object.freeze([
   'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply',
 ]);
-
-/**
- * `-z` 输出 → 路径列表（不受引号/换行/非 ASCII 文件名影响）。
- *
- * ★ 不能 trim：文件名本身可能带首尾空格，而 porcelain 的 `XY` 状态位里空格是有意义的。
- */
-function splitZ(text) {
-  return String(text ?? '').split('\0').filter(Boolean);
-}
 
 /**
  * `git status --porcelain -z` → 路径列表。
@@ -479,7 +471,7 @@ export function createWorktreeManager({
    *      `_inbox/` 附件副本、构建产物）合并根本碰不到。以前任何 `??` 都判脏，
    *      而不在 worktree 里干活的成员从不提交 —— 合入几乎永远进不去。
    *
-   * @returns {{ok:true, branch:string}
+   * @returns {{ok:true, branch:string, incoming:string[]}
    *   | {ok:false, code:string, text:string, files?:string[], hard?:boolean}}
    *   `hard: true` = git 自身出错（不是「等一等就好」的状态）。
    */
@@ -526,12 +518,16 @@ export function createWorktreeManager({
       };
     }
     // 这次合入会**写出**的文件（分支上删掉的不算：删除碰不到主仓里的未跟踪文件）
-    const incoming = await changedFiles(dir, note.baseHead, note.branch, { limit: Infinity, excludeDeleted: true });
+    const incoming = await changedFiles(git, dir, note.baseHead, note.branch, { excludeDeleted: true });
+    if (!incoming) {
+      return { ok: false, code: 'status_failed', text: '无法核实将写到主仓的文件，已保留任务分支', hard: true };
+    }
     if (incoming.length) {
       const others = await git(dir, ['ls-files', '-z', '--others', '--exclude-standard']);
       if (!others.ok) {
         return { ok: false, code: 'status_failed', text: others.error ?? '列未跟踪文件失败', hard: true };
       }
+      // ★ 不能 trim：文件名本身可能带首尾空格，而 porcelain 的 `XY` 状态位里空格是有意义的。
       const untracked = new Set(splitZ(others.stdout));
       const collisions = incoming.filter((file) => untracked.has(file));
       if (collisions.length) {
@@ -541,7 +537,7 @@ export function createWorktreeManager({
         };
       }
     }
-    return { ok: true, branch };
+    return { ok: true, branch, incoming };
   }
 
   /** 有没有配提交身份（没配才临时兜底，已配就保留用户真实身份）。 */
@@ -557,14 +553,6 @@ export function createWorktreeManager({
     if (!res.ok) return { ok: false, text: res.error ?? 'git rev-list 失败' };
     const n = Number(String(res.stdout ?? '0').trim());
     return { ok: true, count: Number.isFinite(n) ? n : 0 };
-  }
-
-  /** 两个提交之间变了哪些文件（`-z`：文件名里有空格/引号/中文也不会被转义坏）。 */
-  async function changedFiles(dir, from, to, { limit = 200, excludeDeleted = false } = {}) {
-    const res = await git(dir, ['diff', '--name-only', '-z', ...(excludeDeleted ? ['--diff-filter=d'] : []), from, to]);
-    if (!res.ok) return [];
-    const files = splitZ(res.stdout);
-    return Number.isFinite(limit) ? files.slice(0, limit) : files;
   }
 
   /** 移除 worktree（`--force` 只在明确要丢改动时用）+ prune。 */
@@ -649,31 +637,35 @@ export function createWorktreeManager({
 
       // 4) 干净合入
       const before = String((await git(layout.root, ['rev-parse', 'HEAD'])).stdout ?? '').trim();
-      const merge = await git(layout.root, [...identity, 'merge', '--no-ff', '--no-edit', note.branch]);
-      if (!merge.ok) {
-        // ★ 冲突清单必须在 abort **之前**取：`merge --abort` 会清掉未合并索引，
-        //   之后再问 `--diff-filter=U` 只会得到空列表（等于把冲突原因丢了）。
-        const conflicts = String((await git(layout.root, ['diff', '--name-only', '--diff-filter=U'])).stdout ?? '')
-          .split('\n').map((line) => line.trim()).filter(Boolean);
-        // fail-closed #2：冲突立刻回滚，主工作树必须恢复 100% 干净
-        await git(layout.root, ['merge', '--abort']);
-        return {
-          ok: false, status: 'conflict', code: 'merge_conflict',
-          conflictFiles: conflicts, text: merge.error ?? 'git merge 失败',
-        };
-      }
-      const after = String((await git(layout.root, ['rev-parse', 'HEAD'])).stdout ?? '').trim();
-      if (!after || after === before) {
-        return { ok: false, status: 'merge_failed', code: 'head_not_advanced', text: '合并后 HEAD 没有前进，拒绝当作成功' };
-      }
+      const result = await observeWorktreeMerge(layout.root, taskRun, ready.incoming, async () => {
+        const merge = await git(layout.root, [...identity, 'merge', '--no-ff', '--no-edit', note.branch]);
+        if (!merge.ok) {
+          // ★ 冲突清单必须在 abort **之前**取：`merge --abort` 会清掉未合并索引，
+          //   之后再问 `--diff-filter=U` 只会得到空列表（等于把冲突原因丢了）。
+          const conflicts = String((await git(layout.root, ['diff', '--name-only', '--diff-filter=U'])).stdout ?? '')
+            .split('\n').map((line) => line.trim()).filter(Boolean);
+          // fail-closed #2：冲突立刻回滚，主工作树必须恢复 100% 干净
+          await git(layout.root, ['merge', '--abort']);
+          return {
+            ok: false, status: 'conflict', code: 'merge_conflict',
+            conflictFiles: conflicts, text: merge.error ?? 'git merge 失败',
+          };
+        }
+        const after = String((await git(layout.root, ['rev-parse', 'HEAD'])).stdout ?? '').trim();
+        if (!after || after === before) {
+          return { ok: false, status: 'merge_failed', code: 'head_not_advanced', text: '合并后 HEAD 没有前进，拒绝当作成功' };
+        }
+        // ★ 只记**这次合入**带进主仓的文件（合入前后 HEAD 之差）。
+        //   以前用 `baseHead..after`：起点之后兄弟任务先合进来的文件也被算成自己的改动，
+        //   黑板上的「已合入主仓（N 个文件）」与面板的文件数都跟着错。
+        const files = await changedFiles(git, layout.root, before, after);
+        return { ok: true, status: 'merged', mergedHead: after, files };
+      });
+      if (!result.ok) return result;
       // 合入成功：清 worktree + 安全删分支（只用 -d）
       await removeWorktree(layout, note.worktreePath, { force: false });
       await git(layout.root, ['branch', '-d', note.branch]);
-      // ★ 只记**这次合入**带进主仓的文件（合入前后 HEAD 之差）。
-      //   以前用 `baseHead..after`：起点之后兄弟任务先合进来的文件也被算成自己的改动，
-      //   黑板上的「已合入主仓（N 个文件）」与面板的文件数都跟着错。
-      const files = await changedFiles(layout.root, before, after);
-      return { ok: true, status: 'merged', mergedHead: after, files };
+      return { ...result, files: (result.files ?? []).slice(0, 200) };
     });
 
     // 锁外只做落盘与措辞

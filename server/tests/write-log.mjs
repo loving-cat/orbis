@@ -105,12 +105,17 @@ test('我已经停手、只有对方在跑：算对方的；除非他没提、�
   ]) assert.equal(commands(mine, theirs, { to: 2 }), owner, `${mine} / ${theirs}`);
 });
 
-test('两个人同时在跑：听点了名的；都点了、都没点就说不清', () => {
+test('同时跑命令：区分输出和只读参数，普通文件名不能用于排除真实作者', () => {
   for (const [mine, theirs, owner] of [
     ['python a.py', 'python b.py', 'unsure'],
     ['python a.py', 'echo hi > 数据.csv', 'theirs'],
     ['echo hi > 数据.csv', 'python b.py', 'mine'],
-    ['echo hi > 数据.csv', 'cat 数据.csv', 'unsure'],
+    ['echo hi > 数据.csv', 'cat 数据.csv', 'mine'],
+    ['cat 数据.csv', 'echo hi > 数据.csv', 'theirs'],
+    ['node build.mjs', 'node inspect.mjs 数据.csv', 'unsure'],
+    ['node inspect.mjs 数据.csv', 'node build.mjs', 'unsure'],
+    ['node build.mjs', 'cat docs/数据.csv', 'mine'],
+    ['cat docs/数据.csv', 'node build.mjs', 'theirs'],
   ]) assert.equal(commands(mine, theirs, { to: 30 }), owner, `${mine} / ${theirs}`);
 });
 

@@ -23,6 +23,7 @@ import {
   assistantFailure, fallbackModels, modelFailure, recoverModelReply,
 } from '../model-reply.js';
 import { claimOrderTarget } from './stream-order.js';
+import { recordDelivery, releaseDelivery, trackTurnBubble } from '../delegated-delivery.js';
 import { openTurnFiles } from './turn-artifacts.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
 import { createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
@@ -77,16 +78,14 @@ async function runWithLease(
     timeoutMs = runner.config.runTimeoutMs,
     modelIdleMs = undefined, modelOverride = null, cloneId = null, // 阈值 / 临时模型（§4.2 d）/ 分身槽位
     workDir = null, beforeFilesSnapshot = null, parentWrites = null, // C4：worktree 子任务的工作目录（null = config.workspace）
-    meta = null,
-    skipUserMessage = false,
+    meta = null, delegation = null, skipUserMessage = false,
     attachments = [],
     /**
      * 外部借来的附件（汇总轮把各部门交回的图借过来）。
      * 与收尾扫描的产物按 id/sha256 去重后一起挂本轮回复气泡。
      */
     borrowedAttachments = [],
-    groupTurn = false,
-    groupPeerTurn = false,
+    groupTurn = false, groupPeerTurn = false,
     groupClosing = false,
     retryManaged = false,
     taskRunId = newId('run_'),
@@ -235,9 +234,7 @@ async function runWithLease(
   let botMsg;
   let draft = null;
   let leadDispatch = null;
-  let usage = null;
-  let meter = null;
-  let timing = null;
+  let usage = null, meter = null, timing = null;
   let responseFailure = null;
   let steps = [];
   let claimOrder = () => {};
@@ -309,14 +306,9 @@ async function runWithLease(
 
   try {
     botMsg = runner.store.appendMessage({
-      roomId,
-      authorType: 'bot',
-      authorId: bot.id,
-      authorName: bot.name,
-      authorEmoji: bot.emoji,
-      text: '',
-      status: 'streaming',
-      meta,
+      roomId, authorType: 'bot', authorId: bot.id,
+      authorName: bot.name, authorEmoji: bot.emoji,
+      text: '', status: 'streaming', meta,
     });
   } catch (err) {
     try { runner.releaseReportScope(scopeKey, reports); } catch {}
@@ -334,6 +326,7 @@ async function runWithLease(
     }, {});
   }
   entry.liveMsgId = botMsg.id;
+  trackTurnBubble(entry, delegation, botMsg);
   // ★ 聚合键在轮次开始时钉死，换条也不改（否则派活与封口 key 对不上，批次永远不收敛）
   entry.originTurnKey = `msg:${botMsg.id}`;
   if (room.kind === 'group') entry.amendPhase = 'preparing';
@@ -388,7 +381,10 @@ async function runWithLease(
         steps.length = 0;
       },
     });
-    if (next) botMsg = next;
+    if (next) {
+      botMsg = next;
+      trackTurnBubble(entry, delegation, next);
+    }
   };
 
   /**
@@ -1034,6 +1030,8 @@ async function runWithLease(
         ...(groupTurn && groupClosing ? { groupClosing: true } : {}),
       },
     });
+    // 历史已裁掉这条气泡时，自动附件仍属于实际执行的这一单。
+    if (!settled.bubble.msg && replyAttachments.length) recordDelivery(delegation, { ...botMsg, attachments: replyAttachments });
     nextBeforeFiles = settled.nextBeforeFiles;
     runner.recordRun({ roomId, botId, startedAt: started, ok: true, usage: meter.snapshot(),
       taskRunId, attemptIndex, sdkRetries: meter.retries, timing, modelOverride, ...(sliceEnding ? { kind: 'slice' } : {}),
@@ -1062,6 +1060,7 @@ async function runWithLease(
       hardCapToolStreak: Number(meta?.hardCapToolStreak ?? 0),
       continuationPlan, nextBeforeFiles, withAttempt, changes: () => files?.changes() ?? null,
     });
+    if (handled.failureBubble) botMsg = handled.failureBubble;
     continuationPlan = handled.continuationPlan;
     nextBeforeFiles = handled.nextBeforeFiles;
     turnSucceeded = handled.turnSucceeded;
@@ -1110,7 +1109,7 @@ async function runWithLease(
     // ★ 非受管私聊到点让出 → 自动续段（群聊由编排器排队、受管由推进器按「让出」续跑）
     if (continuationPlan && !groupTurn && !isManaged) {
       scheduleDmContinuation(runner, roomId, botId, {
-        epoch: deliveryEpochAtStart,
+        epoch: deliveryEpochAtStart, delegation, parentWrites,
         n: Number(meta?.continuation ?? 0) + 1,
         reason: continuationPlan.reason,
         beforeFilesSnapshot: nextBeforeFiles,
@@ -1124,6 +1123,7 @@ async function runWithLease(
       setTimeout(() => { if (!runner.taskSignal?.aborted) void runner.drainChiefSummaries?.().catch?.(() => {}); }, 0);
     }
     entry.turnController = null;
+    releaseDelivery(runner.store, roomId, entry);
     entry.liveMsgId = null;
     entry.startedAt = null;
     entry.toolsRunning = 0;

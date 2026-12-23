@@ -31,7 +31,7 @@ const reviews = [];
 let serial = 0;
 let gate = null;
 let claimedFile = file;
-let publishDraft = null;
+let draftWrites = [];
 const mockModel = http.createServer(async (req, res) => {
   if (req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -58,13 +58,19 @@ const mockModel = http.createServer(async (req, res) => {
       ? { verdict: 'passed', summary: '已看到执行者原文', defects: [] }
       : { verdict: 'failed', summary: '没有交付正文', defects: ['补交正文'] }) });
     chunk({}, 'stop');
-  } else if (prompt.includes('【主控汇总轮】') || messages.at(-1).role === 'tool') {
+  } else if (draftWrites.length && !prompt.includes('【主控汇总轮】')) {
+    // 通过 Pi 的真实工具写入，生产代码据此确认自动附件的归属。
+    const next = draftWrites.shift();
+    chunk({ role: 'assistant', tool_calls: [{ type: 'function', index: 0, id: 'call-' + serial,
+      function: { name: 'write', arguments: JSON.stringify(next) } }] });
+    chunk({}, 'tool_calls');
+  } else if (prompt.includes('【主控汇总轮】') || (messages.at(-1).role === 'tool'
+      && messages.at(-2)?.tool_calls?.[0]?.function.name !== 'write')) {
     chunk({ role: 'assistant', content: answer });
     chunk({}, 'stop');
   } else {
     leads.push(prompt);
     if (gate) await gate;
-    publishDraft?.();
     const args = { phase: 'apply_completion', evidence: [{ ref: claimedFile }] };
     chunk({ role: 'assistant', tool_calls: [{ type: 'function', index: 0, id: 'call-' + serial,
       function: { name: 'task_report', arguments: JSON.stringify(args) } }] });
@@ -90,7 +96,7 @@ export function holdModel() {
   gate = new Promise(resolve => { release = resolve; });
   return () => { gate = null; release(); };
 }
-export function setClaimedFile(name = file, write = null) {
+export function setClaimedFile(name = file, writes = []) {
   claimedFile = name;
-  publishDraft = write;
+  draftWrites = [...writes];
 }

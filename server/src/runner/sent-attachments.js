@@ -11,7 +11,7 @@
  * 单独成模块的原因：`pi-runner.js` 是外观层，行数有预算（见 check-style）。
  */
 import { metaFor, normalizeAttachmentPath } from '../attachments.js';
-import { runIdentity } from '../delegated-delivery.js';
+import { recordDelivery, runIdentity } from '../delegated-delivery.js';
 import { turnAttachmentSaver } from './claimed-artifacts.js';
 
 /**
@@ -48,6 +48,7 @@ export function sendImage(runner, { roomId, botId, filePath, caption, laneKey, w
   const bot = runner.store.getBot(botId);
   const entry = runner.sessions.get(laneKey ?? `${roomId}:${botId}`);
   const meta = turnAttachmentSaver(entry?.managedContext, workDir || runner.config.workspace, roomId, runner, { botId, mode: entry?.execMode })(filePath);
+  entry?.writes?.noteSent?.(filePath);
   recordSentAttachment(entry, filePath, meta, normalizeAttachmentPath); // 本轮已发过：收尾自动附图要跳过
   const attachment = { id: meta.id, name: meta.name, mime: meta.mime, kind: meta.kind, size: meta.size, ...(meta.sha256 ? { sha256: meta.sha256 } : {}) };
   const msg = runner.store.appendMessage({
@@ -60,6 +61,7 @@ export function sendImage(runner, { roomId, botId, filePath, caption, laneKey, w
     // ★ 替别人干活时发的图是交付的一部分：不带上身份，成员私聊会挂一个点进去什么都没有的红点
     meta: { via: 'send_image', ...runIdentity(runner.store, roomId, entry) },
   });
+  recordDelivery(entry?.delegation, msg);
   return { meta, msg };
 }
 

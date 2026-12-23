@@ -280,7 +280,7 @@ export function hardCapToolHint(elapsedSec = 0) {
  */
 export function scheduleDmContinuation(runner, roomId, botId, {
   epoch = 0, n = 1, reason = 'time', delayMs = 250, beforeFilesSnapshot = null,
-  prompt = '', hardCapToolStreak = 0,
+  prompt = '', hardCapToolStreak = 0, delegation = null, parentWrites = null,
 } = {}) {
   const max = Math.max(0, Number(runner.config?.autoContinueMax ?? 12) || 0);
   if (max <= 0) return false;
@@ -298,9 +298,12 @@ export function scheduleDmContinuation(runner, roomId, botId, {
     log(`自动续段到上限（${max} 段），停下等用户`);
     return false;
   }
+  // 自动续跑是另一次 runner.run。派活的调用方必须等到最终回执，提前退出也要解除等待。
+  const follow = delegation ? Promise.withResolvers() : null;
+  if (follow) delegation.next = follow.promise;
   const timer = setTimeout(() => {
     try {
-      if (runner.aborting?.has?.(roomId)) return;
+      if (runner.aborting?.has?.(roomId) || (delegation && !delegation.current())) return;
       if ((runner.directDeliveryEpochs?.get?.(roomId) ?? 0) !== epoch) return;
       if ((runner.requestQueues?.get?.(roomId)?.length ?? 0) > 0) return;
       if (runner.mergeQueue?.hasPending?.(roomId)) return;
@@ -308,16 +311,27 @@ export function scheduleDmContinuation(runner, roomId, botId, {
       log(`${runner.store.getBot(botId)?.name ?? botId} 上一段${reason === 'steps' ? '步数' : '时间'}用完、还没做完 → 自动续段 ${n}/${max}`);
       // ★ hardCapToolStreak 只在「硬中断时工具还在跑」这一种续段上带值：下一次再跑满就停。
       const nextPrompt = prompt ? `${prompt}\n\n${continuationPrompt({ n, max })}` : continuationPrompt({ n, max });
-      void Promise.resolve(runner.run(roomId, botId, nextPrompt, {
+      const prior = delegation?.live?.meta;
+      const identity = delegation ? {
+        dispatchId: delegation.dispatchId, from: prior.from, via: prior.via, attempt: prior.attempt,
+        ...(prior.progress === true ? { progress: true } : {}),
+      } : {};
+      const result = runner.run(roomId, botId, nextPrompt, {
         skipUserMessage: true,
-        meta: { continuation: n, ...(hardCapToolStreak > 0 ? { hardCapToolStreak } : {}) },
+        meta: { ...identity, continuation: n, ...(hardCapToolStreak > 0 ? { hardCapToolStreak } : {}) },
         ...(beforeFilesSnapshot ? { beforeFilesSnapshot } : {}),
-      })).catch((err) => log('自动续段失败：', err?.message || err));
+        ...(delegation ? { delegation, parentWrites } : {}),
+      });
+      if (follow) follow.resolve(result);
+      else void Promise.resolve(result).catch((err) => log('自动续段失败：', err?.message || err));
     } catch (err) {
       log('自动续段失败：', err?.message || err);
+    } finally {
+      // 让路、关停或异常。若已经交给下一段，Promise 只接受第一次结算。
+      follow?.resolve(null);
     }
   }, Math.max(0, Number(delayMs) || 0));
-  timer.unref?.();
+  if (!follow) timer.unref?.();
   return true;
 }
 

@@ -82,6 +82,20 @@ await test('★ 子任务副本不算主工作区的改动：明细和附件里�
   assert.ok(own.has('子任务报告.md') && own.has('lib/f0.js'));
 });
 
+await test('大小写不同的工作树容器同样隔离，普通同名前缀目录不受影响', () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'case-')));
+  const copy = path.join(dir, '.Orbis-Worktrees', 'task');
+  const keep = path.join(dir, '.orbis-worktrees-guide');
+  fs.mkdirSync(copy, { recursive: true });
+  fs.mkdirSync(keep);
+  const before = snapshotWorkspace(dir);
+  fs.writeFileSync(path.join(copy, 'private.csv'), 'still editing');
+  fs.writeFileSync(path.join(keep, 'guide.md'), 'public');
+  assert.deepEqual([...snapshotWorkspace(dir).keys()], ['.orbis-worktrees-guide/guide.md']);
+  assert.deepEqual(collectArtifacts(dir, before).map(x => x.rel), ['.orbis-worktrees-guide/guide.md']);
+  assert.ok(snapshotWorkspace(copy).has('private.csv'));
+});
+
 await test('大量改动时按上限截断并标记', () => {
   const many = fs.mkdtempSync(path.join(os.tmpdir(), 'Orbis-many-'));
   const before = snapshotWorkspace(many);

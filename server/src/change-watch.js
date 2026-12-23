@@ -10,6 +10,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { WORKTREE_DIR_NAME } from './tasks/task-worktree-policy.js';
 
 /** 不参与对比的目录：依赖、构建产物、版本库内部 */
 export const SKIP_DIRS = new Set([
@@ -26,7 +27,7 @@ export const SKIP_DIRS = new Set([
   '.nuxt',
   'target',
   '.orbis',
-  '.orbis-worktrees', // 子任务自己的副本：干完会合并回来，那时才算主工作区的改动
+  WORKTREE_DIR_NAME, // 主目录扫描不进入子任务自己的副本
   'out',
   '.vs',
   'coverage',
@@ -56,7 +57,9 @@ export function snapshotWorkspace(root, { maxFiles = 6000, maxDepth = 10 } = {})
       if (out.size >= maxFiles) return;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name) || entry.name.toLowerCase() === '_extensions') continue;
+        // Windows 和部分 macOS 卷保留目录原大小写。旧目录名也必须在递归、计算扫描上限前排除。
+        const lower = entry.name.toLowerCase();
+        if (SKIP_DIRS.has(entry.name) || lower === WORKTREE_DIR_NAME || lower === '_extensions') continue;
         walk(path.join(dir, entry.name), depth + 1);
         continue;
       }

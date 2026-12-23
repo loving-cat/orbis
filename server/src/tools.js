@@ -37,7 +37,6 @@ import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
 import { buildReactionTools } from './reaction-tool.js';
 import { createDelegatedRun } from './delegated-run.js';
-import { borrowAttachments } from './runner/sent-attachments.js';
 import {
   validateDelegationTarget, findTargetTeamGroup, redirectToTeamGroup,
   registerChiefGroupSummaryTarget, failChiefGroupSummaryTarget,
@@ -1005,7 +1004,6 @@ export function buildCommonTools({
         }
         if (chiefDirect) {
           const borrowed = out.artifacts?.attachments ?? [];
-          borrowAttachments(turnEntry(), borrowed);
           return ok(`【${target.name} 的回复】\n${out.result.text}`, {
             botId: target.id,
             ms: out.result.ms,
@@ -1093,6 +1091,7 @@ export function buildCommonTools({
           mirror: !summary,
         }).then((out) => {
           if (!summary) return;
+          let recorded;
           try {
             const okRun = out?.ok === true;
             const text = String((okRun ? out.result?.text : out?.reason) ?? '').slice(0, 1200);
@@ -1104,7 +1103,7 @@ export function buildCommonTools({
               mime: String(a?.mime ?? '').trim(), size: Number(a?.size) || 0, sha256: String(a?.sha256 ?? '').trim(),
             })).filter((a) => a.id);
             const mainBusy = isMainChatBusy(runner, roomId, store.mainBot()?.id ?? botId);
-            store.noteChiefSummaryTarget(
+            recorded = store.noteChiefSummaryTarget(
               summary.batchId,
               {
                 key: summary.targetKey,
@@ -1125,6 +1124,7 @@ export function buildCommonTools({
           } catch (err) {
             log('回填主控汇总失败：', err?.message || err);
           }
+          out?.completeSummary?.(recorded?.batch?.targets?.find(t => t.key === summary.targetKey)?.attachmentMetas ?? []);
         }).catch((err) => {
           log(`异步派活失败（${target.name} / ${dispatchId}）：`, err?.message || err);
           // ★ 抛异常时 .then 不会跑：不标 failed，整批汇总会永远停在 collecting。

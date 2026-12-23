@@ -21,7 +21,7 @@ import { recordFailure } from '../diagnostics-log.js';
 import { isRecoverableFailure } from '../retry-policy.js';
 import { endedByOf } from '../run-stats.js';
 import { extractContinuation } from '../turn-continuation.js';
-import { settleRunningSteps, settleTurnExit } from './stream-bubbles.js';
+import { applyPendingReseat, settleRunningSteps, settleTurnExit } from './stream-bubbles.js';
 import { hardCapToolHint } from './turn-slicing.js';
 import { artifactPathsOf } from './turn-injection.js';
 
@@ -163,19 +163,31 @@ export function handleTurnFailure(err, ctx) {
   // ★ 报错 / 中止 / 待重试：最后一个工具不会有 tool_execution_end，
   //   不收敛就会留下一条永远「正在干活…」的气泡（客户端 isLive 只是第二道闸）。
   settleRunningSteps(steps, recoverable ? '本轮要在重试，这一步没有返回结果' : '本轮中断，这一步没有结果');
+  // 插话后还没等到下一次 message_start 就出错。把原来的半句留在原气泡，
+  // 用正常换条流程为用户留一个可见的错误，不让它继续跟着派活进度折叠。
+  const pending = entry.pendingReseat;
+  const split = pending?.oldMsgId === botMsg.id && !userCancelled
+    && (current?.meta?.progress === true || current?.meta?.dispatchId);
+  const failureBubble = split ? applyPendingReseat({
+    store: runner.store, roomId, entry, botMsgId: botMsg.id, bot, bus: runner.bus, log,
+    render: () => partial || pending.previousText || current.text,
+    resetDraft: () => draft?.reset(),
+    steps, meta: current.meta,
+  }) : null;
+  const target = failureBubble ?? botMsg;
   const msg = runner.store.updateMessage(
     roomId,
-    botMsg.id,
+    target.id,
     {
-      text: preserved
+      text: failureBubble ? '' : preserved
         ? (interruptPartial || current?.text || partial || '')
         : recoverable ? (partial || '接口临时不稳定，正在重试…') : partial,
       status: preserved ? 'done' : keepAborted ? 'aborted' : (recoverable ? 'retrying' : 'error'),
       error: preserved || recoverable ? null : message,
-      steps,
+      steps: failureBubble ? [] : steps,
       usage,
       meta: {
-        ...(botMsg.meta ?? {}),
+        ...(target.meta ?? {}),
         ...(changedOnce ? { changed: changedOnce } : {}),
         ...(recoverable ? { retrying: true } : {}),
         ...(recoverable ? { retryPlaceholder: !partial } : {}),
@@ -187,7 +199,7 @@ export function handleTurnFailure(err, ctx) {
   runner.bus.emit('event', {
     t: preserved || keepAborted || recoverable ? 'msg.updated' : 'msg.error',
     roomId,
-    msgId: botMsg.id,
+    msgId: target.id,
     error: message,
     msg,
   });
@@ -235,13 +247,13 @@ export function handleTurnFailure(err, ctx) {
       quota: failure.quota === true,
     }),
   });
-  return result(withAttempt({
+  const outcome = result(withAttempt({
     ok: false,
     text: partial,
     ms: Date.now() - started,
     error: message,
     status: failure.status ?? null,
-    messageId: botMsg.id,
+    messageId: target.id,
   }, {
     cancelled: (userCancelled || keepAborted) && !timedOut,
     aborted: failure.aborted === true && !timedOut,
@@ -249,4 +261,6 @@ export function handleTurnFailure(err, ctx) {
     usage: meter?.snapshot?.() ?? null,
     artifacts: artifactPathsOf(collectedArtifacts),
   }));
+  if (failureBubble) outcome.failureBubble = failureBubble;
+  return outcome;
 }

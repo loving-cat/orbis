@@ -270,12 +270,10 @@ await test('监听仅报告本人任务的阶段变化，查询、取消与列�
 
 await test('只有带说明的文件名时也固定验收选中的文件，删除后保留身份和 missing', async () => {
   const name = 'weekly-proof.md';
-  setClaimedFile('交付见附件：' + name + '，请查收。', () => {
-    const folder = path.join(workspace, 'reports');
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, name), 'this week');
-    fs.writeFileSync(path.join(folder, 'notes.md'), 'scratch');
-  });
+  setClaimedFile('交付见附件：' + name + '，请查收。', [
+    { path: 'reports/' + name, content: 'this week' },
+    { path: 'reports/notes.md', content: 'scratch' },
+  ]);
   try {
     const done = await finish(ext, { ...input, key: 'deleted', deliverables: [name] });
     const settled = task(done.id).attempts[0].result;

@@ -73,7 +73,8 @@ export function settleLiveAfterInsert(runner, { roomId, entry, userMessage }) {
   //   只判 store 会把“已经写出来了”误判成空占位，直接挪走已显示的气泡（FD-0 破）。
   const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
   if (hasVisibleBody(live) || hasVisibleBody({ text: draftText })) {
-    entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId };
+    // 模型异常的 message_end 会先清掉草稿再交给失败收尾，保留用户插话时看到的半句。
+    entry.pendingReseat = { afterId: userMessage.id, oldMsgId: liveMsgId, previousText: draftText || live.text };
     return 'reseat';
   }
   if (live.meta?.progress === true) {

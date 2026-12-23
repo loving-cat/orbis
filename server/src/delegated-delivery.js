@@ -47,11 +47,32 @@ import { log } from './util.js';
  * 这一轮里额外落的消息（单独发的图、转手派出去的结果）跟着它走，否则会冒到用户面前。
  */
 export function runIdentity(store, roomId, entry) {
-  const meta = store.getMessage?.(roomId, entry?.liveMsgId)?.meta ?? {};
+  const meta = store.getMessage?.(roomId, entry?.liveMsgId)?.meta ?? entry?.liveBubble?.meta ?? {};
+  // 问话只交还一段文字。没有附件接收方时，独立发图留给用户直接查看。
+  if (meta.progress && meta.via === 'reply_bot' && !meta.dispatchId) return { undelivered: true };
   return {
     ...(meta.progress === true ? { progress: true } : {}),
     ...(meta.dispatchId ? { dispatchId: meta.dispatchId } : {}),
   };
+}
+
+/** 交接跟着执行走。房间会裁掉旧消息，不能把聊天页当作这次派活的回执。 */
+export function recordDelivery(receipt, msg) {
+  if (receipt && msg?.meta?.dispatchId === receipt.dispatchId) receipt.messages.set(msg.id, msg);
+}
+
+/** Store.updateMessage 会原地更新气泡，用户插话换条后继续跟踪新气泡。 */
+export function trackTurnBubble(entry, receipt, msg) {
+  entry.liveBubble = msg;
+  entry.delegation = receipt;
+  recordDelivery(receipt, msg);
+  if (receipt) receipt.live = msg;
+}
+
+/** 兼容只提供消息存储的宿主。正式执行拿自己的回执，不依赖分页或时间范围。 */
+function receiptMessages(store, roomId, receipt) {
+  if (receipt?.messages.size) return [...receipt.messages.values()];
+  return store.listMessages?.(roomId, { limit: Number.MAX_SAFE_INTEGER }) ?? [];
 }
 
 /** 某一单写出来的消息。没有单号就一条都不认，不退回去按时间猜。 */
@@ -103,25 +124,16 @@ export function collectDelegatedArtifacts({ messages = [], dispatchId = '', fina
  * @returns {{messageId:string|null, attachments:number, marked:number, text:string}}
  */
 export function mirrorDelegatedResult({
-  store, callerRoomId, workerRoomId, worker, callerId, dispatchId, identity = {}, finalText = '',
+  store, callerRoomId, workerRoomId, worker, callerId, dispatchId, identity = {}, finalText = '', receipt, parentReceipt,
 } = {}) {
   const empty = { messageId: null, attachments: 0, marked: 0, text: '' };
   if (!store || !callerRoomId || !workerRoomId || !worker?.id) return empty;
 
-  const inWorkerRoom = store.listMessages?.(workerRoomId, { limit: 500 }) ?? [];
+  const inWorkerRoom = receiptMessages(store, workerRoomId, receipt);
   const art = collectDelegatedArtifacts({ messages: inWorkerRoom, dispatchId, finalText });
 
-  // ① 成员那边那一份标成 internal：内容还在，但默认不推给用户（避免两处重复）。
-  //   ★ 只标仍是进度的。用户插过话的那条是在回答用户（见 stream-bubbles），藏掉等于没回他。
-  let marked = 0;
-  for (const m of messagesOf(inWorkerRoom, dispatchId)) {
-    if (m.meta.progress !== true || m.meta.internal === true) continue;
-    store.updateMessage?.(workerRoomId, m.id, { meta: { ...m.meta, internal: true } }, { silent: true });
-    marked += 1;
-  }
-
-  // ② 派活房间收到一条"作者是干活的人"的交付消息。
-  if (!art.text && !art.attachments.length) return { ...empty, marked };
+  // 派活房间已接手，才可以隐藏原件。作者仍是干活的人。
+  if (!art.text && !art.attachments.length) return empty;
   const msg = store.appendMessage?.({
     roomId: callerRoomId,
     authorType: 'bot',
@@ -137,6 +149,16 @@ export function mirrorDelegatedResult({
   // ★ 直投的这条**必须落在当前流式气泡之前**。
   //   否则它会插到主控正在流式的那个空「|」光标下面，一条回复被劈成两段。
   { beforeStreaming: true });
+  if (!msg) return empty;
+  recordDelivery(parentReceipt, msg);
+  //   ★ 只标仍是进度的。用户插过话的那条是在回答用户（见 stream-bubbles），藏掉等于没回他。
+  let marked = 0;
+  for (const m of messagesOf(inWorkerRoom, dispatchId)) {
+    if (m.meta.progress !== true || m.meta.internal === true) continue;
+    store.updateMessage?.(workerRoomId, m.id, { meta: { ...m.meta, internal: true } }, { silent: true });
+    marked += 1;
+  }
+
   return {
     messageId: msg?.id ?? null,
     attachments: art.attachments.length,
@@ -156,12 +178,12 @@ export function mirrorDelegatedResult({
  * @returns {{mirrored: object, artifacts: object|null}} artifacts 只在 mirror=false 时有
  */
 export function deliverDelegated({
-  store, mirror = true, callerRoomId, workerRoomId, worker, callerId, dispatchId, identity = {}, finalText = '',
+  store, mirror = true, callerRoomId, workerRoomId, worker, callerId, dispatchId, identity = {}, finalText = '', receipt, parentReceipt,
 }) {
   if (mirror !== false) {
     return {
       mirrored: mirrorDelegatedResult({
-        store, callerRoomId, workerRoomId, worker, callerId, dispatchId, identity, finalText,
+        store, callerRoomId, workerRoomId, worker, callerId, dispatchId, identity, finalText, receipt, parentReceipt,
       }),
       artifacts: null,
     };
@@ -169,7 +191,7 @@ export function deliverDelegated({
   let artifacts = { text: '', attachments: [] };
   try {
     artifacts = collectDelegatedArtifacts({
-      messages: store.listMessages?.(workerRoomId, { limit: 500 }) ?? [], dispatchId, finalText,
+      messages: receiptMessages(store, workerRoomId, receipt), dispatchId, finalText,
     });
   } catch (err) {
     log('收集派活产物失败：', err?.message || err);
@@ -181,9 +203,57 @@ export function deliverDelegated({
 }
 
 /** 派活没跑成：已经发出来的图没有人接手，留在成员私聊里让用户看得到（折叠的进度不显示附件）。 */
-export function keepUndelivered({ store, workerRoomId, dispatchId }) {
-  for (const m of messagesOf(store.listMessages?.(workerRoomId, { limit: 500 }), dispatchId)) {
-    if (m.meta.progress !== true || !m.attachments?.length) continue;
-    store.updateMessage?.(workerRoomId, m.id, { meta: { ...m.meta, progress: false } });
+export function keepUndelivered({ store, workerRoomId, dispatchId, receipt }) {
+  const source = messagesOf(receiptMessages(store, workerRoomId, receipt), dispatchId)
+    .filter(m => m.meta.progress === true && m.meta.internal !== true && m.attachments?.length);
+  if (receipt && store.getRoom?.(workerRoomId) && source.some(m => !store.getMessage(workerRoomId, m.id))) {
+    // 旧页已经裁掉。用一条可见消息归还整单的附件，避免逐个补发又把别的图挤出房间。
+    const { authorId, authorName, authorEmoji } = receipt.live ?? source[0];
+    const { attachments } = collectDelegatedArtifacts({ messages: source, dispatchId });
+    store.appendMessage({
+      roomId: workerRoomId, authorType: 'bot', authorId, authorName, authorEmoji, attachments,
+      text: '这些附件还没有交给派活人，已保留在这里。', status: 'done',
+      meta: { via: 'send_image', dispatchId, undelivered: true },
+    });
+    return;
+  }
+  for (const m of source) {
+    store.updateMessage?.(workerRoomId, m.id, { meta: { ...m.meta, progress: false, undelivered: true } });
+  }
+}
+
+/** 异步汇总有附件上限。只把账本没接手、成员处又没有显示的那部分还给用户。 */
+export function keepSummaryRemainder(store, roomId, receipt, attachments, accepted) {
+  const picked = new Set(accepted.map(a => a.id));
+  if (attachments.every(a => picked.has(a.id)) || !store.getRoom?.(roomId)) return;
+  for (const msg of receipt.messages.values()) {
+    if (msg.meta?.progress || msg.meta?.internal || !store.getMessage(roomId, msg.id)) continue;
+    for (const a of msg.attachments ?? []) picked.add(a.id);
+  }
+  const extra = attachments.filter(a => !picked.has(a.id));
+  if (!extra.length) return;
+  const { authorId, authorName, authorEmoji } = receipt.live ?? {};
+  store.appendMessage({
+    roomId, authorType: 'bot', authorId, authorName, authorEmoji, attachments: extra,
+    text: '这些附件未放入主控汇总，已保留在这里。', status: 'done',
+    meta: { via: 'send_image', dispatchId: receipt.dispatchId, undelivered: true },
+  });
+}
+
+/** 主控借到图后还会请求模型。只有图实际挂进回复，才算已经交给用户。 */
+export function releaseDelivery(store, roomId, entry) {
+  const pending = entry.borrowedReceipts;
+  entry.borrowedReceipts = null;
+  entry.liveBubble = null;
+  entry.delegation = null;
+  if (!pending?.length) return;
+  const posted = store.getMessage?.(roomId, entry.liveMsgId);
+  const matches = a => posted?.status === 'done' && posted.attachments?.some(b =>
+    b.id === a.id || (a.sha256 && b.sha256 === a.sha256));
+  for (const { attachments, recover } of pending) {
+    if (!attachments.every(matches)) {
+      try { recover(); }
+      catch (err) { log('恢复未交付附件失败：', err?.message || err); }
+    }
   }
 }
