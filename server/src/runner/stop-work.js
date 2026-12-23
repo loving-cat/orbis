@@ -21,7 +21,7 @@ import { taskQuery } from '../tasks/task-run-query.js';
 import { log } from '../util.js';
 import { cancelGroupRetries, retrySchedulerFor } from './group-retry.js';
 import { clearPendingGroupDispatches, takeLastWaiting } from './round-queue.js';
-import { hydrate, readRun, sleep } from './runner-utils.js';
+import { hydrate, readRun, sleep, finishWorkTyping } from './runner-utils.js';
 import { baseBotIdOfKey } from './session-lanes.js';
 import { settleStoppedBubbles } from './stream-bubbles.js';
 import { abortTalkInRoom, recordSideContext } from './talk-lane.js';
@@ -162,7 +162,7 @@ async function abortRoom(runner, roomId, {
     }
     const botIds = [...new Set(live.map((one) => baseBotIdOfKey(roomId, one.key)))];
     settleStoppedBubbles(runner, roomId, botIds);
-    for (const botId of botIds) runner.bus.emit('event', { t: 'typing', roomId, botId, active: false, lane: 'work' });
+    for (const botId of botIds) finishWorkTyping(runner, roomId, botId);
   }
   const hadTalk = cleanScope !== 'work' && abortTalkInRoom(runner, roomId);
   log(`⏹ 收到终止（${cleanScope}）：${roomId}（停了 ${live.length} 个后台会话）`);

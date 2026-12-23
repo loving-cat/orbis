@@ -38,7 +38,7 @@ import {
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { artifactPathsOf, createLessonSplicer, createSkillSplicer } from './turn-injection.js';
-import { emitContext, summarizeArgs, textOf, throttle } from './runner-utils.js';
+import { emitContext, summarizeArgs, textOf, throttle, finishWorkTyping } from './runner-utils.js';
 import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { isDelegatingLead } from '../role-tools.js';
@@ -1134,7 +1134,7 @@ async function runWithLease(
     entry.borrowedAttachments = null;
     entry.slotTicket?.release?.();
     entry.slotTicket = null;
-    runner.bus.emit('event', { t: 'typing', roomId, botId: bot.id, active: false, lane: 'work', msgId: botMsg?.id ?? null });
+    finishWorkTyping(runner, roomId, bot.id, botMsg?.id);
     emitContext(roomId, bot.id, entry.session, runner.bus);
     // SIM-Lite：本轮注入过经验才做一次独立评估（win/fail 的唯一合法来源之一）。
     // 先把快照摘走再交给后台：`drainRequestQueue` 会立刻起下一轮，

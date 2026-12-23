@@ -138,7 +138,7 @@ export function collectActiveTyping(runner) {
     out.push({ roomId, botId, lane });
   };
   for (const [key, entry] of runner?.sessions ?? []) {
-    if (entry?.busy !== true || entry?.compactingOnly === true) continue;
+    if (!activeWork(entry)) continue;
     const roomId = String(key).split(':')[0];
     push(roomId, baseBotIdOfKey(roomId, key), 'work');
   }
@@ -149,4 +149,16 @@ export function collectActiveTyping(runner) {
   }
   out.sort((a, b) => (a.roomId + ':' + a.botId + ':' + a.lane).localeCompare(b.roomId + ':' + b.botId + ':' + b.lane));
   return out;
+}
+
+function activeWork(entry) {
+  return entry?.busy === true && !entry.compactingOnly && !entry.turnController?.signal?.aborted;
+}
+
+/** 客户端按 Bot 和轨道聚合。一轮退出只在最后一个分身退出时发送空闲，与重连快照一致。 */
+export function finishWorkTyping(runner, roomId, botId, msgId = null) {
+  for (const [key, entry] of runner.sessions) {
+    if (key.startsWith(roomId + ':') && baseBotIdOfKey(roomId, key) === botId && activeWork(entry)) return;
+  }
+  runner.bus.emit('event', { t: 'typing', roomId, botId, active: false, lane: 'work', msgId });
 }

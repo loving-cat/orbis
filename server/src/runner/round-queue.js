@@ -9,7 +9,7 @@
 import { planOpeningWave } from '../group-prompt.js';
 import { log } from '../util.js';
 import { cancelGroupRetries } from './group-retry.js';
-import { sessionKey } from './runner-utils.js';
+import { sessionKey, finishWorkTyping } from './runner-utils.js';
 import { baseBotIdOfKey } from './session-lanes.js';
 import { settleStoppedBubbles } from './stream-bubbles.js';
 
@@ -349,7 +349,7 @@ export function interruptRoundForUser(runner, roomId) {
 
   settleStoppedBubbles(runner, roomId, botIds);
   for (const id of botIds) {
-    runner.bus.emit('event', { t: 'typing', roomId, botId: id, active: false });
+    finishWorkTyping(runner, roomId, id);
   }
 
   if (n) log(`已打断 ${n} 个正在跑的会话（用户插话，旧轮作废）`);
