@@ -3,25 +3,117 @@
  *
  * 这里只决定「什么时候起下一轮」，一轮怎么跑在编排器里，都经由 `runner.runRound` 触发：
  *   · `roundLocks` 是房间唯一的锁；
- *   · `roundQueue` 放打断之后马上要接上的那一条；`pendingGroupDispatches` 放排着等锁的几条。
+ *   · `roundQueue` 放打断之后马上要接上的那一条；`pendingGroupDispatches` 放排着等锁的几条，
+ *     其中带 `waits` 的是用户的新要求：不打断别人，等手上的做完再开始。
  */
+import { openingSpeakers } from '../group-prompt.js';
 import { log } from '../util.js';
 import { cancelGroupRetries } from './group-retry.js';
+import { sessionKey } from './runner-utils.js';
 import { baseBotIdOfKey } from './session-lanes.js';
 import { settleStoppedBubbles } from './stream-bubbles.js';
 
+/** 这个房间里手上有活的成员名字（压缩、正在退出的不算），没有就是空串。 */
+export function busyNames(runner, roomId) {
+  const names = new Set();
+  for (const [key, entry] of runner.sessions) {
+    if (!key.startsWith(`${roomId}:`) || !entry.busy || entry.compactingOnly || entry.turnController?.signal?.aborted) continue;
+    names.add(runner.store.getBot(baseBotIdOfKey(roomId, key))?.name ?? '有成员');
+  }
+  return [...names].join('、');
+}
+
+/** 新要求现在能不能开始：上一轮还没完，或者要找的人手上都有活，就先排着。压缩中的不算忙，轮次自己会等它。 */
+function mustWait(runner, roomId, text) {
+  if (runner.roundLocks.has(roomId)) return true;
+  const room = runner.store.getRoom(roomId);
+  const speakers = room ? openingSpeakers(room, { text, store: runner.store }) : [];
+  return speakers.length > 0 && speakers.every((id) => runner.isBusy(roomId, id)
+    && !runner.sessions.get(sessionKey(roomId, id))?.compactingOnly);
+}
+
+/** 用户的哪几条要求还排着。 */
+export function waitingRounds(runner, roomId) {
+  return (runner.pendingGroupDispatches?.get(roomId) ?? []).filter((one) => one.waits && one.messageId);
+}
+
+/** 排到后面去。「排着」记在那条消息上：App 会标出来，服务端重启后也能接着排。到点续派没有对应的消息，不发回执。 */
+function waitBehind(runner, roomId, item) {
+  runner.pendingGroupDispatches ??= new Map();
+  runner.pendingGroupDispatches.set(roomId, [...(runner.pendingGroupDispatches.get(roomId) ?? []), { ...item, waits: true }]);
+  const msg = item.messageId ? runner.store.getMessage(roomId, item.messageId) : null;
+  if (!msg) return;
+  runner.store.updateMessage(roomId, msg.id, { meta: { ...(msg.meta ?? {}), queued: 'followUp', waits: 'round' } });
+  runner.store.appendMessage({
+    roomId, authorType: 'system', authorName: '投递回执', status: 'done', meta: { via: 'round_queued', messageId: msg.id },
+    text: `${busyNames(runner, roomId) || '大家'}手上的活还没做完，这条排在后面，做完就接着做。想现在就换成这件，说「停下，先做这个」。`,
+  });
+}
+
+/** 轮到它了，或者被撤掉了：去掉「排着」的标记，重启后不会再跑一遍。 */
+function stopWaiting(runner, roomId, item) {
+  const msg = item.messageId ? runner.store.getMessage(roomId, item.messageId) : null;
+  if (!msg?.meta?.waits) return item;
+  const { queued, waits, ...meta } = msg.meta;
+  runner.store.updateMessage(roomId, msg.id, { meta });
+  return item;
+}
+
+/**
+ * 停下之后马上要做的那件：插到所有排着的前面，旧的那几段一退出就开始。
+ * 它算「手上的活」：还没开始用户又叫停，就不开始了。
+ *
+ * @param {{text:string, files:string[], ready?:Promise}} item ready = 叫停的账记好；之前不开始，免得新的一轮看到旧的还「正在做」
+ */
+export function startNext(runner, roomId, item) {
+  runner.pendingGroupDispatches ??= new Map();
+  runner.pendingGroupDispatches.set(roomId, [{ ...item, waits: true }, ...(runner.pendingGroupDispatches.get(roomId) ?? [])]);
+  drainNextGroupDispatch(runner, roomId);
+}
+
+/** 「停下，先做这个」：把最后排着的那条拿出来马上做；没有排着的就是 null。 */
+export function takeLastWaiting(runner, roomId) {
+  const last = waitingRounds(runner, roomId).at(-1);
+  if (!last) return null;
+  runner.pendingGroupDispatches.set(roomId, runner.pendingGroupDispatches.get(roomId).filter((one) => one !== last));
+  return stopWaiting(runner, roomId, last);
+}
+
+/** 服务端重启：之前排着、还没轮到的要求接着排。 */
+export function restoreWaitingRounds(runner) {
+  for (const room of runner.store.listRooms()) {
+    if (room.kind !== 'group') continue;
+    const items = runner.store.listMessages(room.id, { limit: 200 }).filter((m) => m.meta?.waits === 'round')
+      .map((m) => ({ waits: true, text: m.text, files: (m.attachments ?? []).map((one) => one.id), messageId: m.id }));
+    if (!items.length) continue;
+    (runner.pendingGroupDispatches ??= new Map()).set(room.id, [...items, ...(runner.pendingGroupDispatches?.get(room.id) ?? [])]);
+    drainNextGroupDispatch(runner, room.id);
+  }
+}
+
+/**
+ * 起一轮群聊。
+ *
+ * @param {object} [p]
+ * @param {boolean} [p.patient] 不打断正在干的活，轮到了再开始。到点续派也走这条：它不是用户在叫停
+ * @param {string|null} [p.messageId] 真要排队时，在这条用户消息上记「排着」并告诉用户
+ */
 export async function dispatchGroupRound(
   runner,
   roomId,
   text,
   files,
-  { fromUpstreamRetry = false } = {},
+  { fromUpstreamRetry = false, patient = fromUpstreamRetry, messageId = null } = {},
 ) {
+  if (patient && mustWait(runner, roomId, text)) {
+    waitBehind(runner, roomId, { text, files: [...files], messageId });
+    return;
+  }
   const roomName = runner.store.getRoom(roomId)?.name ?? roomId;
-  // 来了新消息（或本函数自己就是续派）：先把旧的挂起续派撤掉，一轮只留一个。
-  // ★ 续派自己进来时**不能清退避累计** —— 清了就等于每轮都从第一档重来，
-  //   持续限流时永远走不到上限，也没有真正的退避。
-  cancelGroupRetries(runner, roomId, '本轮重新开始', { resetBackoff: !fromUpstreamRetry });
+  // 打断重来 = 旧要求作废：先把挂起的续派撤掉，一轮只留一个。
+  // ★ 不打断的不动它：答应过用户「稍后自动接着做」，随口一句话不能把它弄丢；
+  //   到点续派自己进来时也一样 —— 撤了就少了兄弟成员那条，清了累计则永远从第一档重来。
+  if (!patient) cancelGroupRetries(runner, roomId, '本轮重新开始');
   // ★ 只有「已经有 drainGroupRounds 在跑」才允许入队。
   //
   //   以前条件是 `roundLocks.has || isRoomBusy`，而 `isRoomBusy` 可能是真的忙、
@@ -45,7 +137,7 @@ export async function dispatchGroupRound(
   runner.roundLocks.add(roomId);
   let handedOff = false;
   try {
-    if (runner.isRoomBusy(roomId)) {
+    if (!patient && runner.isRoomBusy(roomId)) {
       // 忙，但没有 drain 循环：打断旧会话后**自己持锁起一轮**，绝不入队。
       log(`【${roomName}】房间里还有会话在忙（没有 drain 循环）→ 打断它并直接开新的一轮`);
       interruptRoundForUser(runner, roomId);
@@ -58,7 +150,7 @@ export async function dispatchGroupRound(
       while (runner.isRoomBusy(roomId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
     }
     handedOff = true;
-    await drainGroupRounds(runner, roomId, { text, files });
+    await drainGroupRounds(runner, roomId, { text, files, patient });
   } finally {
     // ★ handedOff 之后锁归 drainGroupRounds 管：它可能已经把新一波接力加锁了，
     //   外层再 delete 一次会把那一波刚上的锁反手删掉（并发缝隙）。
@@ -112,22 +204,45 @@ function startLockedRound(runner, roomId, opts) {
   return { ok: true, queued: false };
 }
 
-/** 释放锁之后把排队的那一波接力起来（没有积压就直接返回）。 */
+/** 放锁之后、或者有人忙完了：把排着的下一条接起来（没有轮到的就直接返回）。 */
 export function drainNextGroupDispatch(runner, roomId) {
   const list = runner.pendingGroupDispatches?.get(roomId);
   if (!list?.length) {
     runner.pendingGroupDispatches?.delete(roomId);
     return false;
   }
-  const next = list.shift();
+  if (runner.roundLocks.has(roomId)) return false;
+  // 用户的新要求要等它找的人空出来；同事之间的接力不用等，忙闲由轮次自己处理
+  const at = list.findIndex((one) => !one.waits || !mustWait(runner, roomId, one.text));
+  if (at < 0) return false;
+  const [next] = list.splice(at, 1);
   if (!list.length) runner.pendingGroupDispatches.delete(roomId);
-  startLockedRound(runner, roomId, next);
+  if (!next.waits) {
+    startLockedRound(runner, roomId, next);
+    return true;
+  }
+  runner.roundLocks.add(roomId);
+  stopWaiting(runner, roomId, next);
+  drainGroupRounds(runner, roomId, { ...next, patient: true }).catch((err) => log('drainGroupRounds 异常：', err?.stack || err));
   return true;
 }
 
-/** 用户插话 / 终止时把排队的接力清掉（用户消息优先）。 */
-export function clearPendingGroupDispatches(runner, roomId) {
+/**
+ * 用户插话 / 终止时把排队的接力清掉（用户消息优先）。
+ *
+ * @param {object} [p]
+ * @param {boolean} [p.keepWaiting] 用户自己排着的要求留下，只清接力
+ * @returns {number} 撤掉了用户的几条要求
+ */
+export function clearPendingGroupDispatches(runner, roomId, { keepWaiting = false } = {}) {
+  const waiting = waitingRounds(runner, roomId);
+  if (keepWaiting && waiting.length) {
+    runner.pendingGroupDispatches.set(roomId, waiting);
+    return 0;
+  }
   runner.pendingGroupDispatches?.delete(roomId);
+  for (const one of waiting) stopWaiting(runner, roomId, one);
+  return waiting.length;
 }
 
 /**
@@ -141,11 +256,13 @@ export async function drainGroupRounds(runner, roomId, first) {
   try {
     while (next) {
       try {
+        await next.ready;
         const { promptText } = await runner.buildInput(next.text, next.files, roomId);
         await runner.runRound(roomId, {
           openerText: next.text,
           attachmentContext: promptText,
           attachments: next.files,
+          patient: next.patient === true && busyNames(runner, roomId) !== '',
         });
       } catch (err) {
         log('runRound 异常：', err?.stack || err);
@@ -169,8 +286,8 @@ export function interruptRoundForUser(runner, roomId) {
   runner.roundEpochs.set(roomId, (runner.roundEpochs.get(roomId) ?? 0) + 1);
   // 用户插话 = 旧要求作废：挂着的上游续派必须跟着取消，否则会发「幽灵续派」
   cancelGroupRetries(runner, roomId, '用户插话');
-  // 排队的群轮接力也一起清掉：它们属于旧要求，插话后继续派就是幽灵派发
-  clearPendingGroupDispatches(runner, roomId);
+  // 排队的群轮接力也一起清掉：它们属于旧要求，插话后继续派就是幽灵派发。用户自己排着的要求留下
+  clearPendingGroupDispatches(runner, roomId, { keepWaiting: true });
 
   let n = 0;
   const botIds = [];

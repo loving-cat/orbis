@@ -620,7 +620,7 @@ export class PiRunner {
   compactIfNeeded(entry, bot, roomId = null, opts = {}) { return compactIfNeeded(this, entry, bot, roomId, opts); }
   consumeSideContext(roomId, botId) { return consumeSideContext(this, roomId, botId); }
   restoreSideContext(roomId, botId, items) { return restoreSideContext(this, roomId, botId, items); }
-  dispatchGroupRound(roomId, text, files) { return dispatchGroupRound(this, roomId, text, files); }
+  dispatchGroupRound(roomId, text, files, opts = {}) { return dispatchGroupRound(this, roomId, text, files, opts); }
   runRound(roomId, opts = {}) { return executeGroupRound(this, roomId, opts); }
   send(roomId, text, opts = {}) { return sendUserMessage(this, roomId, text, opts); }
   run(roomId, botId, prompt, options = {}) { return executeTurn(this, roomId, botId, prompt, options); }
@@ -762,11 +762,10 @@ export class PiRunner {
     this.watchdog?.stop?.();
     this.health?.stop?.();
     this.mergeQueue?.clearAll?.();
+    this.pendingGroupDispatches?.clear(); // 用户排着的要求还标在消息上，下次启动接着排；收工后不能再起新的一轮
     cancelAllGroupRetries(this, '进程收工'); // unref 只保证不阻塞退出，不清就是悬空 timer
-    if (this.#onBusEvent) {
-      this.bus.off('event', this.#onBusEvent);
-      this.#onBusEvent = null;
-    }
+    if (this.#onBusEvent) this.bus.off('event', this.#onBusEvent);
+    this.#onBusEvent = null;
     disposeAll(this.sessions);
   }
 }

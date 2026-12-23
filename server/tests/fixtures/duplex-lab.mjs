@@ -68,7 +68,8 @@ function defaultReply(call) {
   if (call.kind === '评审') return '{"verdict":"passed","summary":"核对过","defects":[]}';
   if (call.kind === '旁路') return '旁路答：还在做';
   if (/^任务目标：|你被分配的子任务|任务简报里有/.test(call.ask) && !call.used.includes('task_report')) return DONE;
-  return `做好了：${call.ask.replace(/\s+/g, ' ').slice(0, 30)}`;
+  // 名字前的 @ 去掉：原样念回去就成了互相点名，一轮永远跑不完
+  return `做好了：${call.ask.replace(/[\s@＠]+/g, ' ').trim().slice(0, 30)}`;
 }
 
 const model = http.createServer(async (req, res) => {
@@ -163,8 +164,11 @@ export async function start() {
 async function halt() {
   for (const one of sockets.values()) one.socket.terminate();
   sockets.clear();
+  const running = [...runner.sessions.values()];
   host.dispose();
   runner.disposeAll();
+  // 真的重启时旧进程已经没了：它手上的执行就地停住，不在后台接着跑
+  for (const entry of running) entry.turnController?.abort();
   wss.close();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
@@ -265,6 +269,54 @@ export async function createTask(roomId, title, extra = {}) {
   const { status, body } = await api('POST', '/api/task-runs', { roomId, title, key: 'key_' + (++serial), acceptance: ['有结果'], ...extra });
   assert.equal(status, 200, JSON.stringify(body));
   return body.taskRunId;
+}
+
+// ---------------------------------------------------------------- 正忙的几种样子
+export const workSince = (from) => calls.slice(from).filter((call) => call.kind === '工作');
+/** 任务完成后交付给用户的消息；给了 id 就只数这一个任务的（派给成员的子任务也各有一条）。 */
+export const deliveries = (roomId, id = null) => messages(roomId)
+  .filter((m) => m.meta?.via === 'task_terminal' && m.meta.state === 'completed' && (!id || m.meta.taskRunId === id));
+
+/** 私聊里起一件普通的活，停在模型还没回话的时候。 */
+export async function busyDm(name) {
+  const room = dm(name);
+  await quiet(room.roomId);
+  const gate = hold('整理旧报表');
+  await send('http', room.roomId, '整理旧报表');
+  return { ...room, gate, old: await gate.seen, from: calls.length };
+}
+
+/** 部门里起一件受管任务，停在负责人还没回话的时候。 */
+export async function busyTask(name, title = '旧活') {
+  const room = department(name);
+  const gate = hold('任务目标：' + title);
+  const id = await createTask(room.roomId, title);
+  return { ...room, gate, id, old: await gate.seen, from: calls.length };
+}
+
+/** 负责人把受管任务派给成员同时做，停在成员都还没回话的时候：负责人自己闲着，在等他们。 */
+export async function busyMembers(name, { works = ['子活甲', '子活乙'], reply: more = () => null } = {}) {
+  const { roomId, bots, lead } = department(name);
+  setReply((call) => {
+    if (call.kind !== '工作' || !/^任务目标：大活|任务简报里有/.test(call.ask) || !call.tools.includes('assign_member_task')) return more(call, bots);
+    const given = call.messages.flatMap((m) => m.tool_calls ?? []).filter((c) => c.function.name === 'assign_member_task').length;
+    return given ? null : { tools: works.map((requirement, i) => ({ tool: 'assign_member_task', args: {
+      memberBotId: bots[i + 1].id, requirement, verification: [{ kind: 'expert', description: '有结果' }],
+    } })) };
+  });
+  const gates = works.map((one) => hold('你被分配的子任务：' + one));
+  const id = await createTask(roomId, '大活');
+  const old = await Promise.all(gates.map((gate) => gate.seen));
+  return { roomId, bots, lead, id, gates, old, from: calls.length };
+}
+
+/** 普通群聊里点了 n 名成员的名，停在他们都还没回话的时候：负责人闲着，这一轮还没完。 */
+export async function busyTalk(name, { n = 2, words = '一起看看' } = {}) {
+  const room = department(name);
+  const gate = hold(words, { times: n });
+  await send('ws', room.roomId, `${room.bots.slice(1, 1 + n).map((bot) => '@' + bot.name).join(' ')} ${words}`);
+  await gate.seen;
+  return { ...room, gate, old: calls.slice(-n), from: calls.length };
 }
 
 /** 任务卡上的按钮。 */

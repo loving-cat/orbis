@@ -143,6 +143,12 @@ export function mentionsStop(text) {
   return !NEGATED_RE.test(clean) && STOP_WORD_RE.test(clean);
 }
 
+/** 「停下，先做这个」里的「先做这个」：指的是刚说过、还排在后面的那条要求。 */
+export function pointsAtWaiting(rest) {
+  return /^(?:然后|就|那|直接|现在|马上|立刻|先|请|赶紧|改|换)*(?:做|处理|弄|搞|干|看|来|成)(?:一下)?(?:(?:这|那)(?:个|条|件)|刚才(?:说的?)?(?:的?(?:这|那)(?:个|条|件))?|后面(?:的|(?:的?(?:这|那)(?:个|条|件)))|排(?:着|队)的(?:(?:这|那)(?:个|条|件))?)(?:吧|事)?$/
+    .test(String(rest ?? '').trim());
+}
+
 /** 整句就是「继续」：用来接着做刚才停下的那件事。 */
 export function isResumeWord(text) {
   return /^(?:好的?|行|那|就|你们?|可以|请|ok)*[，, ]*(?:继续(?:吧|做|干|跑|任务|执行)?|接着(?:做|干|跑|来)(?:吧)?|恢复(?:任务|执行)?|resume|continue)[!！。.~～\s]*$/i

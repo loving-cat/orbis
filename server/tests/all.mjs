@@ -224,6 +224,7 @@ const TESTS = [
   'full-duplex',
   'stop-intent',
   'stop-work',
+  'group-busy-routing',
   'group-amend',
   'group-amend-routing',
   'dm-blackhole',

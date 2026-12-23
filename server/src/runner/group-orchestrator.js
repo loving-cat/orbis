@@ -62,7 +62,7 @@ import { parseSingleEmojiReaction } from '../reactions.js';
 import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
 import { runManagedOnce } from './managed-once.js';
-import { dispatchGroupRound, interruptRoundForUser } from './round-queue.js';
+import { busyNames, dispatchGroupRound, interruptRoundForUser } from './round-queue.js';
 
 // 供外观层（`pi-runner.js` 的 abort / disposeAll）直接取消挂起的续派，不必再造入口
 export { cancelGroupRetries, cancelAllGroupRetries } from './group-retry.js';
@@ -91,6 +91,7 @@ export async function executeGroupRound(
     cloneId = null,
     modelOverride = null,
     workDir = null,
+    patient = false, // 用户没叫停：这一轮叫到正忙的人，等他忙完，不打断（见 round-queue）
   } = {},
 ) {
   const room = runner.store.getRoom(roomId);
@@ -157,12 +158,14 @@ export async function executeGroupRound(
   const used = new Map();
   const called = new Set(opening);
   const chiefId = runner.store.mainBot()?.id ?? null;
+  const occupied = patient ? busyNames(runner, roomId) : '';
   const queue = opening.map((botId) => ({
     botId,
     reason: kickoff
       ? '部门刚成立，先由你安排'
       : openingPlan.broadcast ? '全员群聊，大家都看到了'
-      : openerBotId ? `${openerName} 叫了你` : '用户发了新消息',
+      : openerBotId ? `${openerName} 叫了你`
+      : occupied ? `用户发了新消息（${occupied}还在做之前的活，别叫停；要派给他们的，等他们忙完会看到）` : '用户发了新消息',
     fromId: openerBotId ?? null,
     fromName: openerName,
     fromText: openerText,
@@ -251,12 +254,8 @@ export async function executeGroupRound(
     if (!bot) continue;
     const done = used.get(item.botId) ?? 0;
     const busyNow = runner.isBusy(roomId, bot.id);
-    const superior = isSuperiorCall({
-      fromId: item.fromId,
-      fromRole: item.fromId ? 'bot' : 'user',
-      leadId,
-      chiefId,
-      selfId: bot.id,
+    const superior = !patient && isSuperiorCall({
+      fromId: item.fromId, fromRole: item.fromId ? 'bot' : 'user', leadId, chiefId, selfId: bot.id,
     });
     const plan = planItem({
       item,
@@ -265,7 +264,7 @@ export async function executeGroupRound(
       budget: budget(bot.id),
       busy: busyNow,
       superior,
-      userRound: !item.fromId && isUserInitiatedRound({ openerBotId }),
+      userRound: !patient && !item.fromId && isUserInitiatedRound({ openerBotId }),
     });
     if (plan.kind === 'skip') {
       log(`【${room.name}】${plan.why} → 不再叫它`);

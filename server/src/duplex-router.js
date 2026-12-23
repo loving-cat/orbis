@@ -15,7 +15,7 @@
  *      `abort_replace`，宁可旁路先答一句或温和追加，也绝不误掐长耗时任务。
  */
 
-import { mentionsStop, STOP_ACT, stopDirective } from './stop-intent.js';
+import { isResumeWord, mentionsStop, splitClauses, STOP_ACT, stopDirective } from './stop-intent.js';
 
 export const DUPLEX_KIND = Object.freeze({
   sideReply: 'side_reply',
@@ -54,7 +54,7 @@ const isShortSingleClause = (clean) => clean.length <= 20 && clausesOf(clean).le
 
 const IMPERATIVE_MENTION_RE = /^@\S+\s+(?:把|帮我|去|改|写|跑|做|查|删)/;
 const INSTRUCTION_START_RE =
-  /^(?:@\S+\s+)?(?:(?:请|麻烦)你?)?(?:帮我)?(?:(?:先|直接|继续)?把|(?:先|直接|继续)(?:按|用|写|做|跑|发)|只(?:看|算|保留|用)|先别|继续$)/;
+  /^(?:@\S+\s+)?(?:(?:请|麻烦)你?)?(?:帮我)?(?:(?:先|直接|继续)?把|(?:先|直接|继续)(?:按|用|写|做|跑|发)|只(?:看|算|保留|用)|先别|继续$|还要(?:加|补|改|删|做|写|发)|(?:按|用).+(?:往下做|往下跑|继续))/;
 const COMPLETION_QUESTION_RE = /(?:了[吗么]|[了完好]没(?:有)?)$/;
 
 // 要有两个不同的分句。比如「到哪步了？直接按默认值继续」需要送到后台，
@@ -80,6 +80,31 @@ function hasWorkInstruction(clean) {
 }
 
 /**
+ * 只是一句反应，没有要做的事：道谢、夸、「别停」、觉得不太对但没说哪里；或者整句就是「好的」「收到」。
+ *
+ * 为什么要认：群里派活和插话是同一个入口，认不出来就会为一句「辛苦了」另起一轮。
+ * 「继续」单说不算：它是在叫人接着干。
+ */
+const REMARK_RE = new RegExp(`^(?:${[
+  '(?:好的?|嗯+|行|ok|真的?是?|大家|你们?|各位|太|都|很)*(?:辛苦(?:了|啦|大家|你们?|各位)*|多?谢+(?:你们?|大家|各位|啦|了|哈)*|感谢(?:你们?|大家|各位)?)',
+  '(?:那|就|先|千万|可|请|你们?|大家|还是)*(?:别|不要|不用|不必)(?:现在|急着|先)?(?:停(?:下来?|止|掉)?|中断|暂停|取消)(?:啊|呀|哦|了|任务|工作|它)*',
+  '(?:我|总|还是|这个?|结果|好像|感觉|觉得|似乎|貌似|看着|看起来|是不是|哪里|有点|有些|怎么)*(?:不(?:太|大|怎么)?对劲?|怪怪的?|奇怪|有点?问题)(?:了|啊|呀|的)*',
+  '(?:真|太|很|挺|非常|干得|做得)*(?:棒|不错|厉害|牛|赞|漂亮)(?:了|啊|呀|的)*|加油[啊呀]?|[哈嘿呵]+|thanks?(?: you)?|thx|nice|good(?: job)?|great',
+].join('|')})$`, 'i');
+const ACK_RE = /^(?:好[的滴嘞哒啊呀]?|行[吧啊]?|可以|嗯+|哦+|噢+|收到|明白了?|知道[了啦]|了解了?|没事了?|没问题|ok(?:ay)?|got it)$/i;
+
+export function isRemark(text) {
+  const said = String(text ?? '').trim();
+  const clean = said.replace(/[@＠]\S+|[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]+/gu, ' ').trim();
+  // 只有表情、省略号
+  if (!/[\p{L}\p{N}]/u.test(clean)) return said.length > 0;
+  const clauses = splitClauses(clean).map((one) => one.text);
+  if (clauses.every((one) => ACK_RE.test(one))) return true;
+  return clauses.some((one) => REMARK_RE.test(one))
+    && clauses.every((one) => REMARK_RE.test(one) || ACK_RE.test(one) || isResumeWord(one));
+}
+
+/**
  * 同步预判忙时用户意图（不 await）。
  * 拿到明确结果时直接返回 `{ kind, decidedBy, confidence, reason }`；
  * 拿不准时返回 `kind: null`，交由外层决定是否询问 Jev 或走 `fallbackBusyInput`。
@@ -91,6 +116,7 @@ export function classifyBusyInputSync({
   mode = 'steer',
   workSnapshot = null,
   roomKind = 'dm',
+  openAsk = false,
 } = {}) {
   const modeClean = String(explicitMode ?? 'auto').trim();
   if (modeClean && modeClean !== 'auto' && VALID_KINDS.has(modeClean)) {
@@ -148,6 +174,16 @@ export function classifyBusyInputSync({
     };
   }
 
+  // 群里的一句反应由旁路接一句（说不清哪里不对的，顺便问清楚）。有卡片在等回答时，「可以」是在回答它
+  if (roomKind === 'group' && !openAsk && isRemark(clean)) {
+    return {
+      kind: DUPLEX_KIND.sideReply,
+      decidedBy: 'rules',
+      confidence: 0.9,
+      reason: 'remark',
+    };
+  }
+
   if (!hasWorkInstruction(clean)) {
     if (
       GREETING_OR_STATUS_EXACT_RE.test(clean) ||
@@ -197,7 +233,7 @@ export function classifyBusyInputSync({
  * （宁可多开一轮，也不能把真正的新需求当成小补充吃掉）。
  */
 const SUPPLEMENT_HINT_RE =
-  /(顺便|顺带|补一句|补充|再加|加上|加一条|记得|别忘了|注意|只(?:看|要|算|保留|用)|收窄|限制|范围|口径|格式|先别|先按|对了|另外|还有|忘说了|提醒|背景|账号|参数)/;
+  /(顺便|顺带|补一句|补充|追加|再加|加上|加一条|改成|改为|换成|删掉|去掉|别动|别改|不要动|不要改|记得|别忘了|注意|只(?:看|要|算|保留|用)|收窄|限制|范围|口径|格式|先别|先按|对了|另外|还有|忘说了|提醒|背景|账号|参数)/;
 
 /**
  * 「换题」信号：出现就**不是**补充，而是新需求 / 推翻重来。
@@ -235,6 +271,23 @@ export function looksLikeSupplement(text) {
   if (clean.length > 300) return false;
   if (REQUEST_RESET_RE.test(clean)) return false;
   return SUPPLEMENT_HINT_RE.test(clean) || mixesProgressAndInstruction(clean);
+}
+
+/**
+ * 群里正忙，这句话既不是叫停、旁路也答不了：塞给正在干的那一个（true），还是排一轮新的（false）？
+ * 两种都不打断别人，差别只是「现在就听到」和「做完再开始」。
+ *
+ * @param {object} p
+ * @param {object} p.decision 分流结果
+ * @param {string} p.text
+ * @param {boolean} [p.direct] 该谁听没有疑问：负责人正在说话，或者用户点了名、那个人正在干
+ */
+export function joinsRunningWork({ decision, text, direct = false }) {
+  if (decision?.kind !== DUPLEX_KIND.amend) return false;
+  // 用户自己选的、判定器有把握的，直接生效；剩下的是兜底，自己再看一眼
+  if (decision.decidedBy !== 'fallback') return true;
+  if (REQUEST_RESET_RE.test(String(text ?? ''))) return false;
+  return direct || looksLikeSupplement(text);
 }
 
 export function fallbackBusyInput({ text = '', hasAttachments = false } = {}) {

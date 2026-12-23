@@ -15,13 +15,13 @@
 import { READONLY_ALLOW } from '../capabilities.js';
 import { DUPLEX_KIND } from '../duplex-router.js';
 import { cancelPrivateLogin } from '../private-login.js';
-import { isResumeWord, STOP_ACT, stopDirective } from '../stop-intent.js';
+import { isResumeWord, pointsAtWaiting, STOP_ACT, stopDirective } from '../stop-intent.js';
 import { appendEntry } from '../tasks/task-blackboard.js';
 import { STATE } from '../tasks/task-contract.js';
 import { taskQuery } from '../tasks/task-run-query.js';
 import { log } from '../util.js';
-import { cancelGroupRetries } from './group-retry.js';
-import { clearPendingGroupDispatches } from './round-queue.js';
+import { cancelGroupRetries, retrySchedulerFor } from './group-retry.js';
+import { clearPendingGroupDispatches, takeLastWaiting } from './round-queue.js';
 import { hydrate, sleep } from './runner-utils.js';
 import { baseBotIdOfKey } from './session-lanes.js';
 import { settleStoppedBubbles } from './stream-bubbles.js';
@@ -126,20 +126,23 @@ async function settleRoot(runner, root, { act, words, note }) {
  * @param {string} [p.words] 用户原话（重来时写进目标）
  * @param {string} [p.note] 叫停之外还提的要求，记到任务上
  * @param {object[]} [p.roots] 要一起停下的根任务
- * @returns {Promise<{aborted:boolean, tasks:object[], live:object[], dropped:number}>}
+ * @param {boolean} [p.keepWaiting] 排在后面的要求留着：换一件、重来，都不等于不要后面那几条了
+ * @returns {Promise<{aborted:boolean, tasks:object[], live:object[], dropped:number, mark:object|null}>}
  */
-async function abortRoom(runner, roomId, { scope = 'all', act = STOP_ACT.stop, words = '', note = '', roots = [] } = {}) {
+async function abortRoom(runner, roomId, {
+  scope = 'all', act = STOP_ACT.stop, words = '', note = '', roots = [], keepWaiting = false,
+} = {}) {
   const cleanScope = scope === 'work' || scope === 'talk' ? scope : 'all';
   const live = [];
   let settling = [];
   let dropped = 0;
+  let mark = null;
   if (cleanScope !== 'talk') {
     cancelPrivateLogin(runner.store, roomId);
     runner.directDeliveryEpochs.set(roomId, (runner.directDeliveryEpochs.get(roomId) ?? 0) + 1);
     // 代数两种范围都要 +1：终止标记可能被同房间另一个任务的开跑清掉，旧轮次靠代数认出自己已作废
     runner.roundEpochs.set(roomId, (runner.roundEpochs.get(roomId) ?? 0) + 1);
-    dropped = runner.roundQueue.delete(roomId) ? 1 : 0;
-    clearPendingGroupDispatches(runner, roomId);
+    dropped = clearPendingGroupDispatches(runner, roomId, { keepWaiting }) + (runner.roundQueue.delete(roomId) && !keepWaiting ? 1 : 0);
     cancelGroupRetries(runner, roomId, '用户终止了这一轮');
     runner.mergeQueue.drop(roomId);
     if (cleanScope === 'all') runner.aborting.add(roomId);
@@ -147,6 +150,11 @@ async function abortRoom(runner, roomId, { scope = 'all', act = STOP_ACT.stop, w
     const each = act === STOP_ACT.cancel && roots.length > 1 ? STOP_ACT.stop : act;
     // ★ 这里不 await：记账已经排进写队列，会话立刻中止，停下不等磁盘
     if (runner.taskRuntime) settling = roots.map((root) => settleRoot(runner, root, { act: each, words, note }));
+    // 用户的「继续」可能比记账还快：到「已停下」发出之前，靠它认出停的是哪几件
+    if (settling.length && act !== STOP_ACT.redo) {
+      mark = { ids: roots.map((root) => root.id), settled: Promise.all(settling) };
+      (runner.stopsInProgress ??= new Map()).set(roomId, mark);
+    }
     for (const [key, entry] of runner.sessions) {
       if (key.startsWith(`${roomId}:`) && entry.session && entry.busy) live.push(abortLane(runner, key, entry));
     }
@@ -157,7 +165,7 @@ async function abortRoom(runner, roomId, { scope = 'all', act = STOP_ACT.stop, w
   const hadTalk = cleanScope !== 'work' && abortTalkInRoom(runner, roomId);
   log(`⏹ 收到终止（${cleanScope}）：${roomId}（停了 ${live.length} 个后台会话）`);
   const tasks = await Promise.all(settling);
-  return { aborted: live.length > 0 || hadTalk || tasks.length > 0, tasks, live, dropped };
+  return { aborted: live.length > 0 || hadTalk || tasks.length > 0, tasks, live, dropped, mark };
 }
 
 /** 等被叫停的那几段真的退出。记账那一刻正在起步的成员还没有东西可中止，在这里等它露头再停。@returns 到点还没退出的泳道键 */
@@ -202,7 +210,7 @@ function reportText(runner, roomId, { act, tasks, left, dropped, spoken }) {
   if (cancelled.length) lines.push(`已取消${quote(cancelled)}。`);
   if (redone.length) lines.push(`${redone.map((one) => `「${one.title}」从头重来（第 ${one.revision} 版）`).join('，')}。`);
   if (missed.length) lines.push(`${quote(missed)}没能记成停下${missed[0].why ? `（${missed[0].why.slice(0, 80)}）` : ''}，请在任务卡上再点一次。`);
-  if (!lines.length && !paused.length && spoken) lines.push('已停下。');
+  if (!lines.length && !paused.length && (spoken || dropped)) lines.push('已停下。');
   if (lines.length && dropped) lines.push(`排在后面的 ${dropped} 条要求也一起撤掉了，需要的话请重新发。`);
   if (lines.length && others.length) lines.push(`${quote(others.map((run) => ({ title: titleOf(run) })))}不受影响，会接着做。`);
   return lines.join('\n');
@@ -214,6 +222,8 @@ function reportText(runner, roomId, { act, tasks, left, dropped, spoken }) {
  */
 async function finishStop(runner, roomId, stopped, { act = STOP_ACT.stop, spoken = false } = {}) {
   const left = await waitForExit(runner, roomId, stopped);
+  // 从这里到发出「已停下」之间没有 await，「继续」不会落进空档
+  if (runner.stopsInProgress?.get(roomId) === stopped.mark) runner.stopsInProgress?.delete(roomId);
   if (act === STOP_ACT.redo) {
     for (const one of stopped.tasks) if (!FINISHED.has(one.state)) runner.taskRuntime?.supervisor?.notify?.(one.id);
   }
@@ -235,7 +245,7 @@ export async function abortByUser(runner, roomId, { scope = 'all' } = {}) {
   const running = runningRoots(runner, roomId);
   const roots = running.length || isWorking(runner, roomId) ? running : waitingRoots(runner, roomId);
   const stopped = await abortRoom(runner, roomId, { scope, roots });
-  if (stopped.tasks.length) void finishStop(runner, roomId, stopped).catch((err) => log('叫停收尾失败：', err?.message || err));
+  if (stopped.tasks.length || stopped.dropped) void finishStop(runner, roomId, stopped).catch((err) => log('叫停收尾失败：', err?.message || err));
   return {
     aborted: stopped.aborted,
     ...(stopped.tasks.length ? { tasks: stopped.tasks.map(({ id, title, state }) => ({ id, title, state })) } : {}),
@@ -249,7 +259,8 @@ export async function abortByUser(runner, roomId, { scope = 'all' } = {}) {
  * @param {object} p.decision 分流结果（带 act / cancel / rest）
  * @param {object|null} p.scope 这条消息的请求身份：真的停下之后才结清回执
  * @param {object[]|null} [p.roots] 要一起停下的根任务；不传 = 正在跑的那些
- * @param {(userMessage:object)=>void} p.restart 停完按这句话重新开始，回执由它接手
+ * @param {(userMessage:object, p:{instead:object|null, ready:Promise})=>void} p.restart 按这句话（或排着的那条）重新开始，
+ *   要等 ready（叫停的账记好）；回执由它接手
  */
 export function stopByMessage(runner, {
   room, bot, clean, attachments = [], decision, duringMsgId = null, scope = null, roots = null, restart,
@@ -260,8 +271,10 @@ export function stopByMessage(runner, {
   const starting = act === STOP_ACT.replace || (act === STOP_ACT.redo && !targets.length);
   // 换成别的：原来那件明说不要了才取消，否则先放着，以后还能继续
   const taskAct = act === STOP_ACT.replace ? (decision.cancel ? STOP_ACT.cancel : STOP_ACT.stop) : act;
+  const instead = starting && pointsAtWaiting(decision.rest) ? takeLastWaiting(runner, roomId) : null;
   const stopping = abortRoom(runner, roomId, {
     act: taskAct, words: clean, roots: targets, note: act === STOP_ACT.stop ? oneLine(decision.rest) : '',
+    keepWaiting: starting || act === STOP_ACT.redo,
   });
   if (starting) runner.aborting.delete(roomId);
   const userMessage = runner.store.appendMessage({
@@ -274,15 +287,10 @@ export function stopByMessage(runner, {
   });
   // 私聊的工作会话看不到这句话（没有为它另起一轮），下次开口前带上
   if (!starting && room.kind !== 'group') recordSideContext(runner, roomId, bot.id, clean, '好，已停下。');
-  let handedOver = false;
-  const close = (err) => { if (scope && !handedOver) runner.requestLifecycle?.close?.(scope, err, err ? null : 'answer'); };
+  if (starting) restart(userMessage, { instead, ready: stopping });
+  const close = (err) => { if (scope && !starting) runner.requestLifecycle?.close?.(scope, err, err ? null : 'answer'); };
   void (async () => {
-    const stopped = await stopping;
-    if (starting) {
-      handedOver = true;
-      restart(userMessage);
-    }
-    const left = await finishStop(runner, roomId, stopped, { act: taskAct, spoken: !starting });
+    const left = await finishStop(runner, roomId, await stopping, { act: taskAct, spoken: !starting });
     close(left.length ? new Error('已经要求停下，但有一步还没退出') : null);
   })().catch((err) => { log('叫停收尾失败：', err?.message || err); close(err); });
   // 群里新起的一轮不占请求身份，回执照旧由传输层结清
@@ -302,6 +310,11 @@ function stoppedByChat(runner, roomId) {
     const run = readRun(runner, id);
     if (run?.state === STATE.paused_user) paused.set(id, run);
   }
+  // 刚叫停、账还没记好的：状态上还写着「正在做」，但说的就是它
+  for (const id of runner.stopsInProgress?.get(roomId)?.ids ?? []) {
+    const run = readRun(runner, id);
+    if (run && !FINISHED.has(run.state)) paused.set(id, run);
+  }
   return [...paused.values()];
 }
 
@@ -313,6 +326,7 @@ async function resumeByMessage(runner, { room, bot, clean, roots, scope }) {
     roomId, authorType: 'user', authorName: '我', text: clean, status: 'done',
     ...(scope ? { meta: { requestId: scope.requestId } } : {}),
   });
+  await runner.stopsInProgress?.get(roomId)?.settled;
   const results = await Promise.all(roots.map(async (root) => {
     const out = await runner.taskRuntime.onResume({ taskRunId: root.id }).catch((err) => ({ ok: false, text: err?.message }));
     return { title: titleOf(root), ok: out?.ok === true, why: String(out?.text ?? '') };
@@ -362,6 +376,9 @@ export function controlIdleTasks(runner, p) {
   if (stop.act !== STOP_ACT.stop && (stop.act !== STOP_ACT.replace || stop.cancel)) {
     for (const run of stoppedByChat(runner, room.id)) roots.set(run.id, run);
   }
-  const talking = [...(runner.talkInflight?.keys() ?? [])].some((key) => key.startsWith(`${room.id}:`));
-  return roots.size || talking ? stopByMessage(runner, { ...p, decision, roots: [...roots.values()] }) : null;
+  // 旁路正在答、答应过稍后自动重试、或者刚叫停的那步还没退干净：都是有东西可停，别把这个「停」当成新活
+  const inRoom = ([key]) => key.startsWith(`${room.id}:`);
+  const pending = [...(runner.talkInflight ?? [])].some(inRoom) || retrySchedulerFor(runner).pending(room.id)
+    || [...runner.sessions].some((one) => inRoom(one) && one[1].busy && !one[1].compactingOnly);
+  return roots.size || pending ? stopByMessage(runner, { ...p, decision, roots: [...roots.values()] }) : null;
 }

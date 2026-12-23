@@ -14,6 +14,7 @@ import { requestIdentityKey } from '../tasks/task-request-result.js';
 import { modelFailure } from '../model-reply.js';
 import { sessionKey } from './runner-utils.js';
 import { runGroupEscalation } from './group-dispatch.js';
+import { drainNextGroupDispatch } from './round-queue.js';
 
 /** 启动或恢复心跳看门狗 */
 export function startWatchdog(runner) {
@@ -173,6 +174,7 @@ export function enqueueRequest(runner, roomId, item) {
 
 /** 排空该房间待执行请求（一次一封，避免身份串轮）。 */
 export async function drainRequestQueue(runner, roomId, botId) {
+  drainNextGroupDispatch(runner, roomId); // 群里排着的新要求也在等人空出来
   const list = runner.requestQueues.get(roomId);
   if (!list?.length || runner.isBusy(roomId, botId)) return;
   const item = list.shift();

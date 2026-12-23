@@ -7,27 +7,10 @@
 import assert from 'node:assert/strict';
 import * as lab from './fixtures/duplex-lab.mjs';
 
-const { calls, test, quiet, load, said, send } = lab;
+const { calls, test, quiet, load, said, send, busyDm, busyTask, busyMembers, busyTalk, workSince, deliveries } = lab;
 await lab.start();
 
-/** 私聊里起一件普通的活，停在模型还没回话的时候。 */
-async function busyDm(name) {
-  const room = lab.dm(name);
-  await quiet(room.roomId);
-  const gate = lab.hold('整理旧报表');
-  await send('http', room.roomId, '整理旧报表');
-  return { ...room, gate, old: await gate.seen, from: calls.length };
-}
-/** 部门里起一件受管任务，停在负责人还没回话的时候。 */
-async function busyTask(name, title = '旧活') {
-  const room = lab.department(name);
-  const gate = lab.hold('任务目标：' + title);
-  const id = await lab.createTask(room.roomId, title);
-  return { ...room, gate, id, old: await gate.seen, from: calls.length };
-}
-const workSince = (from) => calls.slice(from).filter((call) => call.kind === '工作');
 const notices = (roomId) => lab.messages(roomId).filter((m) => m.meta?.via === 'user_stop').map((m) => m.text);
-const deliveries = (roomId) => lab.messages(roomId).filter((m) => m.authorType === 'system' && m.text.includes('已完成'));
 const other = (via) => (via === 'http' ? 'ws' : 'http');
 
 // ---------------------------------------------------------------- 私聊
@@ -216,21 +199,6 @@ await test('两台设备同时按停止：只停一次，只说一次', async ()
   assert.equal(workSince(from).length, 0);
 });
 
-/** 负责人派两名成员同时做，停在两名成员都还没回话的时候。 */
-async function busyMembers(name) {
-  const { roomId, bots } = lab.department(name);
-  lab.setReply((call) => {
-    if (call.kind !== '工作' || !/^任务目标：大活|任务简报里有/.test(call.ask) || !call.tools.includes('assign_member_task')) return null;
-    const given = call.messages.flatMap((m) => m.tool_calls ?? []).filter((c) => c.function.name === 'assign_member_task').length;
-    const args = (bot, requirement) => ({ memberBotId: bot.id, requirement, verification: [{ kind: 'expert', description: '有结果' }] });
-    return given ? null : { tools: [{ tool: 'assign_member_task', args: args(bots[1], '子活甲') }, { tool: 'assign_member_task', args: args(bots[2], '子活乙') }] };
-  });
-  const gates = [lab.hold('你被分配的子任务：子活甲'), lab.hold('你被分配的子任务：子活乙')];
-  const id = await lab.createTask(roomId, '大活');
-  const old = await Promise.all(gates.map((gate) => gate.seen));
-  return { roomId, id, gates, old, from: calls.length };
-}
-
 for (const via of ['http', 'ws']) {
   await test(`★ 两名成员同时在跑时停下（${via}）：成员都停、都不算受阻，继续后各做一次`, async () => {
     const { roomId, id, gates, old, from } = await busyMembers('成员停' + via);
@@ -289,11 +257,7 @@ await test('上游故障、任务正等着重试时说「停」：停的就是�
 
 // ---------------------------------------------------------------- 普通群聊、兼容
 await test('普通群聊两人同时在说时「停止当前任务」：都停下，不再起一轮', async () => {
-  const { roomId, bots } = lab.department('群聊停');
-  const gate = lab.hold('一起看看', { times: 2 });
-  await send('ws', roomId, `@${bots[1].name} @${bots[2].name} 一起看看`);
-  await gate.seen;
-  const from = calls.length;
+  const { roomId, from } = await busyTalk('群聊停');
   const sent = await send('http', roomId, '停止当前任务');
   await quiet(roomId);
   assert.equal(workSince(from).length, 0);

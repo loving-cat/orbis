@@ -106,6 +106,8 @@ export function clearGroupEpoch(runner, key, epoch) {
  *    mock entry.groupRoundEpoch —— 两个来源都认，`null` 一律当「没记过」保持旧语义。
  */
 export function isStaleGroupSession(runner, key, entry, epoch) {
+  // 已经被叫停、正在退出的也一样：受管执行不记代数，只能看它自己的中止信号
+  if (entry?.turnController?.signal?.aborted) return true;
   const recorded = runner.activeGroupEpochs?.get(key) ?? entry?.groupRoundEpoch ?? null;
   return recorded != null && recorded !== epoch;
 }

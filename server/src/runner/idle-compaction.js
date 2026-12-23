@@ -59,7 +59,7 @@ export function idleCompactionBlocked(runner, roomId, key, entry) {
   if (runner.aborting?.has?.(roomId)) return '房间正在终止';
   if (runner.dispatching?.has?.(key)) return '正在派发';
   if ((runner.requestQueues?.get?.(roomId)?.length ?? 0) > 0) return '有排队请求';
-  if (runner.roundQueue?.has?.(roomId)) return '有排队群轮';
+  if (runner.roundQueue?.has?.(roomId) || runner.pendingGroupDispatches?.has?.(roomId)) return '有排队群轮';
   if (runner.mergeQueue?.hasPending?.(roomId)) return '合并窗里有新消息';
   if (Number(entry.compactRetryAfter ?? 0) > Date.now()) return '上次压缩失败，冷却中';
   return null;

@@ -10,19 +10,20 @@ import { privateUserInput } from '../privacy-history.js';
 import { issuePrivateLogin } from '../private-login.js';
 import { shells } from '../shells.js';
 import { readForModel } from '../attachments.js';
-import { deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
+import { anyoneWorking, deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
 import { parseLaneKey } from './session-lanes.js';
 import { modelFailure } from '../model-reply.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
 import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
-import { classifyBusyInputSync, DUPLEX_KIND, looksLikeSupplement, routeBusyInput } from '../duplex-router.js';
+import { classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
 import {
   buildLiveWorkSnapshot,
   formatLiveWorkSnapshotPrompt,
   buildGroupWorkSnapshot,
   formatGroupWorkSnapshotPrompt,
 } from '../live-work-snapshot.js';
+import { startNext, waitingRounds } from './round-queue.js';
 import { hydrate, sessionKey, sleep } from './runner-utils.js';
 import { controlIdleTasks, stopByMessage } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
@@ -79,19 +80,8 @@ function collectGroupSnapshot(runner, room) {
     roomName: room?.name ?? room?.id ?? '',
     leadName: runner.store.getBot(room?.leadBotId)?.name ?? '',
     memberSnapshots,
-    queuedCount: runner.roundQueue.has(room?.id) ? 1 : 0,
+    queuedCount: (runner.roundQueue.has(room?.id) ? 1 : 0) + waitingRounds(runner, room?.id).length,
   });
-}
-
-// 只有 fallback 的 amend 同时代表无特征的新需求。显式选择和通过置信度门槛的判定直接生效。
-// 部分「先问进度，再要求继续或追加」没有独立的补充关键词，分别核对两句，避免整轮重派。
-const CONTINUE_CLAUSE = /^(?:请|麻烦)?(?:还要(?:加|补|改|删|做|写|发)|(?:按|用).+(?:往下做|往下跑|继续))/;
-function isGroupAmend(decision, text) {
-  if (decision.kind !== DUPLEX_KIND.amend) return false;
-  if (decision.decidedBy !== 'fallback' || looksLikeSupplement(text)) return true;
-  const parts = text.split(/(?<=[？?！!。，,；;\r\n])/).map(part => part.trim()).filter(Boolean);
-  return parts.length === 2 && parts.some((part, index) => CONTINUE_CLAUSE.test(part)
-    && classifyBusyInputSync({ text: parts[1 - index], roomKind: 'group' }).kind === DUPLEX_KIND.sideReply);
 }
 
 async function routeBusyMessage(runner, {
@@ -103,6 +93,7 @@ async function routeBusyMessage(runner, {
   mode = 'steer',
   roomKind = 'dm',
   workSnapshot = null,
+  openAsk = false,
 }) {
   const askJev = async () => {
     const settings = (() => {
@@ -130,12 +121,14 @@ async function routeBusyMessage(runner, {
       mode,
       workSnapshot,
       roomKind,
+      openAsk,
     },
     { askJev },
   );
 }
 
-async function replaceDmWorkTurn(runner, { roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch }) {
+async function replaceDmWorkTurn(runner, { roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch, ready = null }) {
+  await ready;
   const deadline = Date.now() + 5000;
   while (
     runner.isBusy(roomId, botId) &&
@@ -247,10 +240,10 @@ export async function sendUserMessage(
   // 叫停、继续只有这一个出口；停完要做别的，就按这句话重新开始一轮
   const control = {
     room, bot, clean, attachments: files, scope: request?.scope ?? groupScope ?? null,
-    restart: (userMessage) => (room.kind === 'group'
-      ? runner.dispatchGroupRound(roomId, clean, files).catch((err) => log('runRound 异常：', err?.stack || err))
+    restart: (userMessage, { instead = null, ready = null } = {}) => (room.kind === 'group'
+      ? startNext(runner, roomId, { text: instead?.text ?? clean, files: instead?.files ?? files, ready })
       : void replaceDmWorkTurn(runner, {
-          roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
+          roomId, botId, clean, files, userMessage, request, mode, ready, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
         })),
   };
   const idle = runner.fullDuplexEnabled && (duplexMode === 'auto' || duplexMode === DUPLEX_KIND.abortReplace)
@@ -440,11 +433,12 @@ export async function sendUserMessage(
       mode,
       roomKind: 'group',
       workSnapshot: groupSnap.members[0] ?? null,
+      openAsk: runner.store.listMessages?.(roomId, { limit: 200 }).some((m) => m.kind === 'ask' && m.meta?.answer == null),
     });
     if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
       return stopByMessage(runner, { ...control, decision, duringMsgId: groupSnap.members[0]?.workMsgId ?? null });
     }
-    if (isGroupAmend(decision, clean)) {
+    if (joinsRunningWork({ decision, text: clean, direct: target?.direct }) && (explicitAmend || target || anyoneWorking(runner, roomId))) {
       return deliverGroupAmend(runner, {
         room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
       });
@@ -493,6 +487,8 @@ export async function sendUserMessage(
     }
   }
 
+  // 群里没有明说停下，就不打断正在干的：能马上开始就开始，否则排在后面并告诉用户
+  const working = room.kind === 'group' && hasGroupWork(runner, roomId);
   runner.aborting.delete(roomId);
   const userMessage = runner.store.appendMessage({
     roomId,
@@ -505,9 +501,9 @@ export async function sendUserMessage(
 
   runner.store.answerPendingAsk(roomId, clean);
   if (room.kind === 'group') {
-    runner.dispatchGroupRound(roomId, clean, files).catch((err) =>
-      log('runRound 异常：', err?.stack || err),
-    );
+    runner.dispatchGroupRound(roomId, clean, files, {
+      patient: runner.fullDuplexEnabled, messageId: working ? userMessage.id : null,
+    }).catch((err) => log('runRound 异常：', err?.stack || err));
   } else {
     if (!runner.isBusy(roomId, botId) && !files.length && !flushMerge) {
       runner.mergeQueue.push(roomId, clean);

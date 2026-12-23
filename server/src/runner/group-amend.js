@@ -87,7 +87,14 @@ export function groupAmendTarget(runner, room, leadId, text) {
   const leads = active.filter(({ binding }) => binding.botId === leadId);
   const candidates = leads.length ? leads : active;
   const target = candidates.length === 1 ? candidates[0] : null;
-  return (target?.binding.taskRunId || target?.turnKey) ? target : null;
+  if (!target?.binding.taskRunId && !target?.turnKey) return null;
+  return { ...target, direct: named.size > 0 || leads.length > 0 };
+}
+
+/** 还有没有人在干：全都在收尾或已经停了，补充就该另起一轮，而不是让用户去 @ 一个已经不在干的人。 */
+export function anyoneWorking(runner, roomId) {
+  return [...runner.sessions].some(([key, entry]) => parseLaneKey(key).roomId === roomId && entry.busy
+    && entry.amendPhase !== 'exiting' && !entry.turnController?.signal?.aborted);
 }
 
 function current(runner, target) {
