@@ -50,9 +50,8 @@ const { planMentionDispatch } = await import(src('tasks/task-mentions.js'));
 const { markGroupEpoch, clearGroupEpoch, isStaleGroupSession } = await import(
   src('runner/group-dispatch.js')
 );
-const { runGroupEscalation, resumeApprovalInRunner, dispatchLockedGroupRound } = await import(
-  src('runner/group-dispatch.js')
-);
+const { runGroupEscalation, resumeApprovalInRunner } = await import(src('runner/group-dispatch.js'));
+const { dispatchLockedGroupRound } = await import(src('runner/round-queue.js'));
 
 const model = { provider: 'fixture', id: 'fixture', contextWindow: 16000, maxTokens: 1000 };
 const results = [];

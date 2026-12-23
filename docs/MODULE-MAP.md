@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（358 个文件）
+### 服务端 `server/src`（359 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -236,6 +236,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
 | `server/src/runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d / §11·3） |
 | `server/src/runner/model-idle.js` | 「等模型」的两种可见性（SPEC-PERF-V1 §4.2 b / §4.2 c） |
+| `server/src/runner/round-queue.js` | 群轮的房间级串行：锁、等待队列、排空、打断 |
 | `server/src/runner/run-settled.js` | `run.settled` 终态事件（路线图 §4 T2.4，对齐 pi 的 `agent_settled`） |
 | `server/src/runner/runner-utils.js` | 运行器共享常量与无状态工具函数 |
 | `server/src/runner/sent-attachments.js` | 「这一轮已经手动发过的附件」：主动发图与去重表（Mac 实机 UX-2） |

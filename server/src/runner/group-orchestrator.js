@@ -2,7 +2,7 @@
  * 群组（部门）多智能体并发轮次编排子模块。
  *
  * 收敛：
- *   1. 房间级串行锁与代数失效（`dispatchGroupRound` / `drainGroupRounds` / `interruptRoundForUser`）；
+ *   1. 房间级串行锁与代数失效（`dispatchGroupRound` / `drainGroupRounds` / `interruptRoundForUser`，实现在 `round-queue.js`）；
  *   2. 便宜同步 + Jev 兜底的发言判断（`shouldBotReplySync` / `askShouldReply`）；
  *   3. 受管单次执行（`runManagedOnce`，实现在 `managed-once.js`）与非受管群波次并发调度、熔断重试、PASS 剔除及老大收尾轮（`executeGroupRound`）。
  *
@@ -20,7 +20,6 @@ import { decorateGroupPrompt, noteBystanderGap, takeBystanderCatchup } from './b
 import {
   isUpstreamTransient,
   retrySchedulerFor,
-  cancelGroupRetries,
   resetGroupRetryBackoff,
   describeWait,
 } from './group-retry.js';
@@ -37,15 +36,12 @@ import { shouldRunLeadFollowUp } from '../group-mode.js';
 
 import {
   queueWaveReviewItem,
-  drainGroupRounds,
   mirrorGroupProgress,
   notifyRoundCapStop,
-  clearPendingGroupDispatches,
   markGroupEpoch,
   clearGroupEpoch,
   isStaleGroupSession,
   formatTurnBudgetSkipNotice,
-  interruptRoundForUser,
   awaitPendingGroupSettles,
   shouldBotReplySync,
   askShouldReply,
@@ -66,71 +62,15 @@ import { parseSingleEmojiReaction } from '../reactions.js';
 import { reactToTriggerMessage } from '../reaction-tool.js';
 import { RETRY_DELAY_MS, sessionKey } from './runner-utils.js';
 import { runManagedOnce } from './managed-once.js';
+import { dispatchGroupRound, interruptRoundForUser } from './round-queue.js';
 
 // 供外观层（`pi-runner.js` 的 abort / disposeAll）直接取消挂起的续派，不必再造入口
 export { cancelGroupRetries, cancelAllGroupRetries } from './group-retry.js';
-// 用户插话打断已搬到 group-dispatch（编排器行预算贴着上限）：这里只原样转出，
-// 保持外层与既有测试的导入路径不变。
-export { interruptRoundForUser };
+// 锁、排队、打断在 round-queue：这里只原样转出，外层与既有测试的导入路径不变。
+export { dispatchGroupRound, interruptRoundForUser };
 
 export function roundEpoch(runner, roomId) {
   return runner.roundEpochs.get(roomId) ?? 0;
-}
-
-export async function dispatchGroupRound(
-  runner,
-  roomId,
-  text,
-  files,
-  { fromUpstreamRetry = false } = {},
-) {
-  const roomName = runner.store.getRoom(roomId)?.name ?? roomId;
-  // 来了新消息（或本函数自己就是续派）：先把旧的挂起续派撤掉，一轮只留一个。
-  // ★ 续派自己进来时**不能清退避累计** —— 清了就等于每轮都从第一档重来，
-  //   持续限流时永远走不到上限，也没有真正的退避。
-  cancelGroupRetries(runner, roomId, '本轮重新开始', { resetBackoff: !fromUpstreamRetry });
-  // ★ 只有「已经有 drainGroupRounds 在跑」才允许入队。
-  //
-  //   以前条件是 `roundLocks.has || isRoomBusy`，而 `isRoomBusy` 可能是真的忙、
-  //   却没有 drain 循环在消费队列（受管 TaskRun 在跑、或上一轮 awaitPending 5s
-  //   超时放锁后残留的忙会话）。那种情况下把消息塞进 `roundQueue` 再返回，
-  //   等于扔进黑洞：用户 @ 完 bot 直接"断开"、连一条错误气泡都没有
-  //   （Mac 实机 UX-3 根因 1）。
-  if (runner.roundLocks.has(roomId)) {
-    log(`【${roomName}】用户插话 → 打断进行中的一轮，按新要求重来`);
-    interruptRoundForUser(runner, roomId);
-    runner.roundQueue.delete(roomId);
-    runner.mergeQueue.drop(roomId);
-    runner.roundQueue.set(roomId, { text, files: [...files] });
-    return;
-  }
-
-  // ★ 先加锁、再做任何 `await`。
-  //
-  //   以前是"检查忙 → await 一下 → 才加锁"：两个并发调用都能在加锁前通过上面的
-  //   `roundLocks.has` 检查，各自起一轮 drain —— 双锁并发、消息互相 steer。
-  runner.roundLocks.add(roomId);
-  let handedOff = false;
-  try {
-    if (runner.isRoomBusy(roomId)) {
-      // 忙，但没有 drain 循环：打断旧会话后**自己持锁起一轮**，绝不入队。
-      log(`【${roomName}】房间里还有会话在忙（没有 drain 循环）→ 打断它并直接开新的一轮`);
-      interruptRoundForUser(runner, roomId);
-      runner.roundQueue.delete(roomId);
-      runner.mergeQueue.drop(roomId);
-      // 有界短轮询等旧会话真的退出（最多 1.5s，每 25ms 看一次）：
-      //   只 `setTimeout(0)` 不够 —— 旧轮可能还在收尾，新轮会和它抢同一个 entry
-      //   （被当成"插话"steer 进去，用户看到新消息没被单独回）。
-      const deadline = Date.now() + 1500;
-      while (runner.isRoomBusy(roomId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-    }
-    handedOff = true;
-    await drainGroupRounds(runner, roomId, { text, files });
-  } finally {
-    // ★ handedOff 之后锁归 drainGroupRounds 管：它可能已经把新一波接力加锁了，
-    //   外层再 delete 一次会把那一波刚上的锁反手删掉（并发缝隙）。
-    if (!handedOff) runner.roundLocks.delete(roomId);
-  }
 }
 
 /** 群（部门）一轮并发波次编排入口。 */

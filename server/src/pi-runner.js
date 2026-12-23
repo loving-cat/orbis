@@ -68,10 +68,8 @@ import {
   consumeSideContext, restoreSideContext, deliverMerged, sendUserMessage,
 } from './runner/duplex-lane.js';
 import { dispatchGroupRound, executeGroupRound, cancelAllGroupRetries } from './runner/group-orchestrator.js';
-import {
-  dispatchLockedGroupRound,
-  resumeApprovalInRunner,
-} from './runner/group-dispatch.js';
+import { resumeApprovalInRunner } from './runner/group-dispatch.js';
+import { dispatchLockedGroupRound } from './runner/round-queue.js';
 import { executeTurn } from './runner/turn-executor.js';
 import { cancelPrivateLogin, resumePrivateLogin } from './private-login.js';
 
