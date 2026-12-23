@@ -196,7 +196,7 @@ async function talkOnce(roomId, botId, question) {
   const inflight = { aborted: false, turnController: new AbortController(), next: null };
   await executeTalkItem(runner, {
     roomId, botId, userMessage, cleanText: question,
-    snapshotPrompt: '【实时工作台】后台正在执行', duringMsgId: null, scope: null,
+    view: { prompt: () => '【实时工作台】后台正在执行', changed: () => false, plain: () => '还在做' }, duringMsgId: null, scope: null,
   }, inflight);
   return store.listMessages(roomId, { limit: 5 }).filter((m) => m.authorType === 'bot').pop();
 }

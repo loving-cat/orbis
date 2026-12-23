@@ -229,6 +229,7 @@ const TESTS = [
   'mixed-request',
   'side-questions',
   'ask-answers',
+  'live-view',
   'group-amend',
   'group-amend-routing',
   'dm-blackhole',

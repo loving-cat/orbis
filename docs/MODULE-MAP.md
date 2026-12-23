@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（361 个文件）
+### 服务端 `server/src`（362 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -227,12 +227,13 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/bystander-catchup.js` | 旁观成员回归补课：没被叫到的成员游标在轮末会被推进，回来时按内存缺口补一次无模型摘要 |
 | `server/src/runner/chief-summary-runner.js` | 主控总汇总的**执行**薄层（Stage 2） |
 | `server/src/runner/claimed-artifacts.js` | 受管任务申请完成时，只把本次工作目录中实际存在的点名文件登记为交付证据 |
-| `server/src/runner/duplex-lane.js` | 全双工双轨旁路与消息入口分流子模块 |
+| `server/src/runner/duplex-lane.js` | 消息入口：统一发信分流（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答），连发合并（`deliverMerged`） |
 | `server/src/runner/group-amend.js` | 群聊补充只投递给一个确定的执行轮 |
 | `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
 | `server/src/runner/group-orchestrator.js` | 群组（部门）多智能体并发轮次编排子模块 |
 | `server/src/runner/group-retry.js` | 群聊上游故障的**分钟级延时续派**（T4.1） |
 | `server/src/runner/idle-compaction.js` | 后台压缩：房间真正安静下来之后，在空闲时把超过预算的会话压回预算以内 |
+| `server/src/runner/live-view.js` | 旁路看到的工作台：开口前才看，答完再核对一次 |
 | `server/src/runner/managed-once.js` | 受管任务在部门群里的「单次执行」：只跑受管上下文指定的那一个 Bot |
 | `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
 | `server/src/runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d / §11·3） |

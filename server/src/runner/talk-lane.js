@@ -146,9 +146,15 @@ async function questionsOf(runner, roomId, asked) {
   return { texts, images };
 }
 
-/** item.asked：上一条还在答的时候又问的几条，一起答。 */
+const CHANGED = '【你回答的这会儿，后台的情况变了】';
+const SAY_AGAIN = '按最新情况把刚才的回答完整重说一遍，没受影响的部分照旧。用户只看得到这一遍，不用解释为什么重说。';
+
+/**
+ * item.asked：上一条还在答的时候又问的几条，一起答。
+ * item.view：工作台（`live-view.js`）。说完时活刚好结束了，就按最新情况重说一遍；重说不成，在原话后面照实补一句。
+ */
 export async function executeTalkItem(runner, item, inflight) {
-  const { roomId, botId, userMessage, snapshotPrompt, duringMsgId } = item;
+  const { roomId, botId, userMessage, view, duringMsgId } = item;
   const asked = item.asked ?? [item];
   const askedIds = asked.map((one) => one.userMessage?.id).filter(Boolean);
   const startedAt = Date.now();
@@ -210,7 +216,7 @@ export async function executeTalkItem(runner, item, inflight) {
 
     const buildTalk = ensureTalkBuilder(runner);
     talkEntry = await withTimeout(
-      buildTalk(roomId, botId, { talkLane: true, snapshotPrompt }),
+      buildTalk(roomId, botId, { talkLane: true }),
       runner.config?.sessionBuildTimeoutMs ?? 30_000,
       '旁路会话初始化超时',
     );
@@ -220,6 +226,7 @@ export async function executeTalkItem(runner, item, inflight) {
 
     let committed = [];
     let buffer = '';
+    let quietly = false; // 改口时原话先留在屏幕上，改好了再换
     let usage = null;
     const meter = new RunUsage();
     const render = () => {
@@ -228,7 +235,7 @@ export async function executeTalkItem(runner, item, inflight) {
       return parts.join('\n\n');
     };
     pushDelta = throttle(() => {
-      if (inflight.aborted || !talkMsg) return;
+      if (inflight.aborted || !talkMsg || quietly) return;
       runner.bus.emit('event', { t: 'msg.delta', roomId, msgId: talkMsg.id, text: render() });
     }, 80);
 
@@ -277,7 +284,7 @@ export async function executeTalkItem(runner, item, inflight) {
     const promptParts = [
       memText ? `【历史记忆摘要】\n${memText}` : '',
       recentDone.length ? `【近期对话片段】\n${recentDone.join('\n')}` : '',
-      snapshotPrompt || '',
+      view.prompt(),
       ...(asked.length > 1 ? [
         `用户接连问了 ${asked.length} 句，都还没有回，每一句都要答到：\n${texts.map((text, i) => `${i + 1}. ${text}`).join('\n')}`,
         '请直接结合上面的实时工作台快照与上下文，用自然口吻一起回答，每一句用一两句话说清。',
@@ -289,17 +296,30 @@ export async function executeTalkItem(runner, item, inflight) {
     const talkPrompt = promptParts.join('\n\n');
 
     const providerScope = providerLeaseScope(talkEntry.session.model, runner.model);
-    await runner.providerUpdates.withLease(
-      () => withTimeout(
-        images.length ? talkEntry.session.prompt(talkPrompt, { images }) : talkEntry.session.prompt(talkPrompt),
-        runner.config?.talkTimeoutMs ?? 60_000,
-        '旁路回复超时，请稍后重试',
-        { onTimeout: () => { try { talkEntry?.session?.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },
-      ),
-      providerScope,
-    );
+    const ask = async (text, pics = []) => {
+      committed = [];
+      buffer = '';
+      await runner.providerUpdates.withLease(
+        () => withTimeout(
+          pics.length ? talkEntry.session.prompt(text, { images: pics }) : talkEntry.session.prompt(text),
+          runner.config?.talkTimeoutMs ?? 60_000,
+          '旁路回复超时，请稍后重试',
+          { onTimeout: () => { try { talkEntry?.session?.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },
+        ),
+        providerScope,
+      );
+      return render().trim();
+    };
+    let finalText = await ask(talkPrompt, images) || view.plain();
+    const stopped = () => inflight.aborted || runner.aborting.has(roomId);
+    if (!stopped() && !responseFailure && view.changed()) {
+      quietly = true;
+      const again = await ask(`${CHANGED}\n${view.prompt()}\n\n${SAY_AGAIN}`).catch(() => '');
+      finalText = (!responseFailure && again) || `${finalText}\n\n（${view.plain()}）`;
+      responseFailure = null;
+    }
 
-    if (inflight.aborted || runner.aborting.has(roomId)) {
+    if (stopped()) {
       const msg = runner.store.updateMessage(
         roomId,
         talkMsg.id,
@@ -311,7 +331,6 @@ export async function executeTalkItem(runner, item, inflight) {
     }
 
     if (responseFailure) throw new Error(responseFailure.error);
-    const finalText = render().trim() || '后台正在推进当前任务，稍后给你同步最新进展。';
     const msg = runner.store.updateMessage(
       roomId,
       talkMsg.id,

@@ -22,7 +22,7 @@ import { taskQuery } from '../tasks/task-run-query.js';
 import { log } from '../util.js';
 import { cancelGroupRetries, retrySchedulerFor } from './group-retry.js';
 import { clearPendingGroupDispatches, takeLastWaiting } from './round-queue.js';
-import { hydrate, sleep } from './runner-utils.js';
+import { hydrate, readRun, sleep } from './runner-utils.js';
 import { baseBotIdOfKey } from './session-lanes.js';
 import { settleStoppedBubbles } from './stream-bubbles.js';
 import { abortTalkInRoom, recordSideContext } from './talk-lane.js';
@@ -34,10 +34,6 @@ const FINISHED = new Set([STATE.completed, STATE.cancelled]);
 const ABOUT_TO_RUN = new Set([STATE.queued, STATE.running, STATE.verifying, STATE.waiting_dependency]);
 const REDO_NOTE = '【用户要求从头重来】';
 
-const readRun = (runner, id) => {
-  const out = runner.store.taskRuns?.read?.(id);
-  return out?.status === 'found' ? out.taskRun : null;
-};
 const roomOf = (run) => run.owner?.departmentId ?? run.origin?.roomId;
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const titleOf = (run) => oneLine(run.goal?.requirement).slice(0, 40) || '这项任务';

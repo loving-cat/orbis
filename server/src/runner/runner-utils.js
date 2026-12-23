@@ -48,6 +48,12 @@ export function textOf(message) {
   return '';
 }
 
+/** 任务记录；没有就是 null。 */
+export function readRun(runner, id) {
+  const out = id ? runner.store.taskRuns?.read?.(id) : null;
+  return out?.status === 'found' ? out.taskRun : null;
+}
+
 /** 附件 id -> 完整元信息（存进消息里的必须是对象，不然 App 渲染不了） */
 export function hydrate(ids) {
   const out = [];

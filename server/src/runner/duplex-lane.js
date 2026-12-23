@@ -1,30 +1,21 @@
 /**
- * 全双工双轨旁路与消息入口分流子模块。
+ * 消息入口：统一发信分流（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答），连发合并（`deliverMerged`）。
  *
- * 收敛：
- *   1. 实时快照构造（`collectLiveSnapshot` / `collectGroupSnapshot`），交给旁路问答（`talk-lane.js`）用；
- *   2. 统一发信分流入口（`sendUserMessage`：私聊全双工三路 / 群聊忙碌旁路问答 / 连发合并 `deliverMerged`）。
+ * 工作台快照在 `live-view.js`，旁路问答在 `talk-lane.js`。
  */
 import { log } from '../util.js';
 import { privateUserInput } from '../privacy-history.js';
 import { issuePrivateLogin } from '../private-login.js';
-import { shells } from '../shells.js';
 import { readForModel } from '../attachments.js';
 import { anyoneWorking, deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
-import { parseLaneKey } from './session-lanes.js';
 import { modelFailure } from '../model-reply.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
 import { askCards } from './ask-cards.js';
 import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
 import { asksToo, classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
-import {
-  buildLiveWorkSnapshot,
-  formatLiveWorkSnapshotPrompt,
-  buildGroupWorkSnapshot,
-  formatGroupWorkSnapshotPrompt,
-} from '../live-work-snapshot.js';
-import { startNext, waitingRounds } from './round-queue.js';
+import { liveView } from './live-view.js';
+import { startNext } from './round-queue.js';
 import { hydrate, sessionKey, sleep } from './runner-utils.js';
 import { controlIdleTasks, stopByMessage } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
@@ -34,56 +25,6 @@ import { answerAside, ASKED_ASIDE, runTalkTurn } from './talk-lane.js';
 export {
   abortTalkFor, abortTalkInRoom, consumeSideContext, executeTalkItem, recordSideContext, restoreSideContext,
 } from './talk-lane.js';
-
-function collectLiveSnapshot(runner, roomId, botId, entry = runner.sessions.get(sessionKey(roomId, botId))) {
-  const bot = runner.store.getBot(botId);
-  const roomShells = shells.list({ roomId });
-  const activeShells = roomShells
-    .filter((s) => s.running)
-    .slice(0, 3)
-    .map((s) => ({
-      id: s.id,
-      command: s.command,
-      running: s.running,
-      tail: shells.output(s.id) ?? '',
-    }));
-  const taskId = entry?.managedContext?.taskRunId ?? null;
-  let activeTaskRun = null;
-  if (taskId) {
-    const readRes = runner.store.taskRuns?.read?.(taskId);
-    if (readRes?.status === 'found') activeTaskRun = readRes.taskRun;
-  }
-  const draftText = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
-  return buildLiveWorkSnapshot({
-    roomId,
-    botId,
-    botName: bot?.name ?? botId,
-    goalText: entry?.goalText ?? '',
-    workMsgId: entry?.liveMsgId ?? null,
-    workStartedAt: entry?.startedAt ?? 0,
-    nowMs: Date.now(),
-    recentSteps: entry?.liveSteps ?? [],
-    draftText,
-    activeShells,
-    sideNotes: entry?.turnAmends ?? [],
-    activeTaskRun,
-  });
-}
-
-function collectGroupSnapshot(runner, room) {
-  const memberSnapshots = [];
-  for (const [key, entry] of runner.sessions) {
-    const { roomId, botId } = parseLaneKey(key);
-    if (roomId !== room.id || !room.botIds.includes(botId) || !entry?.busy || entry.compactingOnly) continue;
-    memberSnapshots.push(collectLiveSnapshot(runner, room.id, botId, entry));
-  }
-  return buildGroupWorkSnapshot({
-    roomName: room?.name ?? room?.id ?? '',
-    leadName: runner.store.getBot(room?.leadBotId)?.name ?? '',
-    memberSnapshots,
-    queuedCount: (runner.roundQueue.has(room?.id) ? 1 : 0) + waitingRounds(runner, room?.id).length,
-  });
-}
 
 async function routeBusyMessage(runner, {
   roomId,
@@ -261,7 +202,7 @@ export async function sendUserMessage(
   if (idle) return idle;
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
   if (room.kind !== 'group' && runner.isBusy(roomId, botId) && !yieldDmCompactionIfActive(runner, roomId, botId)) {
-    const snapshot = runner.fullDuplexEnabled ? collectLiveSnapshot(runner, roomId, botId) : null;
+    const view = runner.fullDuplexEnabled ? liveView(runner, room, botId) : null;
     const decision = runner.fullDuplexEnabled
       ? await routeBusyMessage(runner, {
           roomId,
@@ -272,13 +213,13 @@ export async function sendUserMessage(
           duplexMode: cards.picked && duplexMode === 'auto' ? DUPLEX_KIND.amend : duplexMode,
           mode,
           roomKind: 'dm',
-          workSnapshot: snapshot,
+          workSnapshot: view.first,
         })
       : { kind: DUPLEX_KIND.amend, decidedBy: 'rules', confidence: 1, reason: 'duplex_disabled' };
 
     if (runner.isBusy(roomId, botId)) {
       const entry = runner.sessions.get(sessionKey(roomId, botId));
-      const duringMsgId = snapshot?.workMsgId ?? entry?.liveMsgId ?? null;
+      const duringMsgId = view?.first?.workMsgId ?? entry?.liveMsgId ?? null;
 
       if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.sideReply) {
         runner.aborting.delete(roomId);
@@ -298,8 +239,7 @@ export async function sendUserMessage(
         });
         emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.sideReply, decision, duringMsgId });
         void runTalkTurn(runner, {
-          roomId, botId, userMessage, cleanText: clean, duringMsgId, scope: request?.scope ?? null,
-          snapshotPrompt: formatLiveWorkSnapshotPrompt(snapshot),
+          roomId, botId, userMessage, cleanText: clean, duringMsgId, scope: request?.scope ?? null, view,
         });
         return { userMessage, bot, duplex: DUPLEX_KIND.sideReply, scopeHandled: Boolean(request?.scope) };
       }
@@ -393,7 +333,7 @@ export async function sendUserMessage(
         emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId: entry.liveMsgId });
       }
       if (aside) {
-        answerAside(runner, { roomId, botId, userMessage, cleanText: clean, files, snapshotPrompt: formatLiveWorkSnapshotPrompt(snapshot), duringMsgId });
+        answerAside(runner, { roomId, botId, userMessage, cleanText: clean, files, view, duringMsgId });
       }
       if (request?.scope) {
         runner.requestLifecycle?.close?.(request.scope, null, 'answer');
@@ -412,7 +352,7 @@ export async function sendUserMessage(
   const explicitAmend = duplexMode === DUPLEX_KIND.amend || (duplexMode === 'auto' && mode === 'followUp');
   if (room.kind === 'group' && (explicitAmend || (runner.fullDuplexEnabled && hasGroupWork(runner, roomId)))) {
     const target = groupAmendTarget(runner, room, room.leadBotId ?? bot.id, clean);
-    const groupSnap = collectGroupSnapshot(runner, room);
+    const view = liveView(runner, room, botId);
     // 带附件的进度提问也只读，不能被 has_attachments 的默认 amend 当成新活打断群轮。
     const query = files.length && clean
       ? classifyBusyInputSync({ text: clean, explicitMode: duplexMode, mode, roomKind: 'group' }) : null;
@@ -424,13 +364,13 @@ export async function sendUserMessage(
       duplexMode,
       mode,
       roomKind: 'group',
-      workSnapshot: groupSnap.members[0] ?? null,
+      workSnapshot: view.first,
       openAsk: cards.open,
     });
+    const duringMsgId = view.first?.workMsgId ?? null;
     if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
-      return stopByMessage(runner, { ...control, decision, duringMsgId: groupSnap.members[0]?.workMsgId ?? null });
+      return stopByMessage(runner, { ...control, decision, duringMsgId });
     }
-    const duringMsgId = groupSnap.members[0]?.workMsgId ?? null;
     if (joinsRunningWork({ decision, text: clean, direct: target?.direct }) && (explicitAmend || target || anyoneWorking(runner, roomId))) {
       const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
       const out = await deliverGroupAmend(runner, {
@@ -438,7 +378,7 @@ export async function sendUserMessage(
       });
       if (aside && !out.duplicate) {
         answerAside(runner, {
-          roomId, botId, userMessage: out.userMessage, cleanText: clean, files, snapshotPrompt: formatGroupWorkSnapshotPrompt(groupSnap), duringMsgId,
+          roomId, botId, userMessage: out.userMessage, cleanText: clean, files, view, duringMsgId,
         }, out.amendStatus);
       }
       return out;
@@ -464,7 +404,7 @@ export async function sendUserMessage(
         userMessage,
         cleanText: clean,
         files,
-        snapshotPrompt: formatGroupWorkSnapshotPrompt(groupSnap),
+        view,
         duringMsgId,
         scope: groupScope ?? null,
       });

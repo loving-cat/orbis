@@ -108,7 +108,7 @@ export function buildLiveWorkSnapshot({
         id: String(activeTaskRun.id ?? ''),
         state: String(activeTaskRun.state ?? ''),
         revision: Number(activeTaskRun.revision ?? 0),
-        goal: sanitizeSnippet(activeTaskRun.goal ?? '', 180),
+        goal: sanitizeSnippet(activeTaskRun.goal?.requirement ?? '', 180),
       }
     : null;
 
@@ -200,11 +200,30 @@ export function formatGroupWorkSnapshotPrompt(groupSnapshot, { maxChars = 2800 }
     const stepText = lastStep
       ? `${lastStep.tool}[${lastStep.status}]${lastStep.detail ? `(${sanitizeSnippet(lastStep.detail, 80)})` : ''}`
       : m.phase;
+    const task = m.activeTaskRun?.goal ? `「${sanitizeSnippet(m.activeTaskRun.goal, 60)}」` : '';
     lines.push(
-      `  · ${m.botName || m.botId}：已跑 ${formatDurationCompact(m.elapsedMs)} · ${stepText}`,
+      `  · ${m.botName || m.botId}${task}：已跑 ${formatDurationCompact(m.elapsedMs)} · ${stepText}`,
     );
   }
   const text = lines.join('\n');
   if (text.length <= limit) return text;
   return `${text.slice(0, Math.max(0, limit - 1))}…`;
+}
+
+const nameOfWork = ({ who, title }) =>
+  `${sanitizeSnippet(who, 48)}${title ? `「${sanitizeSnippet(title, 60)}」` : who ? '刚才那一步' : '刚才那件事'}`;
+
+/** 此刻没占着会话的活，一件一行：还会接着跑的、已经结束的（怎么结束、留下什么）。 */
+export function formatWorkLines(jobs) {
+  return jobs.slice(-6).map((job) => {
+    const left = job.going ? '' : sanitizeSnippet(job.result, 300);
+    return `- ${job.going ? '还没做完' : '已经不在跑了'}：${nameOfWork(job)}${job.state}${left ? `：${left}` : ''}`;
+  }).join('\n');
+}
+
+/** 同一件事，不经过模型直接说给用户听。 */
+export function sayWork(jobs) {
+  const ended = jobs.filter((job) => !job.going);
+  if (!ended.length) return '后台正在推进当前任务，稍后给你同步最新进展。';
+  return `${ended.map((job) => `${nameOfWork(job)}${job.state}`).join('，')}，${ended.length < jobs.length ? '其余的还在做' : '最新的那条消息就是结果'}。`;
 }
