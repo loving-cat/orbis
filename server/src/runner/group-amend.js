@@ -16,7 +16,7 @@ const observers = new WeakMap();
 export function hasGroupWork(runner, roomId) {
   // 刚叫停、正在退出的不算：接下来这句话要另起一轮，不能当补充塞给它
   if (runner.aborting.has(roomId)) return false;
-  if (runner.roundLocks.has(roomId)) return true;
+  if (runner.roundLocks?.has(roomId)) return true;
   // 压缩中的会话也意味着不能走整轮中断，选执行者时再排除它。
   for (const [key, entry] of runner.sessions) {
     if (entry.busy && !entry.turnController?.signal?.aborted && parseLaneKey(key).roomId === roomId) return true;
