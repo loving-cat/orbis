@@ -54,6 +54,16 @@ export function restoreSideContext(runner, roomId, botId, items) {
   runner.pendingSideContext.set(key, [...items, ...current].slice(-6));
 }
 
+/**
+ * 这几条提问有结果了：真答了（answer）、用户叫停（cancelled）、或者失败（err）。
+ *
+ * ★ 有结果才能结。以前排着的提问一被后一条顶掉，就先按「已回答」结清 ——
+ *   连问四句只答了最后一句，前面几句的回执却都说答过了。
+ */
+function settleAsked(runner, asked, err, kind) {
+  for (const one of asked) if (one.scope) runner.requestLifecycle?.close?.(one.scope, err, kind);
+}
+
 function abortTalkEntry(runner, key, inflight) {
   const split = key.indexOf(':');
   const roomId = split >= 0 ? key.slice(0, split) : '';
@@ -65,10 +75,7 @@ function abortTalkEntry(runner, key, inflight) {
   try {
     inflight.session?.abort?.().catch(() => {});
   } catch {}
-  if (inflight.next?.scope) {
-    runner.requestLifecycle?.close?.(inflight.next.scope, null, 'answer');
-  }
-  inflight.next = null;
+  settleAsked(runner, inflight.waiting?.splice(0) ?? [], null, 'cancelled');
   if (roomId && botId) {
     runner.bus.emit('event', { t: 'typing', roomId, botId, active: false, lane: 'talk' });
   }
@@ -127,12 +134,27 @@ function ensureTalkBuilder(runner) {
     runner.__buildSession(roomId, botId, { ...opts, talkLane: true }));
 }
 
+/** 每一问的原话（附件一起给）；带着要求的，把送到哪了写在那一问下面。 */
+async function questionsOf(runner, roomId, asked) {
+  const texts = [];
+  const images = [];
+  for (const { cleanText, files = [], note = '' } of asked) {
+    const text = files.length ? (await runner.buildInput(cleanText, files, roomId)).promptText : cleanText;
+    texts.push(note && asked.length > 1 ? `${text}\n${note}` : text);
+    images.push(...files.map(readForModel).filter(Boolean));
+  }
+  return { texts, images };
+}
+
+/** item.asked：上一条还在答的时候又问的几条，一起答。 */
 export async function executeTalkItem(runner, item, inflight) {
-  const { roomId, botId, userMessage, cleanText, snapshotPrompt, duringMsgId, scope } = item;
+  const { roomId, botId, userMessage, snapshotPrompt, duringMsgId } = item;
+  const asked = item.asked ?? [item];
+  const askedIds = asked.map((one) => one.userMessage?.id).filter(Boolean);
   const startedAt = Date.now();
   const bot = runner.store.getBot(botId);
   if (!bot) {
-    runner.requestLifecycle?.close?.(scope, new Error('找不到 bot'), null);
+    settleAsked(runner, asked, new Error('找不到 bot'), null);
     return;
   }
 
@@ -140,6 +162,7 @@ export async function executeTalkItem(runner, item, inflight) {
   let talkEntry = null;
   let talkMsg = null;
   let talkErr = null;
+  let outcome = 'cancelled'; // 没答出来、又没出错，就是中途被叫停
   let unsubscribe = null;
   let pushDelta = null;
   // ★ 必须在这里声明（try 外面）：catch 里要读它拿到上游 detail/code/status。
@@ -173,6 +196,7 @@ export async function executeTalkItem(runner, item, inflight) {
         duplex: DUPLEX_KIND.sideReply,
         duringMsgId: duringMsgId ?? null,
         re: userMessage?.id ?? null,
+        ...(asked.length > 1 ? { answers: askedIds } : {}),
       },
     });
     runner.bus.emit('event', {
@@ -244,20 +268,23 @@ export async function executeTalkItem(runner, item, inflight) {
 
     const memText = String(runner.store.memorySummaryFor(roomId, botId)?.text ?? '').trim().slice(0, 600);
     const recentDone = runner.store.listMessages(roomId, { limit: 12 })
-      .filter((m) => m.authorType !== 'system' && m.status === 'done' && m.id !== userMessage?.id && m.id !== talkMsg.id)
+      .filter((m) => m.authorType !== 'system' && m.status === 'done' && !askedIds.includes(m.id) && m.id !== talkMsg.id)
       .slice(-8)
       .map((m) => `${m.authorName || (m.authorType === 'user' ? '用户' : bot.name)}：${String(m.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)}`)
       .filter(Boolean);
 
-    const files = item.files ?? [];
-    const question = files.length ? (await runner.buildInput(cleanText, files, roomId)).promptText : cleanText;
-    const images = files.map(readForModel).filter(Boolean);
+    const { texts, images } = await questionsOf(runner, roomId, asked);
     const promptParts = [
       memText ? `【历史记忆摘要】\n${memText}` : '',
       recentDone.length ? `【近期对话片段】\n${recentDone.join('\n')}` : '',
       snapshotPrompt || '',
-      item.note ?? '',
-      `用户刚问：\n${question}\n\n请直接结合上面的实时工作台快照与上下文，用 1～4 句自然口吻回答用户。`,
+      ...(asked.length > 1 ? [
+        `用户接连问了 ${asked.length} 句，都还没有回，每一句都要答到：\n${texts.map((text, i) => `${i + 1}. ${text}`).join('\n')}`,
+        '请直接结合上面的实时工作台快照与上下文，用自然口吻一起回答，每一句用一两句话说清。',
+      ] : [
+        item.note ?? '',
+        `用户刚问：\n${texts[0]}\n\n请直接结合上面的实时工作台快照与上下文，用 1～4 句自然口吻回答用户。`,
+      ]),
     ].filter(Boolean);
     const talkPrompt = promptParts.join('\n\n');
 
@@ -292,9 +319,9 @@ export async function executeTalkItem(runner, item, inflight) {
       { silent: true },
     );
     runner.bus.emit('event', { t: 'msg.done', msg });
-    recordSideContext(runner, roomId, botId, cleanText, finalText);
+    outcome = 'answer';
+    recordSideContext(runner, roomId, botId, asked.map((one) => one.cleanText).join('；'), finalText);
   } catch (err) {
-    talkErr = err;
     // ★ 只有「用户真的取消」才算 aborted。
     //
     //   以前把裸 `err.name === 'AbortError'` 也算取消：上游网络栈/SDK 自己抛的
@@ -302,6 +329,7 @@ export async function executeTalkItem(runner, item, inflight) {
     //   消息是**整条隐藏**的 —— 用户 @ 完 bot 只看到"什么都没发生"
     //   （Mac 实机 UX-3 根因 2）。
     const cancelled = inflight.aborted || runner.aborting.has(roomId);
+    talkErr = cancelled ? null : err;
     const modelLabel = runner.store.getBot(botId)?.model || runner.modelLabel?.() || '';
     if (talkMsg) {
       const message = cancelled ? '已按你的要求终止' : withModelHint(modelFailure(err).error, modelLabel);
@@ -375,7 +403,7 @@ export async function executeTalkItem(runner, item, inflight) {
       lane: 'talk',
       msgId: talkMsg?.id ?? null,
     });
-    runner.requestLifecycle?.close?.(scope, talkErr, talkErr ? null : 'answer');
+    settleAsked(runner, asked, talkErr, talkErr ? null : outcome);
   }
 }
 
@@ -396,37 +424,34 @@ export function answerAside(runner, item, status = 'sent') {
     .catch((err) => log('旁路回答失败：', err?.message || err));
 }
 
+/** 上一条还在答：后来的都排着，答完一起答。快照用最后一条的（最新），问题一条不少。 */
 export async function runTalkTurn(runner, item) {
   const key = sessionKey(item.roomId, item.botId);
   const existing = runner.talkInflight.get(key);
-  if (existing) {
-    if (existing.next?.scope) {
-      runner.requestLifecycle?.close?.(existing.next.scope, null, 'answer');
-    }
-    existing.next = item;
+  if (existing && !existing.aborted) {
+    existing.waiting.push(item);
     return existing.promise;
   }
 
   const inflight = {
     aborted: false,
     turnController: new AbortController(),
-    next: null,
+    waiting: [],
     promise: null,
   };
   const promise = (async () => {
-    let current = item;
+    // 上一条刚被叫停、还在收尾：叫停之后才问的这一条不跟着作废，等它收完再答
+    if (existing) await existing.promise?.catch(() => {});
+    let next = [item];
     try {
-      while (current) {
+      while (next.length) {
         inflight.turnController = new AbortController();
-        await executeTalkItem(runner, current, inflight);
-        if (inflight.aborted || runner.aborting.has(item.roomId) || !inflight.next) break;
-        current = inflight.next;
-        inflight.next = null;
+        await executeTalkItem(runner, next.length > 1 ? { ...next.at(-1), asked: next } : next[0], inflight);
+        if (inflight.aborted || runner.aborting.has(item.roomId)) break;
+        next = inflight.waiting.splice(0);
       }
     } finally {
-      if (inflight.next?.scope) {
-        runner.requestLifecycle?.close?.(inflight.next.scope, null, 'answer');
-      }
+      settleAsked(runner, inflight.waiting.splice(0), null, 'cancelled');
       if (runner.talkInflight.get(key) === inflight) {
         runner.talkInflight.delete(key);
       }

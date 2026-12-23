@@ -707,6 +707,7 @@ await test('FD-3 群聊忙时补一句要求（amend）：只 steer 负责人，
   const last = store.listMessages(group.id).findLast((m) => m.authorType === 'user');
   assert.equal(last.meta?.duplex, 'amend');
   // 「到哪步了？」这一问由旁路另外答，要求照样进负责人那一轮
+  await sleep(60);
   assert.equal(store.listMessages(group.id).at(-1).meta?.duplex, 'side_reply');
 
   runner.roundLocks.delete(group.id);

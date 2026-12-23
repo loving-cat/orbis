@@ -209,6 +209,12 @@ export async function wsOf(device = '手机') {
   return one;
 }
 
+/** 断开这台设备的 WS，下次用到时重新连：等于手机掉线又连上。 */
+export function dropWs(device = '手机') {
+  sockets.get(device)?.socket.terminate();
+  sockets.delete(device);
+}
+
 let serial = 0;
 /** 发一条消息，返回 requestId 和服务端当场的回应。 */
 export async function send(via, roomId, text, { device = '手机', requestId = 'req_lab_' + (++serial), ...extra } = {}) {
