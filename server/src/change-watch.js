@@ -26,6 +26,7 @@ export const SKIP_DIRS = new Set([
   '.nuxt',
   'target',
   '.orbis',
+  '.orbis-worktrees', // 子任务自己的副本：干完会合并回来，那时才算主工作区的改动
   'out',
   '.vs',
   'coverage',

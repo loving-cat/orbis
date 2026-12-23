@@ -8,6 +8,8 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 
 const { snapshotWorkspace, diffSnapshots, summarizeChanges } = await import('../src/change-watch.js');
+const { collectArtifacts } = await import('../src/artifact-watch.js');
+const { WORKTREE_DIR_NAME } = await import('../src/tasks/task-worktree-policy.js');
 
 const results = [];
 async function test(name, fn) {
@@ -60,6 +62,24 @@ await test('跳过依赖与构建目录', () => {
   assert.ok(!snap.has('node_modules/pkg/index.js'));
   assert.ok(!snap.has('.git/HEAD'));
   assert.ok(!snap.has('build/out.bin'));
+});
+
+await test('★ 子任务副本不算主工作区的改动：明细和附件里都没有，也不占扫描名额', () => {
+  const copy = `${WORKTREE_DIR_NAME}/ws_1`;
+  const before = snapshotWorkspace(root);
+  for (let i = 0; i < 20; i++) write(`${copy}/lib/f${i}.js`, 'x');
+  write(`${copy}/子任务报告.md`, '还没合并回来');
+  write('主工作区报告.md', '这一轮的产出');
+
+  const diff = diffSnapshots(before, snapshotWorkspace(root));
+  assert.deepEqual([diff.added.map((x) => x.path), diff.total], [['主工作区报告.md'], 1]);
+  assert.deepEqual(collectArtifacts(root, before).map((x) => x.rel), ['主工作区报告.md']);
+  // 副本目录排在最前面：以前一份大仓库的副本就能把名额吃光，主工作区的产出反而扫不到
+  assert.ok(snapshotWorkspace(root, { maxFiles: 10 }).has('主工作区报告.md'));
+
+  // 子任务自己跑的时候，副本就是它的工作区，照常扫描
+  const own = snapshotWorkspace(path.join(root, copy));
+  assert.ok(own.has('子任务报告.md') && own.has('lib/f0.js'));
 });
 
 await test('大量改动时按上限截断并标记', () => {
