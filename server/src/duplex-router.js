@@ -188,9 +188,11 @@ export function looksLikeSupplement(text) {
   // ★ 上限从 60 放宽到 300：真机上"忙的时候补一句"经常是带背景、账号、
   //   口径的一整段话（100+ 字），按 60 字判会把它们全当成新需求另起一轮，
   //   结果同一件事被做了两遍。300 字以内且是补充语气，就按补充处理。
-  if (clean.length > 300) return false;
   if (REQUEST_RESET_RE.test(clean)) return false;
-  if (SUPPLEMENT_HINT_RE.test(clean) || hasConstraint(clean)) return true;
+  // 明确禁止操作或要求事前确认时，背景材料再长也必须赶上正在执行的那一轮。
+  if (hasConstraint(clean)) return true;
+  if (clean.length > 300) return false;
+  if (SUPPLEMENT_HINT_RE.test(clean)) return true;
   // 「到哪了？标题用蓝色」：问的是手上这件，后面跟的也就是它的要求
   const said = readBusyText(clean);
   return said.asks && said.demand;

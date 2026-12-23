@@ -65,13 +65,15 @@ const FAVOR_RE = new RegExp(
 /** 说说看、讲一下：旁路就能答。 */
 const EXPLAIN_RE = /(?:告诉|说(?:说|一?下|明)|讲(?:讲|一?下)|解释|介绍|汇报|回答|看到|知道)/;
 /** 「标题用蓝色可以吗」：去掉句尾这一问，剩下的就是要求。「这样可以吗」剩不下什么，是在问。 */
-const CONSENT_RE = /^(.{4,}?)(?:这样)?(?:好吗|行吗|可以吗|成吗|ok吗|好不好|行不行|可不可以|好么|行么|可以么)$/i;
+const CONSENT_RE = /^(.+?)(?:这样)?(?:好吗|行吗|可以吗|成吗|ok吗|好不好|行不行|可不可以|好么|行么|可以么)$/i;
 
 const EASY = '(?!急|着急|慌|怕|客气|谢|担心|紧|介意|误会|生气|催|闹|逗|理|管我|停|取消|中断|暂停|的|人|处|样|名|针|字|墅|了(?:$|吧|啊|，))';
 /** 「不要提交」「数据库别动」「先不发布」「暂缓上线」「禁止改表结构」「don't push」。 */
+const BAN_WORDS = '(?:不要|不许|不准|不得|不能|不可|不用|不必|无需|禁止|严禁|切勿|请勿|避免|别)';
+const BAN_SPACE_RE = new RegExp(`(${BAN_WORDS}|先不|暂不|暂时不|暂缓|停止)[ \\t]+(?=[\\u4e00-\\u9fff])`, 'g');
 const BAN_RE = new RegExp(
-  `(?<![没是说叫让特分区差级类个性辨识告离鉴])(?:不要|不许|不准|不得|不能|不可|不用|不必|无需|禁止|严禁|切勿|请勿|避免|别)${EASY}[\\u4e00-\\u9fffA-Za-z]`
-  + "|(?:先不|暂不|暂时不|暂缓|停止)(?!急|着急|说|了$)[\\u4e00-\\u9fffA-Za-z]|(?:^|\\s)(?:don'?t|do not|never|no need to) (?!worry|stop|cancel|abort|pause|mind)[a-z]+",
+  `(?<![没是说叫让特分区差级类个性辨识告离鉴])${BAN_WORDS}\\s*${EASY}[\\u4e00-\\u9fffA-Za-z〃]`
+  + "|(?:先不|暂不|暂时不|暂缓|停止)\\s*(?!急|着急|说|了$)[\\u4e00-\\u9fffA-Za-z]|(?:^|\\s)(?:don'?t|do not|never|no need to) (?!worry|stop|cancel|abort|pause|mind)[a-z]+",
   'i',
 );
 /** 「发布前先问我」「等我确认再提交」「给我看过才能发」。 */
@@ -115,10 +117,16 @@ const isNoise = (clause) => REMARK_RE.test(clause) || ACK_RE.test(clause) || FIL
 const RUN_ON_RE = /^(.{2,}?)((?:先|暂时|千万|可|但是?|不过)*(?:不要|别(?!的)|不许|不准|禁止|暂不|先不).+)$/;
 
 function clausesOf(text) {
-  return splitClauses(withoutQuotes(text)).flatMap((clause) => {
+  // 「不要 提交」之间的空格不是分句；「不要 `git push`」只看引号外的禁止词。
+  return splitClauses(withoutQuotes(text).replace(BAN_SPACE_RE, '$1')).flatMap((clause) => {
     const body = clause.text.replace(/^[@＠]\S+\s*/, '').trim();
     const joined = RUN_ON_RE.exec(body);
     if (joined && asksProgress(joined[1])) return [{ text: joined[1], question: true }, { ...clause, text: joined[2] }];
+    // 「先不要提交进度怎么样了」：禁止在前，句末的问号只属于进度问题。
+    const progress = body.search(PROGRESS_RE);
+    if (progress > 0 && BAN_RE.test(body.slice(0, progress))) {
+      return [{ text: body.slice(0, progress), question: false }, { ...clause, text: body.slice(progress) }];
+    }
     return body ? [{ ...clause, text: body }] : [];
   });
 }
@@ -132,8 +140,9 @@ function kindOf({ text, question }) {
   if (MODIFY_RE.test(text) || START_RE.test(text)) return 'demand';
   if (asking) {
     if (FAVOR_RE.test(text) && !EXPLAIN_RE.test(text)) return 'demand';
+    if (/^(?:请|先|暂时)*(?:不要|别|禁止|请勿)/.test(text) && BAN_RE.test(text) && !PARTICLE_RE.test(text)) return 'demand';
     const consent = CONSENT_RE.exec(text);
-    return consent && !EXPLAIN_RE.test(consent[1]) ? 'demand' : 'ask';
+    return consent && (consent[1].length >= 4 || BAN_RE.test(consent[1])) && !EXPLAIN_RE.test(consent[1]) ? 'demand' : 'ask';
   }
   if (isResumeWord(text) || ASK_FIRST_RE.test(text) || RULE_RE.test(text)) return 'demand';
   return isNoise(text) ? 'noise' : 'other';

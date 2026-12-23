@@ -12,6 +12,8 @@ const { sideReply, amend } = DUPLEX_KIND;
 const route = async (text, extra = {}) => (await routeBusyInput({ text, ...extra })).kind;
 
 const BOTH = [
+  '不要 提交，进度怎么样了？', '不要 `git push`，进度怎么样了？', '不要 git push，进度怎么样了？', '不要    push，跑完了没？', '进度怎么样了？别提交好吗？',
+  '进度怎么样了？别发布可以吗？', '先不要提交进度怎么样了？', '到哪了？先不要提交？',
   '进度怎么样了？不要提交', '到哪了？不要发布', '进度怎么样？别合并', '不要提交，进度怎么样了？', '进度到哪了？生产环境不要碰',
   '进度怎么样了不要提交', '到哪了先别发布', '进度怎么样了\n不要合并到主干', '好了吗？README 不用更新', '到哪了？数据库别动',
   '进度如何？发布前先问我', '到哪一步了？等我确认再提交', '怎么样了？没好的话先发我一版', '好了吗？我把新表格放桌面了',
@@ -33,6 +35,7 @@ const ONLY_ASK = [
 ];
 /** 出现了禁止词，但那是在引用、举例、否定或者在问。 */
 const MENTIONED = [
+  '“不要 git push”是什么意思？', '我没说不要 git push，进度怎么样了？', '为什么不能 git push？',
   '“不要提交”是什么意思？', '为什么页面上写着「不要提交」？', '比如「别发布」这种话你会听吗？', '为什么不能提交？', '是不是不要提交了？',
   '我没说不要提交吧？', '你没有改数据库吧？', '特别慢是不是网络问题？', '别的都好了吧？',
 ];
@@ -81,6 +84,14 @@ test('★ 立规矩：不许做什么、做之前先问我', () => {
 test('贴进来一大段里有问号，不等于在问', () => {
   const pasted = `按这份说明改成新格式：${'第一条是字段说明。'.repeat(20)}要不要空行？${'第二条是样例。'.repeat(20)}全部按这个来`;
   assert.deepEqual([readBusyText(pasted).asks, readBusyText(pasted).demand], [false, true]);
+});
+
+test('长消息里的禁令在群里仍是补充，明说第二轮则按新需求处理', () => {
+  const background = '这是交付清单。'.repeat(60);
+  assert.equal(looksLikeSupplement('进度怎么样了？不要提交。' + background), true);
+  assert.equal(looksLikeSupplement(background + '未经确认请勿发布。'), true);
+  assert.equal(looksLikeSupplement('第二轮需求：另写一个报告，不要发布。' + background), false);
+  assert.equal(looksLikeSupplement('“不要提交”是什么意思？' + background), false);
 });
 
 test('★ 判定器说「只是在问」，话里却有要求：不采信；判定器坏了也一样送到', async () => {

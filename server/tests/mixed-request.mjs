@@ -20,14 +20,14 @@ const toolsUsed = (call) => call.messages.flatMap((m) => m.tool_calls ?? []).map
 const heard = (from, words) => workSince(from).at(-1).said.filter((text) => text.includes(words)).length;
 
 /** 干活的模型：先写草稿，再提交；听到「不要提交」就不提交了。atOnce：两步写在同一次回答里。 */
-function committer(name, { atOnce = false } = {}) {
+function committer(name, { atOnce = false, constraint = '不要提交' } = {}) {
   const draft = { tool: 'write', args: { path: `${name}-草稿.txt`, content: '草稿' } };
   const commit = { tool: 'write', args: { path: `${name}-已提交.txt`, content: '已提交' } };
   lab.setReply((call) => {
     if (call.kind !== '工作' || call.used.includes('task_report')) return null;
     const used = toolsUsed(call);
     if (!used.some((one) => one.includes('草稿'))) return atOnce ? { tools: [draft, commit] } : draft;
-    const over = used.some((one) => one.includes('已提交')) || call.said.some((text) => text.includes('不要提交'));
+    const over = used.some((one) => one.includes('已提交')) || call.said.some((text) => text.includes(constraint));
     return over ? (call.tools.includes('task_report') ? lab.DONE : null) : commit;
   });
   return () => fs.existsSync(path.join(lab.workspace, `${name}-已提交.txt`));
@@ -60,6 +60,27 @@ for (const [kind, enter] of [['私聊', busyDm], ['部门受管任务', busyTask
       }
     });
   }
+}
+
+const oneMember = (name) => busyTalk(name, { n: 1 });
+const longConstraint = '进度怎么样了？不要提交。请对照这些文件。' + '说明文档.txt、'.repeat(40);
+for (const [name, enter, via, words, constraint] of [
+  ['中英空格', busyDm, 'http', '不要 git push，进度怎么样了？', '不要 git push'],
+  ['受管空格', busyTask, 'ws', '不要 git push，进度怎么样了？', '不要 git push'],
+  ['短禁令', busyTask, 'ws', '进度怎么样了？别提交好吗？', '别提交'],
+  ['普通群300', oneMember, 'http', longConstraint.slice(0, 300), '不要提交'],
+  ['普通群301', oneMember, 'http', longConstraint.slice(0, 301), '不要提交'],
+]) {
+  await test(`★ ${name}：进度照答，工作端下一次决策看到禁令`, async () => {
+    const committed = committer(name, { constraint });
+    const one = await enter(name);
+    await send(via, one.roomId, words);
+    one.gate.release();
+    await quiet(one.roomId, 20000);
+    assert.equal(committed(), false, '本地提交替身不能写出');
+    assert.ok(workSince(one.from)[0].said.at(-1).includes(words));
+    assert.equal(asides(one.from).length, 1);
+  });
 }
 
 await test('没人说「不要提交」时，同一个活确实会提交（对照）', async () => {
