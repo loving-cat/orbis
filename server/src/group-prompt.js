@@ -122,7 +122,7 @@ export function transcriptFor(roomId, botId, limit = 30, { maxChars = 12000, sto
   //   这条消息时不该看到「你上次…」这种第二人称（那不是他们说的）。所以过滤时按
   //   当前 reader 判定，标注只在 composeGroupPrompt 里按同一个标记加。
   const fresh = list
-    .slice(start)
+    .slice(start).filter((m) => m.meta?.waits !== 'round')
     .filter((m) => (m.authorId !== botId || m.meta?.viaFallback === true)
       && m.status === 'done' && (m.text ?? '').trim())
     .map((m) => (m.authorId === botId && m.meta?.viaFallback === true
@@ -270,7 +270,7 @@ export function latestUserReactionSummary({
   let latestUser = null;
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const msg = list[i];
-    if (msg?.authorType !== 'user') continue;
+    if (msg?.authorType !== 'user' || msg.meta?.waits === 'round') continue;
     if (!hasBody(msg)) continue;
     latestUser = msg;
     break;

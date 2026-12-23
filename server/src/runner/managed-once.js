@@ -10,7 +10,7 @@
 import { log, newId } from '../util.js';
 import { STOP } from '../tasks/task-contract.js';
 import { composeGroupPrompt, departmentOf, isStrictlyAfter, transcriptFor } from '../group-prompt.js';
-import { decorateGroupPrompt, takeBystanderCatchup } from './bystander-catchup.js';
+import { decorateGroupPrompt, groupReadCursor, takeBystanderCatchup } from './bystander-catchup.js';
 import { sessionLaneKey } from './session-lanes.js';
 
 export async function runManagedOnce(runner, {
@@ -99,6 +99,7 @@ export async function runManagedOnce(runner, {
  * 结束时把旁观者推到了最后），就不回拉，否则会把已读的消息再读一遍。
  */
 export function advanceCursorTo(store, roomId, botId, messageId) {
+  if (messageId) messageId = groupReadCursor(store, roomId, messageId);
   if (!messageId) return false;
   const current = store.seenCursor(roomId, botId);
   if (current === messageId) return false;

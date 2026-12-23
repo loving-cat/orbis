@@ -37,7 +37,7 @@ export function isMemoryMaterial(message) {
   const meta = message.meta;
   // 派活没交成时图片留给用户查看，但不能把退还的图注当成私聊记忆。
   // 旧记录只有 progress: false，插话后的正常回复移除了该字段，仍应保留。
-  if (meta?.progress === true || meta?.undelivered === true) return false;
+  if (meta?.progress === true || meta?.undelivered === true || meta?.waits === 'round') return false;
   if (meta?.dispatchId && (message.status === 'error' || message.status === 'aborted'
     || (meta.via === 'send_image' && meta.progress === false))) return false;
   return true;

@@ -16,7 +16,7 @@ import { shouldMirrorProgress } from '../dm.js';
 import { settleRetryMessage } from '../retry-messages.js';
 import { decideRetry, failureNote, retryHint, transientBackoffMs } from '../retry-policy.js';
 import { planFallbackForBot, hasImageAttachments } from './model-fallback.js';
-import { decorateGroupPrompt, noteBystanderGap, takeBystanderCatchup } from './bystander-catchup.js';
+import { decorateGroupPrompt, groupReadCursor, noteBystanderGap, takeBystanderCatchup } from './bystander-catchup.js';
 import {
   isUpstreamTransient,
   retrySchedulerFor,
@@ -801,7 +801,7 @@ export async function executeGroupRound(
             if (res.messageId) runner.store.deleteMessage(roomId, res.messageId);
             log(`【${room.name}】${bot.name} 只回了 ${solo} → 记为表态`);
             // ★ 单表情回复也要推进游标：否则下一轮还会读到同一条用户消息，重复表态
-            if (!overrideModel) runner.store.setCursor(roomId, bot.id, lastMessageId(roomId, runner.store));
+            if (!overrideModel) runner.store.setCursor(roomId, bot.id, groupReadCursor(runner.store, roomId));
             return;
           }
           // 纯表态不写私聊进度回执：那会变成一条「已完成。」的假消息
@@ -827,7 +827,7 @@ export async function executeGroupRound(
             }, { silent: true });
           }
           if (!overrideModel) {
-            runner.store.setCursor(roomId, bot.id, lastMessageId(roomId, runner.store));
+            runner.store.setCursor(roomId, bot.id, groupReadCursor(runner.store, roomId));
           }
 
           if (!res.ok) {
@@ -1059,7 +1059,7 @@ export async function executeGroupRound(
         } else {
           log(`【${room.name}】收尾没跑成：${res.error ?? '空回复'}`);
         }
-        runner.store.setCursor(roomId, lead.id, lastMessageId(roomId, runner.store));
+        runner.store.setCursor(roomId, lead.id, groupReadCursor(runner.store, roomId));
       } catch (err) {
         log(`【${room.name}】收尾异常：`, err?.message || err);
       } finally {
@@ -1099,7 +1099,7 @@ export async function executeGroupRound(
     }
   }
 
-  const lastId = lastMessageId(roomId, runner.store);
+  const lastId = groupReadCursor(runner.store, roomId);
   for (const m of members) {
     if (used.has(m.id) || called.has(m.id)) continue;
     noteBystanderGap(runner, roomId, m.id, runner.store.seenCursor(roomId, m.id), lastId);

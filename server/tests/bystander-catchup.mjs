@@ -19,6 +19,8 @@ process.env.ORBIS_PROBE = '0';
 process.env.ORBIS_LESSON_REFLECT = '0';
 
 const { store } = await import('../src/store.js');
+const { transcriptFor } = await import('../src/group-prompt.js');
+const { advanceCursorTo } = await import('../src/runner/managed-once.js');
 const { noteBystanderGap, takeBystanderCatchup, decorateGroupPrompt } =
   await import('../src/runner/bystander-catchup.js');
 
@@ -58,6 +60,25 @@ await test('缺席 1 轮后回归拿到一次摘要（只给一次），并过�
 
   const second = takeBystanderCatchup(runner, room, dev.id, store.seenCursor(room.id, dev.id));
   assert.equal(second, '', '补课只给一次，下一轮不再重复');
+});
+
+await test('等待派发的用户消息不能进入摘要或转录，受管游标也不能越过它', () => {
+  const lead = store.createBot({ name: '队列组长', persona: '统筹' });
+  const dev = store.createBot({ name: '队列开发', persona: '开发' });
+  const room = store.createGroup({ name: '游标测试', botIds: [lead.id, dev.id], leadBotId: lead.id });
+  const runner = { store };
+  const first = store.appendMessage({ roomId: room.id, authorType: 'user', text: '当前需求' });
+  const queued = store.appendMessage({ roomId: room.id, authorType: 'user', text: '待办需求', meta: { waits: 'round' } });
+  const last = store.appendMessage({ roomId: room.id, authorType: 'bot', authorId: lead.id, text: '工作结果' });
+  noteBystanderGap(runner, room.id, dev.id, null, last.id);
+  const catchup = takeBystanderCatchup(runner, room, dev.id, last.id);
+  assert.match(catchup, /当前需求/);
+  assert.doesNotMatch(catchup, /待办需求/);
+  assert.deepEqual(transcriptFor(room.id, dev.id).map((m) => m.id), [first.id, last.id]);
+  advanceCursorTo(store, room.id, dev.id, last.id);
+  assert.equal(store.seenCursor(room.id, dev.id), first.id);
+  store.updateMessage(room.id, queued.id, { meta: {} });
+  assert.equal(transcriptFor(room.id, dev.id)[0].id, queued.id);
 });
 
 await test('缺席多轮保留最早缺口，无变化游标不记缺口', () => {

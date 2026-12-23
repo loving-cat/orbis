@@ -22,6 +22,16 @@ function gapMapOf(runner) {
   return map;
 }
 
+/** 待办要等实际出队才算可见。已交付的记录即便排在它后面，也不能把共同游标越过去。 */
+export function groupReadCursor(store, roomId, through) {
+  const messages = store.messages?.get?.(roomId) ?? store.listMessages(roomId, { limit: Infinity });
+  const firstWaiting = messages.findIndex((m) => m.meta?.waits === 'round');
+  if (firstWaiting < 0) return through ?? messages.at(-1)?.id ?? null;
+  // 受管执行只推进到开始时送进提示的那条，不能跳到等待之前的更新消息。
+  if (through && messages.findIndex((m) => m.id === through) < firstWaiting) return through;
+  return messages[firstWaiting - 1]?.id ?? null;
+}
+
 /** 轮末推进旁观者游标前记录首个缺口（已记过就不覆盖）。 */
 export function noteBystanderGap(runner, roomId, botId, prevCursor, nextCursor) {
   if (!runner || !roomId || !botId || !nextCursor || prevCursor === nextCursor) return false;

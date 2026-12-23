@@ -127,6 +127,9 @@ await test('连着提两条新要求：按先后各做一次', async () => {
   release(one);
   await quiet(one.roomId);
   assert.deepEqual(workSince(one.from).map((call) => call.ask.slice(0, 6)), ['写第一份介绍', '写第二份介绍']);
+  const [first, second] = workSince(one.from);
+  assert.doesNotMatch(JSON.stringify(first.messages), /写第二份介绍/, '旁观者补课和群聊记录不能带进尚未轮到的要求');
+  assert.match(second.ask, /写第二份介绍/);
 });
 
 await test('点名忙、闲成员派新活：两人各收到原文及附件，不得借旧任务的报告通道', async () => {
