@@ -1,6 +1,6 @@
 # Orbis 扩展协议 v1
 
-> **第 3 步已实现。** 有宿主、扩展回连接口、受控动作和作者 SDK。扩展中心、图形批准卡、示例包与开发命令属于第 4 步。
+> **第 4A 步。** 服务端提供动作卡片、等待清单和安装确认，作者可以使用开发命令和示例。扩展中心界面和图形批准卡在第 4B 步实现。
 > 2.2 的整体安排见 [SPEC-2.2.md](SPEC-2.2.md)。
 
 扩展是一个文件夹：一份清单，加一段 Node 程序。装进 Orbis 后，它作为独立进程运行，能做三件事：
@@ -23,18 +23,24 @@
 
 | 主服务请求 | 用户操作与结果 |
 |---|---|
-| `GET /api/extensions`、`GET /api/extensions/:id` | 获取清单、版本、工具体积、运行状态、脱敏日志和已填写密钥名称。返回 `{extensions}` 或 `{extension}`。版本不合或安装记录损坏的也会列出，`error` 写明原因，后者带 `damaged: true` |
-| `POST /api/extensions/install` | 本机从绝对路径 `source` 安装文件夹或 ZIP。同一 ID 支持更新、同版重装和退回数据格式兼容的旧版，权限或工具等变化需显式传入 `confirm: true`。安装记录损坏时重新安装即可，旧目录改名保留 |
+| `GET /api/extensions`、`GET /api/extensions/:id` | 获取清单、版本、工具体积、运行状态、脱敏日志和已填写密钥名称。返回 `{extensions, canManage}` 或 `{extension, canManage}`。`canManage` 表示本机连接有管理权限。`toolTokens` 估算分配给 Bot 的工具名称、描述和参数结构占用，`toolBytes` 仍保留。版本不合或安装记录损坏的也会列出，`error` 写明原因，后者带 `damaged: true` |
+| `POST /api/extensions/install` | 本机传入文件夹或 ZIP 的绝对路径 `source`。首次安装保持停用。更新时建议传 `expect` 指定原扩展 ID，选错包会提示实际名称与 ID。同一 ID 支持更新、同版重装和退回数据格式兼容的旧版。安装记录损坏时重新安装即可，旧目录改名保留 |
 | `PATCH /api/extensions/:id` | 本机设置 `settings`、`botIds`、`rooms`、`maxOpen` 和 `enabled`。不传密钥保留原值，传 null 清除 |
 | `POST /api/extensions/:id/enable`、`POST /api/extensions/:id/disable` | 只有本机能够启用。配对手机也能停用 |
 | `DELETE /api/extensions/:id` | 本机卸载包，保留业务数据和动作记录 |
-| `GET /api/extensions/:id/actions` | 列表返回 `{actions}`。可传 `open=1` |
+| `GET /api/extensions/:id/actions` | 列表按从新到旧返回 `{actions, hasMore}`。`limit` 默认 50，最大 200。把本页最后一条的编号作为 `before` 取下一页。可传 `open=1` 筛选未结束的动作 |
 | `GET /api/extensions/:id/actions/:actionId` | 查看冻结的动作详情。追加 `/files/:index` 下载编号从 0 开始的审批副本，禁止内联执行 |
 | `POST /api/extensions/:id/actions/:actionId/decide` | 传入 `decision`。批准用 approve，拒绝用 deny。对已批准但尚未执行的动作使用 deny 会取消排期，开始执行后不可撤回。人工核对或记录损坏时用 `done` 或 `not_done`。仅限手机时须由已配对设备经 device 通道确认 |
 
+安装、保存设置、启用、停用均返回 `{extension}`，使用与详情相同的字段。安装记录的 `source` 包含 `path` 和 `kind`（`folder` 或 `zip`）。重新加载时再次提交 `source.path` 和 `expect`，保留当前启用状态。
+
+更新涉及权限、工具、动作、发布者、目录或密钥声明的变化时，返回 HTTP 403 和 `{code: "E_CONFIRM", error, manifest, fingerprint, retryable: false}`。对照已安装的清单展示差异，用户同意后，把收到的指纹作为 `confirm` 再提交。授权内容再次变化时会返回新的指纹。布尔值 `true` 无效。
+
+WebSocket 的 hello 在 `capabilities` 声明 `extensions: true`。设备登录后可从 `/api/state` 的 `extensionActions` 读取最新的 100 条待办。首次读取失败时省略该字段。动作变化通过 `extension.action` 发送，包含待处理标记、扩展名、摘要、原因、截止时间和卡片所在会话。若有卡片，`unreadCount` 是该会话当前未读数。
+
 扩展进程仅能通过本次启动的回连 URL 访问第 6 节接口，不使用上表的管理凭据。启动函数可查询既有记录和报告状态，只有完成握手与安装登记后才允许提交或取消。任务详情只复制本扩展获准的验收文件，核心不向扩展返回原件位置。审批附件按安装分目录，卸载重装后的扩展读不到之前的内容。批准什么时候失效，见[第 8 节](#actions)。
 
-扩展包中的依赖由作者随包提供。ZIP 接受反斜杠分隔的目录，跳过已校验的 __MACOSX 和 .DS_Store。无 UTF-8 标记时优先使用 UTF-8，解码失败才尝试系统编码。支持普通单卷的 STORE 与 DEFLATE，不接收 ZIP64、加密、多卷、路径冲突或链接。权限模型只约束正常遵守协议的代码，启用前需审阅扩展来源和权限。动作执行超时后旧进程须退出，重启仅核对未决结果，未确认前不重复外发。
+扩展包中的依赖由作者随包提供。扩展进程不能加载原生模块（`.node`）或创建工作线程，声明 `processes` 也不能开启这两项能力。ZIP 接受反斜杠分隔的目录，跳过已校验的 __MACOSX 和 .DS_Store。无 UTF-8 标记时优先使用 UTF-8，解码失败才尝试系统编码。支持普通单卷的 STORE 与 DEFLATE，不接收 ZIP64、加密、多卷、路径冲突或链接。权限模型只约束正常遵守协议的代码，启用前需审阅扩展来源和权限。动作执行超时后旧进程须退出，重启仅核对未决结果，未确认前不重复外发。
 
 <a id="channels"></a>
 
@@ -220,9 +226,11 @@ asset-library/
 | `GET /tasks`、`GET /tasks/{id}` | `tasks` | 查自己的任务。列表最多 50 个，不带 `result`，`?open=1` 只列没结束的 |
 | `POST /tasks/{id}/cancel` | `tasks` | 取消任务 |
 | `POST /actions` | 清单里有 `actions` | 提交对外动作 |
-| `GET /actions`、`GET /actions/{id}` | 清单里有 `actions` | 查自己的动作，`?open=1` 只列没结束的 |
+| `GET /actions`、`GET /actions/{id}` | 清单里有 `actions` | 默认列出自己的最新 200 条，`?open=1` 列出全部未结束的动作。用编号取单条详情 |
 | `POST /actions/{id}/cancel` | 清单里有 `actions` | 撤回还没执行的动作 |
 | `PUT /status` | 无 | 报告自身状态，例如 `{ "state": "attention", "message": "账号登录已过期" }`，恢复后报 `ok` |
+
+扩展和界面的动作列表都省略 `payload` 和 `preview`。`target` 最多 120 字，`summary` 最多 250 字。作者 SDK 的 `ctx.actions.list()` 返回摘要数组，`ctx.actions.get(id)` 返回完整内容。
 
 没有批准接口，也没有读取聊天记录、记忆和密钥的接口。
 
@@ -312,7 +320,7 @@ asset-library/
 
 1. **批准什么就发什么。** 提交时核心把内容和附件存一份副本，批准卡显示副本，执行也用副本。卡片可以展开，查看完整的 `payload` 和附件。附件必须来自扩展自己能读的目录。
 2. **批准只对这一条有效。** 由用户在界面上批准，没有给扩展和 Bot 的批准接口。沿用「仅限手机确认」设置，打开后电脑上的批准不算数。批准之后，设置、密钥、权限或动作定义变了，还没执行的退回 `pending`，由用户重新确认。变更已授权目录的读写权限、停用期间变更账号再换回原值，都需要重新批准。加 Bot、调上限、安装权限没变的更新，不影响已批准的动作。
-3. **卡片发到相关的会话。** 在工具调用里提交时，把 `callId` 放进请求头 `X-Orbis-Call`，卡片就发到那个会话。后台提交可以带 `taskId`，卡片发到那个任务所在的会话。都没有就只出现在扩展中心。
+3. **卡片发到相关的会话。** 在工具调用里提交时，把 `callId` 放进请求头 `X-Orbis-Call`，卡片就发到那个会话。后台提交可以带 `taskId`，卡片发到那个任务所在的会话。没有相关会话、原会话已删除或隐藏时，卡片发到主控私聊。已发出的卡片原地更新。需要处理但丢失的卡片会在启动或动作变化时补发。损坏记录只进等待清单。
 4. **先记录，再执行。** 核心把 `executing` 写盘后才调用扩展。中途断电，重启后是 `unknown`，不会直接再发一次。
 5. **不明就先核对。** 核心让扩展去平台查。确认已发出就收口，确认没发出才重新执行。查不出来，隔 1 分钟、10 分钟、1 小时再查，仍然不行就请用户选择“已经发出”或“没发出，重新发送”。核对期间设置或权限变了，就不再自动核对，直接请用户选择，选“没发出”后回到 `pending`。
 6. **记录损坏也不会重发。** 动作 ID 由扩展和 `key` 算出，每个动作一个目录。目录在就说明提交过，读不出内容时停在 `unknown`，由用户按平台上的实际情况选“已经发出”或“没发出”结案，不会再执行。只是一时被别的程序占用的，能读之后自动恢复。
@@ -400,14 +408,16 @@ defineExtension({
 - 发布时尽量把 `key` 带给平台，核对时才查得到。
 - `check` 拿不准就返回 `unknown`。平台上暂时查不到，不等于没发出。
 
-以下命令属于第 4 步的开发工具规划，当前尚未提供。
+开发时可以用[素材库示例](../server/examples/extensions/asset-library/README.md)试跑以下命令。
 
 | 开发命令 | 作用 |
 |---|---|
-| `orbis ext check <目录>` | 检查清单，试启动一次，列出工具和实际生效的权限 |
-| `orbis ext call <目录> <工具> '<JSON>'` | 不开界面，直接调用一次工具 |
+| `orbis ext check <目录> [--settings 文件]` | 按安装规则校验并启动一次，列出工具、动作、上下文估算、实际权限和目录，提示清单与代码的差异以及缺失的核对函数 |
+| `orbis ext call <目录> <工具> '<JSON>' [--settings 文件]` | 调用一次工具。PowerShell 可用 `'@参数.json'` 代替 JSON 字符串 |
 
-开发时在扩展中心选“从文件夹加载”，改完代码点“重新加载”。
+设置文件是 UTF-8 JSON 对象。结果写到标准输出，日志和错误写到标准错误，失败返回非零退出码。没有全局命令时，可在 `server` 目录用 `node src/index.js ext …`。
+
+每次命令用临时目录，结束后清理。提交任务时用 `demo` 会话，任务和对外动作只校验、打印，不派给 Bot 或执行。扩展代码会实际运行，仍可联网和读写获准的目录，请使用可信代码和单独的测试素材。
 
 <a id="versioning"></a>
 
