@@ -26,7 +26,7 @@
  */
 import { readBrandEnv } from '../brand.js';
 import { isLocalEndpoint, providerOfSlug } from '../runner/model-fallback.js';
-import { renderBlackboard } from './task-blackboard.js';
+import { renderTaskBlackboard } from './task-blackboard.js';
 import { artifactRefs } from './task-dag.js';
 import { CRITIC_REPLY_SHAPE } from './task-critic-reply.js';
 import { clampCriticText as clamp, normalizeDefects } from './task-critic-verdict.js';
@@ -235,7 +235,7 @@ export function buildCriticPrompt({
 
   if (hasFiles) {
     lines.push('', '## 本次交付的产物路径');
-    // 长正文和逐条验收条件不能挤掉路径。文件按整行列出，黑板只用总预算的余量。
+    // 长正文和逐条验收条件不能挤掉路径。文件按整行列出。用户补充另有独立预算。
     let room = maxChars;
     const files = new Set(reviewPaths);
     let count = 0;
@@ -251,8 +251,10 @@ export function buildCriticPrompt({
   }
 
   const room = maxChars - lines.join('\n').length - output.length - 2;
-  // 产物条已经单独列过了
-  const board = room > 40 ? renderBlackboard(blackboard, { maxChars: Math.min(2400, room - 20), kinds: ['constraint', 'decision', 'fact'] }) : '';
+  // 产物已经单独列过。余量只限制 Bot 的摘要，用户约束和执行者看到的必须一致。
+  const board = renderTaskBlackboard(blackboard ?? taskRun?.blackboard, {
+    maxChars: room > 40 ? Math.min(2400, room - 20) : 0, kinds: ['constraint', 'decision', 'fact'],
+  });
   if (board) lines.push('', '## 全组共享的约束与决定', board);
   return [...lines, output].join('\n');
 }

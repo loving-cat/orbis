@@ -8,7 +8,7 @@
  *   KS-2 停了再继续：接着做的那一轮看得到（服务端被强制结束见 supplement-restart.mjs）
  *   KS-3 评审照着它核对，打回重做时还在
  *   KS-4 后来接手的成员看得到；@ 某个成员说的也记
- *   KS-5 提问、道谢、「继续」不记；边问边提要求只记一次，注明问的已经答过
+ *   KS-5 提问、道谢、「继续」不记；边问边提要求只记一次，注明提问另行回答
  *   KS-6 附件：写明在工作目录哪里
  *   KS-7 这一轮没赶上看：照实告诉用户任务记着；任务已经交付就不这么说
  *   KS-8 记不进去也不耽误送达
@@ -16,9 +16,12 @@
  *   KS-10 放不下时先保用户刚说的，按先后排
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as lab from './fixtures/duplex-lab.mjs';
 import { appendEntry, BLACKBOARD_LIMITS, renderBlackboard } from '../src/tasks/task-blackboard.js';
 import { buildCriticPrompt } from '../src/tasks/task-critic.js';
+import { noteForTask } from '../src/runner/task-notes.js';
 
 await lab.start();
 const { busyTask, calls, hold, load, messages, quiet, send, setReply, test, until, workSince } = lab;
@@ -112,10 +115,10 @@ for (const text of ['到哪一步了？', '谢谢，辛苦了', '好的']) {
   });
 }
 
-await test('KS-5 边问边提要求：要求记下来，注明问的已经答过', async () => {
+await test('KS-5 边问边提要求：要求记下来，注明提问另行回答', async () => {
   const one = await busyTask('边问边说');
   await send('ws', one.roomId, '进度怎么样了？不要提交');
-  assert.deepEqual(board(one.id), ['constraint｜用户：进度怎么样了？不要提交（问的部分已经另外答过）']);
+  assert.deepEqual(board(one.id), ['constraint｜用户：进度怎么样了？不要提交（问的部分另行回答）']);
   one.gate.release();
   await quiet(one.roomId, 20000);
 });
@@ -214,6 +217,153 @@ await test('KS-10 黑板写满了：用户刚说的一定在，别人写的先�
   assert.match(text, /约束｜用户：标题用蓝色\n（「用户」/);
   assert.match(text, /第 7 条规矩/);
   assert.doesNotMatch(text, /第 0 条规矩/);
+});
+
+await test('KS-11 同文换附件、跨设备同号都保留，同设备重试只记一次；返工和两轮评审收到同一组完整路径', async () => {
+  const one = await busyTask('换资料');
+  const files = Array.from({ length: 6 }, (_, i) => lab.upload('口径' + i + '的完整规则.txt', '版本' + i));
+  const requestId = 'req_same_device';
+  const text = '按这份口径算';
+  const first = { requestId, attachments: files.slice(0, 1) };
+  await send('ws', one.roomId, text, first);
+  await send('http', one.roomId, text, first);
+  await send('http', one.roomId, text, { requestId, device: '平板', attachments: files.slice(1) });
+  let reviewed = false;
+  setReply((call) => {
+    if (call.kind !== '评审' || reviewed) return null;
+    reviewed = true;
+    return '{"verdict":"failed","summary":"核对新版","defects":["补核新版资料"]}';
+  });
+  one.gate.release();
+  await quiet(one.roomId, 30000);
+  const rounds = calls.slice(one.from).filter((c) => c.kind === '评审' || (c.kind === '工作' && c.ask.includes('补核新版资料')));
+  assert.ok(rounds.filter(c => c.kind === '评审').length >= 2 && rounds.some(c => c.kind === '工作'));
+  const notes = load(one.id).blackboard.supplements;
+  assert.deepEqual(notes?.map(n => n.attachmentIds), [first.attachments, files.slice(1)]);
+  const paths = notes.flatMap(n => n.ref.split('、'));
+  assert.equal(paths.length, files.length);
+  for (const [i, file] of paths.entries()) {
+    assert.equal(fs.readFileSync(path.join(lab.workspace, file), 'utf8'), '版本' + i);
+    for (const round of rounds) assert.ok(round.ask.includes(file), file);
+  }
+});
+
+await test('KS-12 25 条用户补充与 Bot 摘要独立，长正文尾句进入执行与评审', async () => {
+  const one = await busyTask('补充容量');
+  const first = '不要提交';
+  await send('ws', one.roomId, first);
+  for (let i = 1; i < 24; i++) await send('http', one.roomId, '第' + i + '页换成蓝色');
+  const last = '最后一页按以下要求修改：\n' + '背景应为白色。'.repeat(38) + '禁止发布到外部。';
+  await send('ws', one.roomId, last);
+  await send('ws', one.roomId, '停');
+  await quiet(one.roomId);
+  const from = calls.length;
+  await send('ws', one.roomId, '继续');
+  await quiet(one.roomId, 20000);
+  const { blackboard } = load(one.id);
+  assert.equal(blackboard.entries.length, BLACKBOARD_LIMITS.maxEntries);
+  for (const call of [workSince(from)[0], calls.slice(from).find(c => c.kind === '评审')]) {
+    assert.equal(call.ask.match(/约束｜用户：/g)?.length, 25);
+    assert.ok(call.ask.includes('约束｜用户：' + first));
+    assert.ok(call.ask.includes('约束｜用户：' + last));
+  }
+});
+
+await test('KS-13 长交付不挤掉约束，工作和独立评审都保留原话', async () => {
+  const one = await busyTask('长正文');
+  const requirement = '未获得许可请勿发布';
+  await send('ws', one.roomId, requirement);
+  await send('ws', one.roomId, '停');
+  await quiet(one.roomId);
+  const from = calls.length;
+  const body = '交付正文'.repeat(1600);
+  setReply(c => c.kind === '工作' && c.used.includes('task_report') ? body : null);
+  await send('ws', one.roomId, '继续');
+  await quiet(one.roomId, 20000);
+  const critic = calls.slice(from).find(c => c.kind === '评审');
+  assert.ok(critic.ask.includes(body));
+  for (const call of [workSince(from)[0], critic]) assert.ok(call.ask.includes('约束｜用户：' + requirement));
+});
+
+await test('KS-14 超出可完整传递的上限，保住已有约束，暂停任务并明确告知用户', async () => {
+  const one = await busyTask('容量保护');
+  await send('ws', one.roomId, '不要提交');
+  const long = '把背景改成绿色。'.repeat(1800) + '禁止发布。';
+  const sent = await send('http', one.roomId, long);
+  await until(() => one.old.aborted, '根任务停止');
+  one.gate.release();
+  await quiet(one.roomId, 20000);
+  assert.equal(userLine(one.roomId, long).meta.keptIn, undefined);
+  assert.equal((await lab.api('GET', '/api/request-results/' + sent.requestId)).body.status, 'failed');
+  assert.deepEqual(board(one.id), ['constraint｜用户：不要提交']);
+  assert.equal(load(one.id).state, 'paused_user');
+  assert.ok(lab.said(one.roomId, 'system').some(t => t.includes('未记入任务') && t.includes('暂停')));
+  assert.ok(!calls.slice(one.from).some(c => c.kind === '评审'));
+});
+
+await test('KS-15 私聊超限返回失败，不能继续 steer', async () => {
+  const { roomId } = lab.dm('私聊容量保护');
+  const gate = hold('任务目标：私聊整理');
+  const id = await lab.createTask(roomId, '私聊整理');
+  const running = await gate.seen;
+  const sent = await send('http', roomId, '标题改为红色。'.repeat(1800));
+  await until(() => running.aborted, '私聊执行停止');
+  gate.release();
+  await quiet(roomId, 20000);
+  assert.equal(load(id).state, 'paused_user');
+  assert.ok(sent.status >= 400, '超限不能告诉私聊用户已投递');
+  assert.ok(lab.said(roomId, 'system').some(t => t.includes('未记入任务')));
+});
+
+await test('KS-16 子任务超限先释放任务写锁，再按根编号调用暂停，不影响其他根任务', async () => {
+  const roots = { a: 'a', b: 'b', a1: 'a', b1: 'b' };
+  let locked = false;
+  const paused = [];
+  const read = id => ({ status: 'found', taskRun: { id, rootTaskId: roots[id], state: 'running' } });
+  await noteForTask({
+    store: {
+      taskRuns: {
+        read,
+        mutate(id, { mutate }) {
+          locked = true;
+          try { mutate(read(id).taskRun); } finally { locked = false; }
+          return { ok: true };
+        },
+      },
+      appendMessage() {},
+    },
+    taskRuntime: { onPause({ taskRunId }) { paused.push({ taskRunId, locked }); return { ok: true }; } },
+    managedInflight: new Map(Object.keys(roots).map(id => [id, { roomId: 'same' }])),
+  }, 'a1', '补充'.repeat(8000));
+  assert.deepEqual(paused, [{ taskRunId: 'a', locked: false }]);
+});
+
+await test('KS-17 群内成员收到超限补充，根任务暂停，群回执明确失败', async () => {
+  const one = await lab.busyMembers('成员容量', { works: ['子活甲'] });
+  const sentence = '@' + one.bots[1].name + ' ' + '标题改为红色。'.repeat(1800);
+  const sent = await send('ws', one.roomId, sentence);
+  await until(() => one.old[0].aborted, '成员执行停止');
+  one.gates[0].release();
+  await quiet(one.roomId, 20000);
+  assert.equal(load(one.id).state, 'paused_user');
+  assert.equal((await lab.api('GET', '/api/request-results/' + sent.requestId)).body.status, 'failed');
+  assert.ok(lab.said(one.roomId, 'system').some(t => t.includes('未记入任务')));
+});
+
+await test('KS-18 旧版用户要求先接到完整记录，后续摘要淘汰和相同操作重放不会改变它', () => {
+  const legacy = { kind: 'constraint', text: '保留原文件', authorName: '用户' };
+  let current = { entries: [legacy] };
+  const change = { ...legacy, text: '创建新文件', id: 'm_a' };
+  current = appendEntry(current, change).blackboard;
+  for (let i = 0; i < 32; i++) {
+    current = appendEntry(current, { kind: 'constraint', text: '约定' + i, authorBotId: 'b1' }).blackboard;
+  }
+  assert.ok(current.entries.every(e => e.authorBotId === 'b1'));
+  const again = appendEntry(current, change);
+  assert.ok(again.duplicate && !again.added);
+  const prompt = buildCriticPrompt({ taskRun: {}, blackboard: again.blackboard });
+  assert.match(prompt, /约束｜用户：保留原文件\n· 约束｜用户：创建新文件/);
+  assert.equal(prompt.match(/约束｜用户：/g).length, 2);
 });
 
 await lab.finish('补充要求留得住');

@@ -16,6 +16,10 @@ if (process.argv[2]) {
   await lab.start();
   if (process.argv[2] === 'before') {
     const one = await lab.busyTask('冷启动');
+    await lab.send('ws', one.roomId, '不要提交');
+    for (let i = 0; i < 6; i++) await lab.send('ws', one.roomId, '追加要求：' + i + '：' + '本部分按模板改成绿色。'.repeat(19));
+    await lab.send('ws', one.roomId, '标题用蓝色');
+    await lab.send('http', one.roomId, '标题用红色');
     await lab.send('ws', one.roomId, '标题用蓝色');
     process.send({ id: one.id, revision: lab.load(one.id).revision });
   } else {
@@ -48,6 +52,9 @@ if (process.argv[2]) {
     const before = await boot('before');
     const after = await boot('after', before.id);
     assert.match(after.ask, /约束｜用户：标题用蓝色/);
+    assert.match(after.ask, /约束｜用户：不要提交/);
+    for (let i = 0; i < 6; i++) assert.ok(after.ask.includes('约束｜用户：追加要求：' + i + '：'));
+    assert.deepEqual(after.ask.match(/约束｜用户：标题用.色/g), ['约束｜用户：标题用蓝色', '约束｜用户：标题用红色', '约束｜用户：标题用蓝色']);
     assert.equal(after.revision, before.revision, '补充不升版本');
     console.log('✓ 补充还没被看到服务端就被强制结束：重启后接着做的那一轮看得到\n\n补充要求跨重启：1/1 通过');
   } catch (err) {

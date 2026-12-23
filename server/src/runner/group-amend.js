@@ -117,7 +117,12 @@ function current(runner, target) {
     return result?.taskRun?.state === STATE.running ? result : null;
   };
   return resolveManagedContext(ctx, { actualBotId: b.botId, actualRoomId: b.roomId,
-    loadTaskRun: active, loadRootTaskRun: read }).kind === MANAGED.managed;
+    loadTaskRun: active,
+    loadRootTaskRun(id) {
+      const root = read(id);
+      return [STATE.paused_user, STATE.paused_budget].includes(root?.taskRun?.state) ? null : root;
+    },
+  }).kind === MANAGED.managed;
 }
 
 function feedback(runner, roomId, text) {
@@ -286,7 +291,7 @@ export async function deliverGroupAmend(runner, {
     if (!begun?.ok) throw Object.assign(new Error('无法登记补充要求，未投递'), { code: begun?.code ?? 'amend_unavailable' });
   }
   // 先记到任务上再送：不管这一轮赶不赶得上看，后面都在
-  const keptIn = await keepSupplement(runner, item.taskRunId, { roomId, text, files: attachments, asked: aside });
+  const keptIn = await keepSupplement(runner, item.taskRunId, { roomId, text, files: attachments, asked: aside, scope, messageId: item.messageId });
   if (keptIn) item.keptIn = keptIn;
   const op = delivery(runner, target, scope, item);
   const botId = target?.binding.botId ?? null;
