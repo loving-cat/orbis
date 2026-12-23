@@ -87,6 +87,11 @@
     "src/**/*.js",
     "types/**/*.d.ts",
     "examples/sdk/**",
+    "examples/extensions/asset-library/package.json",
+    "examples/extensions/asset-library/orbis-extension.json",
+    "examples/extensions/asset-library/main.js",
+    "examples/extensions/asset-library/mock-platform.mjs",
+    "examples/extensions/asset-library/README.md",
     "docs/SDK.md",
     "README.md",
     "LICENSE"

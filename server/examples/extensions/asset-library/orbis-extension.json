@@ -1,0 +1,22 @@
+{
+  "protocol": 1,
+  "id": "asset-library",
+  "name": "素材库",
+  "version": "1.0.0",
+  "engines": { "orbis": ">=2.1.5" },
+  "main": "main.js",
+  "description": "登记素材、查找图片、请 Bot 写文案，并在用户确认后分享到示例平台。",
+  "permissions": ["tasks"],
+  "settings": {
+    "folder": { "type": "folder", "title": "素材目录", "required": true, "write": true },
+    "token": { "type": "string", "title": "分享平台令牌", "secret": true },
+    "platform": { "type": "string", "title": "分享平台地址", "default": "http://127.0.0.1:19381" }
+  },
+  "tools": {
+    "search": { "title": "查找素材", "effect": "read" },
+    "add": { "title": "登记素材", "effect": "write" },
+    "request-copy": { "title": "请团队写文案", "effect": "write" },
+    "share": { "title": "提交分享", "effect": "outbound" }
+  },
+  "actions": { "share": { "title": "分享素材" } }
+}

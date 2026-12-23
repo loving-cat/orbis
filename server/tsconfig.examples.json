@@ -11,7 +11,8 @@
     "strict": true,
     "noImplicitAny": false,
     "skipLibCheck": true,
-    "types": []
+    "types": ["node"],
+    "paths": { "orbis-agent/extension": ["./types/extension-sdk/index.d.ts"] }
   },
-  "include": ["examples/**/*.mjs"]
+  "include": ["examples/**/*.mjs", "examples/extensions/**/*.js"]
 }
