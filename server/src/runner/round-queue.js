@@ -83,8 +83,14 @@ export function takeLastWaiting(runner, roomId) {
 export function restoreWaitingRounds(runner) {
   for (const room of runner.store.listRooms()) {
     if (room.kind !== 'group') continue;
-    const items = runner.store.listMessages(room.id, { limit: 200 }).filter((m) => m.meta?.waits === 'round')
-      .map((m) => ({ waits: true, text: m.text, files: (m.attachments ?? []).map((one) => one.id), messageId: m.id }));
+    // 聊天窗口以外也可能有待办。按消息身份去重，不按正文合并两次独立发送。
+    const known = new Set(waitingRounds(runner, room.id).map((one) => one.messageId));
+    const items = [];
+    for (const msg of runner.store.listMessages(room.id, { limit: Infinity })) {
+      if (msg.authorType !== 'user' || msg.meta?.waits !== 'round' || !msg.id || known.has(msg.id)) continue;
+      known.add(msg.id);
+      items.push({ waits: true, text: msg.text, files: (msg.attachments ?? []).map((one) => one.id), messageId: msg.id });
+    }
     if (!items.length) continue;
     (runner.pendingGroupDispatches ??= new Map()).set(room.id, [...items, ...(runner.pendingGroupDispatches?.get(room.id) ?? [])]);
     drainNextGroupDispatch(runner, room.id);
