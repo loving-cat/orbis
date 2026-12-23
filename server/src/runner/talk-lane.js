@@ -324,6 +324,13 @@ export async function executeTalkItem(runner, item, inflight) {
       quietly = true;
       const again = await ask(`${CHANGED}\n${view.prompt()}\n\n${SAY_AGAIN}`).catch(() => '');
       finalText = (!responseFailure && again) || `${finalText}\n\n（${view.plain()}）`;
+      // 第二次请求也有耗时。若成员又完成了一件事，按最终状态收尾，不再循环追问。
+      if (view.changed()) {
+        const latest = view.plain();
+        finalText = asked.length > 1
+          ? '最新状态：' + latest + '\n\n以下是执行期间的回答，进度以上方为准。\n' + finalText
+          : latest;
+      }
       responseFailure = null;
     }
 

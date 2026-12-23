@@ -152,4 +152,40 @@ await test('LV-7 答的时候什么都没变：只问一次', async () => {
   await quiet(one.roomId);
 });
 
+for (const extra of [false, true]) await test('LV-8 重说期间再次完工，最终状态准确且保留其它答案 ' + extra, async () => {
+  const one = await busyMembers('刷新', { reply: (c) => {
+    if (c.kind !== '旁路') return null;
+    const update = c.ask.includes('刷新乙「子活乙」：已跑') ? '乙还在做' : '乙已完成';
+    return update + (c.said.some((s) => s.includes('HTTP 是什么意思')) ? '。HTTP 是超文本传输协议。' : '');
+  } });
+  const first = hold('到哪一步了', { kind: '旁路' });
+  if (extra) {
+    await send('ws', one.roomId, '到哪一步了？');
+    await first.seen;
+  }
+  const talk = hold('谁在干活', { kind: '旁路' });
+  const again = hold('情况变了', { kind: '旁路' });
+  await send('ws', one.roomId, '谁在干活');
+  if (extra) await send('http', one.roomId, 'HTTP 是什么意思？');
+  first.release();
+  await talk.seen;
+  const kids = lab.childrenOf(one.id);
+  one.gates[0].release();
+  await until(() => lab.load(kids.find((k) => k.goal.requirement === '子活甲').id).state === 'completed', '甲完成');
+  talk.release();
+  assert.match((await again.seen).ask, /刷新乙「子活乙」：已跑/);
+  one.gates[1].release();
+  await until(() => kids.every((k) => lab.load(k.id).state === 'completed'), '甲乙都完成');
+  again.release();
+  await quiet(one.roomId, 20000);
+  const reply = bubbles(one.roomId).at(-1);
+  assert.equal(reply.status, 'done');
+  if (extra) {
+    assert.match(reply.text, /HTTP 是超文本传输协议/);
+    assert.match(reply.text, /最新状态/);
+  } else assert.doesNotMatch(reply.text, /还在做/);
+  assert.match(reply.text, /乙.*已完成/);
+  assert.equal(talks(one.from).length, extra ? 3 : 2);
+});
+
 await lab.finish('旁路跟得上进度');
