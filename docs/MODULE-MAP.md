@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（351 个文件）
+### 服务端 `server/src`（352 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -83,6 +83,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/extension-sdk/bootstrap.js` | 扩展启动垫片 |
 | `server/src/extension-sdk/index.js` | 开发者入口 |
 | `server/src/extensions/action-contract.js` | 对外动作的输入、回执与时序 |
+| `server/src/extensions/action-invoke.js` | 扩展调用前检查密钥，调用后只接受约定的回执，超时或异常交由台账核对 |
 | `server/src/extensions/action-io.js` | 队列的大文件通路和磁盘索引 |
 | `server/src/extensions/action-ledger.js` | 每个扩展一条串行的对外动作队列 |
 | `server/src/extensions/action-storage.js` | 一个动作一个不可复用的目录 |

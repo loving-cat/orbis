@@ -3,10 +3,11 @@
  * 发起外部调用之前先持久化 executing。没有确定回执时只能核对，不能重发。
  * 批准绑定 revision（设置、密钥、权限和动作定义），归属绑定 scope（一次安装）。
  */
+import { hasSecret, invoke } from './action-invoke.js';
 import { channelSufficesFor } from '../confirm.js';
 import { actionId, actionStorage } from './action-storage.js';
 import {
-  actionInput, actionOutcome, applyOutcome, openAction, rejectAction,
+  actionInput, applyOutcome, openAction, rejectAction,
 } from './action-contract.js';
 
 const RECONFIRM = '扩展的设置或权限已变化，请重新确认';
@@ -34,31 +35,6 @@ async function guardedAsync(work) {
 // 只在决定和执行的单条边界比较完整记录，不遍历历史。
 function unchanged(item, fresh) {
   return fresh && !fresh.corrupt && fresh.sequence === item.sequence && JSON.stringify(fresh) === JSON.stringify(item);
-}
-
-function hasSecret(value, redact) {
-  if (typeof value === 'string') return value !== redact(value);
-  if (value && typeof value === 'object') {
-    return Object.entries(value).some(([k, v]) => k !== redact(k) || hasSecret(v, redact));
-  }
-  return false;
-}
-
-// 关闭和超时都必须能结束本地等待。即使下游忽略 AbortSignal，迟到结果也不能改写状态。
-async function invoke(handler, input, controller, timeoutMs, mode, redact) {
-  const { signal } = controller;
-  const late = { status: 'unknown', message: '超过 ' + timeoutMs / 1000 + ' 秒没有收到结果' };
-  let timer;
-  try {
-    const aborted = new Promise(resolve => signal.addEventListener('abort', () => resolve(late), { once: true }));
-    timer = setTimeout(() => controller.abort(), timeoutMs);
-    if (signal.aborted) return { status: 'unknown' };
-    const response = await Promise.race([aborted, handler(input, { signal, timeoutMs })]);
-    return response === late ? late : actionOutcome(response, mode, redact);
-  } catch (err) {
-    // 抛错只说明没有确定回执。原因要让用户看到，仍按不明处理。
-    return { status: 'unknown', message: redact(String(err?.message ?? '')).slice(0, 300) };
-  } finally { clearTimeout(timer); }
 }
 
 export function createActionLedger(options) {
