@@ -15,7 +15,7 @@
  *
  * 审批和确认卡不归这里管：只认它们自己的按钮。
  */
-import { stopDirective } from '../stop-intent.js';
+import { isResumeWord, stopDirective } from '../stop-intent.js';
 import { isRemark, readBusyText } from '../work-intent.js';
 
 /** 除了选项本身，最多还带几个字：「就用」「吧」。再长多半是在说别的事，顺带提到这个词。 */
@@ -29,12 +29,45 @@ const isReply = (text) => {
   return (said.demand || !said.asks) && !isRemark(text, { acks: false });
 };
 
-function pick(open, text, askId) {
-  // 带了编号就只认它：那张已经在别的设备上答过的，不能拿另一张顶上
-  if (askId) return open.find((card) => card.id === askId) ?? null;
+// 明确指定的卡在进入任何命令分流前核验。校验与真正落答之间可能异步读附件，
+// 此时另一台设备不能再次将同一张卡的选项送进工作会话。
+const answering = new WeakMap();
+export function withAskTarget(send) {
+  return async (runner, roomId, text, options = {}) => {
+    const { store } = runner;
+    const dm = store.getRoom(roomId)?.kind === 'dm';
+    // 旧客户端在抢答时也必须先匹配到已被占用的卡，否则“取消”会变成控制命令。
+    const askId = options.askId ?? (dm ? pick(openCards(store, roomId), String(text ?? '').trim())?.id : null);
+    if (askId == null) return send(runner, roomId, text, options);
+    const card = typeof askId === 'string' && askId && store.getMessage(roomId, askId);
+    const pending = answering.get(store) ?? new Set();
+    if (card?.kind !== 'ask' || card.roomId !== roomId || !dm
+        || card.meta?.answer != null || pending.has(askId)) {
+      throw Object.assign(new Error('这张询问卡已回答或不可用，请查看最新消息。'), { code: 'ASK_UNAVAILABLE' });
+    }
+    answering.set(store, pending);
+    pending.add(askId);
+    try {
+      return await send(runner, roomId, text, { ...options, askId });
+    } finally {
+      pending.delete(askId);
+    }
+  };
+}
+
+// 老客户端没有卡号。只有明确同意、采用默认值或授权代选才允许一次收多张。
+// 其它自由输入仍会作为普通消息送给 Bot，保留卡片让用户能继续选择。
+const GENERAL_ANSWER = /^(?:好的?|可以|行|同意|没问题|就这样|都行|ok|👌|(?:你看着办[，, ]*)?(?:都|全部)?(?:用|按)?默认(?:的|值)?|你看着办)[。！!]*$/i;
+
+function openCards(store, roomId) {
+  return (store.listMessages?.(roomId, { limit: 200 }) ?? []).filter((m) => m?.kind === 'ask' && m.meta?.answer == null);
+}
+
+function pick(open, text) {
+  if (!open.length) return null;
   const exact = text && open.findLast((card) => labelsOf(card).includes(text));
   if (exact) return exact;
-  if (!isReply(text) || stopDirective(text)) return null;
+  if (!isReply(text) || stopDirective(text) || isResumeWord(text)) return null;
   const named = open.filter((card) => labelsOf(card)
     .some((label) => label.length > 1 && text.length <= label.length + EXTRA_CHARS && text.includes(label)));
   return named.length === 1 ? named[0] : null;
@@ -48,14 +81,21 @@ function pick(open, text, askId) {
  *   settle 把答了的收起来。正忙时说的多半是在补充手上的活，没指明哪张就不动
  */
 export function askCards(runner, roomId, text, askId = null) {
-  const open = (runner.store.listMessages?.(roomId, { limit: 200 }) ?? []).filter((m) => m?.kind === 'ask' && m.meta?.answer == null);
-  const card = open.length ? pick(open, text, askId) : null;
+  const open = openCards(runner.store, roomId);
+  const card = askId ? runner.store.getMessage(roomId, askId) : null;
   return {
     open: open.length > 0,
     picked: Boolean(card),
     settle({ busy = false } = {}) {
       if (card) return runner.store.answerPendingAsk(roomId, text, { only: card.id });
-      return busy || askId || !isReply(text) ? null : runner.store.answerPendingAsk(roomId, text);
+      if (busy || !GENERAL_ANSWER.test(text)) return null;
+      let latest = null;
+      for (const item of open) {
+        if (!answering.get(runner.store)?.has(item.id)) {
+          latest = runner.store.answerPendingAsk(roomId, text, { only: item.id }) ?? latest;
+        }
+      }
+      return latest;
     },
   };
 }

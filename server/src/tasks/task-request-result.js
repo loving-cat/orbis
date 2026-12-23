@@ -50,7 +50,7 @@ export function projectRequestResult({ requesterId, requestId, receipt = null, t
     return {
       requesterId, requestId, status: 'failed', accepted: false,
       kind: receipt.kind ?? null, error: receipt.error ?? null,
-      taskRunId: null, retryable: !receipt.amend, source: 'receipt',
+      taskRunId: null, retryable: !receipt.amend && receipt.kind !== 'ask_unavailable', source: 'receipt',
     };
   }
   return { requesterId, requestId, status: 'pending', accepted: false, retryable: false, taskRunId: null, source: 'receipt',

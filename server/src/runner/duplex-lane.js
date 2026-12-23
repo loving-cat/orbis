@@ -10,7 +10,7 @@ import { readForModel } from '../attachments.js';
 import { anyoneWorking, deliverGroupAmend, groupAmendTarget, hasGroupWork } from './group-amend.js';
 import { modelFailure } from '../model-reply.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
-import { askCards } from './ask-cards.js';
+import { askCards, withAskTarget } from './ask-cards.js';
 import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
 import { asksToo, classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
@@ -167,10 +167,8 @@ export async function deliverMerged(runner, roomId, merged) {
 }
 
 /** 用户发消息总入口（私聊 / 群聊、全双工三路分流、插话 / 合并）。 */
-export async function sendUserMessage(
-  runner,
-  roomId,
-  text,
+export const sendUserMessage = withAskTarget(routeMessage);
+async function routeMessage(runner, roomId, text,
   { mode = 'steer', attachments = [], flushMerge = true, request = null, groupScope = null, duplexMode = 'auto', askId = null } = {},
 ) {
   const room = runner.store.getRoom(roomId);
@@ -215,7 +213,7 @@ export async function sendUserMessage(
           text: clean,
           hasAttachments: files.length > 0,
           // 在回答卡片：交给正在干的那一轮，哪怕选项叫「取消」、写的是个问句
-          duplexMode: cards.picked && duplexMode === 'auto' ? DUPLEX_KIND.amend : duplexMode,
+          duplexMode: cards.picked ? DUPLEX_KIND.amend : duplexMode,
           mode,
           roomKind: 'dm',
           workSnapshot: view.first,

@@ -15,10 +15,11 @@ import { planIntakeRoute, ROUTE } from './department-policy.js';
 import { ensureDepartmentAndAssign } from './department-service.js';
 import { createHandoffHost } from './handoff-host.js';
 
-export function admissionFingerprint({ roomId, messageId = null, text = '', attachments = [], mode = 'auto' }) {
+export function admissionFingerprint({ roomId, messageId = null, askId, text = '', attachments = [], mode = 'auto' }) {
   const payload = JSON.stringify({
     roomId: String(roomId ?? ''),
     messageId: messageId ? String(messageId) : null,
+    ...(askId == null ? {} : { askId }),
     text: String(text ?? ''),
     attachments: (attachments ?? []).map((a) => (typeof a === 'string' ? a : a?.id ?? '')).filter(Boolean).sort(),
     mode: String(mode ?? 'auto'),
@@ -27,13 +28,14 @@ export function admissionFingerprint({ roomId, messageId = null, text = '', atta
 }
 
 export function createRequestScope({
-  requesterId, requestId, roomId, messageId = null, text = '', attachments = [], mode = 'auto', at, leaseId = null,
+  requesterId, requestId, roomId, messageId = null, askId, text = '', attachments = [], mode = 'auto', at, leaseId = null,
 }) {
   if (!requesterId || !requestId || !roomId) return null;
   return Object.freeze({
     requesterId: String(requesterId), requestId: String(requestId), roomId: String(roomId),
     messageId: messageId ? String(messageId) : null,
-    fingerprint: admissionFingerprint({ roomId, messageId, text, attachments, mode }),
+    ...(askId == null ? {} : { askId }),
+    fingerprint: admissionFingerprint({ roomId, messageId, askId, text, attachments, mode }),
     text: String(text ?? ''), attachments: Object.freeze((attachments ?? []).slice()),
     mode: String(mode ?? 'auto'), at, leaseId: leaseId ?? null,
   });

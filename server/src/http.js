@@ -2080,7 +2080,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           receipts: httpRequestReceipts,
           taskRuns: store.taskRuns,
           requesterId: device?.id ?? 'device_unknown',
-          requestId, roomId, text: body?.text, attachments: body?.attachments, mode: body?.mode,
+          requestId, roomId, askId: body?.askId, text: body?.text, attachments: body?.attachments, mode: body?.mode,
         });
         if (opened.status === 'done') {
           const resumed = await resumeAdmitted({ store, taskRuns: store.taskRuns, scope: opened.scope });

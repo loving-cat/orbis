@@ -184,4 +184,102 @@ await test('部门里点名问进度：群里留着的老卡片也不动', async
   assert.equal(answerOf(one.roomId, id), null);
 });
 
+for (const via of ['ws', 'http']) {
+  await test('旧询问卡不能取消另一件任务，失效或跨房间的编号也不能降级成指令 ' + via, async () => {
+    const { roomId } = dm('误停' + via);
+    const id = cardIn(roomId, '要保留文件夹吗？', ['保留', '取消']);
+    await send('ws', roomId, '保留', { askId: id });
+    await quiet(roomId);
+    const elsewhere = cardIn(dm('别处' + via).roomId, '选择', ['取消']);
+    const gate = lab.hold('汇总资料');
+    const task = await lab.createTask(roomId, '汇总资料');
+    const current = await gate.seen;
+    for (const askId of [id, elsewhere, 'missing', '', 123]) {
+      const res = await send(via, roomId, '取消', { device: '平板', askId });
+      assert.equal(res.status, 400);
+      assert.equal(res.body.code, 'ASK_UNAVAILABLE');
+      const result = (await lab.api('GET', '/api/request-results/' + res.requestId, undefined, '平板')).body;
+      assert.equal(result.status, 'failed');
+      assert.equal(result.retryable, false, '失效卡不应让离线信封永久重试');
+      const duplicate = await send(via, roomId, '取消', { device: '平板', askId, requestId: res.requestId });
+      assert.equal(duplicate.body.duplicate, true);
+    }
+    gate.release();
+    await quiet(roomId);
+    assert.equal(answerOf(roomId, id), '保留');
+    assert.equal(current.aborted, false);
+    assert.equal(lab.load(task).state, 'completed');
+    assert.ok(!said(roomId, 'user').includes('取消'));
+  });
+
+  await test('编号精确查找超过 200 条的询问卡，不能按控制词执行 ' + via, async () => {
+    const one = await busyDm('老卡' + via);
+    const id = cardIn(one.roomId, '选择', ['保留', '取消']);
+    for (let i = 0; i < 201; i++) store.appendMessage({
+      roomId: one.roomId, authorType: 'system', text: '通知 ' + i, status: 'done',
+    });
+    await send(via, one.roomId, '取消', { askId: id });
+    one.gate.release();
+    await quiet(one.roomId);
+    assert.equal(answerOf(one.roomId, id), '取消');
+    assert.equal(one.old.aborted, false);
+  });
+
+  await test('换卡不能复用原请求的回执，原卡仍可无副作用重放 ' + via, async () => {
+    const { roomId } = dm('同号' + via);
+    const ids = ['图', '表'].map((name) => cardIn(roomId, name, ['要', '不要']));
+    const { requestId } = await send(via, roomId, '要', { askId: ids[0] });
+    await quiet(roomId);
+    assert.equal((await send(via, roomId, '要', { askId: ids[0], requestId })).body.duplicate, true);
+    const other = await send(via, roomId, '要', { askId: ids[1], requestId });
+    assert.equal(other.status, via === 'ws' ? 400 : 409);
+    assert.equal(other.body.code, 'request_conflict');
+    assert.deepEqual(answers(roomId, ids), ['要', null]);
+  });
+}
+
+await test('旧客户端控制、闲聊和独立指令不收无关卡，自由回答仍能收卡', async () => {
+  const { roomId } = dm('空闲');
+  const ids = two(roomId);
+  for (const text of ['停', '取消', '继续', '今天天气很不错', '帮我整理明天的会议纪要', '进度怎么样了？不要提交']) {
+    await send('http', roomId, text);
+    await quiet(roomId);
+    assert.deepEqual(answers(roomId, ids), [null, null], text);
+  }
+  await send('http', roomId, '就用深蓝色吧');
+  await quiet(roomId);
+  assert.deepEqual(answers(roomId, ids), ['就用深蓝色吧', null]);
+});
+
+for (const [firstId, nextId] of [[true, false], [false, true], [false, false], [true, true]]) {
+  await test('新旧设备抢答同一张卡不重投、不把「取消」当作叫停 ' + [firstId, nextId], async () => {
+    const one = await busyDm('抢答' + firstId + nextId);
+    const id = cardIn(one.roomId, '旧文件？', ['保留', '取消']);
+    const original = lab.runner.buildInput;
+    const reading = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    lab.runner.buildInput = async function (...args) {
+      if (args[0] === '保留') { reading.resolve(); await release.promise; }
+      return original.apply(this, args);
+    };
+    const first = send('http', one.roomId, '保留', firstId ? { askId: id } : {});
+    let next;
+    try {
+      await reading.promise;
+      next = await send('ws', one.roomId, '取消', { device: '平板', ...(nextId && { askId: id }) });
+    } finally {
+      release.resolve();
+      lab.runner.buildInput = original;
+    }
+    assert.equal((await first).status, 200);
+    one.gate.release();
+    await quiet(one.roomId);
+    assert.equal(next.body.code, 'ASK_UNAVAILABLE');
+    assert.equal(answerOf(one.roomId, id), '保留');
+    assert.equal(one.old.aborted, false);
+    assert.equal(workSince(one.from)[0].said.at(-1), '保留');
+    assert.ok(!said(one.roomId, 'user').includes('取消'));
+  });
+}
+
 await lab.finish('询问卡');

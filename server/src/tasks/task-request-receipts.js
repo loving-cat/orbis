@@ -211,7 +211,7 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
           return { status: 'conflict', code: 'request_conflict', text: '同一请求 ID 的内容与已受理记录不一致' };
         }
         if (r.amend) return { status: r.stage === 'running' ? 'inflight' : 'done', receipt: r };
-        if (r.stage === 'accepted' || r.stage === 'answered') return { status: 'done', receipt: r };
+        if (r.stage === 'accepted' || r.stage === 'answered' || (r.stage === 'failed' && r.kind === 'ask_unavailable')) return { status: 'done', receipt: r };
         if (r.stage === 'running' || r.stage === 'received') {
           const started = Number(r.startedAt ?? r.at ?? 0);
           if (at - started < leaseMs) return { status: 'inflight', receipt: r };
@@ -292,7 +292,7 @@ export function createRequestReceipts({ dir, clock = () => Date.now(), leaseMs =
       if (r.fingerprint !== fingerprint) {
         return { status: 'conflict', code: 'request_conflict', text: '同一请求 ID 的内容不一致' };
       }
-      if (r.stage === 'accepted' || r.stage === 'answered') return { status: 'done', receipt: r };
+      if (r.stage === 'accepted' || r.stage === 'answered' || (r.stage === 'failed' && r.kind === 'ask_unavailable')) return { status: 'done', receipt: r };
       if (r.stage === 'running' || r.stage === 'received') {
         const expired = clock() - Number(r.startedAt ?? r.at ?? 0) >= leaseMs;
         return { status: expired ? 'retryable' : 'inflight', receipt: r };

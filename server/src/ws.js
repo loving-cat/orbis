@@ -38,7 +38,7 @@ async function startAdmittedSend({
     // 普通群聊保持原行为：requestId 只做同键去重，不把群消息当首次接单
     const opened = openRequest({
       receipts: taskRequestReceipts, taskRuns: store.taskRuns,
-      requesterId: socket.device?.id ?? 'device_unknown', requestId, roomId, text, attachments, mode,
+      requesterId: socket.device?.id ?? 'device_unknown', requestId, roomId, text, attachments, mode, askId,
     });
     if (opened.status === 'done') {
       // 重连重发可能来自澄清或投递失败。只向原设备重放回执，避免 ACK 误清待办信封。
@@ -71,7 +71,7 @@ async function startAdmittedSend({
     receipts: taskRequestReceipts,
     taskRuns: store.taskRuns,
     requesterId: socket.device?.id ?? 'device_unknown',
-    requestId, roomId, text, attachments, mode,
+    requestId, roomId, text, attachments, mode, askId,
   });
   if (opened.status === 'done') {
     const resumed = await resumeAdmitted({ store, taskRuns: store.taskRuns, scope: opened.scope });

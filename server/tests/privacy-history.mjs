@@ -30,40 +30,48 @@ const noLeak = (object) => assert.equal(JSON.stringify(object).includes(value), 
 
 function fixture({ kind = 'dm', busy = false, on = true, merging = false } = {}) {
   const writes = [];
+  const routes = [];
+  const route = (name, input) => { routes.push(name); writes.push(input); };
   const room = { id: 'r1', kind, botIds: ['b1'] };
   const entry = { busy: true, liveMsgId: 'current', turnAmends: [], session: {
-    async steer(input) { writes.push(input); return 'steered'; },
+    async steer(input) { route('steer', input); return 'steered'; },
   } };
   const runner = {
     fullDuplexEnabled: false, taskIntakeEnabled: false, roundQueue: new Map(), aborting: new Set(), directDeliveryEpochs: new Map(),
     sessions: new Map(busy ? [['r1:b1', entry]] : []), targetBotFor: () => 'b1', isBusy: () => busy,
-    mergeQueue: { hasPending: () => merging, push: (_, input) => writes.push(input), async flushAll() {} },
+    mergeQueue: { hasPending: () => merging, push: (_, input) => route('merge', input), async flushAll() {} },
     bus: { emit: (_, event) => writes.push(event) },
     store: {
       getRoom: () => room, getBot: () => ({ id: 'b1', name: '小甲' }),
       desktopSettings: () => ({ privacyMasking: on, privacyPersonal: true }),
-      getMessage: () => null, appendMessage(message) { writes.push(message); return message; },
-      answerPendingAsk: (_, input) => writes.push(input),
+      getMessage: () => null, appendMessage(message) { route('store', message); return message; },
+      answerPendingAsk: (_, input) => route('ask', input),
     },
-    async buildInput(promptText) { writes.push(promptText); return { promptText }; },
-    async run(_, bot, input) { writes.push(input); return { ok: true }; },
-    async dispatchGroupRound(_, input) { writes.push(input); },
+    async buildInput(promptText) { route('prepare', promptText); return { promptText }; },
+    async run(_, bot, input) { route('run', input); return { ok: true }; },
+    async dispatchGroupRound(_, input) { route('group', input); },
     assertRequestEnvelope() {},
     enqueueRequest: (_, data) => writes.push(data),
     withRequestEnvelope(request, _roomId, _botId, fn) { writes.push(request); return fn(); },
     drainRequestQueue() {},
   };
-  return { runner, room, writes, entry };
+  return { runner, room, writes, entry, routes };
 }
 
 await test('私聊投递、补充、连发合并与群聊均在写入与路由前遮盖口令和重复值', async () => {
   for (const options of [{}, { busy: true }, { merging: true }, { kind: 'group' }]) {
-    const { runner, writes, entry } = fixture(options);
+    const { runner, writes, entry, routes } = fixture(options);
     const result = await sendUserMessage(runner, 'r1', sample);
     const matches = result.userMessage.text.match(/\[PASSWORD_[a-f0-9]{8}_\d+\]/g);
     assert.equal(matches?.length, 2);
     assert.equal(matches[0], matches[1]);
-    assert.ok(writes.length >= 3);
+    // 未答卡已不再被无关指令填上，逐个检查真正的投递目标，不能用重复写入凑次数。
+    await new Promise((resolve) => setImmediate(resolve));
+    const expected = options.busy ? ['prepare', 'steer', 'store']
+      : options.merging ? ['store', 'merge'] : options.kind === 'group' ? ['store', 'group'] : ['store', 'prepare', 'run'];
+    assert.deepEqual(routes, expected);
+    assert.ok(writes.includes(result.userMessage));
+    assert.equal(writes.filter((item) => item === result.userMessage.text).length, expected.length - 1);
     noLeak([writes, entry.turnAmends, result]);
   }
 });
