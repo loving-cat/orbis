@@ -7,7 +7,7 @@ import { hasSecret, invoke } from './action-invoke.js';
 import { channelSufficesFor } from '../confirm.js';
 import { actionId, actionStorage } from './action-storage.js';
 import {
-  actionInput, applyOutcome, openAction, rejectAction,
+  actionInput, actionText, applyOutcome, openAction, rejectAction,
 } from './action-contract.js';
 
 const RECONFIRM = '扩展的设置或权限已变化，请重新确认';
@@ -185,11 +185,36 @@ export function createActionLedger(options) {
     });
   }
 
+  function ordered(open, caller) {
+    storage.recheck();
+    return records(open).filter(r => (!caller || own(r)) && (!open || openAction(r.status)))
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  // 在 structuredClone 之前去除长字段，单个详情和内部调度仍保留完整内容。
+  function brief({ payload, preview, target, summary, ...item }) {
+    return project({ ...item, target: actionText(target, 120), summary: actionText(summary, 250) });
+  }
+
   function list({ open = false } = {}, caller = false) {
     return guarded(() => {
-      storage.recheck();
-      return records(open).filter(r => (!caller || own(r)) && (!open || openAction(r.status)))
-        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map(project);
+      const rows = ordered(open, caller);
+      if (!caller) return rows.map(project);
+      return (open ? rows : rows.slice(0, 200)).map(brief);
+    });
+  }
+
+  async function pageAsync({ open = false, before, limit = 50 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1) rejectAction('E_INVALID', 'limit 必须为正整数');
+    const check = guardEpoch();
+    await ready();
+    check();
+    return guarded(() => {
+      const rows = ordered(open, false);
+      const start = before == null ? 0 : rows.findIndex(r => r.id === before) + 1;
+      if (before != null && !start) rejectAction('E_INVALID', '没有这个动作，请刷新列表');
+      const end = start + Math.min(200, limit);
+      return { actions: rows.slice(start, end).map(brief), hasMore: end < rows.length };
     });
   }
 
@@ -466,7 +491,7 @@ export function createActionLedger(options) {
 
   return {
     submit, list, cancel, decide, start, stop, tick, forCaller, settle, ready, retire,
-    submitAsync, decideAsync, listAsync, pruneSnapshots,
+    submitAsync, decideAsync, listAsync, pageAsync, pruneSnapshots,
     fileAsync: (id, i) => guardedAsync(() => storage.fileAsync(read(id), i, guardEpoch())),
     get: id => guarded(() => project(read(id))),
     file: (id, i) => guarded(() => storage.file(read(id), i)),

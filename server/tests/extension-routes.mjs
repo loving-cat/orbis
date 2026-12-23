@@ -41,6 +41,10 @@ const ledger = {
     return action;
   },
   async listAsync() { return [action]; },
+  async pageAsync({ before, limit }) {
+    const { payload, ...visible } = action;
+    return { actions: before ? [] : [visible], hasMore: limit === 1 };
+  },
   async decideAsync(id, decision, { channel } = {}) {
     decisions.push({ id, decision, channel });
     if (channel !== 'device' && decision !== 'deny') rejectAction('E_PERMISSION', '仅限手机确认');
@@ -135,7 +139,10 @@ await test('配对设备只读访问不消耗 nonce，动作附件强制下载�
   const count = store.state.adminAudit?.length ?? 0;
   assert.deepEqual((await read(base)).json.extensions, [extension]);
   assert.deepEqual((await read(item)).json.extension, extension);
-  assert.deepEqual((await read(actions)).json.actions, [action]);
+  const { payload, ...visible } = action;
+  assert.deepEqual((await read(actions)).json, { actions: [visible], hasMore: false });
+  assert.deepEqual((await read(actions + '?limit=1')).json, { actions: [visible], hasMore: true });
+  assert.deepEqual((await read(actions + '?before=' + action.id)).json, { actions: [], hasMore: false });
   assert.deepEqual((await read(detail)).json, action);
   assert.deepEqual((await request('GET', detail, { token: phone, nonce })).json, action);
   const file = await read(download);

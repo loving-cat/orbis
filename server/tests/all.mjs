@@ -80,6 +80,7 @@ const TESTS = [
   'extensions/install',
   'extensions/registry',
   'action-contract',
+  'extension-history',
   'extension-actions',
   'extension-approvals',
   'extension-host',

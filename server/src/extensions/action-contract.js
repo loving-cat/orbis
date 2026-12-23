@@ -17,6 +17,15 @@ const text = s => typeof s === 'string' && !!s.trim();
 
 export const openAction = status => ['pending', 'approved', 'executing', 'unknown'].includes(status);
 
+/** 与列表共用。按字符截断，不把 emoji 截成半个，也不遍历整段载荷。 */
+export const actionText = (value, limit) => Array.from(String(value ?? '').slice(0, limit * 2)).slice(0, limit).join('');
+
+/** 卡片、事件、等待清单使用同一次判定。损坏记录人工结案后不再提示。 */
+export function actionNeedsUser(action) {
+  return action?.status === 'pending'
+    || (action?.status === 'unknown' && (action.manual === true || action.corrupt === true));
+}
+
 export function rejectAction(code, message) {
   throw Object.assign(new Error(message), {
     actionError: true, code, status: HTTP[code], retryable: ['E_INTERNAL', 'E_LIMIT'].includes(code),

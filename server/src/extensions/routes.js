@@ -45,7 +45,11 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
     const ledger = system.ledger(id);
     if (!ledger) return missing();
     if (method === 'GET') {
-      if (!ref) return ok({ actions: await ledger.listAsync({ open: url.searchParams.get('open') === '1' }) });
+      if (!ref) {
+        const q = url.searchParams;
+        return ok(await ledger.pageAsync({ open: q.get('open') === '1', before: q.get('before'),
+          limit: q.has('limit') ? Number(q.get('limit')) : 50 }));
+      }
       if (!operation) return ok(ledger.get(ref));
       if (index != null) {
         const file = await ledger.fileAsync(ref, Number(index));

@@ -392,7 +392,8 @@ if (process.argv[2] === 'child') {
     const item = first.submit(input, { roomId: 'r' });
     assert.deepEqual(Object.keys(first).sort(), ['cancel', 'get', 'list', 'submit']);
     assert.equal(first.get(item.id).roomId, 'r');
-    assert.deepEqual(first.list({ open: true }), [item]);
+    const { payload, preview, ...summary } = item;
+    assert.deepEqual(first.list({ open: true }), [summary]);
     const core = createActionLedger({ ...f.config, scope: 'reinstalled' });
     const fresh = core.forCaller();
     assert.deepEqual(fresh.list(), []);
