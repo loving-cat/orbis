@@ -105,11 +105,11 @@ function mentions(text, file) {
  * @param {object|null} [p.parent] 等着这一轮要结果的那一轮（同步派活）：这一轮写的也算它的
  * @param {boolean} [p.strict] 文件要交到 Orbis 外面：只收核对得上的，替它干活的人也一样
  */
-export function openWrites(runner, { root, lane, parent = null, strict = false }) {
+export function openWrites(runner, { root, lane, parent = null, strict = false, managed = false }) {
   if (!logs.has(runner)) logs.set(runner, { rows: [], horizon: 0 });
   const log = logs.get(runner);
   // 临时换模型（#fb）还是同一个人在干同一件事
-  const turn = { owner: sessionLaneKey(parseLaneKey(lane)), root, parent, strict };
+  const turn = { owner: sessionLaneKey(parseLaneKey(lane)), root, parent, strict, managed };
   const restricted = inChain(turn, t => t.strict);
   const confirmed = new Map();
   const open = [];
@@ -139,7 +139,7 @@ export function openWrites(runner, { root, lane, parent = null, strict = false }
 
   return {
     /** 交给下一手当 `parent` */
-    turn, restricted,
+    turn, restricted, taskBound: inChain(turn, t => t.managed),
     confirms(rel, sha256) {
       const file = path.resolve(root, rel);
       const proof = confirmed.get(file);

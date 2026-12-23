@@ -229,12 +229,12 @@ for (const kind of [null, 'extension', 'sdk', 'client']) {
   });
 }
 for (const [mine, theirs, owner] of [
-  ['node report.mjs', 'node scan.mjs', '说不清'], // 两个脚本同时在跑：两边都带，不能丢自己的
+  ['node report.mjs', 'node scan.mjs', '说不清'], // 并发且说不清：不推断归属，用户仍可在工作目录核对
   ['node report.mjs > job-report.csv', 'node scan.mjs', '自己'],
   ['node report.mjs', 'sleep 5', '自己'],
   ['node scan.mjs', 'node report.mjs > job-report.csv', '别人'],
 ]) {
-  await test('★ 聊天里派的任务跟普通聊天一样判断，自己脚本出的文件不能丢：' + mine + ' / ' + theirs, t => {
+  await test('★ 聊天派活只自动收取能归属自己的并发产物：' + mine + ' / ' + theirs, t => {
     const host = runner();
     host.store.taskRuns = { read: id => ({ status: 'found', taskRun: { id } }) };
     const file = path.join(root, 'job-report.csv');
@@ -245,8 +245,22 @@ for (const [mine, theirs, owner] of [
     const work = helper.tool('bash', { command: mine }); // 任务里同步派出去的成员也照这一条
     fs.writeFileSync(file, '报表');
     work(); beside();
-    const has = owner === '别人' ? [] : ['job-report.csv'];
+    const has = owner === '自己' ? ['job-report.csv'] : [];
     assert.deepEqual([job.names(), helper.names()], [has, has]);
     assert.deepEqual(peer.names(), owner === '自己' ? [] : ['job-report.csv']);
+    if (owner === '说不清') assert.equal(fs.readFileSync(file, 'utf8'), '报表');
   });
 }
+
+await test('旧聊天与其他 Bot 并发时不能靠没有 source 接收他人的脚本产物', t => {
+  const host = runner();
+  host.store.taskRuns = { read: id => ({ status: 'found', taskRun: { id } }) };
+  const old = observe(t, host, 'owner', true);
+  const peer = observe(t, host, 'outside');
+  const start = old.tool('bash', { command: 'node scan.mjs' });
+  const build = peer.tool('bash', { command: 'node build.mjs' });
+  fs.writeFileSync(path.join(root, 'peer-output.csv'), 'peer');
+  build(); start();
+  assert.deepEqual(old.names(), []);
+  assert.deepEqual(peer.names(), ['peer-output.csv']);
+});

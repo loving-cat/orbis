@@ -46,12 +46,12 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
   const assigned = task?.worktree?.worktreePath;
   const main = task && rootTaskId && taskRunId !== rootTaskId
     ? runner.store.taskRuns.read(rootTaskId)?.taskRun : task;
-  // ★ 聊天里派的任务（根记录在、没有 source）是做给用户看的，照普通聊天判断：宁可多挂一份，不能丢自己的。
+  // ★ 聊天里派的任务（根记录在、没有 source）可接收独占写入时的脚本产物。并发时不猜测归属。
   //   带 source 的任务要把文件交给扩展或 API，只收核对得上的；查不到根记录时也从严。
   const forChat = main && main.id === (rootTaskId ?? taskRunId) && !main.parentTaskId && !Object.hasOwn(main, 'source');
   const dedicated = assigned && path.resolve(assigned) === path.resolve(root)
     && path.resolve(root) !== path.resolve(runner.config.workspace);
-  const writes = openWrites(runner, { root, lane, parent: parentWrites, strict: isManaged && !forChat });
+  const writes = openWrites(runner, { root, lane, parent: parentWrites, managed: isManaged, strict: isManaged && !forChat });
   // 独立目录的例外只跟着本轮扫描的根，不能传给下一级共享目录的委派。
   const restricted = writes.restricted && !dedicated;
   entry.writes = writes.turn;
@@ -67,7 +67,9 @@ export function openTurnFiles({ runner, entry, roomId, isManaged, workDir, lane,
     if (observer.foreign(rel, info)) return 'theirs';
     if (observer.owns(rel, info)) return 'mine';
     if (restricted) return writes.confirms(rel) ? 'mine' : 'theirs';
-    return who?.whose(rel, info);
+    const owner = who?.whose(rel, info);
+    // 同步委派继承任务边界。无法确认的并发产物留在原目录，不进入自动附件或变更摘要。
+    return writes.taskBound && owner === 'unsure' ? 'theirs' : owner;
   }
 
   // 冻结前后都要确认版本，尤其防止写入事件乱序导致另一个脚本的内容被记给自己。
