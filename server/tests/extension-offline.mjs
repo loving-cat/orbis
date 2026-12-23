@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { confirmUpdate } from './fixtures/extension-update.mjs';
 import { test } from 'node:test';
 import { createExtensionRegistry } from '../src/extensions/registry.js';
 import { createActionLedger } from '../src/extensions/action-ledger.js';
@@ -104,7 +105,7 @@ await test('新版移除最后一个动作时，旧排期取消，无法核对�
     }));
     fs.writeFileSync(path.join(source, 'main.mjs'),
       "import { defineExtension } from 'orbis-agent/extension'; defineExtension({});");
-    await runtime.install(source, { enabled: true, confirm: true });
+    await confirmUpdate(runtime, source, { enabled: true });
     assert.equal(runtime.get(id).status, 'running');
     const records = runtime.ledger(id);
     await records.tick();

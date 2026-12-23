@@ -1,5 +1,6 @@
 /** 批准的有效范围和人工收尾。改设置、重装、记录损坏后，动作既不能悄悄作废，也不能沿用旧批准或卡死。 */
 import assert from 'node:assert/strict';
+import { confirmUpdate } from './fixtures/extension-update.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -277,7 +278,7 @@ await test('素材目录从只读改成可写时，原批准必须退回待确�
   f.manifest.version = '1.0.1';
   f.manifest.settings.folder.write = true;
   f.pack();
-  await f.registry.install(f.source, { confirm: true });
+  await confirmUpdate(f.registry, f.source);
   const live = f.registry.resolve('demo');
   assert.ok(live.writeRoots.includes(fs.realpathSync.native(f.own)));
   const ledger = f.ledger(f.registry);

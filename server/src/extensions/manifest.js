@@ -35,8 +35,9 @@ export function record(value) {
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
-function text(value, label, max = 128) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || CONTROLS.test(value)) {
+function text(value, label, max = 128, multiline = false) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max
+      || CONTROLS.test(multiline ? value.replace(/[\r\n]/g, '') : value)) {
     rejectExtension('请检查扩展清单的' + label);
   }
   return value.trim();
@@ -50,10 +51,15 @@ function validVersion(value) {
 /** 支持严格三段版本、比较式交集、^、~ 和 ||。未知表达式拒绝，避免比较非法值时误判相等。 */
 function accepts(version, range) {
   if (!validVersion(version)) return false;
-  return range.split('||').some(group => group.trim().split(/\s+/).every(term => {
+  const groups = range.split('||').map(group => group.trim()
+    .replace(/(^|\s)(>=|<=|[=<>^~])\s+(?=\d)/g, '$1$2').split(/\s+/));
+  // 每个分支都要验证，不能因前一个分支已经满足就把不支持的写法当成有效。
+  if (groups.some(terms => terms.some(term => term !== '*' && !validVersion(OPERATOR.exec(term)?.[2])))) {
+    rejectExtension('不支持这个版本范围，可写成 >=2.2.0 或 >=2.2.0 <3.0.0');
+  }
+  return groups.some(terms => terms.every(term => {
     if (term === '*') return true;
     const [, op, lower] = OPERATOR.exec(term) ?? [];
-    if (!validVersion(lower)) return false;
     const cmp = compareVersions(version, lower);
     if (op === '>=') return cmp >= 0;
     if (op === '<=') return cmp <= 0;
@@ -133,7 +139,8 @@ export function validateManifest(raw, version, { installed = false } = {}) {
   const engine = raw.engines === undefined ? '*' : text(raw.engines?.orbis, '所需版本');
   const problem = installed ? '' : engineProblem(version, engine);
   if (problem) rejectExtension('版本不合，这个扩展' + problem);
-  if (typeof raw.main !== 'string' || !raw.main.split('/').every(validPart)) rejectExtension('扩展入口路径无效');
+  const main = typeof raw.main === 'string' ? raw.main.replace(/^\.\//, '') : '';
+  if (!main.split('/').every(validPart)) rejectExtension('扩展入口路径无效');
   const permissions = raw.permissions === undefined ? [] : raw.permissions;
   if (!Array.isArray(permissions) || permissions.some(p => !PERMISSIONS.has(p))
     || new Set(permissions).size !== permissions.length) rejectExtension('权限未知或重复');
@@ -141,9 +148,9 @@ export function validateManifest(raw, version, { installed = false } = {}) {
   if (!Number.isSafeInteger(dataVersion) || dataVersion < 1) rejectExtension('数据版本无效');
   return {
     id: raw.id, name: text(raw.name, '名称'), version: raw.version, protocol: 1,
-    publisher: raw.publisher === undefined ? '' : text(raw.publisher, '发布者'),
-    description: raw.description === undefined ? '' : text(raw.description, '说明', 2048),
-    engines: { orbis: engine }, main: raw.main, dataVersion, permissions: [...permissions].sort(),
+    publisher: raw.publisher === undefined || raw.publisher === '' ? '' : text(raw.publisher, '发布者'),
+    description: raw.description === undefined ? '' : text(raw.description, '说明', 2048, true),
+    engines: { orbis: engine }, main, dataVersion, permissions: [...permissions].sort(),
     tools: entries(raw.tools, 'tools'), actions: entries(raw.actions, 'actions'),
     settings: entries(raw.settings, 'settings'),
   };
@@ -162,8 +169,12 @@ export function permissionArgs({ manifest, readRoots, writeRoots, snapshotDir },
   ];
 }
 
+/** 更新确认和变化检测必须比较完全相同的字段。 */
+export function authorizationScope(m) {
+  return JSON.stringify([m.permissions, m.tools, m.actions, m.publisher,
+    Object.entries(m.settings).filter(([, spec]) => spec.type === 'folder' || spec.secret)]);
+}
+
 export function authorizationChanged(previous, manifest) {
-  const scope = m => [m.permissions, m.tools, m.actions, m.publisher,
-    Object.entries(m.settings).filter(([, spec]) => spec.type === 'folder' || spec.secret)];
-  return JSON.stringify(scope(previous)) !== JSON.stringify(scope(manifest));
+  return authorizationScope(previous) !== authorizationScope(manifest);
 }

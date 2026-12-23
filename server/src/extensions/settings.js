@@ -140,6 +140,7 @@ export function nextEntry(previous, manifest, patch, roots) {
     id: manifest.id, version: manifest.version, manifest, installId, ...grant, settings, secretKeys,
     sealed, revision: crypto.randomUUID(),
   };
+  if (previous?.source) item.source = previous.source;
   // 停用时没有调度器。每次更换批准条件都留下新代次，换回原值也不能让旧批准复活。
   if (previous) {
     const changed = hash(approvalFields(previous)) !== hash(approvalFields(item));
@@ -164,6 +165,9 @@ export function validateRecord(item, manifest) {
     id: manifest.id, manifest, version: manifest.version, ...assignment(item), settings: item.settings,
     secretKeys: item.secretKeys, sealed: item.sealed, installId: item.installId,
     revision: item.revision, grantRevision: item.grantRevision,
+    ...(record(item.source) && ['folder', 'zip'].includes(item.source.kind)
+      && typeof item.source.path === 'string' && path.isAbsolute(item.source.path) && !item.source.path.includes('\0')
+      ? { source: { path: item.source.path, kind: item.source.kind } } : {}),
     ...(item.approvalEpoch ? { approvalEpoch: item.approvalEpoch } : {}),
   };
 }

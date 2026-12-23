@@ -172,7 +172,9 @@ function readEntries(zip) {
     check(!type || type === (directory ? 4 : 8));
     check(!(attrs & 0x400) && (!directory || (!size && !packed)));
     const parts = (directory ? name.slice(0, -1) : name).split('/');
-    if (parts.length > 128 || !parts.every(validPart)) rejectExtension('ZIP 文件路径无效');
+    if (parts.length > 128 || !parts.every(validPart)) {
+      rejectExtension('ZIP 文件路径无效：' + JSON.stringify(name.length > 350 ? name.slice(0, 160) + '…' + name.slice(-180) : name));
+    }
     const key = parts.join('/').normalize('NFC').toLowerCase();
     if (names.has(key)) rejectExtension('ZIP 包中有重名文件');
     names.add(key);
@@ -233,7 +235,7 @@ export function stagePackage(packages, source, version) {
     const names = fs.readdirSync(temp);
     const root = names.length === 1 && fs.lstatSync(path.join(temp, names[0])).isDirectory()
       ? path.join(temp, names[0]) : temp;
-    return { temp, root, manifest: manifestAt(root, version) };
+    return { temp, root, manifest: manifestAt(root, version), source: { path: input, kind: info.isDirectory() ? 'folder' : 'zip' } };
   } catch (err) {
     removeChild(packages, temp);
     if (err?.status) throw err;

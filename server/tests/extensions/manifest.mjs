@@ -79,3 +79,19 @@ await test('仅支持独立网络权限的 Node 传入 --allow-net，其他文�
   assert.deepEqual(after.filter(arg => arg !== '--allow-net'), before);
   assert.deepEqual(permissionArgs(runtime), process.allowedNodeEnvironmentFlags.has('--allow-net') ? after : before);
 });
+
+await test('清单接受相对入口、空发布者与多行说明，其他控制字符和穿越仍拒绝', () => {
+  assert.equal(parse({ main: './main.js' }).main, 'main.js');
+  assert.equal(parse({ publisher: '' }).publisher, '');
+  assert.equal(parse({ description: '第一行\n第二行' }).description, '第一行\n第二行');
+  assert.throws(() => parse({ description: '坏\0说明' }));
+  assert.throws(() => parse({ main: './../private.js' }));
+});
+
+await test('区分不支持的版本写法和实际版本不合，允许比较符后空格', () => {
+  assert.ok(parse({ engines: { orbis: '>= 2.2.0 < 3.0.0' } }));
+  assert.throws(() => parse({ engines: { orbis: '>= 2.3.0' } }), /需要 Orbis/);
+  for (const orbis of ['2.x', '* || 2.x', '>= 2.2.0 ||']) {
+    assert.throws(() => parse({ engines: { orbis } }), /不支持.*>=\d+\.\d+\.\d+/);
+  }
+});

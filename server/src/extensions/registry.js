@@ -4,11 +4,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { VERSION } from '../version.js';
 import { loadOrCreateKey } from '../secrets.js';
 import { writeJsonAtomic, renameWithRetry } from '../util.js';
-import { authorizationChanged, engineProblem, isExtensionId, record, rejectExtension } from './manifest.js';
+import { authorizationChanged, authorizationScope, engineProblem, isExtensionId, record, rejectExtension } from './manifest.js';
 import { contains, manifestAt, realDir } from './install.js';
 import { stageAsync, backupAsync, retireTree } from './package-worker.js';
 import { approvalGrant, damagedEntry, nextEntry, publicEntry, runtimeEntry, validateRecord } from './settings.js';
@@ -349,13 +349,22 @@ export function createExtensionRegistry({
     const { manifest } = staged;
     const { id } = manifest;
     return serialize(id, async () => {
+      if (options.expect !== undefined && options.expect !== id) {
+        rejectExtension('选中的是「' + manifest.name + '」(' + id + ')，与要更新的扩展不符');
+      }
       const old = records.get(id);
       const used = old?.previous ?? old;
       if (used && used.manifest.dataVersion > manifest.dataVersion) rejectExtension('不能降级已使用的数据版本', 'E_STATE');
-      if (old && authorizationChanged(old.manifest, manifest) && options.confirm !== true) {
-        rejectExtension('扩展权限、工具或动作已变化，请重新确认', 'E_PERMISSION');
+      if (old && authorizationChanged(old.manifest, manifest)) {
+        const fingerprint = createHash('sha256').update(authorizationScope(manifest)).digest('hex');
+        if (options.confirm !== fingerprint) {
+          throw Object.assign(Error('扩展授权已变化，请查看新清单并重新确认'), {
+            code: 'E_CONFIRM', status: 403, retryable: false, manifest, fingerprint,
+          });
+        }
       }
       const next = nextEntry(old, manifest, options, roots());
+      next.source = staged.source;
       // 原来的安装记录读不出来：旧目录挪开留着，按新装处理。业务数据在别处，不受影响。
       const damaged = !old && errors.has(id) ? path.join(packages(), '.damaged-' + id + '-' + randomUUID()) : null;
       if (damaged) renameWithRetry(packageHome(id), damaged);

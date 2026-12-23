@@ -1,5 +1,6 @@
 /** 以隔离目录和受控生命周期验证设置密文、升级回退与卸载。 */
 import assert from 'node:assert/strict';
+import { confirmUpdate } from '../fixtures/extension-update.mjs';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -114,9 +115,8 @@ await test('加 Bot、换会话、调额度和权限没变的更新沿用批准�
   for (const change of [
     () => registry.configure(id, { settings: { count: 7 } }),
     () => registry.configure(id, { settings: { code: crypto.randomUUID() } }),
-    () => registry.install(writePack('1.1.0', { actions: { share: { title: '发文' } } }), { confirm: true }),
-    () => registry.install(writePack('1.2.0', { permissions: ['tasks', 'workspace'], actions: { share: { title: '发文' } } }),
-      { confirm: true }),
+    () => confirmUpdate(registry, writePack('1.1.0', { actions: { share: { title: '发文' } } })),
+    () => confirmUpdate(registry, writePack('1.2.0', { permissions: ['tasks', 'workspace'], actions: { share: { title: '发文' } } })),
   ]) {
     await change();
     const { approvalRevision, installScope } = registry.resolve(id);
@@ -338,7 +338,7 @@ await test('密钥改为公开字段时不得自动承接旧值，更新后授�
   await f.registry.install(f.writePack('1.0.0'), f.cfg);
   const target = f.writePack('1.1.0', { settings: { ...settings, code: { title: '新名称', type: 'string' } } });
   await assert.rejects(f.registry.install(target), /确认/);
-  await f.registry.install(target, { confirm: true });
+  await confirmUpdate(f.registry, target);
   assert.ok(!JSON.stringify(f.registry.list()).includes(secret));
   assert.equal(f.registry.resolve(f.id).settings.code, undefined);
   assert.deepEqual(f.registry.get(f.id).secretKeys, []);

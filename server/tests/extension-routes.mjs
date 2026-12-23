@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-routes-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-routes-')));
 for (const key of Object.keys(process.env)) {
   if (!['PATH', 'TMPDIR', 'TMP', 'TEMP', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT'].includes(key.toUpperCase())) {
     delete process.env[key];
@@ -65,7 +65,7 @@ const registry = {
   async install(source, options) { writes.push(['install', source, options]); return extension; },
   async configure(id, patch) { writes.push(['configure', id, patch]); return extension; },
   async enable(id) { writes.push(['enable', id]); return extension; },
-  async disable(id) { writes.push(['disable', id]); return { ...extension, enabled: false }; },
+  async disable(id) { writes.push(['disable', id]); extension.enabled = false; return { ...extension }; },
   async uninstall(id) { writes.push(['uninstall', id]); return { id, ok: true }; },
 };
 
@@ -87,9 +87,9 @@ const download = detail + '/files/0';
 const install = base + '/install';
 const patch = {
   settings: { title: '周报' }, botIds: [store.mainBot().id], rooms: ['dm_chief'],
-  maxOpen: 2, enabled: true, confirm: true,
+  maxOpen: 2, enabled: true,
 };
-const options = { source: path.join(root, 'fixture'), ...patch };
+const options = { source: path.join(root, 'fixture'), ...patch, expect: extension.id, confirm: 'a'.repeat(64) };
 const localOnly = [
   ['POST', install, options], ['PATCH', item, patch], ['POST', item + '/enable', {}], ['DELETE', item, {}],
 ];
@@ -192,7 +192,8 @@ await test('本机安装与改配置参数交给注册表，同一 nonce 重放�
     assert.equal((await request(method, route, { nonce: await issue(), body })).status, 200);
   }
   assert.deepEqual(writes.slice(first), [
-    ['install', options.source, patch], ['configure', extension.id, patch],
+    ['install', options.source, { settings: patch.settings, botIds: patch.botIds, rooms: patch.rooms,
+      maxOpen: 2, expect: extension.id, confirm: options.confirm }], ['configure', extension.id, patch],
     ['enable', extension.id], ['uninstall', extension.id],
   ]);
 });
@@ -204,6 +205,7 @@ await test('手机经中继可停用扩展，但携带启用或设置字段不�
   });
   assert.equal(out.status, 200);
   assert.deepEqual(writes.slice(first), [['disable', extension.id]]);
+  assert.deepEqual(out.json, { extension: { ...extension, enabled: false } });
 });
 
 await test('通道由认证身份和请求头共同决定，伪造设备标记及无通道旧端都不能越权批准', async () => {
@@ -250,6 +252,26 @@ await test('已卸载的扩展仍可从动作卡按编号查历史与核对，�
       body: { decision: 'done' } });
     assert.equal(r.json.status, 'done');
   } finally { registry.get = old; }
+});
+
+await test('管理权限与写入响应统一，确认错误带上新清单和指纹', async () => {
+  for (const route of [base, item]) {
+    assert.equal((await request('GET', route)).json.canManage, true);
+    assert.equal((await request('GET', route, { token: phone })).json.canManage, false);
+  }
+  for (const [method, route, body] of localOnly.slice(0, 3)) {
+    const response = await request(method, route, { nonce: await issue(), body });
+    assert.deepEqual(response.json, { extension });
+  }
+  const original = registry.install;
+  try {
+    const manifest = { permissions: ['workspace'] }, fingerprint = 'e'.repeat(64);
+    registry.install = () => { throw Object.assign(Error('重新确认'), { status: 403, code: 'E_CONFIRM',
+      manifest, fingerprint, privateData: 'not-for-output' }); };
+    const out = await request('POST', install, { nonce: await issue(), body: options });
+    assert.equal(out.status, 403);
+    assert.deepEqual(out.json, { code: 'E_CONFIRM', error: '重新确认', manifest, fingerprint, retryable: false });
+  } finally { registry.install = original; }
 });
 
 server.closeAllConnections();

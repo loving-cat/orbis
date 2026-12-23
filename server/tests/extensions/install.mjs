@@ -8,7 +8,7 @@ import path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { createExtensionRegistry } from '../../src/extensions/registry.js';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-install-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ext-install-')));
 process.once('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 const manifest = { protocol: 1, id: 'sample', name: '示例', version: '1.0.0',
   engines: { orbis: '>=2.1.5' }, main: 'src/入口.js', dataVersion: 1 };
@@ -182,4 +182,54 @@ await test('安装目录与交换目录的父级若被替换成链接，不能�
     await assert.rejects(registry.install(src, { enabled: true }));
     assert.deepEqual(fs.readdirSync(target), []);
   }
+});
+
+await test('ZIP 中的问题路径可定位到原始文件', async () => {
+  const { registry, dir } = setup();
+  const file = path.join(dir, 'bad.zip');
+  zip(file, [...base, ['assets/../bad-name.js', '']]);
+  await assert.rejects(registry.install(file), /bad-name\.js/);
+});
+
+await test('文件夹和 ZIP 记录来源，重启和设置更新不会丢失', async () => {
+  const { registry, src, dir, dataDir, workspace } = setup();
+  const first = await registry.install(src);
+  assert.deepEqual(first.source, { path: src, kind: 'folder' });
+  const file = path.join(dir, 'release.zip');
+  zip(file, base);
+  await registry.install(file, { expect: manifest.id });
+  await registry.configure(manifest.id, { maxOpen: 8 });
+  await registry.close();
+  const fresh = createExtensionRegistry({ dataDir, workspace });
+  assert.deepEqual(fresh.get(manifest.id).source, { path: file, kind: 'zip' });
+  await fresh.close();
+});
+
+await test('更新确认只对看过的权限有效，换包、布尔确认和选错扩展都不放行', async () => {
+  const { registry, src } = setup();
+  await assert.rejects(registry.install(src, { expect: 'different' }), /sample/);
+  assert.deepEqual(registry.list(), []);
+  await registry.install(src);
+  const save = extra => fs.writeFileSync(path.join(src, 'orbis-extension.json'), JSON.stringify({ ...manifest, ...extra }));
+  async function challenge(confirm, permissions) {
+    let fingerprint;
+    await assert.rejects(registry.install(src, { confirm }), err => {
+      assert.equal(err.status, 403);
+      assert.equal(err.code, 'E_CONFIRM');
+      assert.deepEqual(err.manifest.permissions, permissions);
+      assert.match(err.fingerprint, /^[0-9a-f]{64}$/);
+      fingerprint = err.fingerprint;
+      return true;
+    });
+    return fingerprint;
+  }
+  save({ permissions: ['workspace'] });
+  const first = await challenge(undefined, ['workspace']);
+  assert.equal(await challenge(true, ['workspace']), first);
+  save({ permissions: ['files'] });
+  const next = await challenge(first, ['files']);
+  assert.notEqual(first, next);
+  assert.deepEqual(registry.get(manifest.id).manifest.permissions, []);
+  const approved = await registry.install(src, { confirm: next, expect: manifest.id });
+  assert.deepEqual(approved.manifest.permissions, ['files']);
 });

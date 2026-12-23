@@ -4,7 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { isExtensionId, record, rejectExtension } from './manifest.js';
 
 const ITEM = /^\/api\/extensions\/([a-z][a-z0-9-]{1,23})(?:\/(enable|disable|actions))?(?:\/(xa_[0-9a-f]{64})(?:\/(decide|files\/(\d{1,3})))?)?$/;
-const OPTIONS = ['botIds', 'rooms', 'settings', 'maxOpen', 'enabled', 'confirm'];
+const OPTIONS = ['botIds', 'rooms', 'settings', 'maxOpen', 'enabled'];
 
 function patch(input) {
   if (!record(input)) rejectExtension('扩展配置必须是对象');
@@ -18,29 +18,36 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
   const method = req.method;
   if (method !== 'GET' && !admin?.nonce) return missing();
   const ok = value => send(res, 200, value);
+  const canManage = Boolean(local && device?.isLocal);
+  const updated = result => ok({ extension: system.get(result.id) });
   try {
-    if (method === 'GET' && pathname === '/api/extensions') return ok({ extensions: system.list() });
+    if (method === 'GET' && pathname === '/api/extensions') return ok({ extensions: system.list(), canManage });
     const parsed = ITEM.exec(pathname);
     if (!parsed || !isExtensionId(parsed[1])) return missing();
     const [, id, verb, ref, operation, index] = parsed;
     if (ref && verb !== 'actions') return missing();
-    if (method !== 'GET' && verb !== 'disable' && operation !== 'decide' && !(local && device?.isLocal)) {
+    if (method !== 'GET' && verb !== 'disable' && operation !== 'decide' && !canManage) {
       return error(403, 'E_PERMISSION', '安装、配置、启用和卸载扩展需在本机操作');
     }
     if (method === 'POST' && pathname === '/api/extensions/install') {
       const body = await readBody(req);
       if (typeof body?.source !== 'string' || !body.source.trim()) rejectExtension('需要本机扩展路径');
-      return ok(await system.install(body.source, patch(body)));
+      // 首装必须停用。更新保留当前开关状态，启用需单独请求。
+      const options = patch(body);
+      delete options.enabled;
+      if (body.expect !== undefined) options.expect = body.expect;
+      if (body.confirm !== undefined) options.confirm = body.confirm;
+      return updated(await system.install(body.source, options));
     }
     const extension = system.get(id);
     if (!extension && verb !== 'actions') return missing();
     if (!verb) {
-      if (method === 'GET') return ok({ extension });
-      if (method === 'PATCH') return ok(await system.configure(id, patch(await readBody(req))));
+      if (method === 'GET') return ok({ extension, canManage });
+      if (method === 'PATCH') return updated(await system.configure(id, patch(await readBody(req))));
       if (method === 'DELETE') return ok(await system.uninstall(id));
     }
-    if (method === 'POST' && verb === 'enable') return ok(await system.enable(id));
-    if (method === 'POST' && verb === 'disable') return ok(await system.disable(id));
+    if (method === 'POST' && verb === 'enable') return updated(await system.enable(id));
+    if (method === 'POST' && verb === 'disable') return updated(await system.disable(id));
     if (verb !== 'actions') return missing();
     const ledger = system.ledger(id);
     if (!ledger) return missing();
@@ -71,6 +78,10 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
   } catch (err) {
     if (res.headersSent) { res.destroy(); return; }
     if (['INVALID_JSON', 'BODY_TOO_LARGE'].includes(err.code)) throw err;
+    if (err.code === 'E_CONFIRM' && err.status === 403) {
+      return send(res, 403, { code: err.code, error: err.message, retryable: false,
+        manifest: err.manifest, fingerprint: err.fingerprint });
+    }
     if ([400,403,404,409,429].includes(err.status)) return error(err.status, err.code, err.message);
     return error(500, 'E_INTERNAL', '扩展操作失败，请检查扩展状态');
   }
