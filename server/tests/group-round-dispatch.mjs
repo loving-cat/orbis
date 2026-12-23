@@ -183,7 +183,8 @@ test('★ 打断保留正文：另外两条路径（abortReplace / 收尾 catch�
 });
 
 test('★ 旁路 Talk：上游 AbortError 必须标 error（不能当用户取消整条藏掉）', () => {
-  const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'duplex-lane.js');
+  // 旁路执行已整体搬到 runner/talk-lane.js（纯搬迁），守门跟着搬。
+  const file = path.join(import.meta.dirname, '..', 'src', 'runner', 'talk-lane.js');
   const text = fs.readFileSync(file, 'utf8');
   // cancelled 只能来自"真的被打断"
   assert.equal(
