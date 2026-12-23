@@ -91,7 +91,7 @@ const EXACT = new Set([
   'LOCALAPPDATA',
   'HOMEDRIVE',
   'HOMEPATH',
-  'PI_CODING_AGENT_DIR',
+  'PI_CODING_AGENT_DIR', 'PI_BASH_COMMAND', // 后者：pi SDK 在 Windows 上用它把命令交给 Git Bash，执行前就清掉
   // ★ SSH_AUTH_SOCK 已移出白名单：它是通往用户 ssh-agent 的 socket，
   //   子进程拿到就能用用户的密钥签名。任何子进程都不该有它。
   'NODE_EXTRA_CA_CERTS',

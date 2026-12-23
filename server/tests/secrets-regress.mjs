@@ -93,6 +93,21 @@ function tamper(value) {
   return parts.join(':');
 }
 
+// 测试里的 bash 工具都是替身，所以 pi SDK 1.10 改用环境变量传命令时没人发现：
+// 命令被白名单删掉，Windows 上每条命令都以 127 退出。这里用真的工具跑。
+await test('★ 装上环境白名单后，pi 自带的 bash 工具照常执行命令，命令里看不到服务端密钥', async () => {
+  const { createBashTool } = await import('@earendil-works/pi-coding-agent');
+  process.env.ORBIS_SEARCH_KEY = 'leak-me';
+  try {
+    const session = { getSessionId: () => 's', getSessionFile: () => null };
+    const out = await createBashTool(root).execute('t', { command: 'echo "ok-$((1+1))-[$ORBIS_SEARCH_KEY]-[$PI_BASH_COMMAND]"' },
+      undefined, undefined, { sessionManager: session });
+    assert.match(out.content[0].text, /^ok-2-\[\]-\[\]/);
+  } finally {
+    delete process.env.ORBIS_SEARCH_KEY;
+  }
+});
+
 await test('新写入的模型 key 落盘是密文，内存仍是明文', () => {
   const groups = new ModelGroupStore();
   const saved = groups.upsert({
