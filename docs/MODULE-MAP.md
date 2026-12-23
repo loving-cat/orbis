@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（352 个文件）
+### 服务端 `server/src`（354 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -82,6 +82,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/exec-mode.js` | 执行模式（规格 §8）的**运行时归属**：这个会话现在实际处于哪种模式 |
 | `server/src/extension-sdk/bootstrap.js` | 扩展启动垫片 |
 | `server/src/extension-sdk/index.js` | 开发者入口 |
+| `server/src/extensions/action-card.js` | 把已持久化的动作投影到一条兼容旧 App 的系统消息 |
 | `server/src/extensions/action-contract.js` | 对外动作的输入、回执与时序 |
 | `server/src/extensions/action-invoke.js` | 扩展调用前检查密钥，调用后只接受约定的回执，超时或异常交由台账核对 |
 | `server/src/extensions/action-io.js` | 队列的大文件通路和磁盘索引 |
@@ -99,6 +100,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/extensions/settings.js` | 扩展配置与实际路径权限 |
 | `server/src/extensions/snapshot-maintenance.js` | 按日清理强制结束留下的临时目录，以及未运行扩展的过期动作副本 |
 | `server/src/extensions/tool-bindings.js` | 已分配扩展到会话工具的适配 |
+| `server/src/extensions/waiting.js` | 等待清单是动作台账的内存投影 |
 | `server/src/extract-pool.js` | 附件解析线程池（SPEC-PERF-V1 §6.2） |
 | `server/src/extract-worker.js` | 附件解析 worker（SPEC-PERF-V1 §6.2） |
 | `server/src/extract.js` | 文件正文提取：把 PDF / Excel / Word / HTML / CSV / MD ... 变成模型能读的文本 |

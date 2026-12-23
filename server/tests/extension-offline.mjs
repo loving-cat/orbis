@@ -147,6 +147,8 @@ await test('没在运行时查看不改记录，停用前没核对完的仍会�
   const before = fs.readFileSync(file);
   try {
     assert.equal(JSON.parse(before).item.manual, false);
+    const waitingRows = await runtime.waiting();
+    assert.ok(waitingRows.some(row => row.id === uncertain), '详情已要求人工核对，等待清单也必须包含它');
     const records = runtime.ledger(id);
     for (const view of [records.get(uncertain), (await records.listAsync()).find(item => item.id === uncertain)]) {
       assert.deepEqual([view.status, view.manual, view.stale], ['unknown', true, undefined], '没人能核对时，先请用户判断');
@@ -158,7 +160,7 @@ await test('没在运行时查看不改记录，停用前没核对完的仍会�
 });
 
 /** 真扩展进程。数据目录里有 lost 时平台断线，执行拿不到回执。没有 check，结果不明只能问用户。 */
-async function live() {
+async function live({ checking = false } = {}) {
   const root = fs.mkdtempSync(path.join(dir, 'live-'));
   const dataDir = path.join(root, 'data'), workspace = path.join(root, 'work'), source = path.join(root, 'src');
   const id = 'media';
@@ -178,7 +180,7 @@ async function live() {
         if (fs.existsSync(path.join(dir, 'lost'))) throw Error('平台断线');
         fs.appendFileSync(path.join(dir, 'sent'), item.key + ' ');
         return { status: 'done' };
-      } } },
+      }${checking ? ", async check() { return { status: 'unknown' }; }" : ''} } },
     });
   `);
   const store = { dataDir, desktopSettings: () => ({ allowLocalApproval: false }), getRoom: () => null };
@@ -230,5 +232,26 @@ await test('停用时批准后又换了账号，启用后退回待批准，不�
     await runtime.enable(id);
     await f.until(waiting, 'pending');
     assert.deepEqual(f.sent(), []);
+  } finally { await runtime.close(); }
+});
+
+await test('停用期间把自动核对中的动作交给用户，恢复后自动核对不再列为待办', async () => {
+  const f = await live({ checking: true });
+  const { runtime, id } = f;
+  try {
+    await runtime.start();
+    f.offline(true);
+    const ref = f.submit('checking');
+    const ledger = runtime.ledger(id);
+    await ledger.decideAsync(ref, 'approve', phone);
+    await ledger.tick();
+    assert.equal(ledger.get(ref).status, 'unknown');
+    assert.equal(ledger.get(ref).manual, false);
+    assert.deepEqual(await runtime.waiting(), []);
+    await runtime.disable(id);
+    assert.deepEqual((await runtime.waiting()).map(r => r.id), [ref]);
+    await runtime.enable(id);
+    assert.deepEqual(await runtime.waiting(), []);
+    assert.equal(runtime.ledger(id).get(ref).manual, false);
   } finally { await runtime.close(); }
 });

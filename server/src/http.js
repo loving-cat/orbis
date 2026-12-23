@@ -59,6 +59,7 @@ import {
 import { bus as defaultBus } from './bus.js';
 import { createConnections } from './connections.js';
 import { extensionRoutes } from './extensions/routes.js';
+import { pendingState } from './extensions/waiting.js';
 import { readBody } from './http-body.js';
 import { createTaskRunRoutes } from './task-routes.js';
 import { createRequestResultService, createTerminalPublisher } from './tasks/task-request-result.js';
@@ -666,6 +667,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
 
       if (pathname === '/api/state' && req.method === 'GET') {
         return send(res, 200, {
+          ...await pendingState(store, runner.extensions),
           serverName: config.serverName,
           server: serverInfo(runner),
           device,
@@ -685,15 +687,6 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           decision: publicDecision(store.decision()),
           // 最近被命令策略拦下的执行（新的在前），界面用来做审计提示
           denials: store.listDenials({ limit: 20 }),
-          // 待审批的权威 id 清单：App 的角标要算上「从没打开过的房间」，
-          // 只靠本地消息扫描会漏（那些房间的消息根本没加载）。
-          pendingApprovalIds: store
-            .listApprovals({ status: 'pending', limit: 200 })
-            .map((a) => a.id),
-          // 真正还在等用户点的确认（已批准未消费、已过期、已拒绝都不算）。
-          // 和 pendingApprovalIds 同一个道理：角标要覆盖没打开过的房间，
-          // 本地消息扫描做不到；反过来历史卡片又需要服务端说“这条早结了”。
-          pendingConfirmationIds: store.pendingConfirmationIds(),
           // 任务板（房间页会按 roomId 过滤）
           tasks: store.listTasks({ limit: 200 }),
           // 定时任务（房间页按 roomId 过滤）

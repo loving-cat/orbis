@@ -124,7 +124,7 @@ export function transcriptFor(roomId, botId, limit = 30, { maxChars = 12000, sto
   const fresh = list
     .slice(start)
     .filter((m) => (m.authorId !== botId || m.meta?.viaFallback === true)
-      && m.status === 'done' && (m.text ?? '').trim())
+      && !m.meta?.extensionActionId && m.status === 'done' && (m.text ?? '').trim())
     .map((m) => (m.authorId === botId && m.meta?.viaFallback === true
       ? { ...m, selfFallback: true }
       : m));

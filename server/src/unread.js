@@ -10,7 +10,7 @@
  *
  * ## 什么算未读
  *
- * 只认**已经说完的 Bot 消息**：用户自己的话、系统提示、还在 streaming、
+ * 认已经说完的 Bot 消息和明确等用户处理的系统卡片。用户自己的话、普通提示、还在 streaming、
  * 被中断的空壳、以及只回了 `[PASS]` 的静默轮都不算。
  */
 
@@ -66,8 +66,9 @@ export function isGroupInternalReply({
  * @returns {boolean}
  */
 export function isCountableUnreadMessage(msg) {
-  if (!msg || msg.authorType !== 'bot') return false;
-  if (msg.status !== 'done') return false;
+  if (msg?.status !== 'done') return false;
+  if (msg.authorType === 'system') return msg.meta?.needsUser === true;
+  if (msg.authorType !== 'bot') return false;
   // 团队群镜像到成员私聊的「进展回执」（meta.progress）不算未读：
   // 那是过程播报，不是给用户的消息 —— 计入只会让每个成员私聊都挂着红点。
   if (msg.meta?.progress === true) return false;

@@ -8,27 +8,10 @@ import { createExtensionHost } from './host.js';
 import { createExtensionApi, extensionCaller } from './api.js';
 import { createExtensionTools } from './tool-bindings.js';
 import { createActionLedger } from './action-ledger.js';
-
-const STATUS = Object.freeze({
-  pending: '待批准', denied: '已拒绝', approved: '已批准，等待执行', executing: '执行中',
-  done: '已完成', failed: '执行失败', unknown: '结果不明，等待核对', cancelled: '已取消', expired: '已过期',
-});
+import { createActionWaiting } from './waiting.js';
 
 function unavailable(message) {
   throw Object.assign(Error(message), { code: 'E_STATE', status: 409 });
-}
-
-/** 聊天仍用兼容旧版的文字消息。卡片只带定位字段，正文与附件通过鉴权后的详情接口读取。 */
-function actionMessage(store, action) {
-  const { id, extensionId, roomId, status, summary, message } = action;
-  if (!roomId || !store.getRoom(roomId)) return;
-  const key = 'ext_' + id;
-  const current = store.getMessage(roomId, key);
-  const text = ['扩展动作 · ' + (STATUS[status] || '等待确认'), String(summary || '').slice(0, 250),
-    String(message || '').slice(0, 300)].filter(Boolean).join('\n');
-  const meta = { extensionActionId: id, extensionId, status };
-  if (current) store.updateMessage(roomId, key, { text, meta });
-  else if (status === 'pending') store.appendMessage({ id: key, roomId, authorType: 'system', text, meta });
 }
 
 export function createExtensionRuntime({ store, runner, taskHost, currentProxy, version, secretsKey, clock = Date.now }) {
@@ -52,11 +35,18 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     logs.set(id, lines);
   };
 
+  const waiting = createActionWaiting({
+    store, clock, manifestOf: id => registry.get(id)?.manifest,
+    checkExpiry: row => ledger(row.extensionId).get(row.id),
+    offline: id => {
+      const item = registry.get(id);
+      return !item?.enabled || Boolean(item.error) || host.get(id).status === 'error';
+    },
+  });
   function actionChanged(action) {
     const { id, status, extensionId, corrupt, stale } = action;
     if (closing) return;
-    if (!corrupt) actionMessage(store, action); // 损坏的记录里没有会话，找不到原来的卡片。
-    store.bus?.emit('event', { t: 'extension.action', extensionId, id, status });
+    waiting.update(action);
     if (!corrupt && !stale) void host.event(extensionId, { type: 'action.changed', id, status });
   }
 
@@ -141,6 +131,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     onState(id, state) {
       if (state.status === 'running') activate(id);
       else if (state.status !== 'starting') suspend(id);
+      if (state.status === 'error' || state.status === 'running') waiting.refresh(id);
       notify(id, state.status);
     },
   });
@@ -167,7 +158,8 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
         activate(id);
       }
       if (!cfg?.enabled) { ready.delete(id); suspend(id); }
-      if (!cfg) logs.delete(id);
+      if (!cfg) { logs.delete(id); waiting.removed(id); }
+      waiting.refresh(id);
       notify(id, host.get(id).status);
     },
   });
@@ -206,10 +198,10 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   }
 
   return {
-    bind: tools.bind, ledger, get, canUse,
+    bind: tools.bind, ledger, get, canUse, waiting: waiting.list,
     list: () => registry.list().map(item => get(item.id)),
     async start() {
-      const result = await registry.startAll();
+      const [result] = await Promise.all([registry.startAll(), waiting.ready()]);
       if (!closing) stopMaintenance ??= maintainStorage(dataDir, id => host.get(id).status === 'running', clock);
       return result;
     },
@@ -219,6 +211,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     async close() {
       if (closing) return;
       closing = true;
+      waiting.close();
       stopMaintenance?.();
       for (const id of new Set([...entries.keys(), ...listeners.keys()])) suspend(id);
       await Promise.allSettled([host.dispose(), api.close(), registry.close()]);
