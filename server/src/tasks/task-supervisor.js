@@ -875,29 +875,29 @@ export function createTaskSupervisor({
 
   /**
    * 不可恢复的失败：立即停下，不再走自主重试 / 交回空转。
-   *
-   * 记 `nonRetriableBlock`（供父任务与面板判定），清掉 `retryAt` /
-   * `recoverableBlock` / `nextAction`，并把原因写进 `blockedReason`：
-   * 用户要看得出「已经停止自动重试」，而不是以为系统还在努力。
+   * 记 `nonRetriableBlock`（供父任务与面板判定），并把原因写进 `blockedReason`，用户要看得出「已经停止自动重试」。
+   * ★ 用户叫停也会让执行以「中止」收场，那不是失败，不能盖成受阻。用户可能马上又说了「继续」，所以收完再叫醒一次。
    */
-  async function stopForNonRetriable(taskRunId, fatal, detail = '') {
-    const at = clock();
+  async function stopForNonRetriable({ id: taskRunId }, fatal, raw, detail = '') {
+    const cur = read(taskRunId);
+    const calledOff = raw?.stoppedByUser === true
+      || Boolean(cur) && (PAUSED.has(cur.state) || cur.state === STATE.cancelled || ancestorBlocked(cur).blocked);
+    if (fatal.kind === 'aborted' && calledOff) {
+      await patch(taskRunId, { nextAction: null });
+      notifyAfterAdvance(taskRunId);
+      return { status: 'cancelled', why: '执行期间被取消/暂停' };
+    }
     await patch(taskRunId, {
       nextAction: null, retryAt: null, recoverableBlock: null,
-      nonRetriableBlock: { kind: fatal.kind, why: fatal.why, at },
+      nonRetriableBlock: { kind: fatal.kind, why: fatal.why, at: clock() },
     });
-    const why = '不可恢复的失败（' + fatal.kind + '）：' + fatal.why
-      + '。已立即停止自动重试，不会反复空转'
+    const why = '不可恢复的失败（' + fatal.kind + '）：' + fatal.why + '。已立即停止自动重试，不会反复空转'
       + (detail ? '；原始说明：' + String(detail).slice(0, 120) : '');
     await block(taskRunId, why);
     // ★ 归约后任务通常已经是 blocked，`block()` 见到 blocked 会提前返回 ——
     //   这里直接把「为什么停」写进 flags，否则用户看到的还是上游那句原始报错。
     const now = read(taskRunId);
-    if (now) {
-      await patch(taskRunId, {
-        flags: { ...(now.flags ?? {}), blockedAt: clock(), blockedReason: why },
-      });
-    }
+    if (now) await patch(taskRunId, { flags: { ...(now.flags ?? {}), blockedAt: clock(), blockedReason: why } });
     log('不可恢复，立即停下：', taskRunId, fatal.kind);
     return { status: 'blocked', why: 'non_retriable_' + fatal.kind, kind: fatal.kind };
   }
@@ -1869,7 +1869,7 @@ export function createTaskSupervisor({
         approvalRejected: rawResult?.approvalRejected === true,
       });
       if (fatal) {
-        return stopForNonRetriable(taskRun.id, fatal, String(rawResult?.error ?? rawResult?.text ?? ''));
+        return stopForNonRetriable(taskRun, fatal, rawResult, String(rawResult?.error ?? rawResult?.text ?? ''));
       }
       if (decision.retry && (taskRun.retry?.count ?? 0) < MAX_TRANSIENT_ATTEMPTS) {
         const dueAt = clock() + (decision.delayMs ?? 30_000);
@@ -2038,7 +2038,7 @@ export function createTaskSupervisor({
       nonRetriable: out.raw?.nonRetriable === true || out.nonRetriable === true,
       approvalRejected: out.raw?.approvalRejected === true || out.approvalRejected === true,
     });
-    if (fatal) return stopForNonRetriable(id, fatal, cause);
+    if (fatal) return stopForNonRetriable(taskRun, fatal, out.raw, cause);
     if (decision.retry && (taskRun.retry?.count ?? 0) < MAX_TRANSIENT_ATTEMPTS) {
       const dueAt = clock() + (decision.delayMs ?? 30_000);
       await patch(id, {

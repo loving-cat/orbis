@@ -22,6 +22,7 @@ import {
 } from '../decision-router.js';
 import { cancelGroupRetries } from './group-retry.js';
 import { baseBotIdOfKey } from './session-lanes.js';
+import { settleStoppedBubbles } from './stream-bubbles.js';
 
 /**
  * 波次复盘：成员都交回这一波结果后，负责人还能不能再被叫一轮去派下一波。
@@ -371,33 +372,9 @@ export function interruptRoundForUser(runner, roomId) {
     } catch {}
   }
 
-  if (botIds.length) {
-    for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
-      if (msg.status !== 'streaming') continue;
-      if (!botIds.includes(msg.authorId)) continue;
-      const steps = (msg.steps ?? []).map((s) =>
-        s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-      );
-      // ★ 已经吐出来的正文不许跟着气泡一起消失（真机：用户插话后整条回复当场不见）。
-      //   从会话拿 liveDraft：pushDelta 有 80ms 节流，最后几个字可能还没落库。
-      // ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的 liveDraft（缺 liveMsgId 且仅一条会话时才兜底兼容旧单测）。
-      const botLanes = [...runner.sessions].filter(([key]) =>
-        key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
-      const lane = botLanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
-        ?? (botLanes.length === 1 && !botLanes[0][1]?.liveMsgId ? botLanes[0][1] : null);
-      const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
-      const savedText = String(draft || msg.text || '').trim();
-      // ★ doneAt 必须回填成这条气泡自己的 createdAt：
-      //   默认 doneAt=now() 会让「开跑很早、被打断时已是 now」的保留气泡看起来是
-      //   刚说完的 → 用户在别的设备上看到红点，点进去却没有新内容（假未读）。
-      //   用 createdAt 保证它的完成时刻不晚于用户刚发的插话消息。
-      runner.store.updateMessage(roomId, msg.id, savedText
-        ? { text: savedText, status: 'done', error: null, steps, doneAt: msg.createdAt, meta: { ...(msg.meta ?? {}), interrupted: true } }
-        : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
-    }
-    for (const id of botIds) {
-      runner.bus.emit('event', { t: 'typing', roomId, botId: id, active: false });
-    }
+  settleStoppedBubbles(runner, roomId, botIds);
+  for (const id of botIds) {
+    runner.bus.emit('event', { t: 'typing', roomId, botId: id, active: false });
   }
 
   if (n) log(`已打断 ${n} 个正在跑的会话（用户插话，旧轮作废）`);

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（356 个文件）
+### 服务端 `server/src`（358 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -242,6 +242,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/session-injection.js` | T2.3 注入点的归一化（纯逻辑，不读盘、不建实例） |
 | `server/src/runner/session-keys.js` | 会话键的构造和解析集中在一个无状态模块，避免会话释放和运行器工具互相导入 |
 | `server/src/runner/session-lanes.js` | 会话泳道的释放和退订 |
+| `server/src/runner/stop-work.js` | 「停」只走这一条路：停止按钮、HTTP、WS、聊天里说「停」 |
 | `server/src/runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出的自包含部分） |
 | `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
 | `server/src/runner/talk-lane.js` | 旁路问答（Talk）：工作在跑时，另开一条只读会话回答用户，不碰工作会话 |
@@ -290,6 +291,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
 | `server/src/state-guard.js` | state.json 的读写关口：只有数据目录真的是空的，才允许新建一份空白数据 |
 | `server/src/state-recovery.js` | 启动前的关口：数据还不能用时停在这里，只说明原因，不碰任何持久化状态 |
+| `server/src/stop-intent.js` | 听懂「停」：把一句话判成 停下 / 取消 / 重来 / 换成别的，或者都不是（纯逻辑、零 IO、不读时钟） |
 | `server/src/storage-housekeeping.js` | 运行数据的**执行**层：真正删文件（路线图之外的运维需求） |
 | `server/src/storage-retention.js` | 运行数据的保留策略（**纯逻辑**，零 IO |
 | `server/src/store.js` | 内存态 + 落盘持久化 |

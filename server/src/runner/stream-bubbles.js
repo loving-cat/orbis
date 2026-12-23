@@ -15,9 +15,10 @@
  * · `applyPendingReseat`：把「换条」请求执行掉（封口旧气泡、按需新建下一个）；
  * · `finishOrSilenceTurnBubble`：结算本轮气泡（自动续段时静默删掉占位，不刷「这一段用完了」）。
  */
-import { hasVisibleBody } from '../duplex-router.js';
+import { DUPLEX_KIND, hasVisibleBody } from '../duplex-router.js';
 import { shouldSilenceContinuationBubble } from '../turn-continuation.js';
 import { mentionsPeerMember } from './turn-slicing.js';
+import { baseBotIdOfKey } from './session-keys.js';
 import { log } from '../util.js';
 
 /**
@@ -42,6 +43,34 @@ export function settleRunningSteps(steps, reason = '这一步没有返回结果�
     step.durationMs = Math.max(0, now - Number(step.startedAt ?? now));
   }
   return steps;
+}
+
+/**
+ * 工作被叫停时，把这些 Bot 正在写的气泡收好。旁路问答的气泡由旁路自己收。
+ *
+ * ★ 已经吐出来的正文不许跟着气泡一起消失（App 会把 aborted 整条藏掉）：
+ *   从会话拿 liveDraft，pushDelta 有 80ms 节流，最后几个字可能还没落库。
+ * ★ 分身并发按 liveMsgId 精确匹配，绝不借用兄弟分身的草稿（只有一条会话且没记 liveMsgId 时才兜底）。
+ * ★ doneAt 回填成这条气泡自己的 createdAt：默认的 now() 会让它看起来是刚说完的，
+ *   用户在别的设备上看到红点，点进去却没有新内容（假未读）。
+ */
+export function settleStoppedBubbles(runner, roomId, botIds) {
+  if (!botIds.length) return;
+  for (const msg of runner.store.listMessages(roomId, { limit: 200 })) {
+    if (msg.status !== 'streaming' || !botIds.includes(msg.authorId) || msg.meta?.duplex === DUPLEX_KIND.sideReply) continue;
+    const steps = (msg.steps ?? []).map((s) =>
+      s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
+    );
+    const lanes = [...runner.sessions].filter(([key]) =>
+      key.startsWith(`${roomId}:`) && baseBotIdOfKey(roomId, key) === msg.authorId);
+    const lane = lanes.find(([, e]) => e?.liveMsgId === msg.id)?.[1]
+      ?? (lanes.length === 1 && !lanes[0][1]?.liveMsgId ? lanes[0][1] : null);
+    const draft = typeof lane?.liveDraft === 'function' ? lane.liveDraft() : '';
+    const savedText = String(draft || msg.text || '').trim();
+    runner.store.updateMessage(roomId, msg.id, savedText
+      ? { text: savedText, status: 'done', error: null, steps, doneAt: msg.createdAt, meta: { ...(msg.meta ?? {}), interrupted: true } }
+      : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
+  }
 }
 
 /**

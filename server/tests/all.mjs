@@ -222,6 +222,8 @@ const TESTS = [
   'duplex-router',
   'live-work-snapshot',
   'full-duplex',
+  'stop-intent',
+  'stop-work',
   'group-amend',
   'group-amend-routing',
   'dm-blackhole',

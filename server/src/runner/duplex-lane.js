@@ -24,8 +24,9 @@ import {
   formatGroupWorkSnapshotPrompt,
 } from '../live-work-snapshot.js';
 import { hydrate, sessionKey, sleep } from './runner-utils.js';
+import { controlIdleTasks, stopByMessage } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
-import { abortTalkFor, runTalkTurn } from './talk-lane.js';
+import { runTalkTurn } from './talk-lane.js';
 
 // 旁路问答已搬到 talk-lane：这里原样转出，外层与既有测试的导入路径不变。
 export {
@@ -243,6 +244,18 @@ export async function sendUserMessage(
     runner, room, roomId, botId, text, files, flushMerge, request, groupScope, issue: issuePrivateLogin,
   }));
   const clean = text.trim();
+  // 叫停、继续只有这一个出口；停完要做别的，就按这句话重新开始一轮
+  const control = {
+    room, bot, clean, attachments: files, scope: request?.scope ?? groupScope ?? null,
+    restart: (userMessage) => (room.kind === 'group'
+      ? runner.dispatchGroupRound(roomId, clean, files).catch((err) => log('runRound 异常：', err?.stack || err))
+      : void replaceDmWorkTurn(runner, {
+          roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
+        })),
+  };
+  const idle = runner.fullDuplexEnabled && (duplexMode === 'auto' || duplexMode === DUPLEX_KIND.abortReplace)
+    ? controlIdleTasks(runner, control) : null;
+  if (idle) return idle;
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
   if (room.kind !== 'group' && runner.isBusy(roomId, botId) && !yieldDmCompactionIfActive(runner, roomId, botId)) {
     const snapshot = runner.fullDuplexEnabled ? collectLiveSnapshot(runner, roomId, botId) : null;
@@ -300,78 +313,26 @@ export async function sendUserMessage(
         return { userMessage, bot, duplex: DUPLEX_KIND.sideReply, scopeHandled: Boolean(request?.scope) };
       }
 
-      // ★ 正在退出中的旧轮不能再塞 steer：它已经 abort 了，steer 进去会跟着旧会话
-      //   一起消失（用户以为发出去了）。当成 abortReplace，等它退出后起一个干净的新轮。
-      const amendingExitingTurn = runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.amend
-        && entry?.turnController?.signal?.aborted === true;
-      if (runner.fullDuplexEnabled && (decision.kind === DUPLEX_KIND.abortReplace || amendingExitingTurn)) {
-        runner.aborting.delete(roomId);
-        const deliveryEpoch = runner.directDeliveryEpochs.get(roomId) ?? 0;
-        const liveMsgId = entry?.liveMsgId;
-        const activeTaskRunId = entry?.managedContext?.taskRunId ?? null;
-        if (liveMsgId) {
-          const cur = runner.store.getMessage(roomId, liveMsgId);
-          if (cur?.status === 'streaming') {
-            const steps = (cur.steps ?? []).map((s) =>
-              s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-            );
-            // ★ 已吐出的正文不跟着气泡一起消失：从 liveDraft 取最完整的一份
-            //   （pushDelta 有 80ms 节流，最后几个字可能还没落库）。
-            const draft = typeof entry?.liveDraft === 'function' ? entry.liveDraft() : '';
-            const savedText = String(draft || cur.text || '').trim();
-            runner.store.updateMessage(roomId, liveMsgId, savedText
-              ? { text: savedText, status: 'done', error: null, steps, meta: { ...(cur.meta ?? {}), interrupted: true } }
-              : { status: 'aborted', error: '已按你的要求终止', steps }, { silent: false });
-          }
-        }
-        entry?.turnController?.abort(Object.assign(new Error('已按你的要求终止'), { name: 'AbortError' }));
-        entry?.session?.abort?.().catch(() => {});
-        abortTalkFor(runner, roomId, botId);
-        if (activeTaskRunId) {
-          if (typeof runner.taskRuntime?.onCancel === 'function') {
-            await runner.taskRuntime.onCancel({
-              taskRunId: activeTaskRunId,
-              reason: '用户发新指令，终止并替换原任务',
-            }).catch(() => {});
-          } else {
-            runner.abortManagedTask?.(activeTaskRunId);
-          }
-        }
+      const duringMsgId = snapshot?.workMsgId ?? entry?.liveMsgId ?? null;
+      if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
+        return stopByMessage(runner, { ...control, decision, duringMsgId });
+      }
 
+      // ★ 正在退出中的旧轮不能再塞 steer：它已经 abort 了，steer 进去会跟着旧会话
+      //   一起消失（用户以为发出去了）。等它退出后，用这句话起一个干净的新轮。
+      if (runner.fullDuplexEnabled && entry?.turnController?.signal?.aborted) {
+        runner.aborting.delete(roomId);
         const userMessage = runner.store.appendMessage({
-          roomId,
-          authorType: 'user',
-          authorName: '我',
-          text: clean,
-          status: 'done',
-          meta: {
-            duplex: DUPLEX_KIND.abortReplace,
-            decidedBy: decision.decidedBy,
-            ...(request ? { requestId: request.scope.requestId } : {}),
-          },
-          attachments: hydrate(files),
+          roomId, authorType: 'user', authorName: '我', text: clean, status: 'done', attachments: hydrate(files),
+          meta: { duplex: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, ...(request ? { requestId: request.scope.requestId } : {}) },
         });
         runner.store.answerPendingAsk(roomId, clean);
         runner.bus.emit('event', {
-          t: 'duplex.routed',
-          roomId,
-          messageId: userMessage.id,
-          requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.abortReplace,
-          decidedBy: decision.decidedBy,
-          duringMsgId: snapshot?.workMsgId ?? liveMsgId ?? null,
+          t: 'duplex.routed', roomId, messageId: userMessage.id, requestId: request?.scope?.requestId ?? null,
+          kind: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, duringMsgId,
         });
-        void replaceDmWorkTurn(runner, {
-          roomId,
-          botId,
-          clean,
-          files,
-          userMessage,
-          request,
-          mode,
-          deliveryEpoch,
-        });
-        return { userMessage, bot, duplex: DUPLEX_KIND.abortReplace, scopeHandled: Boolean(request?.scope) };
+        control.restart(userMessage);
+        return { userMessage, bot, duplex: DUPLEX_KIND.amend, scopeHandled: Boolean(request?.scope) };
       }
 
       if (request && runner.taskIntakeEnabled && !runner.fullDuplexEnabled) {
@@ -480,6 +441,9 @@ export async function sendUserMessage(
       roomKind: 'group',
       workSnapshot: groupSnap.members[0] ?? null,
     });
+    if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
+      return stopByMessage(runner, { ...control, decision, duringMsgId: groupSnap.members[0]?.workMsgId ?? null });
+    }
     if (isGroupAmend(decision, clean)) {
       return deliverGroupAmend(runner, {
         room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
@@ -545,9 +509,7 @@ export async function sendUserMessage(
       log('runRound 异常：', err?.stack || err),
     );
   } else {
-    const idle = !runner.isBusy(roomId, botId);
-
-    if (idle && !files.length && !flushMerge) {
+    if (!runner.isBusy(roomId, botId) && !files.length && !flushMerge) {
       runner.mergeQueue.push(roomId, clean);
       return { userMessage, bot, group: false, merging: true };
     }

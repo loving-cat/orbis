@@ -34,7 +34,6 @@ import { RunStats } from './run-stats.js';
 import { log } from './util.js';
 import { readContext } from './context-budget.js';
 import { disposeAll, disposeMatching, evictIdle } from './session-pool.js';
-import { DUPLEX_KIND } from './duplex-router.js';
 import { modelLabel, resolveModel, syncModelGroups } from './model-registry.js';
 import { modelChangeAffectsSession } from './model-dispatch.js';
 import { availableThinkingLevels } from './model-thinking.js';
@@ -52,7 +51,8 @@ import { createBuildInput } from './prompt-input.js';
 import { departmentOf } from './group-prompt.js';
 import { intakeEnabled } from './coordination/intake-tool.js';
 import { sessionKey } from './runner/runner-utils.js';
-import { sessionLaneKey, baseBotIdOfKey } from './runner/session-lanes.js';
+import { sessionLaneKey } from './runner/session-lanes.js';
+import { abortByUser } from './runner/stop-work.js';
 import {
   MEMORY_WINDOW, TARGET_RECENT_TOKENS, COMPACT_PROMPT,
   planCompaction, maybeAutoSummarize, summarizeMemory, compactIfNeeded,
@@ -65,13 +65,12 @@ import {
   notePolicyBlocked, collectReport,
 } from './runner/task-bridge.js';
 import {
-  consumeSideContext, restoreSideContext, abortTalkInRoom, deliverMerged, sendUserMessage,
+  consumeSideContext, restoreSideContext, deliverMerged, sendUserMessage,
 } from './runner/duplex-lane.js';
-import { roundEpoch, dispatchGroupRound, executeGroupRound, cancelGroupRetries, cancelAllGroupRetries } from './runner/group-orchestrator.js';
+import { dispatchGroupRound, executeGroupRound, cancelAllGroupRetries } from './runner/group-orchestrator.js';
 import {
   dispatchLockedGroupRound,
   resumeApprovalInRunner,
-  clearPendingGroupDispatches,
 } from './runner/group-dispatch.js';
 import { executeTurn } from './runner/turn-executor.js';
 import { cancelPrivateLogin, resumePrivateLogin } from './private-login.js';
@@ -714,62 +713,9 @@ export class PiRunner {
     return { ok: true, messageId: msg.id };
   }
 
-  async abort(roomId, { scope = 'all' } = {}) {
-    const cleanScope = scope === 'work' || scope === 'talk' ? scope : 'all';
-    if (cleanScope !== 'talk') {
-      cancelPrivateLogin(this.store, roomId);
-      this.directDeliveryEpochs.set(roomId, (this.directDeliveryEpochs.get(roomId) ?? 0) + 1);
-      this.roundQueue.delete(roomId);
-      clearPendingGroupDispatches(this, roomId);
-      cancelGroupRetries(this, roomId, '用户终止了这一轮');
-      this.mergeQueue.drop(roomId);
-      if (cleanScope === 'all') {
-        this.aborting.add(roomId);
-      } else {
-        this.roundEpochs.set(roomId, roundEpoch(this, roomId) + 1);
-      }
-    }
-
-    let aborted = false;
-    const live = [];
-    if (cleanScope !== 'talk') {
-      for (const [key, entry] of this.sessions) {
-        if (key.startsWith(`${roomId}:`) && entry.session && entry.busy) {
-          live.push({ key, entry });
-          entry.turnController?.abort();
-          entry.session.abort().catch(() => {});
-          aborted = true;
-        }
-      }
-      const botIds = live.map((x) => baseBotIdOfKey(roomId, x.key));
-      for (const msg of this.store.listMessages(roomId, { limit: 200 })) {
-        if (msg.status !== 'streaming') continue;
-        if (!botIds.includes(msg.authorId)) continue;
-        if (cleanScope === 'work' && msg.meta?.duplex === DUPLEX_KIND.sideReply) continue;
-        this.store.updateMessage(
-          roomId,
-          msg.id,
-          {
-            status: 'aborted',
-            error: '已按你的要求终止',
-            steps: (msg.steps ?? []).map((s) =>
-              s?.status === 'running' ? { ...s, status: 'error', error: '已终止' } : s,
-            ),
-          },
-          { silent: false },
-        );
-      }
-      for (const id of botIds) {
-        this.bus.emit('event', { t: 'typing', roomId, botId: id, active: false, lane: 'work' });
-      }
-    }
-
-    if (cleanScope !== 'work') {
-      if (abortTalkInRoom(this, roomId)) aborted = true;
-    }
-
-    log(`⏹ 收到终止（${cleanScope}）：${roomId}（停了 ${live.length} 个后台会话）`);
-    return { aborted };
+  /** 停止按钮 / HTTP / WS / SDK。聊天里说「停」走同一条路，见 runner/stop-work.js */
+  abort(roomId, { scope = 'all' } = {}) {
+    return abortByUser(this, roomId, { scope });
   }
 
   // ---------------------------------------------------------------- 会话回收与清理

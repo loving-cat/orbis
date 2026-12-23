@@ -15,6 +15,8 @@
  *      `abort_replace`，宁可旁路先答一句或温和追加，也绝不误掐长耗时任务。
  */
 
+import { mentionsStop, STOP_ACT, stopDirective } from './stop-intent.js';
+
 export const DUPLEX_KIND = Object.freeze({
   sideReply: 'side_reply',
   amend: 'amend',
@@ -22,12 +24,6 @@ export const DUPLEX_KIND = Object.freeze({
 });
 
 const VALID_KINDS = new Set(Object.values(DUPLEX_KIND));
-
-const NEGATED_STOP_RE =
-  /(?:别|不要|先别|不用|不必|莫|没让你|不是让你)\s*(?:停|取消|中断|重来|放弃)|停不下来|不停/i;
-
-const STOP_PHRASE_RE =
-  /^(?:停|停下|停一下|停下来|停止|停止吧|快停|先停下|全停|全部停止|算了|算了吧|取消|全部取消|别跑了|别做了|别干了|不用做了|不用干了|重来|重写|全部重来|全停重来|停下重来|重新开始|换个方案|stop|stop all|stop now|cancel|cancel all|abort|abort all)[!！。.~～\s]*$/i;
 
 const MODIFY_ACTION_RE =
   /(?:顺便|另外|再帮我|还要(?!多久)|记得|务必|改成|换成|加上|删掉|去掉|别动|不要动|别改|不要改|重写|重做|新建|修改)/;
@@ -103,6 +99,9 @@ export function classifyBusyInputSync({
       decidedBy: 'explicit',
       confidence: 1,
       reason: 'explicit_mode',
+      // 明确选了「停下并替换」：话里没说停也算，原来那件不要了，改做这句话说的
+      ...(modeClean === DUPLEX_KIND.abortReplace
+        ? stopDirective(text) ?? { act: STOP_ACT.replace, cancel: true, rest: String(text ?? '').trim() } : {}),
     };
   }
 
@@ -117,6 +116,20 @@ export function classifyBusyInputSync({
   }
 
   const clean = String(text ?? '').trim();
+  // 停 / 取消 / 重来 / 换成别的：怎么算叫停见 stop-intent.js。act 决定停完还做不做事
+  const stop = stopDirective(clean);
+  if (stop) {
+    return {
+      kind: DUPLEX_KIND.abortReplace,
+      decidedBy: 'rules',
+      confidence: 0.96,
+      reason: 'stop_phrase',
+      ...stop,
+      // 「先停一下，看这个」还带了文件：停完要看，不能只停
+      ...(hasAttachments && stop.act === STOP_ACT.stop && stop.rest ? { act: STOP_ACT.replace } : {}),
+    };
+  }
+
   if (hasAttachments) {
     return {
       kind: null,
@@ -132,16 +145,6 @@ export function classifyBusyInputSync({
       decidedBy: 'rules',
       confidence: 0.85,
       reason: 'empty_text',
-    };
-  }
-
-  // 先排除「别停」「不要取消」等否定句，再判明确短停止指令
-  if (clean.length <= 40 && !NEGATED_STOP_RE.test(clean) && STOP_PHRASE_RE.test(clean)) {
-    return {
-      kind: DUPLEX_KIND.abortReplace,
-      decidedBy: 'rules',
-      confidence: 0.96,
-      reason: 'stop_phrase',
     };
   }
 
@@ -278,12 +281,16 @@ export async function routeBusyInput(input = {}, { askJev = null, minConfidence 
       const confidence = Number(
         jev?.confidence ?? jev?.confidences?.intent ?? 0,
       );
-      if (jev?.ok !== false && VALID_KINDS.has(kind) && confidence >= minConfidence) {
+      // 判定器说要停，话里却没提停：不采信（误停一个跑了半小时的任务最贵）
+      const trusted = kind !== DUPLEX_KIND.abortReplace || mentionsStop(input.text);
+      if (jev?.ok !== false && VALID_KINDS.has(kind) && confidence >= minConfidence && trusted) {
         return {
           kind,
           decidedBy: 'jev',
           confidence,
           reason: String(jev?.reason || 'jev_classified'),
+          // 停得不够明确，原来那件先放着（还能继续），再按这句话开始
+          ...(kind === DUPLEX_KIND.abortReplace ? { act: STOP_ACT.replace, cancel: false } : {}),
         };
       }
     } catch {

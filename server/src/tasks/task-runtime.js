@@ -203,6 +203,7 @@ export function createTaskRuntime({
   const runOne = async ({ taskRun, attemptId, botId, revision, prompt, phase, cloneId = null, workDir = null }) => {
     if (isClosed()) return { ok: false, stop: 'cancelled' };
     const route = routeOf(taskRun);
+    runner.aborting?.delete(route.roomId); // 终止标记是停给上一件的：不清掉，接着跑的这件也会被当成已终止
     const managedContext = { taskRunId: taskRun.id, revision, attemptId, botId };
     // ★ 本次难度分档（与分身天然合一：同一条 #clone_<id> 内存会话里执行）
     const tierPlan = planTierModel({ taskRun, botId });
@@ -210,7 +211,7 @@ export function createTaskRuntime({
     const dispatch = {
       tier: tierPlan.tier, modelOverride, cloned: Boolean(cloneId), cloneId: cloneId ?? null, why: tierPlan.why,
     };
-    const withDispatch = (result) => ({ ...result, dispatch });
+    const withDispatch = (result) => ({ ...result, dispatch, stoppedByUser: runner.stoppedAttempts?.delete(attemptId) === true });
     // DM 真实受管执行：复用 run() 的租约/报告/产物/用量；group 保留 runRound
     const roomKind = route.kind ?? taskRun.owner?.roomKind ?? 'group';
     if (roomKind === 'dm') {
@@ -239,8 +240,7 @@ export function createTaskRuntime({
       ...(modelOverride ? { modelOverride } : {}),
     });
     const result = withDispatch(raw ?? {});
-    // 负责人的这一轮：把他 @ 的人落成持久子任务。
-    // 成员轮次不解析（否则会裂变），只看 phase。
+    // 负责人的这一轮：把他 @ 的人落成持久子任务。成员轮次不解析（否则会裂变），只看 phase。
     if (!isClosed() && phase === 'lead' && taskRun && !taskRun.parentTaskId) {
       try {
         const dispatch = await dispatchByMentions({ taskRun, text: String(result?.text ?? '') });
