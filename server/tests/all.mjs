@@ -82,6 +82,7 @@ const TESTS = [
   'action-contract',
   'extension-center',
   'extension-cards',
+  'extension-cli',
   'extension-history',
   'extension-actions',
   'extension-approvals',

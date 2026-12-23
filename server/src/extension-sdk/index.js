@@ -104,9 +104,42 @@ function output(result) {
 }
 
 /**
- * 注册一个基于标准输入输出的扩展。run、execute 与 check 的最后一个参数是当前调用的 ctx。
- * @param {{start?:Function,tools?:Record<string,{description?:string,input?:object,run:Function}>,
- *          actions?:Record<string,{execute:Function,check?:Function}>,event?:Function}} definition
+ * @typedef {{key:string, type:string, target:string, summary:string, payload:Record<string,any>,
+ *   preview?:string, files?:string[], runAt?:number, expiresAt?:number, taskId?:string}} ActionInput
+ * @typedef {{id:string, key:string, type:string, status:string}} ActionRef
+ * @typedef {ActionRef & {extensionId:string, target:string, summary:string, createdAt:number, updatedAt:number,
+ *   manual:boolean, runAt:number, expiresAt:number, roomId:string|null, taskId:string|null,
+ *   message?:string, url?:string, files:Array<{name:string, size:number, sha256:string}>}} ActionSummary
+ * @typedef {ActionSummary & {preview:string, payload:Record<string,any>}} ActionDetail
+ * @typedef {Omit<ActionDetail,'files'> & {files:string[]}} Execution
+ * @typedef {{key:string, roomId:string, title:string, detail?:string,
+ *   acceptance?:string[], deliverables?:string[]}} TaskInput
+ * @typedef {{id:string, key:string, roomId:string, title:string, state:string, phase:string, reason?:string,
+ *   createdAt:number, updatedAt:number}} TaskSummary
+ * @typedef {TaskSummary & {result?:{summary:string, files:Array<{id:string, name?:string,
+ *   path?:string, size?:number, mime?:string, missing?:boolean}>}}} TaskDetail
+ * @typedef {{open?:boolean}} ListOptions
+ * @typedef {{submit:(value:ActionInput)=>Promise<ActionRef>, get:(id:string)=>Promise<ActionDetail>,
+ *   list:(options?:ListOptions)=>Promise<ActionSummary[]>, cancel:(id:string)=>Promise<ActionDetail>}} Actions
+ * @typedef {{submit:(value:TaskInput)=>Promise<TaskSummary>, get:(id:string)=>Promise<TaskDetail>,
+ *   list:(options?:ListOptions)=>Promise<TaskSummary[]>, cancel:(id:string)=>Promise<TaskSummary>,
+ *   rooms:()=>Promise<Array<{roomId:string, name:string, leadBotId:string}>>}} Tasks
+ * @typedef {{botId:string, botName:string, roomId:string, taskRunId:string|null, callId:string}} Caller
+ * @typedef {{extension:{id:string, version:string}, dataDir:string, exchangeDir:string,
+ *   settings:Readonly<Record<string,any>>, caller:Caller|null, signal:AbortSignal,
+ *   log:(...args:any[])=>void, actions:Actions, tasks:Tasks,
+ *   status:(body:{state:'ok'|'attention',message?:string})=>Promise<{ok:boolean}>}} ExtensionContext
+ * @typedef {{description?:string,input?:object,run:(input:any,ctx:ExtensionContext & {caller:Caller})=>unknown}} Tool
+ * @typedef {(action:Execution,ctx:ExtensionContext)=>unknown} ActionHandler
+ * @typedef {{type:'action.changed', id:string, status:string} |
+ *   {type:'task.changed', id:string, key:string, state:string, phase:string}} ExtensionEvent
+ */
+
+/**
+ * 注册一个基于标准输入输出的扩展。动作列表只给摘要，正文与预览请通过 actions.get 读取。
+ * @param {{start?:(ctx:ExtensionContext)=>unknown,tools?:Record<string,Tool>,
+ *          actions?:Record<string,{execute:ActionHandler,check?:ActionHandler}>,
+ *          event?:(event:ExtensionEvent,ctx:ExtensionContext)=>unknown}} definition
  */
 export function defineExtension(definition) {
   const tools = describe(definition);
@@ -149,7 +182,11 @@ export function defineExtension(definition) {
       };
       if (definition.start) await definition.start(context(signal));
       ready = true;
-      return record({ protocol: 1 });
+      // MCP 只声明一个共享的核对入口。开发命令还需要分辨每个动作是否真的实现了核对。
+      const actions = Object.entries(definition.actions ?? {}).map(([name, action]) => ({
+        name, execute: typeof action?.execute === 'function', check: typeof action?.check === 'function',
+      }));
+      return record({ protocol: 1, actions });
     }
     if (!ready) throw Error('扩展尚未就绪');
     if (name === 'orbis_event' && definition.event) {

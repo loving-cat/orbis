@@ -129,7 +129,27 @@ function actionReply(result, check, redact) {
   return outcome;
 }
 
-export function createWire(cfg, api, proxy, { log, onClose }) {
+// 额外的启动回执只用于开发诊断，不把清单以外的项目注册成工具或动作。
+function inspection(manifest, names, reported, redact) {
+  const extra = [];
+  for (const name of names) {
+    if (!name.startsWith('orbis_') && !Object.hasOwn(manifest.tools, name)) {
+      extra.push(redact(name).slice(0, 128));
+    }
+  }
+  const actions = new Map();
+  if (Array.isArray(reported)) {
+    for (const item of reported) {
+      if (record(item) && typeof item.name === 'string' && Object.hasOwn(manifest.actions, item.name)
+          && typeof item.execute === 'boolean' && typeof item.check === 'boolean') {
+        actions.set(item.name, { execute: item.execute, check: item.check });
+      }
+    }
+  }
+  return { extra, actions: Array.isArray(reported) ? actions : null };
+}
+
+export function createWire(cfg, api, proxy, { log, onClose, onInspect }) {
   const { manifest, packageDir, dataDir, exchangeDir, permissionArgs } = cfg;
   if (!permissionArgs?.includes('--permission')) throw Error('缺少扩展权限配置');
   const main = fs.realpathSync.native(path.resolve(packageDir, manifest.main));
@@ -195,7 +215,9 @@ export function createWire(cfg, api, proxy, { log, onClose }) {
         api: { url: api.url, token: api.token }, dataDir, exchangeDir, settings: cfg.settings ?? {},
         ...(proxy ? { proxy } : {}),
       }, { signal });
-      if (structured(reply).protocol !== 1) throw Error('扩展启动协议不兼容');
+      const start = structured(reply);
+      if (start.protocol !== 1) throw Error('扩展启动协议不兼容');
+      onInspect?.(inspection(manifest, names, start.actions, redact));
       return defs.tools;
     },
     async call(name, args, opts, caller) {

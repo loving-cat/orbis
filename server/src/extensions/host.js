@@ -35,12 +35,13 @@ function withoutHome(text, packageDir) {
  * @param {function} [options.currentProxy] 取得用户的出站代理
  * @param {function} [options.onState] 给核心的公开状态，不含设置与令牌
  * @param {function} [options.onLog] 已打码的单行 stderr
+ * @param {function} [options.onInspect] 开发命令核对清单用的启动信息
  * @param {number[]} [options.retryDelaysMs] 测试时缩短重启等待
  * @param {function} [options.clock]
  */
 export function createExtensionHost({
   issueApi, currentProxy = systemProxy, onState = () => {}, onLog = () => {},
-  retryDelaysMs = RETRIES, clock = Date.now,
+  retryDelaysMs = RETRIES, clock = Date.now, onInspect,
 }) {
   const slots = new Map();
   // 配置切换也要等尚未真正结束的旧进程，避免先挂新版本再结束超时动作。
@@ -128,7 +129,7 @@ export function createExtensionHost({
             if (!instance.started && /^\w*Error\b/.test(line)) instance.cause = line;
             log(slot, line);
           },
-          onClose: () => disconnected(slot, instance),
+          onClose: () => disconnected(slot, instance), onInspect,
         });
         return instance.wire.open(signal);
       };

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（356 个文件）
+### 服务端 `server/src`（357 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -80,6 +80,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ego-browser.js` | ego-browser 集成：让 bot 能驱动用户的 ego lite 浏览器 |
 | `server/src/escalation.js` | (无文件头说明) |
 | `server/src/exec-mode.js` | 执行模式（规格 §8）的**运行时归属**：这个会话现在实际处于哪种模式 |
+| `server/src/ext-cli.js` | 试跑一次本地扩展 |
 | `server/src/extension-sdk/bootstrap.js` | 扩展启动垫片 |
 | `server/src/extension-sdk/index.js` | 开发者入口 |
 | `server/src/extensions/action-card.js` | 把已持久化的动作投影到一条兼容旧 App 的系统消息 |
@@ -126,7 +127,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
 | `server/src/http.js` | REST 接口 |
 | `server/src/image-watch.js` | 看着工作目录，发现 bot **自己刚生成**的图片 |
-| `server/src/index.js` | 进程入口：只做一件事 —— 判断这次是「跑子命令」「起服务端」还是「pi CLI 被当成了入口」 |
+| `server/src/index.js` | (无文件头说明) |
 | `server/src/island-login.js` | 把浏览器的登录态带进独立桌面（规格 §5.6 T1 的"可用性"那一半） |
 | `server/src/jarvis-tools.js` | 贾维斯（主控）对话式系统管家工具集（Jarvis Steward Tools） |
 | `server/src/jev-client.js` | TypeSafe / Jev 决策模型客户端 |
@@ -641,7 +642,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/ws_frame.dart` | 共享 WS 帧解码：直连文本帧、relay 二进制 UTF-8 JSON 都接受 |
 | `app/lib/ws_presence.dart` | 手机端 / 桌面端的「可见性」口径（与服务端 `ws-presence.js` 配对） |
 
-> 其中 24 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
+> 其中 25 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
 <!-- module-map:auto:end -->
 
 ## 测试地图

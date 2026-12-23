@@ -151,6 +151,26 @@ try {
       assert.equal(platform.posts.size, 1);
     });
   }
+  await test('CLI 预演派稿和分享，真实素材、任务及已发布的关联都不变', async () => {
+    const file = path.join(folder, 'orbis-asset-' + id + '.json');
+    const saved = fs.readFileSync(file, 'utf8');
+    const cfg = path.join(workspace, 'preview.json');
+    fs.writeFileSync(cfg, JSON.stringify({ folder }));
+    const cli = path.resolve(import.meta.dirname, '../src/index.js');
+    const previews = [['request-copy', { id, roomId: 'demo' }], ['share', { id, key: 'preview' }]];
+    for (const [tool, args] of previews) {
+      const run = spawnSync(process.execPath, [cli, 'ext', 'call', source, tool, JSON.stringify(args), '--settings', cfg],
+        { cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 25_000 });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /未派给 Bot|未执行/);
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
+    for (const key of ['taskId', 'actionId', 'copyKey']) assert.ok(!Object.hasOwn(JSON.parse(saved), key));
+    const [hit] = await use('search', { category });
+    assert.equal(hit.shareStatus, 'done');
+    assert.equal(hit.copy, answer);
+  });
+
   await test('平台相同编号已有不同内容，明确冲突按失败结案，不把旧帖子当成功', async () => {
     const conflict = platforms[0];
     const key = 'used-before';
