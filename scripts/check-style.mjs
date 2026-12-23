@@ -52,6 +52,7 @@ const PURE_MODULES = [
   'chief-summary.js',
   'duplex-router.js',
   'stop-intent.js',
+  'work-intent.js',
   'group-round.js',
   'overrides.js',
   'desktop-lease.js',

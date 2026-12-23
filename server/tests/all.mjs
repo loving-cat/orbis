@@ -225,6 +225,8 @@ const TESTS = [
   'stop-intent',
   'stop-work',
   'group-busy-routing',
+  'work-intent',
+  'mixed-request',
   'group-amend',
   'group-amend-routing',
   'dm-blackhole',

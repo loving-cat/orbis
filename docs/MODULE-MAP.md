@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（359 个文件）
+### 服务端 `server/src`（360 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -370,6 +370,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/version.js` | 服务端版本：唯一来源是 package.json |
 | `server/src/watchdog.js` | 心跳看门狗：让"我还活着"这件事可观测，让"卡死了"这件事被发现 |
 | `server/src/web.js` | 联网：搜索 + 抓网页 |
+| `server/src/work-intent.js` | 听懂正忙时的一句话：在问什么、有没有提要求、还是只是一句反应（纯逻辑、零 IO、不读时钟） |
 | `server/src/worktree-writes.js` | 跟踪 Git 把子任务文件写回主目录的过程 |
 | `server/src/ws-delta-coalescer.js` | WS 流式增量合并器（v2.1.4 手机端省流） |
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |

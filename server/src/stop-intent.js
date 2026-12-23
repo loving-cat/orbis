@@ -64,6 +64,8 @@ const EN_NEW_WORK_RE = /^(?:and\s+|then\s+|instead\s+)*(?:do|use|make|change|swi
 const JOINED_RE = /^(.*?(?:下来|一下|掉|吧|任务|工作|方案|计划|手上的活|这个))(?=(?:然后|改做|改成|改为|改用|改按|换成|换做|转做|转去|去做|先做|先把|重新|重来))/;
 
 const QUOTED_RE = /“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|`[^`]*`/g;
+/** 引号里的字是在引用、网址里的问号不是在问：都换成一个占位符。 */
+export const withoutQuotes = (text) => String(text ?? '').replace(QUOTED_RE, '〃').replace(/https?:\/\/[^\s\u4e00-\u9fff，。；！？]+/gi, '〃');
 const EVERYONE_RE = /[@＠](?:所有人|全体成员|全体|全员|大家|all|everyone)\s*/gi;
 
 /** 拆成分句并记下是不是问句。中文里常用空格断句，两边都是汉字的空格也算。 */

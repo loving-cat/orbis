@@ -6,6 +6,7 @@ import { MANAGED, resolveManagedContext } from '../tasks/task-progress.js';
 import { log, newId } from '../util.js';
 import { hydrate, textOf } from './runner-utils.js';
 import { parseLaneKey } from './session-lanes.js';
+import { ASKED_ASIDE } from './talk-lane.js';
 
 const CLARIFY = '这条补充尚未送达。请 @ 一位正在执行的成员，并说明要补充的是哪项任务。';
 const EXITED = '目标执行轮已经变化或结束，补充未送达。请核对当前任务后重新指定。';
@@ -168,7 +169,7 @@ async function build(runner, item) {
   const { promptText } = await runner.buildInput(item.text.trim(), attachments, roomId);
   const images = attachments.map(readForModel).filter(Boolean);
   if (!promptText || images.length !== metadata.filter((m) => m.kind === 'image').length) throw new Error('补充内容缺失');
-  return { text: `【群聊补充 ${item.messageId}】\n${promptText}`, images };
+  return { text: `【群聊补充 ${item.messageId}】${item.aside ? ASKED_ASIDE : ''}\n${promptText}`, images };
 }
 
 function observe(entry, op, expected, onStart = null) {
@@ -261,9 +262,9 @@ async function sendToSession(runner, target, op, item, prepared = null) {
   }
 }
 
-/** 不论是否成功，补充均在这里结束分流，绝不落到整轮中断。 */
+/** 不论是否成功，补充均在这里结束分流，绝不落到整轮中断。aside：话里的提问由旁路另外答。 */
 export async function deliverGroupAmend(runner, {
-  room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
+  room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert, aside = false,
 }) {
   const roomId = room.id;
   const response = { bot, group: true, duplex: 'amend', scopeHandled: Boolean(groupScope) };
@@ -272,7 +273,7 @@ export async function deliverGroupAmend(runner, {
   const input = { roomId, text, attachments, mode: groupScope?.mode ?? mode };
   const local = !groupScope && lifecycle?.openLocalAmend?.(input);
   const scope = groupScope ?? local?.scope;
-  const item = { ...input, ...target?.binding, method: mode === 'followUp' ? 'followUp' : 'steer', messageId: newId('m_') };
+  const item = { ...input, ...target?.binding, method: mode === 'followUp' ? 'followUp' : 'steer', messageId: newId('m_'), ...(aside ? { aside } : {}) };
   if (scope || local) {
     const begun = scope && lifecycle?.beginAmend?.(scope, item);
     if (begun?.duplicate) {

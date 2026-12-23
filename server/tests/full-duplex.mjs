@@ -704,9 +704,10 @@ await test('FD-3 群聊忙时补一句要求（amend）：只 steer 负责人，
   assert.equal(runner.roundQueue.get(group.id).text, '排队后续', '原队列不能被换成新文本');
   assert.equal(runner.sessions.get(`${group.id}:${a.id}`).busy, true, '在跑成员的会话要保留');
 
-  const last = store.listMessages(group.id).at(-1);
+  const last = store.listMessages(group.id).findLast((m) => m.authorType === 'user');
   assert.equal(last.meta?.duplex, 'amend');
-  assert.ok(store.listMessages(group.id).some((m) => m.meta?.duplex === 'amend' && m.authorType === 'user'));
+  // 「到哪步了？」这一问由旁路另外答，要求照样进负责人那一轮
+  assert.equal(store.listMessages(group.id).at(-1).meta?.duplex, 'side_reply');
 
   runner.roundLocks.delete(group.id);
   runner.roundQueue.delete(group.id);

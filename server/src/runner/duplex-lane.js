@@ -16,7 +16,7 @@ import { modelFailure } from '../model-reply.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
 import { yieldDmCompactionIfActive } from './idle-compaction.js';
 import { decide as decidePoint, shouldUseJev } from '../decision-router.js';
-import { classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
+import { asksToo, classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBusyInput } from '../duplex-router.js';
 import {
   buildLiveWorkSnapshot,
   formatLiveWorkSnapshotPrompt,
@@ -27,7 +27,7 @@ import { startNext, waitingRounds } from './round-queue.js';
 import { hydrate, sessionKey, sleep } from './runner-utils.js';
 import { controlIdleTasks, stopByMessage } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
-import { runTalkTurn } from './talk-lane.js';
+import { answerAside, ASKED_ASIDE, runTalkTurn } from './talk-lane.js';
 
 // 旁路问答已搬到 talk-lane：这里原样转出，外层与既有测试的导入路径不变。
 export {
@@ -125,6 +125,14 @@ async function routeBusyMessage(runner, {
     },
     { askJev },
   );
+}
+
+/** 告诉客户端这句话怎么分的流。 */
+function emitRouted(runner, { roomId, userMessage, scope, kind, decision, duringMsgId }) {
+  runner.bus.emit('event', {
+    t: 'duplex.routed', roomId, messageId: userMessage.id, requestId: scope?.requestId ?? null,
+    kind, decidedBy: decision.decidedBy, duringMsgId: duringMsgId ?? null,
+  });
 }
 
 async function replaceDmWorkTurn(runner, { roomId, botId, clean, files, userMessage, request, mode, deliveryEpoch, ready = null }) {
@@ -267,6 +275,7 @@ export async function sendUserMessage(
 
     if (runner.isBusy(roomId, botId)) {
       const entry = runner.sessions.get(sessionKey(roomId, botId));
+      const duringMsgId = snapshot?.workMsgId ?? entry?.liveMsgId ?? null;
 
       if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.sideReply) {
         runner.aborting.delete(roomId);
@@ -279,34 +288,25 @@ export async function sendUserMessage(
           meta: {
             duplex: DUPLEX_KIND.sideReply,
             decidedBy: decision.decidedBy,
-            duringMsgId: snapshot?.workMsgId ?? entry?.liveMsgId ?? null,
+            duringMsgId,
             ...(request ? { requestId: request.scope.requestId } : {}),
           },
           attachments: hydrate(files),
         });
         runner.store.answerPendingAsk(roomId, clean);
-        runner.bus.emit('event', {
-          t: 'duplex.routed',
-          roomId,
-          messageId: userMessage.id,
-          requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.sideReply,
-          decidedBy: decision.decidedBy,
-          duringMsgId: snapshot?.workMsgId ?? entry?.liveMsgId ?? null,
-        });
+        emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.sideReply, decision, duringMsgId });
         void runTalkTurn(runner, {
           roomId,
           botId,
           userMessage,
           cleanText: clean,
           snapshotPrompt: formatLiveWorkSnapshotPrompt(snapshot),
-          duringMsgId: snapshot?.workMsgId ?? entry?.liveMsgId ?? null,
+          duringMsgId,
           scope: request?.scope ?? null,
         });
         return { userMessage, bot, duplex: DUPLEX_KIND.sideReply, scopeHandled: Boolean(request?.scope) };
       }
 
-      const duringMsgId = snapshot?.workMsgId ?? entry?.liveMsgId ?? null;
       if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
         return stopByMessage(runner, { ...control, decision, duringMsgId });
       }
@@ -320,10 +320,7 @@ export async function sendUserMessage(
           meta: { duplex: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, ...(request ? { requestId: request.scope.requestId } : {}) },
         });
         runner.store.answerPendingAsk(roomId, clean);
-        runner.bus.emit('event', {
-          t: 'duplex.routed', roomId, messageId: userMessage.id, requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, duringMsgId,
-        });
+        emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId });
         control.restart(userMessage);
         return { userMessage, bot, duplex: DUPLEX_KIND.amend, scopeHandled: Boolean(request?.scope) };
       }
@@ -349,11 +346,12 @@ export async function sendUserMessage(
         throw Object.assign(new Error('会话还没就绪，稍后再发'), { code: 'NOT_READY' });
       }
       const effective = mode === 'followUp' ? 'followUp' : 'steer';
+      const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
       let queued;
       try {
         const { promptText } = await runner.buildInput(clean, files, roomId);
         if (runner.aborting.has(roomId)) throw Object.assign(new Error('已终止'), { name: 'AbortError' });
-        queued = await entry.session[effective](promptText, files.map(readForModel).filter(Boolean));
+        queued = await entry.session[effective](aside ? `${ASKED_ASIDE}\n${promptText}` : promptText, files.map(readForModel).filter(Boolean));
       } catch (err) {
         throw Object.assign(new Error(`插话失败：${modelFailure(err).error}`), { code: 'STEER_FAILED' });
       }
@@ -393,15 +391,10 @@ export async function sendUserMessage(
       //   用户插话的上面。现在交给 settleLiveAfterInsert 按“有没有正文”分流。
       settleLiveAfterInsert(runner, { roomId, entry, userMessage });
       if (runner.fullDuplexEnabled) {
-        runner.bus.emit('event', {
-          t: 'duplex.routed',
-          roomId,
-          messageId: userMessage.id,
-          requestId: request?.scope?.requestId ?? null,
-          kind: DUPLEX_KIND.amend,
-          decidedBy: decision.decidedBy,
-          duringMsgId: entry.liveMsgId ?? null,
-        });
+        emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId: entry.liveMsgId });
+      }
+      if (aside) {
+        answerAside(runner, { roomId, botId, userMessage, cleanText: clean, files, snapshotPrompt: formatLiveWorkSnapshotPrompt(snapshot), duringMsgId });
       }
       if (request?.scope) {
         runner.requestLifecycle?.close?.(request.scope, null, 'answer');
@@ -438,10 +431,18 @@ export async function sendUserMessage(
     if (runner.fullDuplexEnabled && decision.kind === DUPLEX_KIND.abortReplace) {
       return stopByMessage(runner, { ...control, decision, duringMsgId: groupSnap.members[0]?.workMsgId ?? null });
     }
+    const duringMsgId = groupSnap.members[0]?.workMsgId ?? null;
     if (joinsRunningWork({ decision, text: clean, direct: target?.direct }) && (explicitAmend || target || anyoneWorking(runner, roomId))) {
-      return deliverGroupAmend(runner, {
-        room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert,
+      const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
+      const out = await deliverGroupAmend(runner, {
+        room, bot, target, text, files, mode, groupScope, decision, settleLiveAfterInsert, aside,
       });
+      if (aside && !out.duplicate) {
+        answerAside(runner, {
+          roomId, botId, userMessage: out.userMessage, cleanText: clean, files, snapshotPrompt: formatGroupWorkSnapshotPrompt(groupSnap), duringMsgId,
+        }, out.amendStatus);
+      }
+      return out;
     }
     if (decision.kind === DUPLEX_KIND.sideReply) {
       const userMessage = runner.store.appendMessage({
@@ -457,16 +458,7 @@ export async function sendUserMessage(
         },
         attachments: hydrate(files),
       });
-      const duringMsgId = groupSnap.members[0]?.workMsgId ?? null;
-      runner.bus.emit('event', {
-        t: 'duplex.routed',
-        roomId,
-        messageId: userMessage.id,
-        requestId: groupScope?.requestId ?? null,
-        kind: DUPLEX_KIND.sideReply,
-        decidedBy: decision.decidedBy,
-        duringMsgId,
-      });
+      emitRouted(runner, { roomId, userMessage, scope: groupScope, kind: DUPLEX_KIND.sideReply, decision, duringMsgId });
       void runTalkTurn(runner, {
         roomId,
         botId,

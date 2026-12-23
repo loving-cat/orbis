@@ -63,7 +63,8 @@ export function hold(word, { kind = '工作', times = 1 } = {}) {
   return gate;
 }
 
-const DONE = { tool: 'task_report', args: { phase: 'apply_completion', done: ['做好'], evidence: [{ ref: '已完成' }] } };
+/** 受管任务里「我做完了」的样子。 */
+export const DONE = { tool: 'task_report', args: { phase: 'apply_completion', done: ['做好'], evidence: [{ ref: '已完成' }] } };
 function defaultReply(call) {
   if (call.kind === '评审') return '{"verdict":"passed","summary":"核对过","defects":[]}';
   if (call.kind === '旁路') return '旁路答：还在做';
@@ -137,6 +138,7 @@ const { createTaskHost } = await import('../../src/bootstrap/task-host.js');
 const { createModelGroupStore } = await import('../../src/model-groups.js');
 const { createHttpServer } = await import('../../src/http.js');
 const { attachWs } = await import('../../src/ws.js');
+const { saveBuffer } = await import('../../src/attachments.js');
 
 const modelGroups = createModelGroupStore({ memory: true });
 const group = modelGroups.upsert({ name: 'fixture', baseUrl: origin + '/v1', api: 'openai-completions', models: ['fixture'], apiKey: 'local-test' }).group;
@@ -252,6 +254,9 @@ export async function quiet(roomId, ms = 12000) {
     return calm > 15;
   }, '房间安静下来', ms);
 }
+
+/** 传一个附件，返回编号。 */
+export const upload = (name, text) => saveBuffer(Buffer.from(text), { name, mime: 'text/plain' }).id;
 
 /** 建一个私聊（带一个 Bot），返回房间号。 */
 export function dm(name) {
