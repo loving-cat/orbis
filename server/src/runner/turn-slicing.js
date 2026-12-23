@@ -14,6 +14,7 @@
  *   3. 非受管私聊自动续段 `scheduleDmContinuation`：上一段到点让出、还没做完，
  *      就接着跑下一段（受管任务由推进器续跑，群聊由编排器重新排队）。
  */
+import { queueTurnInput } from './turn-input-queue.js';
 import { log } from '../util.js';
 import { continuationPrompt, nudgePrompt, shouldNudge, wrapUpPrompt } from '../turn-continuation.js';
 import { parseMentions } from '../mentions.js';
@@ -200,7 +201,7 @@ export function steerWrapUp({ entry, managed = false, reason = 'time', canContin
   try {
     if (entry?.session?.isStreaming !== false && typeof entry.session?.steer === 'function') {
       const text = wrapUpPrompt({ managed, reason, canContinue });
-      void Promise.resolve(entry.session.steer(text)).catch(() => {});
+      void queueTurnInput(entry, 'steer', text).catch(() => {});
     }
   } catch {}
   if (botName) log(`${botName} 这一段${reason === 'steps' ? '步数' : '时间'}快用完了 → 请它收尾、写进度（软截止）`);

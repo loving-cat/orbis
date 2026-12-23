@@ -224,6 +224,7 @@ const TESTS = [
   'full-duplex',
   'stop-intent',
   'stop-work',
+  'duplex-turn-exit',
   'group-busy-routing',
   'work-intent',
   'mixed-request',

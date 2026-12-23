@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（363 个文件）
+### 服务端 `server/src`（364 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -257,6 +257,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/turn-executor.js` | 单 Bot 单轮会话执行循环子模块 |
 | `server/src/runner/turn-failure.js` | 单轮失败收尾子模块（纯搬迁自 turn-executor.js 的 catch 块，行为零变化） |
 | `server/src/runner/turn-injection.js` | 单轮提示词的两类「按需注入」：技能库（skills）与经验库（lessons） |
+| `server/src/runner/turn-input-queue.js` | SDK 会复用同一条会话 |
 | `server/src/runner/turn-length-recovery.js` | 「被模型长度上限截断」的抢救（从 `turn-executor.js` 抽出的接线级逻辑） |
 | `server/src/runner/turn-slicing.js` | 长任务的分段与续跑（单轮执行的「时间片」机制） |
 | `server/src/runner/write-log.js` | 谁在什么时候动过工作目录 |

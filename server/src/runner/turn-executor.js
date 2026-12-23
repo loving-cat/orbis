@@ -26,6 +26,7 @@ import { claimOrderTarget } from './stream-order.js';
 import { recordDelivery, releaseDelivery, trackTurnBubble } from '../delegated-delivery.js';
 import { openTurnFiles } from './turn-artifacts.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
+import { openTurnInputs, queueTurnInput, finishTurnInputs } from './turn-input-queue.js';
 import { trackTurnStart, createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
 import { createReportCollector } from '../tasks/task-report.js';
 import { STOP } from '../tasks/task-contract.js';
@@ -242,24 +243,19 @@ async function runWithLease(
   let turnController = null;
   let cancelled = () => runner.aborting.has(roomId);
   let bot = entry.bot;
-  let botMsg;
-  let draft = null;
+  let botMsg, draft = null;
   let leadDispatch = null;
   let usage = null, meter = null, timing = null;
   let responseFailure = null;
-  let steps = [];
+  let steps = [], stepCapHit = false, toolCalls = 0;
   let claimOrder = () => {};
-  let stepCapHit = false;
-  let toolCalls = 0;
   let unsubscribe = null;
   let files = null;
   let timeoutHandle = null;
-  let continuationPlan = null;
-  let nextBeforeFiles = null;
+  let continuationPlan = null, nextBeforeFiles = null;
   let deliveryEpochAtStart = 0;
-  let idle = null;
-  let sdkWatch = null;
-  let abortRace = null;
+  let idle = null, sdkWatch = null;
+  let abortRace = null, runPromise = null;
   try {
   const scopeReady = runner.activateReportScope(scopeKey, reports);
   if (!scopeReady && isManaged) {
@@ -340,7 +336,7 @@ async function runWithLease(
   leadDispatch = createLeadDispatchGuard({
     enabled: groupTurn && !isManaged && isDelegatingLead(room, bot),
     hasPeerMention: (text) => peerTargets(text).length > 0,
-    steer: (text) => { if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') void Promise.resolve(entry.session.steer(text)).catch(() => {}); },
+    steer: (text) => { if (entry.session?.isStreaming !== false && typeof entry.session?.steer === 'function') void queueTurnInput(entry, 'steer', text).catch(() => {}); },
     abort: () => { entry.session.abort().catch(() => {}); },
     log, botName: bot.name,
   });
@@ -357,6 +353,7 @@ async function runWithLease(
   entry.liveSteps = steps;
   entry.liveDraft = () => draft.interruptText();
   entry.turnAmends = [];
+  const turnInputs = openTurnInputs(entry);
   /**
    * 插话换条（P0-2 情形 B），**只能在消息轮次边界调用**。
    *
@@ -772,7 +769,8 @@ async function runWithLease(
         nudge: (text) => runner.providerUpdates.withLease(() => entry.session.prompt(text), providerScope),
       });
     };
-    const runPromise = runWithGuard().finally(() => {
+    runPromise = runWithGuard().finally(() => {
+      turnInputs.closing = true;
       runFinished = true;
       if (entry.turnController === turnController && entry.amendPhase) entry.amendPhase = 'exiting';
     });
@@ -1048,7 +1046,6 @@ async function runWithLease(
     });
   } catch (err) {
     if (runner.taskSignal?.aborted) return { ok: false, stop: STOP.cancelled };
-    // 失败收尾整体搬到 ./turn-failure.js（纯搬迁，行为零变化）：这里只装上下文、接回三个被写的变量。
     const handled = handleTurnFailure(err, {
       runner, roomId, botId, bot, groupTurn, botMsg, draft, timedOut, idle, entry,
       turnController, responseFailure, started, meter, timing, steps, usage, stepCapHit,
@@ -1069,6 +1066,10 @@ async function runWithLease(
     // 定时器回调可能还挂着：标记结束，回调里一律不再动会话（不再 steer / abort）
     runFinished = true;
     if (entry.amendPhase) finishGroupAmends(entry, runner, scopeKey);
+    unsubscribe?.();
+    // 硬截止先按时间上限结算。等旧 SDK 退出再续，超出中止宽限则换会话。
+    if (timedOut) await Promise.race([runPromise, abortRace.promise]).catch(() => {});
+    finishTurnInputs(runner, roomId, entry);
     abortRace?.cancel?.();
     idle?.stop?.();
     if (effectiveCloneId || modelOverride) {
@@ -1077,7 +1078,6 @@ async function runWithLease(
     runner.releaseReportScope(scopeKey, reports);
     if (entry) entry.managedContext = null;
     if (timeoutHandle) clearTimeout(timeoutHandle);
-    unsubscribe?.();
     entry.unsubscribe = null;
     entry.busy = false;
     start.release();

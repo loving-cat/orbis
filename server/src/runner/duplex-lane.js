@@ -20,7 +20,7 @@ import { hydrate, sessionKey, sleep } from './runner-utils.js';
 import { controlIdleTasks, stopByMessage, trackDmReplacement } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
 import { answerAside, ASKED_ASIDE, runTalkTurn } from './talk-lane.js';
-import { keepSupplement } from './task-notes.js';
+import { captureDmTurn, checkDmRoute, sendDmAmend } from './turn-input-queue.js';
 
 // 旁路问答已搬到 talk-lane：这里原样转出，外层与既有测试的导入路径不变。
 export {
@@ -203,6 +203,7 @@ export async function sendUserMessage(
   if (idle) return idle;
   // ---------------------------------------------------------------- 私聊忙碌：全双工三路分流 / 兼容队列
   if (room.kind !== 'group' && runner.isBusy(roomId, botId) && !yieldDmCompactionIfActive(runner, roomId, botId)) {
+    const target = captureDmTurn(runner, roomId, botId);
     const view = runner.fullDuplexEnabled ? liveView(runner, room, botId) : null;
     const decision = runner.fullDuplexEnabled
       ? await routeBusyMessage(runner, {
@@ -218,7 +219,9 @@ export async function sendUserMessage(
         })
       : { kind: DUPLEX_KIND.amend, decidedBy: 'rules', confidence: 1, reason: 'duplex_disabled' };
 
-    if (runner.isBusy(roomId, botId)) {
+    const amend = decision.kind === DUPLEX_KIND.amend;
+    if (amend) checkDmRoute(runner, target);
+    if (runner.isBusy(roomId, botId) || (amend && target.taskRunId && !target.stopping)) {
       const entry = runner.sessions.get(sessionKey(roomId, botId));
       const duringMsgId = view?.first?.workMsgId ?? entry?.liveMsgId ?? null;
 
@@ -286,53 +289,40 @@ export async function sendUserMessage(
       }
       const effective = mode === 'followUp' ? 'followUp' : 'steer';
       const aside = runner.fullDuplexEnabled && asksToo({ decision, text: clean });
-      let queued;
-      let keptIn = null;
+      let accepted;
       try {
-        const { promptText } = await runner.buildInput(clean, files, roomId);
-        keptIn = await keepSupplement(runner, entry.managedContext?.taskRunId, { roomId, text: clean, files, asked: aside });
-        if (runner.aborting.has(roomId)) throw Object.assign(new Error('已终止'), { name: 'AbortError' });
-        queued = await entry.session[effective](aside ? `${ASKED_ASIDE}\n${promptText}` : promptText, files.map(readForModel).filter(Boolean));
+        accepted = await sendDmAmend(runner, target, {
+          text: clean, files, aside, mode: effective, scope: request?.scope, prefix: aside ? ASKED_ASIDE + '\n' : '',
+        });
       } catch (err) {
         throw Object.assign(new Error(`插话失败：${modelFailure(err).error}`), { code: 'STEER_FAILED' });
       }
-      if (entry.turnAmends) entry.turnAmends.push(clean.slice(0, 160));
-      const userMessage = runner.store.appendMessage(
-        {
-          roomId,
-          authorType: 'user',
-          authorName: '我',
-          text: clean,
-          status: 'done',
-          meta: {
-            queued: effective,
-            queuedState: queued ?? 'queued',
-            ...(runner.fullDuplexEnabled ? {
-              duplex: DUPLEX_KIND.amend,
-              decidedBy: decision.decidedBy,
-              duringMsgId: entry.liveMsgId ?? null,
-            } : {}),
-            ...(keptIn ? { keptIn } : {}),
-            ...(request ? { requestId: request.scope.requestId } : {}),
-          },
-          attachments: hydrate(files),
+      const { messageId, keptIn, queued, restart } = accepted;
+      const userMessage = runner.store.appendMessage({
+        id: messageId, roomId, authorType: 'user', authorName: '我', text: clean, status: 'done', attachments: hydrate(files),
+        meta: {
+          ...(restart ? {} : { queued: effective, queuedState: queued ?? 'queued' }),
+          ...(runner.fullDuplexEnabled ? {
+            duplex: DUPLEX_KIND.amend, decidedBy: decision.decidedBy, duringMsgId: target.duringMsgId,
+          } : {}),
+          ...(keptIn ? { keptIn } : {}),
+          ...(request ? { requestId: request.scope.requestId } : {}),
         },
-        {},
-      );
-      runner.bus.emit('event', {
-        t: 'steer.accepted',
-        roomId,
-        mode: effective,
-        text: clean,
-        messageId: userMessage.id,
       });
+      if (restart) {
+        cards.settle();
+        control.restart(userMessage);
+        return { userMessage, bot, scopeHandled: Boolean(request?.scope) };
+      }
       cards.settle({ busy: true });
-      // ★ 不管全双工开没开，在途气泡都要安置到插话之后（P0-2）。
-      //
-      //   以前全双工开着就完全跳过这一步（为了 FD-0「不挪已写出的文字」），
-      //   结果连**空占位**（还在思考、一个字没写）也不挪 —— 于是回复排到了
-      //   用户插话的上面。现在交给 settleLiveAfterInsert 按“有没有正文”分流。
-      settleLiveAfterInsert(runner, { roomId, entry, userMessage });
+      if (queued === 'kept') {
+        runner.store.appendMessage({ roomId, authorType: 'system', authorName: '补充',
+          text: '本轮已结束，补充已记在原任务上。', status: 'done' });
+      } else {
+        entry.turnAmends?.push(clean.slice(0, 160));
+        runner.bus.emit('event', { t: 'steer.accepted', roomId, mode: effective, text: clean, messageId });
+        settleLiveAfterInsert(runner, { roomId, entry, userMessage });
+      }
       if (runner.fullDuplexEnabled) {
         emitRouted(runner, { roomId, userMessage, scope: request?.scope, kind: DUPLEX_KIND.amend, decision, duringMsgId: entry.liveMsgId });
       }
