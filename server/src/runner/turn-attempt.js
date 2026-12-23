@@ -120,3 +120,29 @@ export function createAttemptBuilder({ runner, managed, reports, roomId, botId, 
     };
   };
 }
+
+/**
+ * 创建会话可能要等模型、磁盘或已有的构建。先把这次尝试登记给叫停入口。
+ * 恢复会清掉房间级 abort 标记，但旧尝试捕获的工作代数不能恢复。
+ */
+export function trackTurnStart(runner, managed, { key, roomId, botId, cloneId }) {
+  const epoch = runner.roundEpochs?.get(roomId);
+  const ctx = managed.kind === MANAGED.managed ? managed.context : null;
+  const pending = { key, roomId, botId, cloneId, session: null, attemptId: ctx?.attemptId ?? null, rootTaskId: ctx?.rootTaskId };
+  if (ctx) runner.managedInflight.set(ctx.taskRunId, pending);
+  return {
+    stopped() {
+      const replaced = ctx && runner.managedInflight.get(ctx.taskRunId) !== pending;
+      if (!pending.stopped && !replaced && epoch === runner.roundEpochs?.get(roomId)) return false;
+      if (ctx) (runner.stoppedAttempts ??= new Set()).add(ctx.attemptId);
+      return true;
+    },
+    attach(entry) {
+      pending.session = entry.session;
+      pending.entry = entry;
+    },
+    release() {
+      if (ctx && runner.managedInflight.get(ctx.taskRunId) === pending) runner.managedInflight.delete(ctx.taskRunId);
+    },
+  };
+}

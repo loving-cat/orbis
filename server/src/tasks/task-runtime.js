@@ -626,6 +626,13 @@ export function createTaskRuntime({
     }
   };
 
+  // 执行器按根编号直接定位整棵树。控制的是中间任务时再补上它的下级。
+  function stopTaskTree(taskRunId) {
+    runner.abortManagedTask?.(taskRunId);
+    if (taskRuns.read(taskRunId)?.taskRun?.parentTaskId) {
+      for (const id of supervisor.descendants(taskRunId)) runner.abortManagedTask?.(id);
+    }
+  }
   const supervisor = createTaskSupervisor({
     taskRuns,
     workspace: runner.config?.workspace ?? runner.store?.config?.workspace,
@@ -646,20 +653,10 @@ export function createTaskRuntime({
           runner, store: runner.store, routeOf, clock, log,
         }),
     criticMode,
-    /**
-     * ★ 同成员槽位上限：`off` 时恒为 1（与旧行为逐字节一致）。
-     *   调度器还会再被「根并发预算」与「上游健康度」压一次。
-     */
+    // 同成员槽位上限还受根预算和上游健康度约束，关闭分身时固定为 1。
     maxPerBot: cloneConfig.maxPerBot,
     worktreeManager,
-    abortInflight: async ({ taskRunId }) => {
-      // 任务级取消：终止本任务及其有效子树的在途执行，不动同房间其他目标
-      const ids = [taskRunId];
-      try {
-        for (const childId of supervisor.descendants(taskRunId)) ids.push(childId);
-      } catch {}
-      for (const id of ids) runner.abortManagedTask?.(id);
-    },
+    abortInflight: async ({ taskRunId }) => stopTaskTree(taskRunId),
     verify,
     access,
     // 只读：受管执行与用户聊天共用会话，忙时让出而不是撞失败。
@@ -741,8 +738,10 @@ export function createTaskRuntime({
     },
 
     /** 用户暂停（不绕过预算暂停与门槛）。 */
-    onPause({ taskRunId }) {
-      return supervisor.onControl(taskRunId, { type: 'pause' });
+    async onPause({ taskRunId }) {
+      const out = await supervisor.onControl(taskRunId, { type: 'pause' });
+      if (out?.ok) stopTaskTree(taskRunId);
+      return out;
     },
     /** 用户继续（预算暂停需先追加额度）。 */
     onResume({ taskRunId }) {

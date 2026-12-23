@@ -34,6 +34,15 @@ const FINISHED = new Set([STATE.completed, STATE.cancelled]);
 const ABOUT_TO_RUN = new Set([STATE.queued, STATE.running, STATE.verifying, STATE.waiting_dependency]);
 const REDO_NOTE = '【用户要求从头重来】';
 
+/** 旧会话退出后到新输入准备好之间没有 busy 会话，这个窗口用户仍可以撤销换活。 */
+export async function trackDmReplacement(runner, roomId, delivery) {
+  const waiting = runner.pendingDmReplacements ??= new Map();
+  waiting.set(roomId, delivery);
+  try { await delivery; } finally {
+    if (waiting.get(roomId) === delivery) waiting.delete(roomId);
+  }
+}
+
 const roomOf = (run) => run.owner?.departmentId ?? run.origin?.roomId;
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const titleOf = (run) => oneLine(run.goal?.requirement).slice(0, 40) || '这项任务';
@@ -126,6 +135,7 @@ async function abortRoom(runner, roomId, {
 } = {}) {
   const cleanScope = scope === 'work' || scope === 'talk' ? scope : 'all';
   const live = [];
+  const waitingDm = cleanScope !== 'talk' && runner.pendingDmReplacements?.delete(roomId);
   let settling = [];
   let dropped = 0;
   let mark = null;
@@ -157,7 +167,7 @@ async function abortRoom(runner, roomId, {
   const hadTalk = cleanScope !== 'work' && abortTalkInRoom(runner, roomId);
   log(`⏹ 收到终止（${cleanScope}）：${roomId}（停了 ${live.length} 个后台会话）`);
   const tasks = await Promise.all(settling);
-  return { aborted: live.length > 0 || hadTalk || tasks.length > 0, tasks, live, dropped, mark };
+  return { aborted: Boolean(waitingDm) || live.length > 0 || hadTalk || tasks.length > 0, tasks, live, dropped, mark };
 }
 
 /** 等被叫停的那几段真的退出。记账那一刻正在起步的成员还没有东西可中止，在这里等它露头再停。@returns 到点还没退出的泳道键 */
@@ -370,7 +380,8 @@ export function controlIdleTasks(runner, p) {
   }
   // 旁路正在答、答应过稍后自动重试、或者刚叫停的那步还没退干净：都是有东西可停，别把这个「停」当成新活
   const inRoom = ([key]) => key.startsWith(`${room.id}:`);
-  const pending = [...(runner.talkInflight ?? [])].some(inRoom) || retrySchedulerFor(runner).pending(room.id)
+  const pending = runner.pendingDmReplacements?.has(room.id)
+    || [...(runner.talkInflight ?? [])].some(inRoom) || retrySchedulerFor(runner).pending(room.id)
     || [...runner.sessions].some((one) => inRoom(one) && one[1].busy && !one[1].compactingOnly);
   return roots.size || pending ? stopByMessage(runner, { ...p, decision, roots: [...roots.values()] }) : null;
 }

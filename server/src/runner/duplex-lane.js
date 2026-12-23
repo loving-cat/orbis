@@ -17,7 +17,7 @@ import { asksToo, classifyBusyInputSync, DUPLEX_KIND, joinsRunningWork, routeBus
 import { liveView } from './live-view.js';
 import { startNext } from './round-queue.js';
 import { hydrate, sessionKey, sleep } from './runner-utils.js';
-import { controlIdleTasks, stopByMessage } from './stop-work.js';
+import { controlIdleTasks, stopByMessage, trackDmReplacement } from './stop-work.js';
 import { settleLiveAfterInsert } from './stream-bubbles.js';
 import { answerAside, ASKED_ASIDE, runTalkTurn } from './talk-lane.js';
 import { keepSupplement } from './task-notes.js';
@@ -194,9 +194,9 @@ export async function sendUserMessage(
     room, bot, clean, attachments: files, scope: request?.scope ?? groupScope ?? null,
     restart: (userMessage, { instead = null, ready = null } = {}) => (room.kind === 'group'
       ? startNext(runner, roomId, { text: instead?.text ?? clean, files: instead?.files ?? files, ready })
-      : void replaceDmWorkTurn(runner, {
+      : void trackDmReplacement(runner, roomId, replaceDmWorkTurn(runner, {
           roomId, botId, clean, files, userMessage, request, mode, ready, deliveryEpoch: runner.directDeliveryEpochs.get(roomId) ?? 0,
-        })),
+        }))),
   };
   const idle = runner.fullDuplexEnabled && !cards.picked && (duplexMode === 'auto' || duplexMode === DUPLEX_KIND.abortReplace)
     ? controlIdleTasks(runner, control) : null;

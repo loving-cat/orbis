@@ -208,14 +208,20 @@ export async function drainRequestQueue(runner, roomId, botId) {
 }
 
 export function abortManagedTask(runner, taskRunId) {
-  const entry = runner.managedInflight.get(taskRunId);
-  if (!entry) return { ok: false, code: 'not_inflight' };
-  const session = entry.session ?? runner.sessions.get(entry.key)?.session ?? null;
-  if (!session?.abort) return { ok: false, code: 'no_session' };
-  try {
-    session.abort();
-  } catch {}
-  return { ok: true, attemptId: entry.attemptId ?? null };
+  let found = false, attemptId = null;
+  for (const [id, lane] of runner.managedInflight) {
+    if (id !== taskRunId && lane.rootTaskId !== taskRunId) continue;
+    found = true;
+    if (id === taskRunId) attemptId = lane.attemptId ?? null;
+    if (lane.stopped) continue;
+    lane.stopped = true;
+    if (lane.attemptId) (runner.stoppedAttempts ??= new Set()).add(lane.attemptId);
+    // 登记先于建会话。此时同名泳道可能仍归另一任务，不能按键捞出它的 session 来停。
+    if (!lane.session || lane.entry?.turnController?.signal?.aborted) continue;
+    lane.entry?.turnController?.abort();
+    try { lane.session.abort?.()?.catch?.(() => {}); } catch {}
+  }
+  return found ? { ok: true, attemptId } : { ok: false, code: 'not_inflight' };
 }
 
 /** 激活报告 scope（只能在真正取得会话执行权之后调用） */

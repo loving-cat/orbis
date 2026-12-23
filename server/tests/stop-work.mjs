@@ -50,6 +50,34 @@ await test('停下后马上交代新活：不会掉进正在退出的旧轮，�
   assert.equal(await lab.resultOf(next.requestId), 'answer');
 });
 
+await test('私聊替换原工作，旧轮已退出、新输入还在准备时再停，不能掉进普通对话', async () => {
+  const { roomId, from } = await busyDm('替换未送达');
+  const build = lab.runner.buildInput;
+  const gate = Promise.withResolvers();
+  let preparing = false;
+  lab.runner.buildInput = async function (text, ...args) {
+    if (text.includes('改做首页')) {
+      preparing = true;
+      await gate.promise;
+    }
+    return build.call(this, text, ...args);
+  };
+  let first, second;
+  try {
+    first = await send('ws', roomId, '停下，改做首页');
+    await lab.until(() => preparing && !lab.working(roomId), '换活的两个轮次之间');
+    second = await send('http', roomId, '停', { device: '平板' });
+  } finally {
+    lab.runner.buildInput = build;
+    gate.resolve();
+  }
+  await quiet(roomId);
+  assert.equal(workSince(from).length, 0);
+  assert.match(notices(roomId).at(-1), /^已停下/);
+  assert.ok(await lab.resultOf(first.requestId));
+  assert.equal(await lab.resultOf(second.requestId, '平板'), 'answer');
+});
+
 await test('同一个「停」重发（断网重试）：只算一次', async () => {
   const { roomId, from } = await busyDm('停重发');
   const { requestId } = await send('ws', roomId, '停');
@@ -299,6 +327,92 @@ await test('★ 停下后重启：不会自己恢复；说「继续」才接着�
   await quiet(roomId);
   assert.equal(load(id).state, 'completed');
   assert.equal(deliveries(roomId).length, 1);
+});
+
+// 只延迟 SDK 建会话；暂停、继续、工具和尝试结算走真实链路。
+for (const [kind, resume, card] of [
+  ['group', true], ['dm', false], ['dm', true], ['member', false],
+  ['member', false, 'pause'], ['dm', true, 'pause'], ['group', false, 'cancel'],
+]) {
+  await test(`★ ${kind} 建会话途中${card ? '任务卡 ' + card : resume ? '叫停又继续，只有新轮执行' : '只停工作通道，不能迟到执行'}`, async () => {
+    const { runner } = lab;
+    const room = kind === 'dm' ? lab.dm('建会话') : lab.department('建会话');
+    const { roomId } = room;
+    const bot = kind === 'member' ? room.bots[1] : room.bot ?? room.lead;
+    runner.ensureSessionBuilder();
+    const build = runner.__buildSession;
+    const gate = Promise.withResolvers();
+    let building = false, assigned = false, writes = 0;
+    runner.__buildSession = async (r, b, ...args) => {
+      if (r === roomId && b === bot.id && !building) {
+        building = true;
+        await gate.promise;
+      }
+      return build.call(runner, r, b, ...args);
+    };
+    lab.setReply((call) => {
+      if (call.kind !== '工作') return null;
+      if (kind === 'member' && !call.ask.includes('你被分配')) {
+        if (assigned) return null;
+        assigned = true;
+        return { tool: 'assign_member_task', args: {
+          memberBotId: bot.id, requirement: '建会话子活', verification: [{ kind: 'expert', description: '有结果' }],
+        } };
+      }
+      if (!call.used.includes('write')) return { tool: 'write', args: { path: `proof-${kind}-${++writes}.txt`, content: 'ok' } };
+      return null;
+    });
+    let id;
+    try {
+      id = await lab.createTask(roomId, '建会话途中');
+      await lab.until(() => building, '已进入首轮会话创建');
+      if (card) {
+        assert.equal((await lab.card(id, card)).status, 200);
+        if (resume) assert.equal((await lab.card(id, 'resume')).status, 200);
+      } else if (resume) {
+        await send('ws', roomId, '停');
+        await lab.until(() => load(id).state === 'paused_user', '暂停已落盘');
+        await send('ws', roomId, '继续');
+        await lab.until(() => said(roomId).some((text) => text.startsWith('接着做')), '继续已落盘');
+      } else {
+        const ack = await lab.pressStop('http', roomId, 'work');
+        assert.ok(ack.aborted);
+        assert.equal(load(id).state, 'paused_user');
+      }
+    } finally {
+      runner.__buildSession = build;
+      gate.resolve();
+    }
+    await lab.until(() => (kind === 'member' ? lab.childrenOf(id)[0] : load(id))?.attempts[0]?.state === 'settled', '旧尝试已结算');
+    await quiet(roomId);
+    const run = kind === 'member' ? lab.childrenOf(id)[0] : load(id);
+    assert.equal(writes, resume ? 1 : 0, '被叫停的旧尝试不能写文件');
+    assert.deepEqual(run.attempts.map((a) => a.result.stop), resume ? ['cancelled', 'returned'] : ['cancelled']);
+    assert.equal(load(id).state, resume ? 'completed' : card === 'cancel' ? 'cancelled' : 'paused_user');
+    if (kind === 'member') assert.equal(run.state, 'queued');
+  });
+}
+
+await test('任务借用同一泳道，暂停正在建会话的目标不能中断另一任务，迟到清理不摘新尝试', async () => {
+  const { trackTurnStart } = await import('../src/runner/turn-attempt.js');
+  const { abortManagedTask } = await import('../src/runner/task-bridge.js');
+  const lane = { key: 'room:bot', roomId: 'room', botId: 'bot' };
+  let wrong = 0;
+  const other = { session: { abort() { wrong++; } }, busy: true };
+  const runner = { managedInflight: new Map(), sessions: new Map([[lane.key, other]]) };
+  const start = (taskRunId, attemptId) => trackTurnStart(runner,
+    { kind: 'managed', context: { taskRunId, rootTaskId: taskRunId, attemptId } }, lane);
+  const a = start('a', 'a1');
+  const b = start('b', 'b1');
+  abortManagedTask(runner, 'a');
+  assert.equal(wrong, 0);
+  assert.ok(a.stopped());
+  assert.equal(b.stopped(), false);
+  const next = start('b', 'b2');
+  assert.ok(b.stopped());
+  b.release();
+  assert.equal(next.stopped(), false);
+  assert.equal(runner.managedInflight.get('b').attemptId, 'b2');
 });
 
 await lab.finish('叫停');

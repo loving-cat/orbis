@@ -26,7 +26,7 @@ import { claimOrderTarget } from './stream-order.js';
 import { recordDelivery, releaseDelivery, trackTurnBubble } from '../delegated-delivery.js';
 import { openTurnFiles } from './turn-artifacts.js';
 import { resolveManagedContext, MANAGED } from '../tasks/task-progress.js';
-import { createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
+import { trackTurnStart, createAttemptBuilder, firstNewApproval, reportWaiting as reportWaitingOf } from './turn-attempt.js';
 import { createReportCollector } from '../tasks/task-report.js';
 import { STOP } from '../tasks/task-contract.js';
 import { autonomyByDefault } from '../tasks/task-autonomy.js';
@@ -197,15 +197,21 @@ async function runWithLease(
     }, {});
   }
 
-  let entry;
-  let collectedArtifacts = [];
+  let entry, collectedArtifacts = [];
   // worktree 独占临时泳道，避免编码任务写进主持久化会话。
   const effectiveCloneId = cloneId || (workDir ? (managed.context?.taskRunId || taskRunId) : null);
+  const scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
+  const start = trackTurnStart(runner, managed, { key: scopeKey, roomId, botId, cloneId: effectiveCloneId });
+  const stopped = () => withAttempt({ ok: false, code: 'ALREADY_CANCELLED', text: '', ms: Date.now() - started,
+    error: '已终止', messageId: '' }, { cancelled: true });
   try {
     entry = await runner.ensureSession(roomId, botId, (modelOverride || effectiveCloneId || workDir)
       ? { modelOverride, cloneId: effectiveCloneId, workDir, persist: false }
       : {});
   } catch (err) {
+    const cancelledDuringBuild = start.stopped();
+    start.release();
+    if (cancelledDuringBuild) return stopped();
     if (runner.taskSignal?.aborted) return { ok: false, stop: STOP.cancelled };
     if (err?.code === 'SESSION_BUSY') {
       return withAttempt({
@@ -226,8 +232,13 @@ async function runWithLease(
   }
 
   // 取得会话后连初始化异常也要归还 busy 和槽位。
-  let scopeKey = '';
-  let managedCancelTask = null;
+  if (start.stopped()) {
+    start.release();
+    entry.busy = false;
+    if (effectiveCloneId || modelOverride) await releaseTurnLane(runner, { roomId, botId, cloneId: effectiveCloneId, modelOverride });
+    return stopped();
+  }
+  start.attach(entry);
   let turnController = null;
   let cancelled = () => runner.aborting.has(roomId);
   let bot = entry.bot;
@@ -250,21 +261,11 @@ async function runWithLease(
   let sdkWatch = null;
   let abortRace = null;
   try {
-    // ★ 泳道键：主会话 / #fb / #clone_<id> / #clone_<id>#fb —— 分身 A/B 的报告互不覆盖
-  scopeKey = sessionLaneKey({ roomId, botId, cloneId: effectiveCloneId, modelOverride });
   const scopeReady = runner.activateReportScope(scopeKey, reports);
   if (!scopeReady && isManaged) {
     // 只有受管轮真的需要报告通道；非受管普通轮没人订阅，这条日志只会刷屏。
     log('报告通道未能激活，本轮不接受阶段报告：', scopeKey);
   }
-  managedCancelTask = managed.kind === 'managed' ? (managed.context?.taskRunId ?? null) : null;
-  if (managedCancelTask) {
-    runner.managedInflight.set(managedCancelTask, {
-      key: scopeKey, botId, roomId, cloneId: effectiveCloneId,
-      session: entry?.session ?? null, attemptId: managed.context?.attemptId ?? null,
-    });
-  }
-
   if (managed.kind === MANAGED.managed) {
     const ctx = managed.context;
     entry.managedContext = {
@@ -316,9 +317,7 @@ async function runWithLease(
     try { entry.busy = false; } catch {}
     try { entry.slotTicket?.release?.(); } catch {}
     try { entry.slotTicket = null; } catch {}
-    if (managedCancelTask) {
-      try { runner.managedInflight.delete(managedCancelTask); } catch {}
-    }
+    start.release();
     log('建消息失败，已归还执行权：', roomId, botId, err?.message || err);
     return withAttempt({
       ok: false, code: 'MESSAGE_WRITE_FAILED', text: '', ms: Date.now() - started,
@@ -1081,12 +1080,7 @@ async function runWithLease(
     unsubscribe?.();
     entry.unsubscribe = null;
     entry.busy = false;
-    if (managedCancelTask) {
-      const current = runner.managedInflight.get(managedCancelTask);
-      if (!current || current.attemptId === (managed.context?.attemptId ?? null)) {
-        runner.managedInflight.delete(managedCancelTask);
-      }
-    }
+    start.release();
     // ★ 先**取出**本轮聚合键再清理（顺序反了就永远是空串 —— 封口变死代码，
     //   所有直派批次都会永久卡在 dispatchOpen=true）。
     const originTurnKey = entry.originTurnKey || '';
