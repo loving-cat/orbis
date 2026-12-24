@@ -24,6 +24,8 @@ import { installChildEnvScrub } from './child-env.js';
 import { shells } from './shells.js';
 import { disposeExtractPool } from './extract-pool.js';
 import { createAutomationScheduler } from './automations.js';
+import { stopTaskSessions } from './bootstrap/task-lifetime.js';
+import { abortTalkInRoom } from './runner/talk-lane.js';
 import { createTaskHost } from './bootstrap/task-host.js';
 import { desktopInputSession } from './desktop-input-session.js';
 import { pruneScreenshots } from './desktop-observe.js';
@@ -206,6 +208,8 @@ async function main() {
   }
 
   const spaces = space ? null : createSpaces({ runner });
+  const lifetime = new AbortController();
+  runner.taskSignal = lifetime.signal;
   const server = createHttpServer({ runner, pairing, sites, spaces });
   attachWs(server, { runner, spaces });
 
@@ -335,6 +339,7 @@ async function main() {
 
   await freePort();
   server.listen(config.port, config.host, async () => {
+    if (closing) return;
     banner(pairing, runner);
     store.saveNow(); backupState(config.dataDir);
     space?.onListening({ port: server.address().port, runner });
@@ -368,6 +373,7 @@ async function main() {
       }
     }
 
+    if (closing) return;
     spaces?.boot();
     // 局域网发现：手机在同一 Wi-Fi 下能直接看到这台机器，不用手抄 IP。
     // 起不来（端口被占/防火墙）只是少了一个便利，不影响服务端本身。
@@ -375,8 +381,10 @@ async function main() {
       // 双播：一次给两个包（orbis.host + pibot.host），1.7 的 App 靠后者
       announcement: () => buildAnnouncements({ pairing: !config.staticToken, tls: tlsInfo }),
     });
+    if (closing) { discovery?.close?.(); return; }
     // 恢复的任务从第一轮起就要有扩展工具，先等扩展连上。最多等 5 秒，慢扩展不能拖住任务，聊天不用等。
     await Promise.race([runner.extensions.start(), new Promise((resolve) => setTimeout(resolve, 5000))]).catch(() => log('扩展启动失败，其他服务保持可用'));
+    if (closing) return;
     // API/WS 就绪后做一次持久恢复；失败如实记录，不阻断旧聊天。
     try {
       const recovered = await taskHost.recover();
@@ -384,6 +392,7 @@ async function main() {
     } catch (err) {
       log('任务恢复扫描失败（不影响旧聊天）：' + (err?.message || err));
     }
+    if (closing) return;
     log(`listening on http://${config.host}:${server.address().port}  (ws://…/ws)`);
   });
 
@@ -394,9 +403,23 @@ async function main() {
     log(`${signal} → 收工`);
     pairing?.stop();
     discovery?.close?.();
-    try { tlsServer?.close(); } catch {}
-    const extensionsClosed = runner.extensions.close();
+    // 先封入口。server.close 关不掉升级后的 WS，未收完正文的 HTTP 也不能在停用后再交给业务。
     const spacesClosed = spaces?.close();
+    lifetime.abort();
+    for (const listener of [server, tlsServer]) {
+      listener?.close();
+      listener?.closeAllConnections();
+    }
+    taskHost.dispose();
+    stopTaskSessions(runner);
+    for (const roomId of new Set([...runner.talkInflight.keys()].map(key => key.split(':')[0]))) abortTalkInRoom(runner, roomId);
+    runner.mergeQueue.clearAll();
+    runner.requestQueues.clear();
+    runner.roundQueue.clear();
+    runner.pendingGroupDispatches?.clear();
+    // 对外回复已经发出的，收尾遇到慢工具或进程超时前先落一次盘。
+    store.saveNow();
+    const extensionsClosed = runner.extensions.close();
     runner.grantGate.stop();
     scheduler.stop();
     clearInterval(housekeeping);
@@ -428,11 +451,10 @@ async function main() {
     } catch { /* 收不掉也照常退出 */ }
     await extensionsClosed;
     await spacesClosed;
-    taskHost.dispose();
     runner.disposeAll();
+    // 不再留能处理迟到回包的事件循环。保存完成后，父进程才可以放行新一代。
     store.saveNow();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref?.();
+    process.exit(0);
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));

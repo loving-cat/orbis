@@ -128,7 +128,14 @@ export function attachWs(server, { runner, spaces = null }) {
       clientNoContextTakeover: true, // 手机发送时逐条重置压缩窗口
     },
   });
+  const signal = runner.taskSignal;
+  const seal = () => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+  };
+  signal?.addEventListener('abort', seal, { once: true });
   server.on('upgrade', (req, socket, head) => {
+    if (signal?.aborted) return socket.destroy();
     if (spaces?.upgrade(req, socket, head)) return;
     wss.handleUpgrade(req, socket, head, (client) => wss.emit('connection', client, req));
   });
@@ -151,6 +158,7 @@ export function attachWs(server, { runner, spaces = null }) {
   }));
 
   wss.on('connection', (socket, req) => {
+    if (signal?.aborted) return socket.terminate();
     const device = authenticate(req, new URL(req.url, 'http://localhost'), { config, store });
     if (!device) {
       socket.send(JSON.stringify({ t: 'error', error: 'unauthorized' }));
@@ -216,6 +224,7 @@ export function attachWs(server, { runner, spaces = null }) {
     );
     log(`📱 ${device.name} 已连接（在线 ${wss.clients.size}）`);
     socket.on('message', async (raw) => {
+      if (signal?.aborted) return;
       let cmd;
       try {
         cmd = JSON.parse(raw.toString());
@@ -351,6 +360,7 @@ export function attachWs(server, { runner, spaces = null }) {
   heartbeat.unref?.();
 
   wss.on('close', () => {
+    signal?.removeEventListener('abort', seal);
     clearInterval(heartbeat);
     coalescer.close();
     bus.off('event', forward);

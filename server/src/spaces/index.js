@@ -10,9 +10,10 @@ export function createSpaces({ runner, ...options }) {
     dataDir: config.dataDir, workspace: config.workspace,
     hasModel: (slug) => modelGroups.list().some((group) => group.enabled && group.models.some((model) => group.slugFor(model.id) === slug)),
   });
-  const manager = createSpaceManager({ registry, runner, ...options });
+  const manager = createSpaceManager({ registry, runner, ...options, seal: (id) => gateway.seal(id) });
+  const gateway = createSpaceGateway({ manager, runner });
   return {
-    ...createSpaceGateway({ manager, runner }), routes: createSpaceRoutes({ registry, manager }),
+    forward: gateway.forward, upgrade: gateway.upgrade, routes: createSpaceRoutes({ registry, manager }),
     boot: manager.boot, close: manager.close,
   };
 }

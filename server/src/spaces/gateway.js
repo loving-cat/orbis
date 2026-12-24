@@ -29,6 +29,12 @@ const kept = (headers) => Object.fromEntries(Object.entries(headers).filter(([na
 export function createSpaceGateway({ manager, runner }) {
   const { bus, config, store } = runner;
   const tunnels = new Set();
+  const requests = new Set();
+  // 在停用意图写入之后同步封口。已转发的半截正文和长连接不能借退出宽限期继续投递。
+  function seal(id) {
+    for (const tunnel of tunnels) if (tunnel.id === id) tunnel.cut();
+    for (const request of requests) if (request.id === id) request.cut();
+  }
   // 连不上的长连接也先握手再关闭，App 才拿得到原因
   const door = new WebSocketServer({ noServer: true });
 
@@ -78,15 +84,28 @@ export function createSpaceGateway({ manager, runner }) {
         [SOURCE_HEADER]: sealSource(target.secret, source(req, device)),
       },
     });
+    const request = {
+      id: found.id,
+      cut() {
+        requests.delete(request);
+        req.unpipe(upstream).resume();
+        if (!res.headersSent) answer(503, '这个空间正在停用。', 'SPACE_STOPPING');
+        else if (!res.writableEnded) res.destroy();
+        upstream.destroy();
+      },
+    };
+    requests.add(request);
     upstream.once('response', (reply) => {
+      if (!requests.has(request)) return reply.destroy();
       res.writeHead(reply.statusCode, kept(reply.headers));
       reply.pipe(res);
       reply.once('error', () => res.destroy()); // 半截的回包要让 App 看出来没收完
     });
     upstream.once('error', () => {
-      if (!res.headersSent) answer(502, '这个空间没有响应，请稍后再试。', 'SPACE_UNAVAILABLE');
+      if (requests.has(request) && !res.headersSent) answer(502, '这个空间没有响应，请稍后再试。', 'SPACE_UNAVAILABLE');
     });
     res.once('close', () => {
+      requests.delete(request);
       // 子进程可能没收完正文就回了。剩下的收完丢掉，这条连接才能接着用
       req.unpipe(upstream).resume();
       upstream.destroy();
@@ -123,13 +142,22 @@ export function createSpaceGateway({ manager, runner }) {
       [SOURCE_HEADER]: sealSource(target.secret, source(req, device)),
     };
     const upstream = net.connect(target.port, '127.0.0.1');
-    const tunnel = { deviceId: device.id, cut() { socket.destroy(); upstream.destroy(); } };
+    const tunnel = {
+      id: found.id, deviceId: device.id,
+      cut() {
+        tunnels.delete(tunnel);
+        socket.unpipe(upstream);
+        socket.destroy();
+        upstream.destroy();
+      },
+    };
     tunnels.add(tunnel);
     for (const end of [socket, upstream]) {
       end.setTimeout(0);
       end.setNoDelay(true);
     }
     upstream.once('connect', () => {
+      if (!tunnels.has(tunnel)) return;
       const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`);
       upstream.write(`GET ${found.path} HTTP/1.1\r\n${lines.join('')}\r\n`, 'latin1');
       if (head.length) upstream.write(head);
@@ -149,5 +177,5 @@ export function createSpaceGateway({ manager, runner }) {
     if (doomed.length) setTimeout(() => doomed.forEach((tunnel) => tunnel.cut()), REVOKE_GRACE_MS).unref();
   });
 
-  return { forward, upgrade };
+  return { forward, upgrade, seal };
 }

@@ -40,7 +40,10 @@ const UNAVAILABLE = {
   problem: '这个空间的数据需要处理，请在电脑上查看。',
 };
 
-export function createSpaceManager({ registry, runner, retries = RETRIES }) {
+export function createSpaceManager({
+  registry, runner, retries = RETRIES, seal = () => {},
+  forkProcess = fork, kill = killTree, stopMs = STOP_MS,
+}) {
   const { bus, config, modelGroups } = runner;
   const slots = new Map();
   let closing = false;
@@ -112,7 +115,7 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
     if (info?.size > LOG_MAX_BYTES) fs.renameSync(file, file + '.1');
     const out = fs.openSync(file, 'a');
     try {
-      return fork(ENTRY, [], {
+      return forkProcess(ENTRY, [], {
         env, stdio: ['ignore', out, out, 'ipc'], windowsHide: true,
         // POSIX 上单独成组，卡死时才能整组结束
         detached: process.platform !== 'win32',
@@ -139,18 +142,20 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
     Object.assign(slot, { child, secret: crypto.randomBytes(32).toString('hex') });
     set(slot, 'starting', slot.reason);
     let cause = '';
-    const alarm = setTimeout(() => { cause = '60 秒内没有启动完成'; void killTree(child, KILL); }, START_MS);
+    const alarm = setTimeout(() => { cause = '60 秒内没有启动完成'; void kill(child, KILL); }, START_MS);
     const ended = (code, signal) => {
       clearTimeout(alarm);
       if (slot.child !== child) return; // 正常停用，halt() 在等
       slot.child = null;
+      seal(slot.id);
+      if (slot.state === 'stopping' || slot.state === 'failed') return;
       restart(slot, cause || `进程意外退出（${signal ?? code}）`);
     };
     child.once('exit', ended);
     child.once('error', (err) => { cause = err.message; if (!child.pid) ended(); });
     child.on('message', (message) => {
       if (message.t === 'failed') cause = message.error;
-      if (slot.child !== child) return;
+      if (slot.child !== child || closing || slot.state === 'stopping' || slot.state === 'failed') return;
       if (message.t === 'ready' || message.t === 'problem') clearTimeout(alarm);
       receive(slot, message);
     });
@@ -185,23 +190,45 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
     slot.timer = setTimeout(() => enqueue(slot, () => launch(slot)), wait);
   }
 
+  // 持久化停用意图后同步拒绝新请求，旧连接不能等到异步退出任务排到队首才关闭。
+  function sealSlot(slot) {
+    clearTimeout(slot.timer);
+    set(slot, 'stopping');
+    seal(slot.id);
+  }
+
   async function halt(slot) {
     clearTimeout(slot.timer);
     const { child } = slot;
-    slot.child = null; // 从这里起它的退出不算意外
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (!child) return;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      slot.child = null;
+      return;
+    }
     set(slot, 'stopping');
-    const exited = new Promise((resolve) => { child.once('exit', resolve); });
-    tell(child, { t: 'stop' });
-    if (await Promise.race([exited, sleep(STOP_MS, 'late', { ref: false })]) === 'late') await killTree(child, KILL);
+    let finish;
+    const exited = new Promise((resolve) => { finish = () => resolve(true); });
+    child.once('exit', finish);
+    try {
+      tell(child, { t: 'stop' });
+      if (!await Promise.race([exited, sleep(stopMs, false, { ref: false })])) {
+        await kill(child, KILL);
+        // 结束进程树的调用返回不等于进程已经退出。保留引用，重试也必须先等它真正退出。
+        if (!await Promise.race([exited, sleep(Math.min(stopMs, 1000), false, { ref: false })])) {
+          throw new Error('空间进程还没有退出，已停止接收请求，请稍后重试。');
+        }
+      }
+    } finally {
+      child.off('exit', finish);
+    }
   }
 
   function start(id) {
     const slot = slotOf(id);
-    registry.update(id, { enabled: true });
+    if (!registry.get(id).enabled) registry.update(id, { enabled: true });
     begin();
     return enqueue(slot, async () => {
-      if (slot.child && slot.state !== 'problem') return;
+      if (slot.child && ['running', 'starting'].includes(slot.state)) return;
       await halt(slot);
       Object.assign(slot, { crashes: [], reason: '' });
       launch(slot);
@@ -210,7 +237,8 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
 
   function stop(id) {
     const slot = slotOf(id);
-    registry.update(id, { enabled: false });
+    if (registry.get(id).enabled) registry.update(id, { enabled: false });
+    sealSlot(slot);
     return enqueue(slot, async () => {
       await halt(slot);
       set(slot, 'stopped');
@@ -219,7 +247,9 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
 
   /** 换了要重启才生效的设置。 */
   function reload(id) {
+    if (!registry.get(id).enabled) return;
     const slot = slotOf(id);
+    sealSlot(slot);
     return enqueue(slot, async () => {
       await halt(slot);
       launch(slot);
@@ -267,6 +297,7 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
       closing = true;
       stopCounting?.();
       bus.off('event', onEvent);
+      for (const slot of slots.values()) sealSlot(slot);
       await Promise.all([...slots.values()].map((slot) => enqueue(slot, () => halt(slot))));
     },
   };
