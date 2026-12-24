@@ -4,7 +4,7 @@
 
 ## 先试运行
 
-使用支持扩展的 Orbis 2.2 开发版和 Node.js 22.19 或更高版本。在仓库的 `server` 目录或已安装的 npm 包 `orbis-agent` 根目录运行。扩展目录是 `examples/extensions/asset-library`，SDK 由宿主提供，示例无需安装依赖。
+使用 Orbis 2.2.0 和 Node.js 22.19，或者更高的版本。在仓库的 `server` 目录或已安装的 npm 包 `orbis-agent` 根目录运行。扩展目录是 `examples/extensions/asset-library`，SDK 由宿主提供，示例无需安装依赖。
 
 先建一个空的测试素材目录，在扩展目录和素材目录**之外**保存 `settings.json`。把 `folder` 换成本机已存在目录的绝对路径。Windows 可以用正斜杠。令牌可选，模拟平台不验证令牌，不要填写真实凭据。
 
