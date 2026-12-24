@@ -2613,7 +2613,7 @@ export function createTaskSupervisor({
   }
 
   /**
-   * 交付前的 worktree 收口：合入 / 冲突 / 脏主仓 / 无改动。
+   * 交付前的 worktree 收口：合入 / 冲突 / 脏主仓 / 无改动。关着时也要问管理器：开着时留下的树里可能有改动。
    *
    * 三种 fail-closed 走法各有各的归宿：
    *   · 冲突 → 保留分支与 worktree，`block()` 交回负责人；
@@ -2624,7 +2624,7 @@ export function createTaskSupervisor({
    */
   async function mergeWorktreeBeforePass(taskRun) {
     const note = taskRun?.worktree ?? null;
-    if (!note?.worktreePath || !worktreeActive) return { ok: true, status: 'none' };
+    if (!note?.worktreePath || !worktreeManager) return { ok: true, status: 'none' };
     const out = await worktreeManager.mergeWorktree({
       taskRun: read(taskRun.id) ?? taskRun,
       taskRuns,

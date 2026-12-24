@@ -40,6 +40,7 @@ const { store } = await import(src('store.js'));
 const { createTaskRun } = await import(src('tasks/task-run-factory.js'));
 const { createChildTask } = await import(src('tasks/task-subtasks.js'));
 const { createTaskSupervisor } = await import(src('tasks/task-supervisor.js'));
+const { createTaskRuntime } = await import(src('tasks/task-runtime.js'));
 const { STATE } = await import(src('tasks/task-contract.js'));
 const POLICY = await import(src('tasks/task-worktree-policy.js'));
 const { createWorktreeManager } = await import(src('tasks/task-worktree.js'));
@@ -231,7 +232,7 @@ const room = store.createGroup({ name: '编码组', botIds: [chief.id, memberA.i
 const taskRuns = store.taskRuns;
 
 let seq = 0;
-async function makeRoot() {
+async function makeRoot({ autonomous = true } = {}) {
   seq += 1;
   const id = 'tr_wr' + seq;
   const requestId = 'rq_wr' + seq;
@@ -241,7 +242,7 @@ async function makeRoot() {
     owner: { departmentId: room.id, leadBotId: chief.id },
     budget: { maxRuns: null },
     goal: { requirement: '一件要分给几个人并行写代码的活', verification: [{ id: 'c1', kind: 'expert', description: '负责人确认' }] },
-    autonomous: true,
+    autonomous,
     autonomyReason: '测试',
   });
   assert.equal(built.ok, true, built.text ?? '');
@@ -1163,6 +1164,52 @@ await test('28. ★ gitEnv 动态生效 + 超时强杀兜底不锁死仓库队�
   assert.equal(retried.ok, true, `仓库队列与写锁不能锁死：${retried.text ?? retried.code ?? ''}`);
   assert.equal(retried.status, 'merged');
   assert.equal(readLf(path.join(timeoutRepo, 'src', 'timeout-recover.js')), 'export const recovered = true;\n');
+});
+
+/** 服务端以「关着」重新启动，装配走真的那一份。 */
+function restartOff() {
+  process.env.ORBIS_TASK_WORKTREE = 'off';
+  try {
+    return createTaskRuntime({
+      taskRuns, runner: { store, isBusy: () => false, runRound: async () => ({}) },
+      routeOf: () => ({ roomId: room.id, botId: chief.id, kind: 'group' }),
+      verify: async () => ({ passed: true, reason: '机械验收通过' }), emit: () => {},
+    }).supervisor;
+  } finally { delete process.env.ORBIS_TASK_WORKTREE; }
+}
+
+await test('29. 独立工作树中途被关掉：不当成交付完成，说清改动在哪里；再打开后能接着合入，收回的也不删', async () => {
+  const later = (run) => path.join(run.worktree.worktreePath, 'src', 'half-way.js');
+  const merged = path.join(repoDir, 'src', 'half-way.js');
+  const kids = [];
+  for (const autonomous of [false, true]) {
+    const rootId = await makeRoot({ autonomous });
+    const kid = await addKid(rootId, { botId: memberA.id, requirement: '写 src/half-way.js' });
+    kids.push(kid);
+    // 成员已经在自己那棵树里写完，验收到一半服务端换成了关着的
+    const { taskRun: run } = taskRuns.read(kid);
+    assert.equal((await manager.prepareWorktree({ taskRun: run, taskRuns })).ok, true);
+    write(later(taskRuns.read(kid).taskRun), 'export const h = 1;\n');
+    await taskRuns.mutate(kid, { mutate: (cur) => ({ ...cur, state: STATE.verifying, flags: { ...cur.flags, verifyingAt: Date.now() } }) });
+    const off = restartOff();
+    off.notify(kid);
+    const [stuck] = await waitFor(off, [kid], ([now]) => now.worktree.status === 'preserved_off'
+      && now.state === (autonomous ? STATE.cancelled : STATE.blocked));
+    off.dispose();
+    assert.equal(stuck.state, autonomous ? STATE.cancelled : STATE.blocked, '自主任务会收回，交给负责人重新安排');
+    const told = autonomous ? taskRuns.read(rootId).taskRun.childFailures[0].reason : stuck.flags.blockedReason;
+    assert.ok(told.slice(0, 80).includes('.orbis-worktrees/' + path.basename(stuck.worktree.worktreePath)), told);
+    assert.equal(fs.existsSync(merged), false);
+  }
+  await manager.pruneOrphanWorktrees({ taskRuns });
+  assert.equal(readLf(later(taskRuns.read(kids[1]).taskRun)), 'export const h = 1;\n', '重新打开时的残留清理不删它');
+
+  const on = makeSupervisor({ executeMember: async () => { throw Error('不用重做'); } });
+  await on.onControl(kids[0], { type: 'unblock', reason: '用户打开了' });
+  const [done] = await waitFor(on, [kids[0]], ([run]) => run.state === STATE.completed);
+  on.dispose();
+  assert.equal(done.worktree.status, 'merged', done.flags?.blockedReason);
+  assert.equal(readLf(merged), 'export const h = 1;\n');
 });
 
 await test('15. 行预算：pi-runner ≤ 850、turn-executor ≤ 1350', () => {
