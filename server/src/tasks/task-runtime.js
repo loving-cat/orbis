@@ -14,7 +14,6 @@ import { buildAttemptEvent } from './run-managed-attempt.js';
 import { isIrreversible } from '../capabilities.js';
 import { MAX_ADMIN_AUDIT } from '../grant-audit.js';
 import { desktopInputSession } from '../desktop-input-session.js';
-import { shouldSealTaskRunBatch } from '../chief-summary.js';
 import { isMainChatBusy } from '../runner/chief-summary-runner.js';
 import { store as defaultStore } from '../store.js';
 import { reclaimTaskGrants } from './task-grant-reclaim.js';
@@ -359,8 +358,9 @@ export function createTaskRuntime({
         // ★ 执行部门群里也要留一条：用户往往就在部门群里干活，切回 mainbot
         //   才知道任务受阻太绕。按 taskRunId + blockedAt/revision 幂等去重。
         noteBlockedTaskInDepartment({ store, run });
-        const rootId = run.rootTaskId ?? run.id;
-        const turnKey = `task:${rootId}`;
+        // 成员的分工由部门负责人收口，整件事还在做；主控只等它派出去的那一件有结果
+        if (run.parentTaskId) return markReported();
+        const turnKey = `task:${run.id}`;
         const deptRoom = store.getRoom(deptId);
         const mainBusy = main ? isMainChatBusy(runner, roomId, main.id) : false;
         store.ensureChiefSummaryBatch({
@@ -381,12 +381,8 @@ export function createTaskRuntime({
             error: String(run.flags?.blockedReason ?? (run.state === 'paused_budget' ? '额度用尽' : '')),
           },
         });
-        // 只根据完整的同根集合封口。缺失记录可能是仍在执行的兄弟任务。
-        const allRuns = view.byRoot.get(rootId) ?? [], whole = view.within(run).complete;
-        if (whole && shouldSealTaskRunBatch({ run, allRuns, rootId })) {
-          store.sealChiefSummariesForTurn(turnKey, { mainBusy });
-        }
-        if (whole) markReported();
+        store.sealChiefSummariesForTurn(turnKey, { mainBusy });
+        markReported();
         void runner.drainChiefSummaries?.().catch?.(() => {});
         return; // 已进汇总账本 → 抑制重复的 system 卡
       }

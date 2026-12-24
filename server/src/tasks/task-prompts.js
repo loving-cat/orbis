@@ -109,6 +109,7 @@ export function buildLeadPrompt({
     planBlock(taskRun?.plan?.steps, children),
     (taskRun?.progress?.unmet ?? []).length
       ? `还缺：${[].concat(taskRun.progress.unmet).slice(0, 6).join('；')}`
+        + (taskRun.rejections?.total > 1 ? `（已经 ${taskRun.rejections.total} 次没通过验收）` : '')
       : '',
   ].filter(Boolean);
 
@@ -292,7 +293,9 @@ export function buildMemberPrompt({
   //   对话里自己猜哪里不对，于是改错地方、反复交同一份东西。
   const unmet = [...(childTaskRun?.progress?.unmet ?? [])].slice(0, 6);
   if (unmet.length) {
-    lines.push('上一轮还差这些（逐条修掉再交）：\n' + unmet.map((u, i) => `${i + 1}. ${String(u).slice(0, 200)}`).join('\n'));
+    // 写上第几次：同样的缺项连着两次，这一段也不会被当成重复内容省掉
+    const times = Number(childTaskRun?.rejections?.total ?? 0);
+    lines.push(`上一轮还差这些（${times > 1 ? `已经 ${times} 次没通过验收，` : ''}逐条修掉再交）：\n` + unmet.map((u, i) => `${i + 1}. ${String(u).slice(0, 200)}`).join('\n'));
   }
   // ★ C4：在独立 worktree 里开发时要说清楚「就在当前目录改、别切分支、别 push」——
   //   不说的话模型很可能自己 checkout/push，把隔离层绕过去。

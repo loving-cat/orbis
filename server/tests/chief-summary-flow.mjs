@@ -27,7 +27,6 @@ import {
   SUMMARY_TURN_BLOCK_MESSAGE,
   isToolBlockedInSummaryTurn,
   pickDepartmentDelivery,
-  shouldSealTaskRunBatch,
   pickLeadResult,
   markSummarySent,
   normalizeSummaryBatch,
@@ -398,32 +397,6 @@ await test('store：sealChiefSummariesForTurn 只封这一轮的批次', () => {
 // ---------------------------------------------------------------------------
 // 7. T1–T2 反例（Stage 2b review）
 // ---------------------------------------------------------------------------
-await test('★【T1】同根双部门：一个 blocked + 一个 completed、根任务还在跑 → 必须能封口', () => {
-  const root = { id: 'root_1', rootTaskId: 'root_1', state: 'running', owner: {} };
-  const blockedSibling = { id: 'run_a', rootTaskId: 'root_1', state: 'blocked', owner: { departmentId: 'room_a' } };
-  const doneSibling = { id: 'run_b', rootTaskId: 'root_1', state: 'completed', owner: { departmentId: 'room_b' } };
-  const allRuns = [root, blockedSibling, doneSibling];
-
-  // blocked 已经上报过终态 → 不算"还在跑"；根任务没有 departmentId → 也不算
-  assert.equal(
-    shouldSealTaskRunBatch({ run: blockedSibling, allRuns, rootId: 'root_1' }),
-    true,
-    '受阻的这次本身就该立刻封口（快速失败）',
-  );
-  assert.equal(
-    shouldSealTaskRunBatch({ run: doneSibling, allRuns, rootId: 'root_1' }),
-    true,
-    '兄弟都已终态（blocked 也算终态）→ 不能卡在 dispatchOpen=true',
-  );
-
-  // 真的还有兄弟在跑 → 不封
-  const runningSibling = { id: 'run_c', rootTaskId: 'root_1', state: 'running', owner: { departmentId: 'room_c' } };
-  assert.equal(
-    shouldSealTaskRunBatch({ run: doneSibling, allRuns: [...allRuns, runningSibling], rootId: 'root_1' }),
-    false,
-  );
-});
-
 await test('★【T2】负责人一轮说两次（先派活、后结论）→ 回填最后一条', () => {
   const successes = [
     { botId: 'lead', res: { ok: true, text: '@A @B 你俩分一下', messageId: 'm1' } },

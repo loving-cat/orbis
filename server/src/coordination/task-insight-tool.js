@@ -1,5 +1,5 @@
 /**
- * 主控自然语言任务入口：进度查询 / 要求修订。
+ * 主控自然语言任务入口：进度查询 / 要求修订 / 叫停。
  *
  * 只读或薄提交，不新起 TaskRun：
  *   · 进度：读 TaskRunStore + 用户投影，回答当前事实，不取消/重建/加预算；
@@ -9,10 +9,13 @@
 import crypto from 'node:crypto';
 import { Type } from 'typebox';
 import { defineTool } from '@earendil-works/pi-coding-agent';
+import { STATE, STATE_TEXT } from '../tasks/task-contract.js';
 import { projectForUser } from '../tasks/task-projection.js';
 import { remainingRuns } from '../tasks/task-budget.js';
 import { projectTaskRun } from '../tasks/task-transport.js';
 import { blockedDescendantsOf } from '../tasks/task-controls.js';
+import { dispatchedRoots, roomsAtWork, stopForChief } from '../runner/stop-work.js';
+import { teamStatus } from './team-status.js';
 
 const text = (s) => ({ content: [{ type: 'text', text: s }] });
 const error = (s) => ({ content: [{ type: 'text', text: s }], isError: true });
@@ -29,7 +32,7 @@ function liveOf(list) {
   return list.filter((t) => t.state !== 'completed' && t.state !== 'cancelled');
 }
 
-/** 解析唯一目标：显式 id 优先；没有 id 且同 room 多目标时澄清，不按最新时间猜。 */
+/** 解析唯一目标：显式 id 优先；没有 id 且同 room 多目标时澄清，不按最新时间猜。分工属于它的总任务，不单独算一个目标。 */
 function resolveTarget(taskRuns, roomId, explicitId) {
   const all = roomTasks(taskRuns, roomId);
   if (explicitId) {
@@ -37,29 +40,44 @@ function resolveTarget(taskRuns, roomId, explicitId) {
     if (!found) return { ok: false, code: 'task_not_found', text: `房间内找不到任务 ${explicitId}` };
     return { ok: true, taskRun: found };
   }
-  const live = liveOf(all);
+  const roots = all.filter((t) => !t.parentTaskId);
+  const live = liveOf(roots);
   if (live.length === 1) return { ok: true, taskRun: live[0] };
-  if (live.length === 0 && all.length === 1) return { ok: true, taskRun: all[0] };
-  if (live.length === 0 && all.length === 0) return { ok: false, code: 'no_task', text: '这个会话里还没有任务。' };
+  if (live.length === 0 && roots.length === 1) return { ok: true, taskRun: roots[0] };
+  if (live.length === 0 && roots.length === 0) return { ok: false, code: 'no_task', text: '这个会话里还没有任务。' };
   return {
     ok: false, code: 'ambiguous_task',
-    text: '会话里有多项任务，指代不明确。请明确要处理哪一个：' + live.map((t) => t.id).join('、'),
-    candidates: live.map((t) => t.id),
+    text: '会话里有多项任务，指代不明确。请明确要处理哪一个：\n' + (live.length ? live : roots).slice(0, 8)
+      .map((t) => `- ${t.id}：${String(t.goal?.requirement ?? '').slice(0, 40)}（${STATE_TEXT[t.state] ?? t.state}）`).join('\n'),
+    candidates: live,
   };
 }
 
-function summary(run, taskRuns) {
+const roomLabel = (room) => (room.kind === 'group' ? `「${room.name}」` : `和「${room.name}」的私聊`);
+/** 别的会话里还有谁在跑：没有任务记录的群聊、私信派的活也算，不然主控以为都停了。 */
+function elsewhere(runner, roomId, known = []) {
+  const rooms = roomsAtWork(runner, roomId).filter((room) => !known.includes(room.id));
+  return rooms.length ? `别处还有人在跑：${rooms.map(roomLabel).join('、')}。要停就把名字填进 task_stop 的 target。` : '';
+}
+
+function summary(run, { taskRuns, runner, store }) {
   const root = (run.rootTaskId && run.rootTaskId !== run.id) ? (taskRuns?.load?.(run.rootTaskId) ?? run) : run;
   const user = projectForUser(run) ?? {};
   const budget = root.budget ?? run.budget ?? {};
   const remaining = remainingRuns(budget);
+  const ended = run.state === 'completed' || run.state === 'cancelled';
+  const team = ended ? null : teamStatus({ runner, store, run });
   return [
     `任务 ${run.id}`,
     `状态：${run.state}（${user.stateText ?? run.state}）`,
     `版本：第 ${run.revision} 版`,
     `目标：${run.goal?.requirement ?? ''}`,
     `预算：已用 ${budget.usedRuns ?? 0}/${budget.maxRuns ?? '?'}，剩余 ${remaining}` + (root.id !== run.id ? '（共享根 ' + root.id + '）' : ''),
-    run.state === 'completed' || run.state === 'cancelled' ? '已结束' : '仍在推进',
+    ...(team ? [
+      ...team.lines,
+      team.running.length ? `现在有 ${team.running.length} 个人在跑：${team.running.join('、')}` : '现在没有人在跑',
+      team.moving ? '仍在推进' : '已经停住，不会自己再动',
+    ] : ['已结束']),
   ].join('\n');
 }
 
@@ -78,7 +96,7 @@ export function commandIdOf(scope, { type = '', taskRunId = '', revision = null,
   return ('rev_' + hash).slice(0, 54);
 }
 
-export function buildTaskInsightTools({ runner, store, roomId, botId }) {
+export function buildTaskInsightTools({ runner, store, roomId, botId, laneKey = null }) {
   const taskRuns = store.taskRuns;
   // 回执里的快照要给人看：负责人/参与者按 id 现查名字（历史数据里可能存的就是 id）。
   const nameOf = (botId) => store.getBot?.(botId)?.name ?? '';
@@ -92,23 +110,18 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
     name: 'task_status',
     label: '查看任务进度',
     promptSnippet: '查看任务板状态（谁在做什么 / 卡在哪 / 需要你拍板的）。',
-    description: '用户问“进度怎样/做到哪了”时，读取这个会话里原任务的权威状态。只读，不取消、不重建、不追加预算。',
+    description: '用户问“进度怎样/做到哪了/谁还在跑”时，读取这个会话里原任务的权威状态，以及每个人现在在不在跑。只读，不取消、不重建、不追加预算。',
     parameters: Type.Object({
-      taskRunId: Type.Optional(Type.String({ description: '明确指定的任务 id；不填且会话只有一个目标时自动定位' })),
+      taskRunId: Type.Optional(Type.String({ description: '明确指定的任务 id；不填 = 这个会话里还没结束的全部' })),
     }),
     execute: async (_id, params) => {
       const target = resolveTarget(taskRuns, roomId, params?.taskRunId?.trim() || null);
-      if (!target.ok) {
-        if (target.code === 'ambiguous_task') {
-          const scope = currentScope();
-          if (scope) runner.setRequestDecision?.(roomId, botId, scope, 'clarification', { reason: 'task_ambiguous' });
-        } else {
-          answerCurrent('task_status_none');
-        }
-        return text(target.text);
-      }
-      answerCurrent('task_status');
-      return text(summary(target.taskRun, taskRuns));
+      const shown = (target.ok ? [target.taskRun] : target.candidates ?? []).slice(0, 5);
+      answerCurrent(shown.length ? 'task_status' : 'task_status_none');
+      return text([
+        ...(shown.length ? shown.map((run) => summary(run, { taskRuns, runner, store })) : [target.text]),
+        elsewhere(runner, roomId, shown.map((run) => run.owner?.departmentId)),
+      ].filter(Boolean).join('\n\n'));
     },
   });
 
@@ -213,11 +226,11 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
 
   const unblockTool = defineTool({
     name: 'task_unblock',
-    label: '解除任务受阻',
+    label: '让任务接着做',
     description:
-      '任务被判定为「受阻」后，若外部原因已消失、或你已确认可以继续，用这个解除阻塞，'
-      + '让它按原目标继续推进。只清阻塞事实：不改目标、不绕过验收、不动暂停与预算。'
-      + '如果用户要求换目标，用 task_revise；要放弃则用取消。',
+      '任务「受阻」后外部原因已消失、或你已确认可以继续，以及任务被叫停后用户说可以接着做时，用这个'
+      + '让它按原目标继续推进，不要另外再派一遍。不改目标、不绕过验收、不动预算。'
+      + '如果用户要求换目标，用 task_revise；要停下或不要了，用 task_stop。',
     parameters: Type.Object({
       taskRunId: Type.Optional(Type.String({ description: '明确指定的任务 id；不填且会话只有一个目标时自动定位' })),
       reason: Type.Optional(Type.String({ description: '为什么可以继续（给任务记录用）' })),
@@ -231,18 +244,19 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
       if (!target.ok) return error(target.text);
       const task = target.taskRun;
       // ★ 父任务没 blocked、但子任务困住时也要允许解除（级联解除在命令侧完成）。
-      if (task.state !== 'blocked' && !task.flags?.blockedAt
+      const type = task.state === 'paused_user' ? 'resume' : 'unblock';
+      if (type === 'unblock' && task.state !== 'blocked' && !task.flags?.blockedAt
           && !blockedDescendantsOf(taskRuns, task).length) {
         return text('任务当前没有受阻，不需要解除。');
       }
       const commandId = commandIdOf(scope, {
-        type: 'unblock', taskRunId: task.id, revision: task.revision, sequence: task.sequence,
+        type, taskRunId: task.id, revision: task.revision, sequence: task.sequence,
       });
       const out = await commands.handle({
         taskRunId: task.id,
         body: {
           commandId,
-          type: 'unblock',
+          type,
           expectedRevision: task.revision,
           reason: String(params?.reason ?? '已确认可以继续').slice(0, 200),
         },
@@ -251,13 +265,14 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
         snapshotOf: (run) => projectTaskRun(run, { nameOf }),
       });
       if (!out || out.status >= 400) {
-        return error('解除阻塞未生效：' + (out?.body?.text ?? out?.body?.code ?? '未知错误'));
+        return error((type === 'resume' ? '没能接着做：' : '解除阻塞未生效：') + (out?.body?.text ?? out?.body?.code ?? '未知错误'));
       }
       answerCurrent('task_unblocked');
       runner.queueAdmittedTask?.(task.id);
       return text(out.body?.replayed === true
-        ? '同一次解除请求已经生效过，本次按原操作回放，没有重复解除。'
-        : '已解除任务 ' + task.id + ' 的阻塞，它会按原目标继续推进；完成与否仍由验收决定。');
+        ? '同一次请求已经生效过，本次按原操作回放，没有重复执行。'
+        : (type === 'resume' ? '任务 ' + task.id + ' 已经接着做了' : '已解除任务 ' + task.id + ' 的阻塞')
+          + '，它会按原目标继续推进；完成与否仍由验收决定。');
     },
   });
 
@@ -316,5 +331,52 @@ export function buildTaskInsightTools({ runner, store, roomId, botId }) {
     },
   });
 
-  return [statusTool, reviseTool, unblockTool, extendTool];
+  const stopTool = defineTool({
+    name: 'task_stop',
+    label: '停下任务',
+    promptSnippet: '用户要停、要取消时用：真的让正在跑的人停下，并告诉你停了哪些。',
+    description:
+      '用户说停、别做了、先别跑、不要了时用它。会让正在跑的成员真的停下，返回每一件的结果；在群里发消息劝停没有用。'
+      + '默认只是停下，用户说「继续」还能接着做；用户明说取消、不要了才填 cancel=true。',
+    parameters: Type.Object({
+      target: Type.Optional(Type.String({ description: '要停哪个：任务 id，或者部门 / Bot 的名字或 id。不填 = 从这个会话派出去、还在推进的全部任务' })),
+      cancel: Type.Optional(Type.Boolean({ description: 'true = 取消，不能再继续' })),
+    }),
+    execute: async (_id, params) => {
+      if (runner.isSummaryTurn?.(roomId, botId)) return error('现在是汇总交卷，用户没有说要停。');
+      const wanted = String(params?.target ?? '').replace(/[「」]/g, '').trim();
+      const cancel = params?.cancel === true;
+      const found = wanted ? taskRuns.read(wanted) : null;
+      const task = found?.status === 'found' ? found.taskRun : null;
+      const named = wanted && !task ? Object.values(store.state?.rooms ?? {}).filter((room) => room.id !== roomId
+        && [room.id, room.name, room.kind === 'dm' ? room.botIds?.[0] : null].includes(wanted)) : [];
+      if (named.length > 1) return error(`有 ${named.length} 个会话都叫「${wanted}」，请用 id：${named.map((room) => `${roomLabel(room)} ${room.id}`).join('、')}`);
+      if (wanted && !task && !named.length) return error(`找不到「${wanted}」：要填任务 id，或者部门 / Bot 的名字或 id。`);
+      if (task && !liveOf([task]).length) return text('这个任务已经结束了，不用停。');
+      const root = task ? taskRuns.load(task.rootTaskId ?? task.id) ?? task : null;
+      const mine = runner.currentTaskContext?.(roomId, botId, laneKey)?.taskRunId;
+      if (root && mine && [root.id, task.id].includes(taskRuns.load(mine)?.rootTaskId ?? mine)) {
+        return error('这就是你正在做的这件事，不用停别人：不做了就直接告诉用户。');
+      }
+      const out = await stopForChief(runner, roomId, {
+        cancel, ...(named.length ? { otherRoomId: named[0].id } : { roots: root ? [root] : dispatchedRoots(runner, roomId) }),
+      });
+      answerCurrent('task_stopped');
+      const still = elsewhere(runner, roomId);
+      if (!out.aborted) {
+        return text([wanted ? `「${wanted}」现在没有人在干活，不用停。` : '从这个会话派出去的任务，现在都没有在推进，不用停。', still].filter(Boolean).join('\n'));
+      }
+      const paused = out.tasks.filter((one) => one.state === STATE.paused_user);
+      return text([
+        out.tasks.length ? '每一件的结果：' : `「${wanted}」里正在说的都停下了。`,
+        ...out.tasks.map((one) => `- 「${one.title}」（${store.getRoom(one.roomId)?.name ?? '本会话'}，${one.id}）：${one.why || STATE_TEXT[one.state] || one.state}`),
+        out.left.length ? `${out.left.join('、')}手上那一步还没退出，可能还在跑，过一会儿用 task_status 再看一次。` : '',
+        still || (out.left.length ? '' : '现在没有人在跑了。'),
+        cancel && paused.length ? '还没有取消：好几件时先都停下，要取消哪件就填它的任务 id 再来一次。' : '',
+        paused.length ? '用户说「继续」就能接着做。' : '',
+      ].filter(Boolean).join('\n'));
+    },
+  });
+
+  return [statusTool, reviseTool, unblockTool, extendTool, stopTool];
 }

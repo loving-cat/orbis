@@ -198,14 +198,14 @@ async function releaseBlockedTree({
     });
     if (!released.ok) continue;
     await patch(current.id, {
-      recoverableBlock: null, retryAt: null, retry: null, stall: null, nonRetriableBlock: null,
+      recoverableBlock: null, retryAt: null, retry: null, stall: null, rejections: null, nonRetriableBlock: null,
       ...criticResetFields(current),
     });
     releasedIds.push(current.id);
   }
   await patch(taskRun.id, {
     childHandBacks: 0,
-    stall: null,
+    stall: null, rejections: null,
     ...criticResetFields(taskRun),
   });
   // 全部落盘后再唤醒：子任务回去排队，父任务重新判定下一步。

@@ -15,7 +15,7 @@
 import { READONLY_ALLOW } from '../capabilities.js';
 import { DUPLEX_KIND } from '../duplex-router.js';
 import { cancelPrivateLogin } from '../private-login.js';
-import { isResumeWord, pointsAtWaiting, STOP_ACT, stopDirective } from '../stop-intent.js';
+import { isNeverMind, isResumeWord, pointsAtWaiting, STOP_ACT, stopDirective } from '../stop-intent.js';
 import { STATE } from '../tasks/task-contract.js';
 import { taskQuery } from '../tasks/task-run-query.js';
 import { log } from '../util.js';
@@ -80,6 +80,14 @@ function waitingRoots(runner, roomId) {
     && roomOf(run) === roomId && (ABOUT_TO_RUN.has(run.state) || (run.state === STATE.blocked && Number.isFinite(run.retryAt))));
 }
 
+/** 从这个私聊派到群里、还会自己往前走的根任务：群里在跑，私聊这边看着是闲的。 */
+export function dispatchedRoots(runner, roomId) {
+  if (!runner.taskRuntime || !runner.store.taskRuns) return [];
+  return taskQuery(runner.store.taskRuns, { reuse: true }).taskRuns.filter((run) => !run.parentTaskId
+    && run.origin?.roomId === roomId && roomOf(run) !== roomId
+    && (ABOUT_TO_RUN.has(run.state) || (run.state === STATE.blocked && Number.isFinite(run.retryAt))));
+}
+
 /** 「重来」要让目标真的变一版：范围里写明这次从头做，以及用户的原话。 */
 function redoGoal(root, words) {
   const note = `${REDO_NOTE}第 ${root.revision + 1} 版：${oneLine(words).slice(0, 200)}`;
@@ -113,7 +121,7 @@ async function settleRoot(runner, root, { act, words, note }) {
     log('叫停时任务记账失败：', taskRunId, failed.text);
   }
   const now = readRun(runner, taskRunId) ?? root;
-  return { id: taskRunId, title: titleOf(root), state: now.state, revision: now.revision, already, why: String(failed?.text ?? '') };
+  return { id: taskRunId, roomId: roomOf(root), title: titleOf(root), state: now.state, revision: now.revision, already, why: String(failed?.text ?? '') };
 }
 
 /**
@@ -148,8 +156,9 @@ async function abortRoom(runner, roomId, {
     cancelGroupRetries(runner, roomId, '用户终止了这一轮');
     runner.mergeQueue.drop(roomId);
     if (cleanScope === 'all') runner.aborting.add(roomId);
-    // 「取消这个任务」只有一个对象时才真取消；同时在跑好几件，先都停下，让用户点名
-    const each = act === STOP_ACT.cancel && roots.length > 1 ? STOP_ACT.stop : act;
+    // 「取消这个任务」只有一个对象时才真取消；同时在跑好几件、或者活在别的房间里，先都停下，让用户点名
+    const unsure = roots.length > 1 || roots.some((root) => roomOf(root) !== roomId);
+    const each = act === STOP_ACT.cancel && unsure ? STOP_ACT.stop : act;
     // ★ 这里不 await：记账已经排进写队列，会话立刻中止，停下不等磁盘
     if (runner.taskRuntime) settling = roots.map((root) => settleRoot(runner, root, { act: each, words, note }));
     // 用户的「继续」可能比记账还快：到「已停下」发出之前，靠它认出停的是哪几件
@@ -171,13 +180,13 @@ async function abortRoom(runner, roomId, {
 }
 
 /** 等被叫停的那几段真的退出。记账那一刻正在起步的成员还没有东西可中止，在这里等它露头再停。@returns 到点还没退出的泳道键 */
-async function waitForExit(runner, roomId, { live, tasks }) {
+async function waitForExit(runner, { live, tasks }) {
   const stopped = new Set(tasks.map((one) => one.id));
   const deadline = Date.now() + EXIT_WAIT_MS;
   for (;;) {
     const left = new Set();
     for (const [id, one] of stopped.size ? runner.managedInflight : []) {
-      const run = one?.roomId === roomId ? readRun(runner, id) : null;
+      const run = readRun(runner, id);
       const root = run && stopped.has(run.rootTaskId ?? run.id) ? readRun(runner, run.rootTaskId ?? run.id) : null;
       if (root?.state !== STATE.paused_user && root?.state !== STATE.cancelled) continue;
       left.add(one.key);
@@ -190,16 +199,20 @@ async function waitForExit(runner, roomId, { live, tasks }) {
   }
 }
 
+const roomOfKey = (key) => key.slice(0, key.indexOf(':'));
+const laneName = (runner, key) => runner.store.getBot(baseBotIdOfKey(roomOfKey(key), key))?.name;
+
 /** 停完之后跟用户说的话。每一句都对着落盘后的状态写，没停成就说没停成。 */
 function reportText(runner, roomId, { act, tasks, left, dropped, spoken }) {
   const paused = tasks.filter((one) => one.state === STATE.paused_user);
   const cancelled = tasks.filter((one) => one.state === STATE.cancelled);
   const redone = act === STOP_ACT.redo ? tasks.filter((one) => !paused.includes(one) && !one.why) : [];
   const missed = tasks.filter((one) => ![...paused, ...cancelled, ...redone].includes(one) && one.state !== STATE.completed);
-  const others = waitingRoots(runner, roomId).filter((run) => !tasks.some((one) => one.id === run.id));
+  const others = [...waitingRoots(runner, roomId), ...dispatchedRoots(runner, roomId)]
+    .filter((run) => !tasks.some((one) => one.id === run.id));
   const lines = [];
   if (left.length) {
-    const names = [...new Set(left.map((key) => runner.store.getBot(baseBotIdOfKey(roomId, key))?.name ?? '有成员'))].join('、');
+    const names = [...new Set(left.map((key) => laneName(runner, key) ?? '有成员'))].join('、');
     lines.push(`已经要求停下，但${names}手上那一步还没退出，可能还在跑。`);
   }
   // 等退出的这几秒里用户可能已经说了「继续」，那就不用再报停下
@@ -223,7 +236,7 @@ function reportText(runner, roomId, { act, tasks, left, dropped, spoken }) {
  * 按钮停的是普通聊天时气泡自己就显示已终止，不另发消息；停了任务才说，因为用户要知道怎么接着做。
  */
 async function finishStop(runner, roomId, stopped, { act = STOP_ACT.stop, spoken = false } = {}) {
-  const left = await waitForExit(runner, roomId, stopped);
+  const left = await waitForExit(runner, stopped);
   // 从这里到发出「已停下」之间没有 await，「继续」不会落进空档
   if (runner.stopsInProgress?.get(roomId) === stopped.mark) runner.stopsInProgress?.delete(roomId);
   if (act === STOP_ACT.redo) {
@@ -232,14 +245,67 @@ async function finishStop(runner, roomId, stopped, { act = STOP_ACT.stop, spoken
   const text = reportText(runner, roomId, { act, ...stopped, left, spoken });
   // 按钮连点两次、两台设备各点一次：第二次什么都没改变，不重复说
   const changed = stopped.dropped > 0 || stopped.tasks.some((one) => !one.already || one.state !== STATE.paused_user);
-  if (text && (spoken || changed) && runner.store.getRoom(roomId)) {
-    const paused = stopped.tasks.filter((one) => one.state === STATE.paused_user).map((one) => one.id);
-    runner.store.appendMessage({
-      roomId, authorType: 'system', authorName: '任务状态', text, status: 'done',
-      meta: { via: 'user_stop', act, ...(paused.length ? { taskRunIds: paused } : {}) },
-    });
-  }
+  if (text && (spoken || changed)) postStopped(runner, roomId, { act, text, tasks: stopped.tasks });
+  tellTheirRooms(runner, roomId, { act, tasks: stopped.tasks, left });
   return left;
+}
+
+function postStopped(runner, roomId, { act, text, tasks }) {
+  if (!runner.store.getRoom(roomId)) return;
+  const paused = tasks.filter((one) => one.state === STATE.paused_user).map((one) => one.id);
+  runner.store.appendMessage({
+    roomId, authorType: 'system', authorName: '任务状态', text, status: 'done',
+    meta: { via: 'user_stop', act, ...(paused.length ? { taskRunIds: paused } : {}) },
+  });
+}
+
+/** 活在别的房间里跑的，那个房间也要看得见它停了，在那边说「继续」同样接得上。 */
+function tellTheirRooms(runner, fromRoomId, { act, tasks, left }) {
+  for (const roomId of new Set(tasks.map((one) => one.roomId))) {
+    const here = tasks.filter((one) => one.roomId === roomId && !one.already);
+    if (roomId === fromRoomId || !here.length) continue;
+    const text = reportText(runner, roomId, { act, tasks: here, left: left.filter((key) => roomOfKey(key) === roomId), dropped: 0, spoken: false });
+    if (text) postStopped(runner, roomId, { act, text, tasks: here });
+  }
+}
+
+/**
+ * 主控替用户叫停它派出去的活。它自己这一轮还在说话，所以只动点名的任务或别的会话，不碰当前会话。
+ * 停了哪几件由宿主记在主控这边和干活的那边，两边说「继续」都接得上。
+ *
+ * @param {object} runner
+ * @param {string} roomId 主控所在的会话
+ * @param {object} p
+ * @param {object[]} [p.roots] 要停的根任务
+ * @param {string|null} [p.otherRoomId] 整个会话（部门、和某个 Bot 的私聊）：连同没有任务记录的轮次一起停
+ * @param {boolean} [p.cancel] 不要了；默认只是停下，还能继续。好几件时先都停下，不一次全取消
+ * @returns {Promise<{tasks:object[], left:string[], aborted:boolean}>} left 是到点还没退出的人
+ */
+export async function stopForChief(runner, roomId, { roots = [], otherRoomId = null, cancel = false }) {
+  const act = cancel ? STOP_ACT.cancel : STOP_ACT.stop;
+  let stopped;
+  let left;
+  if (otherRoomId) {
+    const all = new Map([...runningRoots(runner, otherRoomId), ...waitingRoots(runner, otherRoomId)].map((run) => [run.id, run]));
+    stopped = await abortRoom(runner, otherRoomId, { act, roots: [...all.values()] });
+    left = await finishStop(runner, otherRoomId, stopped, { act });
+  } else {
+    const each = roots.length > 1 ? STOP_ACT.stop : act;
+    const tasks = await Promise.all(roots.map((root) => settleRoot(runner, root, { act: each })));
+    stopped = { tasks, aborted: tasks.length > 0 };
+    left = await waitForExit(runner, { live: [], tasks });
+    tellTheirRooms(runner, roomId, { act, tasks, left });
+  }
+  const { tasks } = stopped;
+  const text = tasks.length ? reportText(runner, roomId, { act, tasks, left, dropped: 0, spoken: false }) : '';
+  if (text) postStopped(runner, roomId, { act, text, tasks });
+  return { tasks, aborted: stopped.aborted, left: left.map((key) => laneName(runner, key) ?? '有成员') };
+}
+
+/** 除了这个会话，还有哪些会话里有人在跑（或者马上会接着跑）。 */
+export function roomsAtWork(runner, exceptRoomId) {
+  return Object.values(runner.store.state?.rooms ?? {}).filter((room) => room.id !== exceptRoomId
+    && (isWorking(runner, room.id) || waitingRoots(runner, room.id).length > 0));
 }
 
 /** 停止按钮、HTTP、WS、SDK：会话中止、任务记好账就返回，退出后的说明在后台补。 */
@@ -373,7 +439,9 @@ export function controlIdleTasks(runner, p) {
     // 私聊里只有分身在干活、主会话闲着：同样是在叫停。其余忙碌情形由分流处理
     return room.kind !== 'group' && !runner.isBusy(room.id, bot.id) ? stopByMessage(runner, { ...p, decision }) : null;
   }
-  const roots = new Map(waitingRoots(runner, room.id).map((run) => [run.id, run]));
+  // 私聊这边闲着、活在群里跑：说「停」指的就是它们
+  const sent = stop.act === STOP_ACT.redo || isNeverMind(clean) ? [] : dispatchedRoots(runner, room.id);
+  const roots = new Map([...waitingRoots(runner, room.id), ...sent].map((run) => [run.id, run]));
   // 已经停着的，只有「取消」「重来」「不要了，改做别的」才再动它
   if (stop.act !== STOP_ACT.stop && (stop.act !== STOP_ACT.replace || stop.cancel)) {
     for (const run of stoppedByChat(runner, room.id)) roots.set(run.id, run);

@@ -228,6 +228,7 @@ const TESTS = [
   'full-duplex',
   'stop-intent',
   'stop-work',
+  'idle-group',
   'clone-typing',
   'group-queue-restart',
   'duplex-turn-exit',

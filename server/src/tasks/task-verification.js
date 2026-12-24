@@ -18,7 +18,7 @@
  * 或用了没实现的规格时，一律 `blocked` / `needs_review`，**不默认通过**。
  *
  *   · `artifact`：`count`（正整数，默认 1）；真去 stat 每个引用
- *   · `format`  ：`mustContain`（非空字符串数组）或 `requiredFields` + 解析器；都没有 → blocked
+ *   · `format`  ：`mustContain`（非空字符串数组）或 `requiredFields` + 解析器；没写就由评审按描述核对
  *   · `count`   ：`count`（正整数），逐条真实 stat，不数登记的字符串
  *   · `test`    ：有执行入口时用 `spec.id` 运行，无入口时由评审核对测试输出
  *   · `receipt` ：有查询入口时核验可信回执，否则由评审核对，普通产物**不算**回执
@@ -31,6 +31,8 @@
 import { VERIFY_KIND, PHASE, isMechanical } from './task-contract.js';
 import { completionSelectionOfResult } from './attempt-ledger.js';
 import { matchClaims } from './claim-match.js';
+import { formatSpecOf, looseSpec } from './condition-spec.js';
+export { SUPPORTED_FORMATS } from './condition-spec.js';
 import { childrenOf } from './task-subtasks.js';
 import { incompleteScan } from './task-run-query.js';
 
@@ -336,11 +338,9 @@ export async function checkMechanical(condition, ctx) {
 
   const reviewTest = kind === VERIFY_KIND.test && access?.runTest == null;
   const reviewReceipt = kind === VERIFY_KIND.receipt && access?.listReceipts == null;
-  if (kind === VERIFY_KIND.receipt && spec.count !== undefined && !isPositiveInt(spec.count)) {
-    return { verdict: VERDICT.blocked, detail: `receipt.count 必须是正整数，收到 ${JSON.stringify(spec.count)}` };
-  }
-  if (kind === VERIFY_KIND.expert || reviewTest || reviewReceipt) {
-    // test/receipt 核的是本次输出，不能复用版本级的负责人判断或无执行身份的旧复核。
+  const loose = looseSpec(kind, spec);
+  if (kind === VERIFY_KIND.expert || reviewTest || reviewReceipt || loose) {
+    // test/receipt 和没写清查什么的条件，核的都是本次输出，不能复用版本级的负责人判断或无执行身份的旧复核。
     // ledger 已按任务、版本、结算状态及显式 attemptId 筛选。
     const currentId = ctx?.ledger?.attempts?.at(-1)?.attemptId;
     const review = [...(ctx?.expertReviews ?? [])].reverse().find((r) =>
@@ -365,6 +365,7 @@ export async function checkMechanical(condition, ctx) {
         source: review?.source === 'critic_review' ? 'critic_review' : 'lead_review',
       };
     }
+    if (loose) return { verdict: VERDICT.needsReview, detail: loose + '，需要按描述核对交付内容' };
     if (reviewTest || reviewReceipt) {
       return { verdict: VERDICT.needsReview, detail: '没有自动检查入口，需核对真实' + (reviewTest ? '测试输出' : '回执') };
     }
@@ -379,10 +380,7 @@ export async function checkMechanical(condition, ctx) {
 
   // ---- 产物存在
   if (kind === VERIFY_KIND.artifact) {
-    const need = spec.count === undefined ? 1 : spec.count;
-    if (!isPositiveInt(need)) {
-      return { verdict: VERDICT.blocked, detail: `artifact.count 必须是正整数，收到 ${JSON.stringify(spec.count)}` };
-    }
+    const need = spec.count ?? 1;
     if (!refs.length) {
       return { verdict: VERDICT.failed, detail: `需要 ${need} 个产物，账本里没有登记任何产物` };
     }
@@ -399,10 +397,7 @@ export async function checkMechanical(condition, ctx) {
 
   // ---- 数量：逐条真实核对，不数登记字符串
   if (kind === VERIFY_KIND.count) {
-    const need = spec.count === undefined ? 1 : spec.count;
-    if (!isPositiveInt(need)) {
-      return { verdict: VERDICT.blocked, detail: `count.count 必须是正整数，收到 ${JSON.stringify(spec.count)}` };
-    }
+    const need = spec.count ?? 1;
     if (!refs.length) {
       return { verdict: VERDICT.failed, detail: `需要 ${need} 个成果，账本里没有登记` };
     }
@@ -416,31 +411,8 @@ export async function checkMechanical(condition, ctx) {
 
   // ---- 格式：必须有明确规格，且**全部要求同时满足**
   if (kind === VERIFY_KIND.format) {
-    const mustContain = Array.isArray(spec.mustContain)
-      ? spec.mustContain.filter((s) => typeof s === 'string' && s)
-      : [];
-    const requiredFields = Array.isArray(spec.requiredFields)
-      ? spec.requiredFields.filter((s) => typeof s === 'string' && s)
-      : [];
     // ★ 声明了 format 就必须按它解析 —— 不能因为同时有 mustContain 就跳过解析。
-    const declaredFormat = spec.format === undefined ? null : spec.format;
-
-    if (!mustContain.length && !requiredFields.length && !declaredFormat) {
-      return {
-        verdict: VERDICT.blocked,
-        detail:
-          '这一条格式要求没有可执行的规格（需要 mustContain、requiredFields 或 format），' +
-          '不能当作「没有要求」而通过',
-      };
-    }
-
-    // 未知格式明确不支持，不猜
-    if (declaredFormat !== null && !SUPPORTED_FORMATS.includes(declaredFormat)) {
-      return {
-        verdict: VERDICT.blocked,
-        detail: `未支持的格式 spec.format=${declaredFormat}（已支持：${SUPPORTED_FORMATS.join('、')}）`,
-      };
-    }
+    const { mustContain, requiredFields, format: declaredFormat } = formatSpecOf(spec);
 
     if (!refs.length) {
       return { verdict: VERDICT.failed, detail: '格式要求没有可检查的产物（账本里没有登记）' };
@@ -524,7 +496,7 @@ export async function checkMechanical(condition, ctx) {
 
   // ---- 确认回执：按身份核对归属、状态与适用范围，并按 ID 去重
   if (kind === VERIFY_KIND.receipt) {
-    const need = spec.count === undefined ? 1 : spec.count;
+    const need = spec.count ?? 1;
     // ★ 必须把当前身份传下去：只有查询方知道「这次要给谁核对」，
     //   光靠返回列表的来源标签无法建立归属。
     // ★ 未显式限定 attempt 时，回执仍必须属于**当前任务已结算的尝试**：
@@ -613,9 +585,6 @@ export async function checkMechanical(condition, ctx) {
 
   return { verdict: VERDICT.needsReview, detail: `未实现的验收种类：${kind}` };
 }
-
-/** 明确支持的格式。未列出的格式不猜，直接 blocked。 */
-export const SUPPORTED_FORMATS = Object.freeze(['json', 'markdown', 'text']);
 
 /** 按声明的格式解析。 */
 function parseDeclaredFormat(text, format) {

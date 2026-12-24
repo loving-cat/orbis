@@ -33,7 +33,6 @@
     "app/lib/widgets/thinking_slider.dart": 800,
     "app/lib/widgets/update_prompt.dart": 600,
     "server/src/capabilities.js": 750,
-    "server/src/chief-summary.js": 475,
     "server/src/child-env.js": 550,
     "server/src/decision-router.js": 500,
     "server/src/desktop-helper-win.js": 625,

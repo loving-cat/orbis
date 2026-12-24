@@ -75,7 +75,7 @@
 
 ### 2.2 多部门汇聚与就绪判定（选项 1）
 
-- **同轮聚合**：`mainBot` 在同一轮里连续多次调用 `dispatch_to_department` / `create_department` 或挂出多个子任务时，共享同一个 `originTurnKey` 写入同一批次的 `targets`；`dispatchOpen` 在 `mainBot` 该发起轮 `finally` 封口为 `false`。
+- **同轮聚合**：`mainBot` 在同一轮里连续多次调用 `dispatch_to_department` / `create_department` 时，共享同一个 `originTurnKey` 写入同一批次的 `targets`；`dispatchOpen` 在 `mainBot` 该发起轮 `finally` 封口为 `false`。
 - **正常全完**：所有 `targets` 均到达终态（`done` / `failed`）且 `dispatchOpen === false` → 批次就绪。
 - **失败 / 受阻不傻等**：任意 `target` 进入 `failed`（失败、受阻或额度暂停），只要 `dispatchOpen === false` 立即触发批次就绪（汇总提示里如实标明已完成部分与具体受阻部门及原因）。
 - **提前就绪后的晚到刷新**：若因某部门先失败而提前就绪，后续其余部门又结束回报时：
@@ -115,7 +115,7 @@
 | **非受管直派** | `server/src/tools.js`（`dispatch_to_department`） | 若当前执行房间为 `mainBot` 私聊且操作者为 `mainBot`，向 `store` 登记到当前 `originTurnKey` 的 `DispatchBatch`（并把 `summaryBatchId` / `summaryTargetKey` 透传给 `runner.dispatchToGroup`） |
 | **群派活入口** | `server/src/pi-runner.js`（`dispatchToGroup`） | 接收可选 `{ summaryBatchId, summaryTargetKey }` 并透传给 `runRound` |
 | **群收尾回传** | `server/src/runner/group-orchestrator.js`（`executeGroupRound`） | 负责人收尾轮结束（或成员失败未产生收尾轮但本轮结束）且未因用户插话触发 `stale()` 时，把负责人结论（或末条有效产出/失败原因）+ 附件 + `sourceMsgId` 回报汇总调度器；若 `stale()` 丢弃旧轮则等待重跑后的新轮回报或标失败，不拿作废半截当交卷 |
-| **受管 `TaskRun`** | `server/src/tasks/task-runtime.js`（`reportTerminal`） | 当 `run.origin?.roomId === mainDmId` 且为部门派活任务时，按去重键 `taskRun:${run.id}` 上报至同一套主控汇总账本；**已纳入主控汇总的不再额外写入 400 字 `authorType: 'system'` 卡片** |
+| **受管 `TaskRun`** | `server/src/tasks/task-runtime.js`（`reportTerminal`） | 当 `run.origin?.roomId === mainDmId` 且为部门派活的**根任务**时，按去重键 `taskRun:${run.id}` 上报至同一套主控汇总账本并立刻封口；部门内部派给成员的子任务由负责人收口，不叫醒主控；**已纳入主控汇总的不再额外写入 400 字 `authorType: 'system'` 卡片** |
 
 ### 3.2 发起轮封口与排队排空 —— `server/src/runner/turn-executor.js`
 

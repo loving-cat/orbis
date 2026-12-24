@@ -20,10 +20,12 @@
 
 - 不可变请求信封随 runner.send 进入实际队列；真正取得执行权时激活作用域、该轮真正结束时收尾。WS/HTTP 只交信封，不各自 begin/finally。
 - 忙时新的独立请求按信封排队，不 steer 进正在跑的目标，不借身份。
+- **新建部门默认只建组**（`coordination/user-ask.js`）：要马上开工，得在 `routing.userAsk` 里照抄用户说的那件事，宿主在用户自己的消息里核对到才派活。没填就只建组，模型替用户写的目标不算数；填了用户没说过的话、或者填的就是「建个组」，退回重提，部门也不先建。主控活做到一半再建组（`create_department`）守同一条。
+- **不止一个去处**（`coordination/more-targets.js`）：只建组没有活，一句话里建几个都行。活只派得出一件：同一句话、同一件事里再派给别的部门，工具照实说没派，不拿第一件的结果来答。
 - 残缺 managed 上下文明确拒绝，不降级到准入或 legacy；群聊明确拒绝（REQUEST_GROUP_UNSUPPORTED），不静默走旧路径。
 - 预算由宿主给（`ORBIS_TASK_MAX_RUNS`，默认不限额，按次计）；理解轮不计入任务额度。
 - 预算也能用 token 维度：`ORBIS_TASK_MAX_TOKENS`（部门 `maxTokens` 只收紧不放大）→ 根上按 `attempt.usage` 的 `inputTokens + outputTokens` 跨整棵树原子幂等累计；用尽进 `paused_budget`，扩额（`extraTokens`）后可继续。**超额不算坏数据**——跨过上限的那次执行只能结算后才知道。
-- 并发也由宿主给：同一个根默认**最多 4 份受管执行同时在跑**（`ORBIS_TASK_CONCURRENCY`，1..16；部门预算里的 `concurrencyLimit` 只收紧不放大），部门里各成员的会话本来就独立。真正硬的两条不变量是**同 Bot 互斥**（一个成员只有一个会话）与**同 tick 文件互斥**（声明了同一个文件的活不同时在途）；上游熔断时并发自动降回 1。名额满只是排队，不判死。
+- 并发也由宿主给：同一个根默认**最多 4 份受管执行同时在跑**（`ORBIS_TASK_CONCURRENCY`，1..16；部门预算里的 `concurrencyLimit` 只收紧不放大），部门里各成员的会话本来就独立；有名额时，后来派给别的部门的活马上开工，不等在跑的做完。真正硬的两条不变量是**同 Bot 互斥**（一个成员只有一个会话）与**同 tick 文件互斥**（声明了同一个文件的活不同时在途）；上游熔断时并发自动降回 1。名额满只是排队，不判死。
 
 ## 受控子任务 DAG 与共享黑板（2.0 集群 C1）
 
@@ -90,6 +92,7 @@
   - `all`：所有通过机械验收的任务都审；
   - `off`：完全关闭（也不注入执行器）。
 - **零浪费**：机械验收没过（`unmet` / `blocked` 非空）时**绝不调用**评审员，先让执行者修确定性错误。
+- **条件写得不够机器去查**（`tasks/condition-spec.js`：`format` 没写查什么或格式不支持、数量不是正整数）：不算没过，也不放行，和没有自动入口的测试一样交给评审员按描述核对。
 - 评审会话：全新 `SessionManager.inMemory`（不落盘、不复用执行者历史）+ 只读工具白名单 `read/ls/find/grep`（无写、无 shell、无 MCP、无宿主自定义工具）+ 策略层 `dangerous: 'deny'`；`finally` 里 `dispose()`。选模优先换一个健康且不同的模型（`ORBIS_CRITIC_MODEL` 可指定），**本地/内网执行者绝不被换到公有云**（`ORBIS_CRITIC_MODEL` 指向云端也一样拒绝，不做“静默忽略”），没有替代时退回同款模型但仍是干净会话。评审员会读产物原文，所以选模**与自动兜底守同一条 `ORBIS_MODEL_FALLBACK` 边界**：`same-provider` 只在执行者同一家里换（显式指定跨家也拒绝并说明），`off` 不自动换（显式指定照用）；成员 `lockModel === true` 时只用同款模型（显式指定也不用）。
 - 读评审输出按真实 SDK 事件：`message_start`（assistant）清本轮缓冲、`text_delta` 只追加、`message_end`（assistant）单点计 `usage` 并先判 `assistantFailure`（429/auth/模型错走 `prompt_failed`，不落成 `no_output`）；结论取回复里**最后一个完整的 JSON 对象**（`task-critic-reply.js`），大小写、代码块、前后的说明文字都不影响。后面又出现别的结构，或者正文的说法跟它相反，就算读不出来：在同一个会话里只追问一次结论，不重跑整个评审。
 - 结论 fail-closed：只接受 `{verdict, summary, defects}`；`passed` 必须带结论依据且 `defects` 为空；`failed` 必须至少 1 条可执行缺陷；追问后仍读不出来 = `parse_error`，绝不自动放行。
@@ -177,6 +180,9 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 - 开启态：自然消息→主控既有理解轮→真实 accept_task→组织/直派→负责人/成员→默认验收→completed；createOnly/direct/discussion 沿用 04/06 语义。
 - 任务咨询/修订工具 `task_status` / `task_revise` 只在受控启用时注册给主控；查询只读，修订以“认证来源+requestId”派生稳定命令身份，冻结原 taskRunId、expectedRevision 与完整修改方案，重放先查原命令应用事实；不覆盖 TaskRun.request 原接单身份，不按最新 updatedAt 猜目标，同一次修改重试不重复升版。
 - 改版事件在归约当前记录上核对 expectedRevision，入口与执行之间被并发改版时拒绝旧提交。
+- **主控叫停**：`task_stop` 让正在跑的人真的停下再回话，逐件给出落盘后的状态；不点名就是从这个会话派出去、还在推进的全部，点名可以是任务、部门或某个 Bot。用户在主控私聊里直接说「停」「取消」走同一条路，不用模型。好几件时先都停下，不一次全取消。停了哪几件由宿主写进主控私聊和干活的群，两边说「继续」都接得上。
+- `task_status` 不点名就列出还没结束的全部，写清每个人在不在跑、为什么停，以及别处还有谁在跑。
+- 派给部门的活有了结果（完成、受阻、额度用完），主控才总结一次；部门内部派给成员的分工由负责人收口。
 
 ## 迁移与回退（07）
 
@@ -257,13 +263,15 @@ appliedCommands 与命令回执同键：requesterId + commandId + fingerprint �
 | `maxMilestoneRounds` | 12 | 一直在改文件/出产物，但目标迟迟没推进的轮数 → 磨洋工 |
 
 - 「改了文件 / 出了产物」算真实干活（`workDoneBy`），不按「有没有说话」判。
+- 只有出现没见过的局面才算推进（`stall.seen`）：在几个局面之间来回换不清零。
+- **验收反复不过**（`rejections`）：同样的缺项出现 3 次，或者总共 12 次都没让缺项变少，就受阻并写明缺什么。换了目标版本、缺项变少、解除受阻都重新算起。每次返工都把缺什么写给执行者。
 - 让出（yielded）分支只计一次数：旧代码在第 2 段就判死，长任务必挂。
 
 ### 子任务全部受阻
 
 - 非自主：如实阻塞（等用户），不假装推进。
 - 自主：把失败的分工**交回负责人**（`MAX_CHILD_HANDBACKS=2`，记 `childFailures`），由它重新安排；负责人提示词里会列出被收回的失败分工。
-- 旧代码这一段走不到，结果是根任务永远停在 `queued`。
+- 有人额度用完、其余受阻：父任务停在 `paused_budget`，不留在 `queued`。
 
 ### 上游故障：不丢活（2.0 第二批）
 

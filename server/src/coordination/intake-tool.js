@@ -24,6 +24,8 @@ import { handleIntake, ACTION, INTAKE_OUTCOME } from './intake.js';
 import { makeSpecPreparer } from './department-spec.js';
 import { readManagedSubmission, SUBMISSION } from './task-context.js';
 import { admitFirstTask, admissionBudget } from './task-admission.js';
+import { anotherInRequest, createDepartmentInTask } from './more-targets.js';
+import { groundNewGroup, groupOnlyReceipt, startsNewGroup, USER_ASK_HELP } from './user-ask.js';
 import { createRequestReceipts } from '../tasks/task-request-receipts.js';
 import { config } from '../config.js';
 
@@ -103,7 +105,7 @@ export function buildIntakeTools({
         '直接接单，把你替用户做的假设写进 goal.assumptions（交付时列给用户看，用户随时可以插话纠正）。\n' +
         '\nrouting.type 决定去向：direct（你自己做）、existing（交给已有部门，需 departmentId）、' +
         'new（新建部门，需 departmentSpec）。' +
-        '如果用户只是要你建个部门、不要立刻开工，用 routing.departmentOnly=true。',
+        '新建部门默认只把组建好、不开工；用户同时说了要它们现在做什么，才填 routing.userAsk。',
       parameters: Type.Object({
         kind: Type.Union(
           [Type.Literal('answer'), Type.Literal('clarification'), Type.Literal('accept_task')],
@@ -146,7 +148,7 @@ export function buildIntakeTools({
           Type.Object({
             type: Type.Union([Type.Literal('direct'), Type.Literal('existing'), Type.Literal('new')]),
             departmentId: Type.Optional(Type.String()),
-            departmentOnly: Type.Optional(Type.Boolean()),
+            userAsk: Type.Optional(Type.String({ description: '只用于新建部门：' + USER_ASK_HELP })),
             departmentSpec: Type.Optional(
               Type.Object({
                 name: Type.String(),
@@ -159,6 +161,11 @@ export function buildIntakeTools({
         ),
       }),
       execute: async (_id, rawParams) => {
+        const prepareSpec = makeSpecPreparer({ store, runner, health });
+        const groupReply = (made, extra = {}) => ({
+          content: [{ type: 'text', text: made.text }], ...(made.ok ? {} : { isError: true }),
+          details: { ...extra, outcome: made.ok ? INTAKE_OUTCOME.created : null, departmentId: made.departmentId ?? null, leadBotId: made.leadBotId ?? null, createOnly: made.createOnly === true },
+        });
         // 假设并进 scope：目标契约不认 assumptions 字段，直接丢就白写了
         const params = foldAssumptions(rawParams);
         // ★ 汇总交卷轮硬拦（规格 §3.3）：只许如实汇报，不许再派活/接新任务
@@ -174,6 +181,12 @@ export function buildIntakeTools({
 
         // ---- 来源一：受管执行（已有 TaskRun）
         if (submission.kind === SUBMISSION.managed) {
+          const { routing } = params;
+          if (params.kind === 'accept_task' && routing && startsNewGroup(routing)) {
+            return groupReply(await createDepartmentInTask({
+              store, submission, roomId, prepareSpec, request: routing.departmentSpec, userAsk: routing.departmentOnly === true ? '' : routing.userAsk,
+            }));
+          }
           const parsed = parseIntake(params);
           if (!parsed.ok) {
             return { content: [{ type: 'text', text: `接单结构不合法：${parsed.text}` }], isError: true };
@@ -183,7 +196,7 @@ export function buildIntakeTools({
             submission,
             store,
             taskRuns: store.taskRuns,
-            prepareSpec: makeSpecPreparer({ store, runner, health }),
+            prepareSpec,
           });
           if (!out.ok) {
             return { content: [{ type: 'text', text: `接单未完成：${out.text ?? out.code}` }], isError: true };
@@ -191,7 +204,6 @@ export function buildIntakeTools({
           const say = {
             [INTAKE_OUTCOME.direct]: '这一件由你自己做。',
             [INTAKE_OUTCOME.existing]: '已交给部门负责人。',
-            [INTAKE_OUTCOME.created]: out.createOnly ? '部门已建好，没有派发任务。' : '部门已就绪，目标已交给负责人。',
             [INTAKE_OUTCOME.skipped]: '这次不进执行。',
           }[out.outcome] ?? '已登记。';
           return {
@@ -209,14 +221,19 @@ export function buildIntakeTools({
           };
         }
 
+        const grounded = groundNewGroup(params, { store, scope });
+        if (!grounded.ok) return { content: [{ type: 'text', text: grounded.text }], isError: true };
         const out = await admitFirstTask({
           store,
           taskRuns: store.taskRuns,
           receipts: receipts ?? requestReceipts(runner?.config?.dataDir ?? config.dataDir),
           scope,
-          proposal: params,
-          prepareSpec: makeSpecPreparer({ store, runner, health }),
+          proposal: grounded.params,
+          prepareSpec,
         });
+        const more = out.reused
+          ? await anotherInRequest({ store, first: store.taskRuns.load(out.taskRunId), params: grounded.params, prepareSpec }) : null;
+        if (more) return groupReply(more, { accepted: true, taskRunId: out.taskRunId });
         if (!out.ok) {
           return {
             content: [{ type: 'text', text: `接单未完成：${out.text ?? out.code}` }],
@@ -236,7 +253,7 @@ export function buildIntakeTools({
           runner.queueAdmittedTask?.(out.taskRunId);
         }
         const say = out.outcome === 'created'
-          ? (out.createOnly ? '部门已建好，没有派发任务。' : '部门已就绪，目标已交给负责人。')
+          ? (out.createOnly ? groupOnlyReceipt(store.getRoom(out.departmentId)?.name, out.departmentId) : '部门已就绪，目标已交给负责人。')
           : out.outcome === 'existing'
             ? '已交给部门负责人。'
             : out.outcome === 'direct'

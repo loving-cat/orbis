@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（371 个文件）
+### 服务端 `server/src`（376 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -50,10 +50,13 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/coordination/handoff-host.js` | 部门交接的**宿主适配**：真实 Store I/O、按操作找回、持久确认 |
 | `server/src/coordination/intake-tool.js` | 接单工具：把这一轮已有理解结果提交为正式接单 |
 | `server/src/coordination/intake.js` | 接单应用入口：工具层唯一的业务入口 |
+| `server/src/coordination/more-targets.js` | 一句话、一件事里不止一个去处：再建一个组，或者再派给一个部门 |
 | `server/src/coordination/task-admission.js` | 首次接单准入：同一次理解轮提出，宿主完成首次持久接单与组织交接 |
 | `server/src/coordination/task-context.js` | 受管提交上下文：从**实际执行作用域**取可信身份，并复用统一授权判定 |
-| `server/src/coordination/task-insight-tool.js` | 主控自然语言任务入口：进度查询 / 要求修订 |
+| `server/src/coordination/task-insight-tool.js` | 主控自然语言任务入口：进度查询 / 要求修订 / 叫停 |
 | `server/src/coordination/task-request-gate.js` | 请求闸门：首次接单的预约、并发抑制与收尾 |
+| `server/src/coordination/team-status.js` | 一件事里每个人现在怎样：谁真的在跑、谁停了、为什么停 |
+| `server/src/coordination/user-ask.js` | 新建部门默认只建组 |
 | `server/src/data-migration.js` | 数据目录迁移与会话路径修复（纯文件操作，不依赖 config / store，可单测） |
 | `server/src/decision-credentials.js` | (无文件头说明) |
 | `server/src/decision-router.js` | 快速决策路由框架 |
@@ -310,6 +313,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/task-title.js` | 派活流水 → 任务标题的规范化（纯字符串处理，无 IO） |
 | `server/src/tasks/attempt-ledger.js` | Attempt **账本**（纯逻辑，无 IO） |
 | `server/src/tasks/claim-match.js` | 完成申请只在宿主提供的候选中选交付 |
+| `server/src/tasks/condition-spec.js` | 验收条件写得够不够让机器去查 |
 | `server/src/tasks/legacy-task-migration.js` | 旧 `TaskItem` → 历史的**判定与打标**（纯函数，无 IO、不读时钟） |
 | `server/src/tasks/run-managed-attempt.js` | 受管执行一步：预留 → 启动 → 登记 → 调用 → 结算 |
 | `server/src/tasks/task-attempt-lifecycle.js` | 执行预留的**生命周期规则**（纯逻辑：无 IO、无时钟、无随机） |
@@ -356,6 +360,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-run-store.js` | TaskRun **独立持久存储** |
 | `server/src/tasks/task-runtime.js` | 推进器的运行器接线：把 PiRunner 的受管执行接到推进器上 |
 | `server/src/tasks/task-scan-guard.js` | 有文件读不出来的任务：停住它自己，文件恢复后自动接着跑 |
+| `server/src/tasks/task-stall.js` | 停滞记账：一件事是在推进，还是在原地打转 |
 | `server/src/tasks/task-subtasks.js` | 子任务：负责人把工作派给成员时创建的持久 TaskRun |
 | `server/src/tasks/task-supervisor.js` | 负责人持续推进器：事件驱动的内部推进、子任务调度与恢复 |
 | `server/src/tasks/task-transport.js` | TaskRun 传输 DTO（只做形状转换，不持状态机） |

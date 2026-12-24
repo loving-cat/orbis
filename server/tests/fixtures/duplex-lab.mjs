@@ -339,7 +339,10 @@ export const card = (id, type, body = {}) => api('POST', `/api/task-runs/${id}/c
 
 let failed = 0;
 let total = 0;
+/** 命令行上给了词，就只跑名字里带这个词的用例。 */
+const only = process.argv[2];
 export async function test(name, fn) {
+  if (only && !name.includes(only)) return;
   total += 1;
   const from = Date.now();
   try {
