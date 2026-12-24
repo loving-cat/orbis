@@ -280,6 +280,7 @@ function codeWriter(script) {
 
 function makeSupervisor({
   executeMember, maxPerBot = 3, worktreeManager = manager, worktreeMainRetryMs = 60_000, execute = null,
+  verify = async () => ({ passed: true, reason: '机械验收通过' }),
 } = {}) {
   return createTaskSupervisor({
     taskRuns,
@@ -291,7 +292,7 @@ function makeSupervisor({
     worktreeManager,
     worktreeMainRetryMs,
     criticMode: 'off',
-    verify: async () => ({ passed: true, reason: '机械验收通过' }),
+    verify,
     access: { stat: async (ref) => ({ exists: Boolean(ref) }), readText: async () => ({ ok: false }), resolveRef: (r) => r },
     clock: () => Date.now(),
     log: () => {},
@@ -457,36 +458,46 @@ await test('11. ★ 主仓已跟踪文件有未提交改动：不合并、保留
   assert.equal(readLf(path.join(repoDir, 'src', 'feature2.js')), 'export const f2 = 1;\n');
 });
 
-await test('12. ★ 取消活跃 worktree 会清理；冲突保留态的分支不被误删', async () => {
-  const rootId = await makeRoot();
-  const kid = await addKid(rootId, { botId: memberA.id, requirement: '写 src/cancel-me.js' });
-  const sup = makeSupervisor({
-    executeMember: async (args) => {
-      write(path.join(args.workDir ?? repoDir, 'src/cancel-me.js'), 'export const x = 1;\n');
-      await sleep(400);
-      return { ok: true, stop: 'returned', appliedCompletion: true };
-    },
-  });
-  sup.notify(rootId);
-  // 等 worktree 建好
-  for (let i = 0; i < 60; i += 1) {
-    const run = taskRuns.read(kid).taskRun;
-    if (run?.worktree?.worktreePath) break;
-    await Promise.race([sup.idle(), sleep(30)]);
-    await sleep(30);
+await test('12. ★ 取消活跃 worktree 会清理；清理时成员正好交活或正在验收，也不会记成合入失败', async () => {
+  for (const moment of ['交活', '验收']) {
+    const rootId = await makeRoot();
+    const kid = await addKid(rootId, { botId: memberA.id, requirement: '写 src/cancel-me.js' });
+    const [reached, cleaning] = [Promise.withResolvers(), Promise.withResolvers()];
+    /** 走到这一步先停住，等取消那边开始清理再往下走。 */
+    const step = async (now) => { if (now === moment) { reached.resolve(); await cleaning.promise; } };
+    const sup = makeSupervisor({
+      worktreeManager: { ...manager, cleanupWorktree: (args) => { cleaning.resolve(); return manager.cleanupWorktree(args); } },
+      executeMember: async (args) => {
+        write(path.join(args.workDir ?? repoDir, 'src/cancel-me.js'), 'export const x = 1;\n');
+        await step('交活');
+        return { ok: true, stop: 'returned', appliedCompletion: true };
+      },
+      verify: async () => { await step('验收'); return { passed: true, reason: '机械验收通过' }; },
+    });
+    sup.notify(rootId);
+    await Promise.race([reached.promise, sleep(20_000)]);
+    const { worktree } = taskRuns.read(kid).taskRun;
+    assert.ok(worktree?.worktreePath, '应该已经建好 worktree');
+    await sup.cancelTask(kid, { reason: '测试取消' });
+    await sleep(300);
+    await sup.idle();
+    const after = taskRuns.read(kid).taskRun;
+    sup.dispose();
+    assert.equal(after.state, STATE.cancelled);
+    assert.equal(after.worktree.status, 'cleaned', `${moment}时取消后应清理，实际 ${after.worktree.status}`);
+    assert.equal(fs.existsSync(worktree.worktreePath), false, 'worktree 目录应删除');
+    assert.equal(git(repoDir, ['rev-parse', '--verify', `refs/heads/${worktree.branch}`]).ok, false, '作废分支应删除');
   }
-  const during = taskRuns.read(kid).taskRun;
-  assert.ok(during.worktree?.worktreePath, '应该已经建好 worktree');
-  const wtPath = during.worktree.worktreePath;
-  const branch = during.worktree.branch;
-  await sup.cancelTask(kid, { reason: '测试取消' });
-  await sleep(300);
-  await sup.idle();
-  const after = taskRuns.read(kid).taskRun;
-  sup.dispose();
-  assert.equal(after.worktree?.status, 'cleaned', `取消后应清理，实际 ${after.worktree?.status}`);
-  assert.equal(fs.existsSync(wtPath), false, 'worktree 目录应删除');
-  assert.equal(git(repoDir, ['rev-parse', '--verify', `refs/heads/${branch}`]).ok, false, '作废分支应删除');
+});
+
+await test('12b. 取消时正好在合入：代码已经进了主仓，记录要写已合入，不能写成已清理', async () => {
+  const kid = await addKid(await makeRoot(), { botId: memberA.id, requirement: '写 src/just-merged.js' });
+  assert.equal((await manager.prepareWorktree({ taskRun: taskRuns.read(kid).taskRun, taskRuns })).ok, true);
+  const { taskRun } = taskRuns.read(kid);
+  write(path.join(taskRun.worktree.worktreePath, 'src', 'just-merged.js'), 'export const j = 1;\n');
+  await Promise.all([manager.mergeWorktree({ taskRun, taskRuns }), manager.cleanupWorktree({ taskRun, taskRuns, reason: '取消任务' })]);
+  assert.equal(taskRuns.read(kid).taskRun.worktree.status, 'merged');
+  assert.equal(readLf(path.join(repoDir, 'src', 'just-merged.js')), 'export const j = 1;\n');
 });
 
 // ---------------------------------------------------------------------------

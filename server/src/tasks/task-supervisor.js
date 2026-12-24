@@ -2164,6 +2164,7 @@ export function createTaskSupervisor({
      */
     if (finalVerdict?.code === 'scan_incomplete' || !taskQuery(taskRuns, { of: taskRun }).complete) return 'scan_incomplete';
     if (finalVerdict?.passed === true) {
+      if (read(taskRun.id)?.state === STATE.cancelled) return 'ok'; // 验收期间被取消：不合入，循环顶部会重读
       const merged = await mergeWorktreeBeforePass(taskRun);
       if (merged?.ok === false) {
         if (merged.retry) {
@@ -2624,19 +2625,12 @@ export function createTaskSupervisor({
   async function mergeWorktreeBeforePass(taskRun) {
     const note = taskRun?.worktree ?? null;
     if (!note?.worktreePath || !worktreeActive) return { ok: true, status: 'none' };
-    const live = read(taskRun.id) ?? taskRun;
-    if (live?.worktree?.status === 'merged') return { ok: true, status: 'merged' };
     const out = await worktreeManager.mergeWorktree({
       taskRun: read(taskRun.id) ?? taskRun,
       taskRuns,
       shortTitle: String(taskRun?.goal?.requirement ?? '').slice(0, 80),
     });
-    if (out?.ok === true) {
-      if (out.status === 'merged') {
-        log('worktree 已合入主仓', taskRun.id, out.mergedHead?.slice(0, 8) ?? '');
-      }
-      return { ok: true, status: out.status, merged: out.status === 'merged' ? out : null };
-    }
+    if (out?.ok === true) return { ok: true, status: out.status, merged: out.status === 'merged' ? out : null };
     if (out?.status === 'merge_retry') {
       // 锁一时被占：不判死，让调度器稍后重试（下一轮验收还会再进来）
       return { ok: false, retry: true, status: 'retry' };
@@ -2899,10 +2893,10 @@ export function createTaskSupervisor({
     if (typeof abortInflight === 'function') {
       await abortInflight({ taskRunId, revision: read(taskRunId)?.revision ?? null }).catch(() => {});
     }
-    // ★ C4：作废未交付的 worktree（conflict / preserved_dirty_main 会保留分支）
-    await cleanupWorktreesUnder(taskRunId, '取消任务');
-
     const result = await onControl(taskRunId, { ...control, type: CONTROL.cancel });
+    // ★ C4：作废未交付的 worktree（conflict / preserved_dirty_main 会保留分支）。必须先落取消再清理：
+    //   清理要跑几个 git 命令，成员正好这时交活的话，验收会去合入一棵删掉的树，把记录盖成合入失败。
+    if (result?.ok) await cleanupWorktreesUnder(taskRunId, '取消任务');
     // ★ 单独取消一份子任务：父任务可能正等着它。叫醒父任务按新的子任务全集重新判定
     //   （继续汇总验收 / 交回负责人），否则父任务会一直停在「准备中」——
     //   取消发生在控制通道里，不经过调度器那一轮，`wakeParentIfNewlyStuck` 看不到它。
