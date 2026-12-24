@@ -174,6 +174,20 @@ await test('两边都找不到的会话：保持原样，不报错', () => {
   assert.equal(readState(target).sessions['r4:b4'], gone);
 });
 
+await test('空间里不从外面复制会话：自己目录有同名的就用自己的，没有就去掉这条引用', () => {
+  const { legacy, target } = fresh();
+  const [mine, theirs] = ['mine.jsonl', 'theirs.jsonl'].map((name) => path.join(legacy, 'sessions', name));
+  write(path.join(target, 'sessions', 'mine.jsonl'), '自己的\n', Date.now() - 3600 * 1000);
+  write(mine, '别人的，更新\n');
+  write(theirs, '别人的\n');
+  write(path.join(target, 'state.json'), JSON.stringify({ version: 2, rooms: {}, sessions: { 'r1:b1': mine, 'r2:b2': theirs } }));
+  const r = repairSessionRefs({ dataDir: target, log: quiet, adopt: false });
+  assert.deepEqual([r.rewritten, r.copied, r.missing], [2, 0, 0]);
+  assert.deepEqual(readState(target).sessions, { 'r1:b1': path.join(target, 'sessions', 'mine.jsonl') });
+  assert.equal(fs.readFileSync(path.join(target, 'sessions', 'mine.jsonl'), 'utf8'), '自己的\n');
+  assert.deepEqual(fs.readdirSync(path.join(target, 'sessions')), ['mine.jsonl']);
+});
+
 await test('全部引用都在新目录：一个字节都不写（不碰 state.json）', () => {
   const { target } = fresh();
   const ok = path.join(target, 'sessions', 'ok.jsonl');

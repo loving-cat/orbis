@@ -151,12 +151,15 @@ function adoptSessionFile(from, to) {
  * 只处理文件名能在旧位置或新位置找到的引用；两边都找不到的保持原样
  * （下次开会话时 session-factory 发现文件不存在会新建）。
  *
+ * 空间传 `adopt: false`：外面的会话文件是别人的，绝不复制进来。自己目录里有同名的就用自己的，没有就去掉这条引用。
+ *
  * @param {object} p
  * @param {string} p.dataDir 当前数据目录
  * @param {(msg:string)=>void} [p.log]
+ * @param {boolean} [p.adopt] 要不要把外面的文件复制进来
  * @returns {{scanned:number, rewritten:number, copied:number, missing:number}}
  */
-export function repairSessionRefs({ dataDir, log = () => {} }) {
+export function repairSessionRefs({ dataDir, log = () => {}, adopt = true }) {
   const stateFile = path.join(dataDir, 'state.json');
   const result = { scanned: 0, rewritten: 0, copied: 0, missing: 0 };
   const state = readJson(stateFile);
@@ -169,7 +172,13 @@ export function repairSessionRefs({ dataDir, log = () => {} }) {
     result.scanned++;
     if (isInside(ref, sessionsDir)) continue;
     const target = path.join(sessionsDir, path.basename(ref));
-    const outcome = adoptSessionFile(ref, target);
+    const outcome = adoptSessionFile(adopt ? ref : target, target);
+    if (outcome === 'missing' && !adopt) {
+      delete state.sessions[key];
+      result.rewritten++;
+      changed = true;
+      continue;
+    }
     if (outcome === 'missing') {
       result.missing++;
       continue;

@@ -14,6 +14,7 @@ import {
 } from './data-migration.js';
 import { buildMigrateCommand } from './migrate-command.js';
 import { stateProblem as stateProblemOf } from './state-guard.js';
+import { spaceContext } from './spaces/context.js';
 
 const pkgRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -165,7 +166,7 @@ export function createConfig(overrides = {}) {
         legacyDataDir = noticeLegacyDataIfAny({ home, log: warn });
       }
       // state.json 里指向数据目录之外的会话文件，每次启动改回 <数据目录>/sessions。
-      repairSessionRefs({ dataDir: home, log: warn });
+      repairSessionRefs({ dataDir: home, log: warn, adopt: !spaceContext() });
     } catch (err) {
       console.warn('[config] 数据迁移/修复失败（继续启动，旧目录未动）：', err?.message || err);
     }
