@@ -30,7 +30,7 @@ export function createSpaceGateway({ manager, runner }) {
   const { bus, config, store } = runner;
   const tunnels = new Set();
   const requests = new Set();
-  // 在停用意图写入之后同步封口。已转发的半截正文和长连接不能借退出宽限期继续投递。
+  /** 停用、重启或子进程没了，马上断开。转到一半的正文和长连接不能趁它收尾时再送进去。 */
   function seal(id) {
     for (const tunnel of tunnels) if (tunnel.id === id) tunnel.cut();
     for (const request of requests) if (request.id === id) request.cut();
@@ -89,7 +89,7 @@ export function createSpaceGateway({ manager, runner }) {
       cut() {
         requests.delete(request);
         req.unpipe(upstream).resume();
-        if (!res.headersSent) answer(503, '这个空间正在停用。', 'SPACE_STOPPING');
+        if (!res.headersSent) answer(503, '这个空间断开了，请稍后再试。', 'SPACE_UNAVAILABLE');
         else if (!res.writableEnded) res.destroy();
         upstream.destroy();
       },
