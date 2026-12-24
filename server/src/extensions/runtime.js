@@ -204,7 +204,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
   }
 
   return {
-    bind: tools.bind, ledger, get, canUse, waiting: waiting.list,
+    bind: tools.bind, ledger, get, canUse, waiting: waiting.list, waitingCount: waiting.count,
     list: () => registry.list().map(item => get(item.id)),
     async start() {
       const [result] = await Promise.all([registry.startAll(), waiting.ready()]);

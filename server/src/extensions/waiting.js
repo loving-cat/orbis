@@ -79,7 +79,7 @@ export function createActionWaiting({ store, manifestOf, reread, offline, clock 
     return loading;
   }
 
-  async function list() {
+  async function current() {
     await ready();
     if (!loaded) return undefined;
     const now = clock();
@@ -93,8 +93,16 @@ export function createActionWaiting({ store, manifestOf, reread, offline, clock 
         if (!action.corrupt && pending.get(row.id) === entry) update(action);
       } catch { /* 盘上暂不可用，仍不把过期记录列为待批准 */ }
     }
-    return [...pending.values()].filter(({ row }) => !expired(row, now))
-      .sort((a, b) => b.time - a.time || b.row.id.localeCompare(a.row.id))
+    return [...pending.values()].filter(({ row }) => !expired(row, now));
+  }
+
+  // 清单只给最新 100 条。空间角标取同一份投影的全量，不能用分页后的明细数。
+  async function count() {
+    return (await current())?.length;
+  }
+
+  async function list() {
+    return (await current())?.sort((a, b) => b.time - a.time || b.row.id.localeCompare(a.row.id))
       .slice(0, 100).map(({ row }) => ({ ...row }));
   }
 
@@ -111,7 +119,7 @@ export function createActionWaiting({ store, manifestOf, reread, offline, clock 
     }
   }
 
-  return { update, ready, list, refresh, removed, close() { closed = true; } };
+  return { update, ready, list, count, refresh, removed, close() { closed = true; } };
 }
 
 /** 状态刷新覆盖没有加载消息的会话。先等卡片恢复，再读取会话摘要中的权威未读数。 */

@@ -20,6 +20,7 @@ Object.assign(process.env, {
   PI_CODING_AGENT_DIR: path.join(root, 'agent'), ORBIS_HOME: path.join(root, 'home'),
   ORBIS_WORKSPACE: path.join(root, 'work'), ORBIS_PROBE: '0',
 });
+const { countWaiting, watchCounts } = await import('../src/spaces/counts.js');
 const { Store } = await import('../src/store.js');
 const { config } = await import('../src/config.js');
 const { createExtensionRuntime } = await import('../src/extensions/runtime.js');
@@ -346,6 +347,56 @@ await test('不安装扩展不创建消息，启动时目录损坏也不能把�
   await f.reopen();
   const next = await serve(t, f);
   assert.ok(!Object.hasOwn(await next.state(), 'extensionActions'));
+});
+
+await test('空间待处理数按全量计算：两份扩展共 104 → 103 → 0，重启后相同', async t => {
+  const f = await setup(t);
+  const other = 'pictures';
+  const folder = path.join(root, other);
+  fs.mkdirSync(folder);
+  fs.copyFileSync(path.join(source, 'main.mjs'), path.join(folder, 'main.mjs'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(source, 'orbis-extension.json'), 'utf8'));
+  fs.writeFileSync(path.join(folder, 'orbis-extension.json'), JSON.stringify({ ...manifest, id: other }));
+  await f.runtime.install(folder);
+  const reports = [];
+  let stop = watchCounts(f.runner, value => reports.push(value.pending));
+  t.after(() => stop());
+  const records = [];
+  for (const ext of [id, other]) {
+    for (let i = 0; i < 52; i++) records.push([ext, f.runtime.ledger(ext).submit(input('a-' + i)).id]);
+  }
+  async function verify(total) {
+    const deadline = Date.now() + 6000;
+    while (reports.at(-1) !== total && Date.now() < deadline) await wait(25);
+    assert.equal(reports.at(-1), total);
+    assert.equal((await f.runtime.waiting()).length, Math.min(total, 100));
+    stop();
+    await f.reopen();
+    assert.equal((await countWaiting(f.runner)).pending, total);
+    assert.equal((await f.runtime.waiting()).length, Math.min(total, 100));
+    stop = watchCounts(f.runner, value => reports.push(value.pending));
+  }
+  const deny = ([ext, ref]) => f.runtime.ledger(ext).decide(ref, 'deny', phone);
+  await verify(104);
+  deny(records.pop());
+  await verify(103);
+  for (const entry of records) deny(entry);
+  await verify(0);
+});
+
+await test('空间总数不套用审批明细的 200 条上限，已处理和过期确认不算', async t => {
+  const f = await setup(t, false);
+  // 正常新增审批只保留最近 200 条；历史导入的记录可能更多。
+  f.store.state.approvals = Array.from({ length: 202 }, (_, i) => ({
+    id: 'approval-' + i, status: i < 201 ? 'pending' : 'approved', createdAt: i,
+  }));
+  f.store.state.confirmations = [
+    { id: 'expired', decision: null, expiresAt: Date.now() - 1000 },
+    { id: 'fresh', decision: null, expiresAt: Date.now() + 60000 },
+  ];
+  const api = await serve(t, f);
+  assert.equal((await api.state()).pendingApprovalIds.length, 200);
+  assert.equal((await countWaiting(f.runner)).pending, 202);
 });
 
 await test('等待清单按创建时间取最新 100 条，过期待批准不占位，清单等待后台扫描结束', async t => {
