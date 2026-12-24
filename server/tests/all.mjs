@@ -101,6 +101,7 @@ const TESTS = [
   'extension-ledger-io',
   'extension-startup',
   'space-registry',
+  'space-registry-io',
   'space-lifecycle',
   'space-recovery',
   'space-gateway',

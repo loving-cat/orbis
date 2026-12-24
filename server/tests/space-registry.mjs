@@ -109,3 +109,44 @@ test('登记表坏了就整张停用，恢复出来的是最新那次，坏的�
   fs.writeFileSync(path.join(dataDir, 'spaces', 'registry.backup.json'), 'x');
   refused('SPACE_REGISTRY', () => open().restore());
 });
+
+// 每个故障用例从原先版本也能读的 v1 登记表出发，防止仅靠外层代次校验碰巧拦住。
+test('S5 主表和备份必须完整校验关键字段、编号与操作号', t => {
+  const { file, open, folder } = setup(t);
+  const home = folder('data', 'spaces');
+  const backup = path.join(home, 'registry.backup.json');
+  const row = {
+    id: 's1234567890', name: '开发', workspace: '', defaultModel: MODEL,
+    enabled: false, initialized: true, commands: false, createdAt: Date.now(),
+    op: { id: op(1), digest: 'a'.repeat(64) },
+  };
+  const other = { ...row, id: 's1234567891', op: { ...row.op, id: op(2) } };
+  const encode = spaces => JSON.stringify({ version: 1, spaces });
+  const valid = encode([row, other]);
+  fs.writeFileSync(file, valid);
+  fs.writeFileSync(backup, valid);
+  assert.equal(open().list().length, 2);
+  for (const invalid of [
+    [{ ...row, initialized: undefined }], [{ ...row, enabled: 'false' }], [{ ...row, commands: 0 }],
+    [{ ...row, defaultModel: 'bad' }],
+    [{ ...row, createdAt: null }], [{ ...row, id: [row.id] }], [{ ...row, name: '   ' }],
+    [{ ...row, workspace: 'relative' }], [{ ...row, defaultModel: '' }], [{ ...row, op: undefined }],
+    [{ ...row, op: { id: 'x', digest: row.op.digest } }], [{ ...row, op: { id: op(1), digest: 'bad' } }],
+    [row, { ...other, id: row.id }], [row, { ...other, op: row.op }],
+  ]) {
+    const bad = encode(invalid);
+    fs.writeFileSync(file, bad);
+    fs.writeFileSync(backup, bad);
+    const broken = open();
+    assert.equal(broken.problem?.code, 'damaged', bad);
+    assert.equal(broken.problem.canRestore, false);
+    assert.deepEqual(broken.list(), []);
+    refused('SPACE_REGISTRY', () => broken.restore());
+    assert.equal(fs.readFileSync(file, 'utf8'), bad);
+  }
+  fs.writeFileSync(file, valid);
+  fs.writeFileSync(backup, valid);
+  const upgraded = open();
+  upgraded.update(row.id, { enabled: true });
+  assert.equal(open().get(row.id).enabled, true);
+});

@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { insideRoot, realpathish } from '../repo-trust.js';
-import { renameWithRetry } from '../util.js';
+import { registryStorage } from './registry-storage.js';
 
 const VERSION = 1;
 export const SPACE_ID = /^s[0-9a-f]{10}$/;
@@ -25,26 +25,37 @@ export function reject(status, code, message) {
   throw Object.assign(new Error(message), { status, code });
 }
 
-const isRow = (row) => SPACE_ID.test(row?.id) && typeof row.name === 'string'
-  && typeof row.workspace === 'string' && typeof row.defaultModel === 'string';
+const OP_ID = /^[\w-]{8,64}$/;
+const MODEL_SLUG = /^[^/]+\/.+$/;
+const DIGEST = /^[a-f0-9]{64}$/;
+
+function validRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return false;
+  const ids = new Set(), ops = new Set();
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !SPACE_ID.test(row.id) || ids.has(row.id)
+        || typeof row.name !== 'string' || !row.name.trim() || row.name.length > 30
+        || typeof row.workspace !== 'string' || (row.workspace && !path.isAbsolute(row.workspace)) || row.workspace.includes('\0')
+        || typeof row.defaultModel !== 'string' || !MODEL_SLUG.test(row.defaultModel) || row.defaultModel.includes('\0')
+        || typeof row.enabled !== 'boolean' || typeof row.initialized !== 'boolean' || typeof row.commands !== 'boolean'
+        || !Number.isSafeInteger(row.createdAt) || row.createdAt <= 0
+        || typeof row.op?.id !== 'string' || !OP_ID.test(row.op.id) || ops.has(row.op.id)
+        || typeof row.op.digest !== 'string' || !DIGEST.test(row.op.digest)) return false;
+    ids.add(row.id);
+    ops.add(row.op.id);
+  }
+  return true;
+}
 
 function parse(text) {
   let data;
   try { data = JSON.parse(text); } catch { return { problem: 'damaged' }; }
   if (Number(data?.version) > VERSION) return { problem: 'newer' };
-  if (data?.version !== VERSION || !Array.isArray(data.spaces) || !data.spaces.every(isRow)) return { problem: 'damaged' };
-  return { rows: data.spaces };
-}
-
-/** 刷到磁盘再换名：断电最容易弄坏刚写的文件。 */
-function writeDurably(file, text) {
-  const tmp = `${file}.tmp-${process.pid}`;
-  const fd = fs.openSync(tmp, 'w');
-  try {
-    fs.writeSync(fd, text);
-    fs.fsyncSync(fd);
-  } finally { fs.closeSync(fd); }
-  renameWithRetry(tmp, file);
+  if (data?.version !== VERSION || !validRows(data.spaces)
+      || (data.generation !== undefined && (typeof data.generation !== 'string' || !/^[a-f0-9]{32}$/.test(data.generation)))) {
+    return { problem: 'damaged' };
+  }
+  return { rows: data.spaces, generation: data.generation };
 }
 
 const folded = (dir) => {
@@ -60,41 +71,32 @@ function overlaps(a, b) {
 /** `hasModel(slug)`：这个模型在不在已启用的模型组里。 */
 export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   const home = path.join(dataDir, 'spaces');
-  const file = path.join(home, 'registry.json');
-  const backup = path.join(home, 'registry.backup.json');
+  const storage = registryStorage(home, parse);
   let rows = [];
   let problem = null;
-
-  function read(from) {
-    try {
-      return parse(fs.readFileSync(from, 'utf8'));
-    } catch (err) {
-      return { problem: err.code === 'ENOENT' ? 'missing' : 'locked' };
-    }
-  }
 
   /** 目录里有没有空间留下的东西。都没有才算「没建过」。 */
   function used() {
     try {
-      return fs.readdirSync(home).some((name) => SPACE_ID.test(name) || name === path.basename(backup));
+      return fs.readdirSync(home).some((name) => SPACE_ID.test(name) || name === 'registry.backup.json' || name === 'registry.commit.json');
     } catch (err) {
       return err.code !== 'ENOENT';
     }
   }
 
   function load() {
-    const found = read(file);
+    const found = storage.load();
     problem = found.problem === 'missing' && !used() ? null : found.problem ?? null;
     rows = found.rows ?? [];
   }
 
   function save(next) {
     if (problem) reject(409, 'SPACE_REGISTRY', PROBLEMS[problem]);
-    fs.mkdirSync(home, { recursive: true });
-    const text = JSON.stringify({ version: VERSION, spaces: next }, null, 2);
-    writeDurably(file, text);
+    if (!validRows(next)) reject(400, 'SPACE_REGISTRY', '空间登记项不完整。');
+    const generation = crypto.randomBytes(16).toString('hex');
+    try { storage.save(JSON.stringify({ version: VERSION, generation, spaces: next }, null, 2)); }
+    catch { reject(503, 'SPACE_REGISTRY_WRITE', '空间登记没有保存，请检查磁盘后重试。'); }
     rows = next;
-    writeDurably(backup, text);
   }
 
   const paths = (id) => {
@@ -129,7 +131,12 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   load();
   return {
     paths, workspaceOf,
-    get problem() { return problem && { code: problem, text: PROBLEMS[problem], canRestore: Boolean(read(backup).rows) }; },
+    get problem() {
+      if (!problem) return null;
+      const copy = storage.backup();
+      const warning = copy.legacy ? '旧版备份无法核对启用状态，恢复后所有空间将先停用。' : '';
+      return { code: problem, text: PROBLEMS[problem] + warning, canRestore: Boolean(copy.rows) };
+    },
     list: () => rows,
     get: (id) => rows.find((row) => row.id === id) ?? null,
 
@@ -163,11 +170,15 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
     /** 用备份恢复。坏的那份改名留着。 */
     restore() {
       if (!problem) return;
-      const { rows: kept } = read(backup);
+      const { text: kept, legacy, rows: prior } = storage.backup();
       if (!kept) reject(409, 'SPACE_REGISTRY', PROBLEMS[problem] + '也没有可用的备份。');
-      if (fs.existsSync(file)) renameWithRetry(file, path.join(home, `registry.bad-${Date.now()}.json`));
-      writeDurably(file, fs.readFileSync(backup, 'utf8'));
+      const safe = legacy
+        ? JSON.stringify({ version: VERSION, spaces: prior.map(row => ({ ...row, enabled: false })) }, null, 2)
+        : kept;
+      try { storage.restore(safe); }
+      catch { reject(503, 'SPACE_REGISTRY_WRITE', '恢复没有完成，请检查磁盘后重试。'); }
       load();
+      if (legacy && !problem) save(rows);
     },
   };
 }
