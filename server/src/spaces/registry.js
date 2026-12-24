@@ -1,7 +1,7 @@
 /**
  * 空间登记表：有哪些空间、工作目录在哪、要不要启动。只有主服务写。
  *
- * 每次写两份。读不出来时整张表停用，等用户用备份恢复。不扫目录重建，也不用空表盖掉：
+ * 每次写两份（见 registry-storage.js）。读不出来时整张表停用，等用户用备份恢复。不扫目录重建，也不用空表盖掉：
  * 那样停用的空间会自己跑起来，或者全部消失。
  */
 import fs from 'node:fs';
@@ -9,6 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { insideRoot, realpathish } from '../repo-trust.js';
+import { log } from '../util.js';
 import { registryStorage } from './registry-storage.js';
 
 const VERSION = 1;
@@ -53,11 +54,7 @@ function parse(text) {
   let data;
   try { data = JSON.parse(text); } catch { return { problem: 'damaged' }; }
   if (Number(data?.version) > VERSION) return { problem: 'newer' };
-  if (data?.version !== VERSION || !validRows(data.spaces)
-      || (data.generation !== undefined && (typeof data.generation !== 'string' || !/^[a-f0-9]{32}$/.test(data.generation)))) {
-    return { problem: 'damaged' };
-  }
-  return { rows: data.spaces, generation: data.generation };
+  return data?.version === VERSION && validRows(data.spaces) ? { rows: data.spaces } : { problem: 'damaged' };
 }
 
 const folded = (dir) => {
@@ -77,10 +74,10 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   let rows = [];
   let problem = null;
 
-  /** 目录里有没有空间留下的东西。都没有才算「没建过」。 */
+  /** 有没有空间留下的目录。都没有才算「没建过」。 */
   function used() {
     try {
-      return fs.readdirSync(home).some((name) => SPACE_ID.test(name) || name === 'registry.backup.json' || name === 'registry.commit.json');
+      return fs.readdirSync(home).some((name) => SPACE_ID.test(name));
     } catch (err) {
       return err.code !== 'ENOENT';
     }
@@ -95,9 +92,12 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   function save(next) {
     if (problem) reject(409, 'SPACE_REGISTRY', PROBLEMS[problem]);
     if (!validRows(next)) reject(400, 'SPACE_REGISTRY', '空间登记项不完整。');
-    const generation = crypto.randomBytes(16).toString('hex');
-    try { storage.save(JSON.stringify({ version: VERSION, generation, spaces: next }, null, 2)); }
-    catch { reject(503, 'SPACE_REGISTRY_WRITE', '空间登记没有保存，请检查磁盘后重试。'); }
+    try {
+      storage.save(JSON.stringify({ version: VERSION, spaces: next }, null, 2));
+    } catch (err) {
+      log('空间登记没有写成：', err?.message ?? err);
+      reject(503, 'SPACE_REGISTRY_WRITE', '空间登记没有保存，请检查磁盘后重试。');
+    }
     rows = next;
   }
 
@@ -111,20 +111,18 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   /** 登记里空着就是默认工作目录，这样数据目录整个搬走也能用。 */
   const workspaceOf = (row) => row.workspace || paths(row.id).workspace;
 
-  // 校验登记路径当下实际指向的位置。默认目录允许尚未创建，但不能以链接借用其他目录。
+  /** 按目录现在真正指向的位置核对。停用期间它可能被删掉、换成文件或者改成链接，所以每次启动都要查。 */
   function checkWorkspace(candidate) {
     const dir = workspaceOf(candidate);
-    const meta = fs.statSync(dir, { throwIfNoEntry: false });
-    if (!path.isAbsolute(dir) || (meta && !meta.isDirectory()) || (candidate.workspace && !meta)) {
-      reject(400, 'SPACE_WORKSPACE', '工作目录不存在或不再是目录：' + dir);
+    // 默认目录可以还没建。断掉的链接不算没建
+    const unmade = !candidate.workspace && !fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!unmade && !(path.isAbsolute(dir) && fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory())) {
+      reject(400, 'SPACE_WORKSPACE', '工作目录不存在，或者不是文件夹：' + dir);
     }
-    if (candidate.workspace) {
-      if (overlaps(dir, dataDir)) reject(400, 'SPACE_WORKSPACE', '工作目录不能放在 Orbis 的数据目录里，也不能包含它。');
-    } else {
-      const expected = path.join(folded(dataDir), 'spaces', candidate.id, 'workspace');
-      if (folded(dir) !== expected || (!meta && fs.lstatSync(dir, { throwIfNoEntry: false }))) {
-        reject(400, 'SPACE_WORKSPACE', '默认工作目录已指向别处，请检查后重试。');
-      }
+    // 整个 spaces 或某个空间的目录可以是链接，用户会这样把它挪到大盘上
+    const own = folded(dir) === path.join(folded(paths(candidate.id).root), 'workspace');
+    if (!own && [dataDir, home].some((place) => overlaps(dir, place))) {
+      reject(400, 'SPACE_WORKSPACE', '工作目录不能放在 Orbis 的数据目录里，也不能包含它。');
     }
     if (overlaps(dir, workspace)) reject(400, 'SPACE_WORKSPACE', '工作目录不能和个人空间的相同或互相包含。');
     const taken = rows.find((row) => row.id !== candidate.id && overlaps(dir, workspaceOf(row)));
@@ -140,18 +138,13 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   load();
   return {
     paths, workspaceOf, checkWorkspace,
-    get problem() {
-      if (!problem) return null;
-      const copy = storage.backup();
-      const warning = copy.legacy ? '旧版备份无法核对启用状态，恢复后所有空间将先停用。' : '';
-      return { code: problem, text: PROBLEMS[problem] + warning, canRestore: Boolean(copy.rows) };
-    },
+    get problem() { return problem && { code: problem, text: PROBLEMS[problem], canRestore: Boolean(storage.backup().rows) }; },
     list: () => rows,
     get: (id) => rows.find((row) => row.id === id) ?? null,
 
     /** 同一个操作号、同样的内容返回原来那个，点两次或断线重发只建一个。 */
     create({ opId, name, defaultModel, workspace: chosen, commands }, settings) {
-      if (typeof opId !== 'string' || !/^[\w-]{8,64}$/.test(opId)) reject(400, 'SPACE_OP', '缺少操作号。');
+      if (typeof opId !== 'string' || !OP_ID.test(opId)) reject(400, 'SPACE_OP', '缺少操作号。');
       const digest = crypto.createHash('sha256')
         .update(JSON.stringify([name, defaultModel, chosen ?? '', commands === true])).digest('hex');
       const made = rows.find((row) => row.op?.id === opId);
@@ -182,15 +175,15 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
     /** 用备份恢复。坏的那份改名留着。 */
     restore() {
       if (!problem) return;
-      const { text: kept, legacy, rows: prior } = storage.backup();
+      const { rows: kept, text } = storage.backup();
       if (!kept) reject(409, 'SPACE_REGISTRY', PROBLEMS[problem] + '也没有可用的备份。');
-      const safe = legacy
-        ? JSON.stringify({ version: VERSION, spaces: prior.map(row => ({ ...row, enabled: false })) }, null, 2)
-        : kept;
-      try { storage.restore(safe); }
-      catch { reject(503, 'SPACE_REGISTRY_WRITE', '恢复没有完成，请检查磁盘后重试。'); }
+      try {
+        storage.restore(text);
+      } catch (err) {
+        log('空间登记没有恢复成：', err?.message ?? err);
+        reject(503, 'SPACE_REGISTRY_WRITE', '恢复没有完成，请检查磁盘后重试。');
+      }
       load();
-      if (legacy && !problem) save(rows);
     },
   };
 }

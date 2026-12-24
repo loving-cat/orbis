@@ -307,7 +307,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/spaces/index.js` | 主服务这边的空间：登记表、子进程、转发和管理接口装在一起 |
 | `server/src/spaces/lock.js` | 一个空间的数据目录同时只能有一个进程在写 |
 | `server/src/spaces/manager.js` | 空间子进程的启动、停用和重启 |
-| `server/src/spaces/registry-storage.js` | 空间登记的提交点 |
+| `server/src/spaces/registry-storage.js` | 空间登记的两份文件：登记表和备份 |
 | `server/src/spaces/registry.js` | 空间登记表：有哪些空间、工作目录在哪、要不要启动 |
 | `server/src/spaces/routes.js` | 空间管理接口 |
 | `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |

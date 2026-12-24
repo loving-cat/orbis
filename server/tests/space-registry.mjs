@@ -85,10 +85,50 @@ test('工作目录不能相同、互相包含，也不能放进数据目录', (t
   make(3, folder('ops-site')); // 名字相近但不是包含关系
 });
 
+test('把整个 spaces 或某个空间用链接挪到别的盘，照样能开', (t) => {
+  for (const what of ['spaces', '一个空间']) {
+    const { dataDir, folder, open } = setup(t);
+    const home = path.join(dataDir, 'spaces');
+    const big = folder('big-disk');
+    if (what === 'spaces') fs.symlinkSync(big, home, 'junction');
+    const registry = open();
+    const row = registry.create({ opId: op(1), name: '运营', defaultModel: MODEL });
+    if (what !== 'spaces') fs.symlinkSync(big, registry.paths(row.id).root, 'junction');
+    registry.checkWorkspace(row);
+    const data = registry.paths(row.id).data;
+    for (const dir of [data, registry.workspaceOf(row)]) fs.mkdirSync(dir, { recursive: true });
+    registry.checkWorkspace(row);
+    if (what === 'spaces') {
+      refused('SPACE_WORKSPACE', () => registry.create({ opId: op(2), name: '开发', defaultModel: MODEL, workspace: fs.realpathSync.native(data) }));
+    }
+  }
+});
+
+test('默认工作目录换成链接以后，按它真正指向的地方查', (t) => {
+  const { root, dataDir, workspace, folder, open } = setup(t);
+  const registry = open();
+  const [row, other] = [1, 2].map((n) => registry.create({ opId: op(n), name: '空间' + n, defaultModel: MODEL }));
+  const own = folder('data', 'spaces', row.id, 'data');
+  const dir = registry.workspaceOf(row);
+  const to = (target) => { fs.symlinkSync(target, dir, 'junction'); };
+  const bad = {
+    个人工作目录: workspace, 个人数据目录: dataDir, 自己的数据目录: own,
+    别的空间: folder('data', 'spaces', other.id, 'workspace'), 断掉的链接: path.join(root, 'gone'),
+  };
+  for (const [what, target] of Object.entries(bad)) {
+    to(target);
+    assert.throws(() => registry.checkWorkspace(row), { code: 'SPACE_WORKSPACE' }, what);
+    fs.unlinkSync(dir);
+  }
+  to(folder('big-disk'));
+  registry.checkWorkspace(row);
+});
+
 test('登记表坏了就整张停用，恢复出来的是最新那次，坏的那份留着', (t) => {
   const { dataDir, open, file } = setup(t);
   const registry = open();
   const { id } = registry.create({ opId: op(1), name: '运营', defaultModel: MODEL });
+  fs.mkdirSync(registry.paths(id).data, { recursive: true });
   registry.update(id, { initialized: true });
   registry.update(id, { enabled: false });
   for (const [text, code] of [['{"version":1,', 'damaged'], ['{"version":1,"spaces":[{"id":"x"}]}', 'damaged'], ['{"version":9,"spaces":[]}', 'newer']]) {
@@ -110,7 +150,6 @@ test('登记表坏了就整张停用，恢复出来的是最新那次，坏的�
   refused('SPACE_REGISTRY', () => open().restore());
 });
 
-// 每个故障用例从原先版本也能读的 v1 登记表出发，防止仅靠外层代次校验碰巧拦住。
 test('S5 主表和备份必须完整校验关键字段、编号与操作号', t => {
   const { file, open, folder } = setup(t);
   const home = folder('data', 'spaces');
