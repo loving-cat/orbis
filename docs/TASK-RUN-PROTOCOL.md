@@ -66,6 +66,7 @@
   3. **冲突 fail-closed**：冲突清单**先取再 `merge --abort`**（abort 会清空未合并索引），主工作树恢复 100% 干净，分支与 worktree **完整保留**（`conflict`），`block()` 交回负责人。
   4. `cleanupWorktree`：取消/改版时只清 `status === 'active'` 的树（`worktree remove --force` + `branch -D`）；`conflict` / `preserved_dirty_main` 的分支**绝不删**。**以结果为准**：目录或分支还在（Windows 上文件被占用、树被 lock）就不标 `cleaned`，留 `active` + `cleanupError`，等启动时再试。
   5. `pruneOrphanWorktrees`：服务端启动恢复（`recover()`）时跑一遍，**只清已取消**任务还挂着的树；已完成但没合入的只报 `unmerged`、绝不删（作废清理用 `branch -D`，会把验收过的成果直接删掉）；冲突 / 等主仓 / 活跃任务一律保留。
+  6. **开过树以后改成 `off`**：没合入的活不算通过。记 `preserved_off`，`block()` 写清改动在哪棵树里；改回来再解除阻塞，会接着合入。
 - **与文件互斥**：非 worktree 子任务 `fileClaims` 100% 照旧；**只有双方都在各自 worktree** 时才放宽（`worktreesBypassFileClaims`）——磁盘真分开了，冲突留到合并阶段。
 - **Critic 联动**：`task-critic-runner` 把 `workDir = taskRun.worktree.worktreePath` 传给 `criticLane`，评审员的 `read/ls/find/grep` 直接在子任务那棵树里验真改动；没过就在同一棵里返工，绝不污染主仓。
 - **会话隔离**：带 `workDir` 的执行一律走独立内存泳道（`cloneId = taskRun.id` + `persist: false`）；`session-factory` 用 `effectiveWorkDir = opts.workDir || config.workspace` 注入 `cwd` / 沙箱 `workDir` / `createAgentSession.cwd` / git 工具目标。

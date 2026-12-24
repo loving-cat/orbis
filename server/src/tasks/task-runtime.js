@@ -33,6 +33,7 @@ import {
 import { CRITIC_MODE, resolveCriticMode } from './task-critic.js';
 import { resolveCloneConfig } from './task-worker-pool.js';
 import { createWorktreeManager } from './task-worktree.js';
+import { createClosedWorktreeManager } from './task-worktree-closed.js';
 import { resolveWorktreeMode, WORKTREE_MODE } from './task-worktree-policy.js';
 import { fallbackModeFrom } from '../runner/model-fallback.js';
 
@@ -525,13 +526,11 @@ export function createTaskRuntime({
    */
   /** 独立评审档位：装配时定下来，与 supervisor 内判定用同一个值。 */
   const criticMode = resolveCriticMode(process.env);
-  /** Worktree 档位（`ORBIS_TASK_WORKTREE`）：`off` 时不注入管理器。 */
+  /** Worktree 档位（`ORBIS_TASK_WORKTREE`）：`off` 时不开新树，只给开着时留下的收口。 */
   const worktreeMode = resolveWorktreeMode(process.env);
   const worktreeManager = worktreeMode === WORKTREE_MODE.off
-    ? null
-    : createWorktreeManager({
-        workspace: runner.config?.workspace ?? process.cwd(), clock, log,
-      });
+    ? createClosedWorktreeManager({ clock })
+    : createWorktreeManager({ workspace: runner.config?.workspace ?? process.cwd(), clock, log });
   /** 分身配额（`ORBIS_WORKER_CLONE` / `ORBIS_MAX_CLONES_PER_BOT`）。 */
   const cloneConfig = resolveCloneConfig(process.env);
   /** 模型分档模式与显式档位模型（装配时读一次环境）。 */
