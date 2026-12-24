@@ -61,7 +61,7 @@ import { bus as defaultBus } from './bus.js';
 import { createConnections } from './connections.js';
 import { extensionRoutes } from './extensions/routes.js';
 import { pendingState } from './extensions/waiting.js';
-import { readBody } from './http-body.js';
+import { readBody, readBytes } from './http-body.js';
 import { createTaskRunRoutes } from './task-routes.js';
 import { createRequestResultService, createTerminalPublisher } from './tasks/task-request-result.js';
 import { openRequest, createRequestLifecycle, resumeAdmitted } from './coordination/task-request-gate.js';
@@ -1366,19 +1366,8 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
 
       const chunkMatch = pathname.match(/^\/api\/uploads\/([^/]+)\/chunk$/);
       if (chunkMatch && req.method === 'POST') {
-        const limit = 4 * 1024 * 1024;
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of req) {
-          size += chunk.length;
-          if (size > limit) return fail(res, 413, 'CHUNK_TOO_LARGE', '单个分片不能超过 4MB');
-          chunks.push(chunk);
-        }
-        const result = uploads.writeChunk(
-          chunkMatch[1],
-          url.searchParams.get('offset'),
-          Buffer.concat(chunks),
-        );
+        const bytes = await readBytes(req, 4 * 1024 * 1024, 'CHUNK_TOO_LARGE', '单个分片不能超过 4MB');
+        const result = uploads.writeChunk(chunkMatch[1], url.searchParams.get('offset'), bytes);
         if (result.error) return send(res, 400, { error: result.error });
         return send(res, 200, result);
       }
@@ -1399,16 +1388,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       }
 
       if (pathname === '/api/uploads' && req.method === 'POST') {
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of req) {
-          size += chunk.length;
-          if (size > 25 * 1024 * 1024) return fail(res, 413, 'FILE_TOO_LARGE', '文件太大，上限 25MB');
-          chunks.push(chunk);
-        }
-        if (!size) return fail(res, 400, 'EMPTY_FILE', '空文件');
+        const bytes = await readBytes(req, 25 * 1024 * 1024, 'FILE_TOO_LARGE', '文件太大，上限 25MB');
+        if (!bytes.length) return fail(res, 400, 'EMPTY_FILE', '空文件');
         const name = url.searchParams.get('name') || req.headers['x-file-name'] || 'file';
-        const meta = saveBuffer(Buffer.concat(chunks), { name, mime: req.headers['content-type'] });
+        const meta = saveBuffer(bytes, { name, mime: req.headers['content-type'] });
         return send(res, 200, { attachment: { ...meta, url: `/api/files/${meta.id}` } });
       }
 
@@ -1978,7 +1961,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       const status =
         code === 'BUSY'
           ? 409
-          : code === 'BODY_TOO_LARGE'
+          : /_TOO_LARGE$/.test(code)
             ? 413
             : code === 'INVALID_JSON'
               ? 400
