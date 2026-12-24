@@ -1,8 +1,8 @@
 # Orbis 2.2 第 5 步：空间
 
-> **5A 已实现并复审。5B、5D、5C 还没开始，按这个顺序做。** 每段做完先停下交审，通过后再做下一段。整体安排见 [SPEC-2.2.md](SPEC-2.2.md) 第 5 节。
+> **5A 已实现并复审，5B 已实现、等复审。5D、5C 还没开始，按这个顺序做。** 每段做完先停下交审，通过后再做下一段。整体安排见 [SPEC-2.2.md](SPEC-2.2.md) 第 5 节。
 > 个人数据的兼容基准是 v2.1.5（`55a4ca0`），开发基线是 4B 提交后的 `b804106`。
-> **四段都做完才能发布。** 「允许运行命令」这个开关在 5A 只存着，到 5B 才起作用。
+> **四段都做完才能发布。**
 
 **目标：「开发」和「运营」两个团队同时干活，彼此看不见。手机只配对一次，左上角切换。**
 
@@ -150,15 +150,17 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 | 命令、后台进程 | 没有 | 和个人空间一样 |
 | 9 个 git 工具、独立工作树 | 没有。提交会运行仓库里的钩子，等于跑命令 | 和个人空间一样 |
 | 读写文件 | 只限本空间工作目录，另外只读放行本空间的 `uploads` | 和个人空间一样 |
-| `ego_browser`、`browser_research`、添加 MCP | 没有 | 和个人空间一样 |
+| `ego_browser`、`browser_research`、添加 MCP、导入本机能力 | 没有 | 和个人空间一样 |
 | 抓网页、搜索、派活、任务 | 有 | 有 |
 | 扩展 | 拒绝声明 `files` 或 `processes` 的 | 都能装 |
 | 主控的宿主豁免 | 关（`ORBIS_JARVIS=0`） | 和个人空间一样 |
 
 - **两档都不给**：7 个 `desktop_*` 工具、`manage_model_group`、`browser_login`。
-- **只在两处判断**：组工具清单时，和每次调用前。两处问 `server/src/spaces/tool-scope.js`（待新增）同一个函数，按 `capabilities.js` 的类别去掉工具。
-- 放行 `uploads` 是因为评审会用绝对路径读里面的存档。
-- 改开关要重启这个空间。
+- **只在两处判断**：组工具清单时，和每次调用前。两处都问 `server/src/spaces/tool-scope.js`，按 `capabilities.js` 里登记的动作去掉工具。系统提示末尾加一句这个空间能做什么，申请权限时不列做不了的。
+- **文件工具的路径先查再用**，查过的位置写回参数，pi 不会再解成别的。链接按它真正指向的地方算，断掉的也算。放行 `uploads` 是因为评审会用绝对路径读里面的存档。
+- **关着时不认工作目录里的 `.pi`。** 它的 `settings.json` 能让 pi 一建会话就运行指定的程序（实测），而这个目录 Bot 写得进去。`AGENTS.md` 照读。
+- **搜索程序**：Windows 按名字找程序会先看当前目录，工作目录里放一个 `rg.exe` 就会被 `grep` 运行（实测）。空间的环境里去掉这个习惯，两档都一样。个人空间下载过的 `rg` 和 `fd` 直接拿来用。
+- **改开关要重启这个空间。** 关掉以后，以前加的 MCP 和扩展还列着，不启动，能删。写到一半的独立工作树留着：自主任务交回负责人重新安排，其他的等重新打开后接着合入。
 
 ### 4.2 授权
 
@@ -168,11 +170,11 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 
 上下文、记忆、委派、附件归属、审批和恢复都不改，它们只认自己进程的数据目录。`git-ops.js` 已经要求仓库在本空间工作目录里，不另做仓库登记。
 
-三处要补：
+补了三处：
 
-- `self-service-guard.js` 拦着 Bot 关掉自己所在的服务端。空间里还要认得主服务：它的进程号和 `space-main.js`。
-- 给扩展授权文件夹时，也要避开个人数据目录和别的空间。现在只检查自己的数据目录。
-- 会话引用指向数据目录外时，`repairSessionRefs` 会把文件复制进来。空间里直接去掉这条引用。
+- `self-service-guard.js` 拦着 Bot 关掉自己所在的服务端。空间里还认得主服务：它的进程号和 `space-main.js`。
+- 给扩展授权文件夹时，也避开个人数据目录和 `spaces/` 下的每个空间。另选在外面的工作目录不拦，那是用户自己挑的。
+- 会话引用指向数据目录外时，`repairSessionRefs` 会把文件复制进来。空间里不复制：自己目录有同名的就用自己的，没有就去掉这条引用。
 
 <a id="part-d"></a>
 
@@ -237,6 +239,8 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 
 5A 的用例：`space-registry`（S2、S5、S8）、`space-lifecycle`（S1、S3）、`space-recovery`（S2、S5）、`space-gateway`（S4）、`space-sharing`（S11、提醒），都在 `server/tests/` 下，已进全量清单。另有 `space-shutdown`（停用、重载和退出）、`space-commit` 与 `space-registry-io`（初始化、写到一半断掉、文件损坏）、`space-workspace`（启动时的目录校验）、`space-protection`（创建时的保护偏好）。S12 和 24 次强杀是一次性检查，结果写在交审说明里。
 
+5B 的用例：`space-isolation`（S6）、`space-scope`（S7）、`space-extensions`（S9）。
+
 <a id="files"></a>
 
 ## 9. 改哪些文件
@@ -255,9 +259,10 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 | `server/src/spaces/routes.js` | 5A | 3.6 的接口 |
 | `server/src/spaces/index.js` | 5A | 把上面几块装到主服务上 |
 | `server/src/bootstrap/banner.js` | 5A | 启动横幅，从 `server-main.js` 搬出来 |
-| `server/src/spaces/tool-scope.js`（待新增） | 5B | 两档的工具和路径 |
+| `server/src/spaces/tool-scope.js` | 5B | 两档的工具和路径 |
 
 - 历史大文件不能变大：`http.js` 靠搬走来源判断腾地方，`server-main.js` 把启动横幅搬出去。
 - 5A 还动了 `ws.js`、`http-admin.js`、`http-body.js`、`http-private-login.js`、`local-nonce.js`、`model-groups.js`（内存版和整表替换）、`model-health.js`、`relay/server.js`。
-- 5B 还要动 `session-factory.js`、`policy-hook.js`、`capabilities.js`、`extensions/settings.js`、`self-service-guard.js`。
+- 5B 还动了 `session-factory.js`、`session-loader.js`、`lesson-reflect.js`、`self-service-guard.js`、`grant-request-tools.js`、`mcp-library.js`、`connections.js`、`local-capabilities.js`、`extensions/settings.js`、`extensions/registry.js`、`data-migration.js`。
+- 5B 有两处修正个人空间也用得到：`repo-trust.js` 认得断掉的链接；新加的 `tasks/task-worktree-closed.js` 给关掉独立工作树以后剩下的活收口，不再当成完成。
 - 每段都要服务端全量、门禁和本段用例全过。5D 再加客户端全量。没跑的项目照实写「未验证」。
