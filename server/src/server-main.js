@@ -24,8 +24,6 @@ import { installChildEnvScrub } from './child-env.js';
 import { shells } from './shells.js';
 import { disposeExtractPool } from './extract-pool.js';
 import { createAutomationScheduler } from './automations.js';
-import { stopTaskSessions } from './bootstrap/task-lifetime.js';
-import { abortTalkInRoom } from './runner/talk-lane.js';
 import { createTaskHost } from './bootstrap/task-host.js';
 import { desktopInputSession } from './desktop-input-session.js';
 import { pruneScreenshots } from './desktop-observe.js';
@@ -207,20 +205,13 @@ async function main() {
     log(`本机 token 已写入 ` + config.dataDir + `/local-token`);
   }
 
-  // 主服务意外退出时，子进程未必还有机会处理 disconnect。
-  // 仅在空间完整回复时写脏记录，且先于 WebSocket 广播；流式增量仍由原来的定时器合并。
-  if (space) bus.on('event', (event) => {
-    if (event.t !== 'msg.done' || !event.msg?.roomId) return;
-    store.saveNow();
-    if (store.dirtyRooms.has(event.msg.roomId) || store.stateDirty) {
-      throw new Error('空间回复尚未保存，请检查数据目录后重试。');
-    }
-  });
+  // 主服务被强杀时，Windows 会把子进程一起结束，等不到延迟落盘。所以整条回复先存盘，再由 ws.js 发出去。
+  // 存不进去照样发，和个人空间一样留着下次再存：不能让一次磁盘占用把答好的回复变成失败。
+  if (space) bus.on('event', (event) => { if (event.t === 'msg.done') store.saveNow(); });
   const spaces = space ? null : createSpaces({ runner });
-  const lifetime = new AbortController();
-  runner.taskSignal = lifetime.signal;
+  const entrance = new AbortController(); // 收工时最先关掉的入口
   const server = createHttpServer({ runner, pairing, sites, spaces });
-  attachWs(server, { runner, spaces });
+  attachWs(server, { runner, spaces, closing: entrance.signal });
 
   // 定时任务：每 30s 看一次有没有到点的
   const scheduler = createAutomationScheduler({
@@ -364,7 +355,7 @@ async function main() {
         });
         tlsServer = https.createServer(tlsOptions(material), server.handler);
         // WS 也挂上来：wss:// 走同一套 upgrade 处理
-        attachWs(tlsServer, { runner, spaces });
+        attachWs(tlsServer, { runner, spaces, closing: entrance.signal });
         await new Promise((resolve, reject) => {
           tlsServer.once('error', reject);
           tlsServer.listen(config.tlsPort, config.host, resolve);
@@ -414,18 +405,11 @@ async function main() {
     discovery?.close?.();
     // 先封入口。server.close 关不掉升级后的 WS，未收完正文的 HTTP 也不能在停用后再交给业务。
     const spacesClosed = spaces?.close();
-    lifetime.abort();
+    entrance.abort();
     for (const listener of [server, tlsServer]) {
       listener?.close();
       listener?.closeAllConnections();
     }
-    taskHost.dispose();
-    stopTaskSessions(runner);
-    for (const roomId of new Set([...runner.talkInflight.keys()].map(key => key.split(':')[0]))) abortTalkInRoom(runner, roomId);
-    runner.mergeQueue.clearAll();
-    runner.requestQueues.clear();
-    runner.roundQueue.clear();
-    runner.pendingGroupDispatches?.clear();
     // 对外回复已经发出的，收尾遇到慢工具或进程超时前先落一次盘。
     store.saveNow();
     const extensionsClosed = runner.extensions.close();
@@ -460,6 +444,9 @@ async function main() {
     } catch { /* 收不掉也照常退出 */ }
     await extensionsClosed;
     await spacesClosed;
+    // 手上没做完的留到最后，随进程一起断开，重开后按「服务端重启」接着做。
+    // 不能提前叫停再等：等的这几秒里，任务会被记成「已终止、不再重试」，用户的话会被标成失败。
+    taskHost.dispose();
     runner.disposeAll();
     // 不再留能处理迟到回包的事件循环。保存完成后，父进程才可以放行新一代。
     store.saveNow();

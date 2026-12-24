@@ -37,19 +37,27 @@ export async function freePort() {
 
 // ---- 本机假模型：记下每次请求的凭据和正文，照着最后一句话回
 export const modelCalls = [];
+/** 用例可以接管回复：返回文字；返回 `{tool, args}` 就调工具；返回 `HOLD` 就一直不答完。空着就照最后一句话回。 */
+export const script = { reply: () => null };
+export const HOLD = Symbol('hold');
 const textOf = (message) => (typeof message?.content === 'string' ? message.content : (message?.content ?? []).map((part) => part.text ?? '').join(''));
 const model = http.createServer(async (req, res) => {
   let raw = '';
   for await (const part of req.setEncoding('utf8')) raw += part;
   const body = JSON.parse(raw);
   const ask = textOf(body.messages.findLast((message) => message.role === 'user'));
-  modelCalls.push({ key: req.headers.authorization, body, raw, ask });
+  const call = { key: req.headers.authorization, body, raw, ask };
+  modelCalls.push(call);
+  const answer = script.reply(call) ?? '收到：' + ask.replace(/\s+/g, ' ').slice(-40);
   const chunk = (delta, reason = null) => res.write('data: ' + JSON.stringify({
     id: 'c1', model: body.model, created: 1, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: reason }],
   }) + '\n\n');
   res.writeHead(200, { 'content-type': 'text/event-stream' });
-  chunk({ role: 'assistant', content: '收到：' + ask.replace(/\s+/g, ' ').slice(-40) });
-  chunk({}, 'stop');
+  if (answer === HOLD) return chunk({ role: 'assistant', content: '我先' });
+  const { tool, args } = answer;
+  const use = { index: 0, id: 'call-' + modelCalls.length, type: 'function', function: { name: tool, arguments: JSON.stringify(args) } };
+  chunk({ role: 'assistant', ...(tool ? { tool_calls: [use] } : { content: answer }) });
+  chunk({}, tool ? 'tool_calls' : 'stop');
   res.end('data: [DONE]\n\n');
 });
 await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));

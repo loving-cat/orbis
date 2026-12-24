@@ -108,3 +108,16 @@ test('S3 模型已回复就能从盘上读到，立即强杀主服务、再恢�
   assert.equal(disk.filter((m) => m.authorType === 'bot' && m.status === 'done' && m.text === answer).length, 1,
     '不能依赖主进程断开后还有时间保存消息');
 });
+
+test('S3 一时存不进去，答好的话照样送到，之后补存', async () => {
+  const history = path.join(dev.dir, 'data', 'rooms', 'dm_chief.json');
+  fs.rmSync(history, { force: true });
+  fs.mkdirSync(history, { recursive: true }); // 同名的目录占着，存盘就会失败
+  const answer = await me.talk(dev.at, 'dm_chief', '存不进去也要回答');
+  assert.match(answer, /^收到：.*存不进去也要回答/);
+  fs.rmdirSync(history);
+  await me.admin('POST', `/api/spaces/${dev.id}/stop`);
+  await waitState(me, dev.id, 'stopped');
+  const saved = JSON.parse(fs.readFileSync(history, 'utf8'));
+  assert.deepEqual(saved.filter((m) => m.text === answer).map((m) => m.status), ['done']);
+});

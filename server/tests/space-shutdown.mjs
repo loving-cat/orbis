@@ -1,4 +1,4 @@
-/** 停用、改开关重载和父进程退出，入口都要先封。验证时只阻塞测试进程的收尾，不延长产品超时。 */
+/** 停用、改开关重载和父进程退出：入口都要先封，手上没做完的重开后接着做。验证时只拖慢测试进程的收尾，不延长产品超时。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,14 +8,23 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { addModel, addSpace, client, modelCalls, root, serve, sleep, until, waitState } from './fixtures/space-lab.mjs';
+import { addModel, addSpace, client, HOLD, modelCalls, root, script, serve, sleep, until, waitState } from './fixtures/space-lab.mjs';
 
 const entry = path.join(root, 'shutdown-lab.mjs');
 const gate = path.join(root, 'hold');
 const reached = path.join(root, 'arrived');
 const quit = path.join(root, 'quit');
+const slow = path.join(root, 'slow');
 const prelude = path.join(root, 'before-child.mjs');
 const original = new URL('../src/index.js', import.meta.url).href;
+// 收尾时要等后台进程、扩展退出，有时要等几秒。这里固定多等一秒，看手上的事会不会在这期间被记成失败。
+const slowDown = `import(${JSON.stringify(new URL('../src/shells.js', import.meta.url).href)}).then(({ shells }) => {
+  const stopAll = shells.stopAll.bind(shells);
+  shells.stopAll = async () => {
+    if (fs.existsSync(${JSON.stringify(slow)})) await new Promise((done) => setTimeout(done, 1000));
+    return stopAll();
+  };
+});`;
 // 在子进程已收到停止、还没退出时，给客户端一个确定的窗口再投递。
 // Windows 的 process.kill(SIGTERM) 直接强杀，父进程改由自己的事件循环触发正常收尾。
 fs.writeFileSync(prelude, `
@@ -28,11 +37,19 @@ fs.writeFileSync(prelude, `
     const end = performance.now() + 5000;
     while (fs.existsSync(gate) && performance.now() < end) Atomics.wait(waiter, 0, 0, 10);
   });
+  if (process.send) {
+    const send = process.send.bind(process);
+    process.send = (message, done) => {
+      if (message.t === 'ready') ${slowDown}
+      return send(message, done);
+    };
+  }
 `);
 fs.writeFileSync(entry, `
   import fs from 'node:fs';
   process.execArgv.push('--import=' + ${JSON.stringify(pathToFileURL(prelude).href)});
   await import(${JSON.stringify(original)});
+  await ${slowDown}
   const timer = setInterval(() => {
     if (fs.existsSync(${JSON.stringify(quit)})) {
       clearInterval(timer);
@@ -136,6 +153,65 @@ for (const mode of ['stop', 'reload', 'exit']) {
     await waitState(owner, space.id, 'stopped');
   });
 }
+
+// 假模型照任务的几步走：接单、开工、交付、评审。`working` 为真时开工那一步一直不答，任务就停在手上。
+let working = true;
+const held = [];
+script.reply = ({ body, raw, ask }) => {
+  if (raw.includes('独立评审（Critic）通道规则')) return JSON.stringify({ verdict: 'passed', summary: '已核实', defects: [] });
+  if (body.messages.at(-1).role === 'tool') return '欢迎来到这里！';
+  const managed = body.tools?.some((tool) => tool.function.name === 'task_report');
+  if (ask.includes('卡住') || (managed && working)) return held.push(ask) && HOLD;
+  if (managed) return { tool: 'task_report', args: { phase: 'apply_completion' } };
+  const department = /请安排 (\S+)/.exec(ask)?.[1];
+  return department ? { tool: 'accept_task', args: {
+    kind: 'accept_task', routing: { type: 'existing', departmentId: department },
+    goal: { requirement: '写一句欢迎词', verification: [{ kind: 'expert', description: '表达欢迎' }] },
+  } } : null;
+};
+
+/** 交办一件事，再在私聊里问两句，都停在模型没答完的时候。 */
+async function handOver(at) {
+  const hire = async (name) => (await owner.call('POST', at + '/api/bots', { name, persona: '写文案' })).body.bot.id;
+  const botIds = [await hire('编辑'), await hire('同事')];
+  const { room } = (await owner.call('POST', at + '/api/rooms', { name: '运营部', botIds, leadBotId: botIds[0] })).body;
+  const ws = owner.socket(at + '/ws');
+  await ws.wait((e) => e.t === 'hello', '已连接');
+  for (const text of ['请安排 ' + room.id, '先卡住', '再问一句，也卡住了吗？']) {
+    const count = held.length;
+    ws.send(JSON.stringify({ t: 'send', roomId: 'dm_chief', text, clientId: 'c1', requestId: 'req_' + randomUUID() }));
+    await until(() => held.length > count, '模型收到：' + text, 10_000);
+  }
+}
+
+/** 任务自己做完。私聊里没答完的说是重启打断的：不是用户叫停的，也不怪用户那句话。 */
+async function carriesOn(at) {
+  await until(async () => (await owner.call('GET', at + '/api/task-runs')).body.tasks.some((task) => task.state === 'completed'), '任务自己做完');
+  const messages = await history(owner, { at });
+  assert.deepEqual(messages.filter((m) => m.authorType === 'user').map((m) => m.status), ['done', 'done', 'done']);
+  assert.deepEqual(messages.filter((m) => m.error).map((m) => m.error), ['服务端重启，本轮中断', '服务端重启，本轮中断']);
+}
+
+test('收尾慢的时候，手上的任务和没答完的话不算失败，重开后任务自己做完', async () => {
+  const space = await addSpace(owner, '有活', model.slug);
+  await handOver('');
+  await handOver(space.at);
+  fs.writeFileSync(slow, '1');
+  try {
+    await owner.admin('POST', '/api/spaces/' + space.id + '/stop');
+    await waitState(owner, space.id, 'stopped');
+    working = false;
+    await owner.admin('POST', '/api/spaces/' + space.id + '/start');
+    await waitState(owner, space.id, 'running');
+    await carriesOn(space.at);
+    fs.writeFileSync(quit, '1');
+    await server.exited;
+    fs.unlinkSync(quit);
+    server = await serve({ entry });
+    owner = client(server);
+    await carriesOn('');
+  } finally { fs.rmSync(slow); }
+});
 
 // 父进程验证登记并回信之前，目录可能被移走。Windows 和 POSIX 均只移动自建测试目录。
 // 直接控制真实子进程的 IPC，确保在 prepared 和 activate 之间发生，不能靠固定延迟碰运气。
