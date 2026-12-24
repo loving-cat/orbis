@@ -11,7 +11,9 @@
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ACTION } from './grants.js';
 import { log } from './util.js';
+import { actionBlocked } from './spaces/tool-scope.js';
 import { buildConfirmation, confirmChannelNotice } from './confirm.js';
 import {
   REQUESTABLE_ACTIONS, planGrantRequest, describeGrantRequest, minChannelForRequest, DEFAULT_TTL_MS,
@@ -29,22 +31,24 @@ const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], detai
  */
 export function buildGrantRequestTools({ store, botId, roomId, role = 'member' }) {
   if (role !== 'main' && role !== 'lead') return [];
+  const requestable = REQUESTABLE_ACTIONS.filter((action) => !actionBlocked(action));
+  const example = requestable.includes(ACTION.desktopInput) ? '在这个部门动鼠标' : '在这个部门写文件';
   return [
     defineTool({
       name: 'request_permission',
       label: '★ 向用户申请一次权限',
       description:
-        '当你需要某种权限（比如"在这个部门动鼠标"）而现在没有时，用这个工具**发起申请**。\n'
+        `当你需要某种权限（比如"${example}"）而现在没有时，用这个工具**发起申请**。\n`
         + '用户会在确认卡片上看到这条申请，点批准之后权限才真的生效（桌面端或手机端都可以批） —— 你自己批准不了，'
         + '这是故意的：模型能给自己扩权，前面所有闸就都不算数了。\n'
         + '\n'
-        + `能申请的动作（别的去各自的设置里改）：${REQUESTABLE_ACTIONS.join('、')}。\n`
+        + `能申请的动作（别的去各自的设置里改）：${requestable.join('、')}。\n`
         + '申请要写清楚**给谁、能干什么、多久**：卡片上就那么几行，用户要能一眼读懂。\n'
         + '\n'
         + '批准之后：这张授权绑当前规矩版本、到期自动失效、一条 bot 一条（好撤销）。',
       parameters: Type.Object({
         actions: Type.Array(Type.String(), {
-          description: `要申请的动作，例如 ["desktop.observe","desktop.input"]（可选：${REQUESTABLE_ACTIONS.join(' / ')}）`,
+          description: `要申请的动作，例如 ${JSON.stringify(requestable.slice(0, 2))}（可选：${requestable.join(' / ')}）`,
         }),
         scope: Type.Optional(Type.Union([
           Type.Literal('self'),
@@ -72,6 +76,9 @@ export function buildGrantRequestTools({ store, botId, roomId, role = 'member' }
           targets = me ? [me] : [];
         }
         if (!targets.length) return fail('没有找到要授权的 bot。');
+
+        const useless = (actions ?? []).filter(actionBlocked);
+        if (useless.length) return fail(`这个空间里做不了：${useless.join('、')}。批了也没有工具可用，请直接告诉用户。`);
 
         const plan = planGrantRequest({
           actions,

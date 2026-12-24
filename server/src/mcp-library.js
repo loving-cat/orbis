@@ -8,6 +8,7 @@ import {
   sealMcpCredentials,
   McpCredentialError,
 } from './mcp-credentials.js';
+import { mcpBlocked } from './spaces/tool-scope.js';
 
 const records = (store) => Array.isArray(store.state.mcpServers) ? store.state.mcpServers : [];
 
@@ -27,9 +28,10 @@ export function mcpLibrary(store) {
   return records(store).map(normalizedRecord).filter(Boolean).map(publicMcpCredentials);
 }
 
+/** 空间关掉命令以后，以前加的连接还留着记录，但不再启动。 */
 export function mcpRuntimeServer(store, id) {
   const raw = records(store).find((item) => item.id === id);
-  if (!raw) return null;
+  if (!raw || mcpBlocked()) return null;
   const server = normalizeMcpServer({ ...raw, env: undefined, headers: undefined });
   if (!server) return null;
   const pairs = openMcpCredentials(raw, store.secretsKey);
@@ -56,6 +58,7 @@ export function migrateMcpCredentials(store) {
 }
 
 function draft(store, patch, existing) {
+  if (mcpBlocked()) return { error: mcpBlocked() };
   const merged = { ...existing, ...patch, ...(existing ? { id: existing.id } : {}) };
   delete merged.env;
   delete merged.headers;

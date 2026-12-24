@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（383 个文件）
+### 服务端 `server/src`（384 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -310,6 +310,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/spaces/registry-storage.js` | 空间登记的两份文件：登记表和备份 |
 | `server/src/spaces/registry.js` | 空间登记表：有哪些空间、工作目录在哪、要不要启动 |
 | `server/src/spaces/routes.js` | 空间管理接口 |
+| `server/src/spaces/tool-scope.js` | 空间里的 Bot 能用哪些工具、能碰哪些文件 |
 | `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
 | `server/src/state-guard.js` | state.json 的读写关口：只有数据目录真的是空的，才允许新建一份空白数据 |
 | `server/src/state-recovery.js` | 启动前的关口：数据还不能用时停在这里，只说明原因，不碰任何持久化状态 |

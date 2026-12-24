@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { VERSION } from '../version.js';
 import { loadOrCreateKey } from '../secrets.js';
 import { writeJsonAtomic, renameWithRetry } from '../util.js';
+import { extensionBlocked } from '../spaces/tool-scope.js';
 import { authorizationChanged, authorizationScope, engineProblem, isExtensionId, record, rejectExtension } from './manifest.js';
 import { contains, manifestAt, realDir } from './install.js';
 import { stageAsync, backupAsync, retireTree } from './package-worker.js';
@@ -123,10 +124,12 @@ export function createExtensionRegistry({
     }
   }
 
-  /** 版本不合的照样列出来。启动前还会再查一次，这里只负责告诉用户为什么不能用。 */
-  function checkEngine(id) {
-    const problem = engineProblem(version, records.get(id).manifest.engines.orbis);
-    if (problem) errors.set(id, problem + '，请安装适配的版本');
+  /** 版本不合，或者空间关掉了命令，照样列出来。启动前还会再查一次，这里只负责告诉用户为什么不能用。 */
+  function checkUsable(id) {
+    const { engines, permissions } = records.get(id).manifest;
+    const problem = engineProblem(version, engines.orbis);
+    const reason = problem ? problem + '，请安装适配的版本' : extensionBlocked(permissions);
+    if (reason) errors.set(id, reason);
     else errors.delete(id);
   }
 
@@ -147,7 +150,7 @@ export function createExtensionRegistry({
         records.set(id, entry);
         try { recover(entry, folder); }
         catch { blockRecovery(id); continue; }
-        checkEngine(id);
+        checkUsable(id);
         pruneVersions(entry, folder);
       } catch {
         // 不加载无法核实的代码，也不覆盖原来的配置或中止其他扩展。
@@ -326,7 +329,7 @@ export function createExtensionRegistry({
       notify(id);
       throw err;
     }
-    checkEngine(id);
+    checkUsable(id);
     if (upgrading) pruneVersions(next, packageHome(id));
     if (snapshot) removeChild(packageHome(id), snapshot);
     notify(id);

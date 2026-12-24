@@ -51,6 +51,7 @@ import { mcpSectionForPrompt } from './mcp-hook.js';
 import { capabilityGuideForPrompt } from './mcp-capability.js';
 import { log } from './util.js';
 import { sessionLaneKey } from './runner/session-lanes.js';
+import { allowedTools, mcpBlocked, scopePrompt } from './spaces/tool-scope.js';
 import { menuEntries } from './model-menu.js';
 import { modelCatalogSection } from './model-dispatch.js';
 
@@ -294,7 +295,7 @@ export function createSessionBuilder({
       : [];
 
     const modelGroups = runner?.modelGroups ?? null;
-    const roleCustomTools = isolatedLane
+    const customTools = isolatedLane
       ? []
       : customToolsForRole([
           ...commonTools,
@@ -314,7 +315,6 @@ export function createSessionBuilder({
       roomId, botId, isChief, isolated: isolatedLane,
       managed: () => runner.currentTaskContext?.(roomId, botId, laneKey),
     });
-    const customTools = roleCustomTools;
     if (extensionTools) customTools.push(...extensionTools.tools);
     // 角色能力与行为策略共同决定内置工具；旁路 Talk 仅保留只读查阅能力。
     const rawBaseTools = toolsForRole({
@@ -359,15 +359,17 @@ export function createSessionBuilder({
     };
     const initialHasMcp = hasMcpNow();
 
-    const baseAppendPrompt = buildAppendSystemPrompt(bot, {
+    const scope = scopePrompt();
+    const baseAppendList = buildAppendSystemPrompt(bot, {
       userName: store.userName(),
+      omitSections: scope.omit,
       // ★ 用户的习惯（规格 spec-intent-and-habits-v1.md §3）：只放 strong、最多 5 条。
       preferenceLines: preferencesPromptLines(store.preferences()),
       // 部门规矩跟着会话走：工具集和提示都是建会话时定的，规矩变了会作废重建
       policy: effectivePolicy,
       // MCP 清单只给主控：它要知道有哪些能力可以派给成员。
       mcpLines: !isolatedLane && isChief
-        ? [mcpSectionForPrompt({ store }), capabilityGuideForPrompt(store.mcpLibrary()), extensionTools?.guide]
+        ? [...(mcpBlocked() ? [] : [mcpSectionForPrompt({ store }), capabilityGuideForPrompt(store.mcpLibrary())]), extensionTools?.guide]
             .filter(Boolean)
             .join('\n\n')
         : '',
@@ -389,9 +391,7 @@ export function createSessionBuilder({
      *   去拼它 —— 那会把它悄悄变成「逗号拼接的单个字符串」，类型提示全绿、运行时才炸。
      *   追加规则也走数组（SDK 用 `\n\n` 把元素连起来，渲染结果与以前一字不差）。
      */
-    const baseAppendList = Array.isArray(baseAppendPrompt)
-      ? baseAppendPrompt
-      : (baseAppendPrompt ? [String(baseAppendPrompt)] : []);
+    if (scope.note && !isolatedLane) baseAppendList.push(scope.note);
 
     /**
      * 记忆摘要进系统提示。
@@ -482,9 +482,9 @@ export function createSessionBuilder({
       cwd: effectiveWorkDir,
       sessionManager,
       resourceLoader,
+      settingsManager: loaderDefaults.settingsManager,
       // 沙箱版 shell 工具与内置同名，放在后面即可覆盖
-      tools: [...baseTools, ...customTools.map((t) => t.name), ...shellTools.map((t) => t.name)],
-      customTools: [...customTools, ...shellTools],
+      ...allowedTools(baseTools, [...customTools, ...shellTools]),
       // ★★★ 保留 runner 的 model runtime，先处理 DSML，再决定能否还原普通回复。
       // ★ DSML 挽救：有些上游把工具调用当正文吐出来（`<｜DSML｜...`）。
       //   包一层 streamSimple 之后，这种回复会被改写成标准 toolCall，

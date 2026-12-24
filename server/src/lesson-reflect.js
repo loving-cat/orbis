@@ -36,7 +36,7 @@ import { readBrandEnv } from './brand.js';
 import { store as defaultStore } from './store.js';
 import { log } from './util.js';
 import { resolveModelFamilyForModel, selectLessonCatalog } from './lessons.js';
-import { MODEL_IDENTITY_EXTENSION } from './session-loader.js';
+import { MODEL_IDENTITY_EXTENSION, sessionSettings } from './session-loader.js';
 import { withRequestPrivacy } from './privacy-runtime.js';
 import {
   REFLECT_SYSTEM,
@@ -229,9 +229,11 @@ export function createLessonReflector({ runner, logFn = log, config: scopedConfi
     let session = null;
     let reply = '';
     try {
+      const settingsManager = sessionSettings(config.workspace, getAgentDir());
       const resourceLoader = new DefaultResourceLoader({
         cwd: config.workspace,
         agentDir: getAgentDir(),
+        settingsManager,
         noExtensions: true,
         noSkills: true,
         noPromptTemplates: true,
@@ -247,6 +249,7 @@ export function createLessonReflector({ runner, logFn = log, config: scopedConfi
       ({ session } = await createAgentSession({
         cwd: config.workspace,
         agentDir: getAgentDir(),
+        settingsManager,
         modelRuntime: withRequestPrivacy(runner.modelRuntime, store),
         model,
         thinkingLevel: 'off',

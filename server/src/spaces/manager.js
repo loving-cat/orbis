@@ -9,6 +9,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
 import { CHILD_ENV_MARKER, childEnvDirect, childEnvMarkerStrict } from '../child-env.js';
 import { stopMcpProbeProcess as killTree } from '../mcp-probe-cleanup.js';
@@ -29,6 +31,8 @@ const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const OWN_ENV = /^ORBIS_(HOME|WORKSPACE|HOST|PORT|TOKEN|NAME|MODEL|PROBE|TLS|TLS_PORT|DISCOVERY|DISCOVERY_PORT|TRUST_LOCAL|ALLOWED_HOSTS|ENV_ALLOW)$/i;
 /** 靠系统代理或自备证书上网的电脑，少了这些就连不上模型。 */
 const NETWORK_ENV = /^NODE_(USE_ENV_PROXY|USE_SYSTEM_CA|TLS_REJECT_UNAUTHORIZED)$/i;
+/** 「允许运行命令」关着时，盖过用户给主服务设的同名项。 */
+const NO_COMMANDS_ENV = { ORBIS_JARVIS: '0', ORBIS_TASK_WORKTREE: 'off' };
 /** 全机共用的事件，每个空间里的 App 都要收到。 */
 const SHARED_EVENTS = new Set(['spaces.changed', 'device.revoked', 'pair.request', 'pair.request.resolved', 'pairing.rotated']);
 
@@ -108,7 +112,13 @@ export function createSpaceManager({
       ORBIS_HOME: data, ORBIS_WORKSPACE: workspace, ORBIS_HOST: '127.0.0.1', ORBIS_PORT: '0',
       ORBIS_NAME: config.serverName, ORBIS_TRUST_LOCAL: config.trustLocal ? '1' : '0', ORBIS_MODEL: row.defaultModel,
       ORBIS_PROBE: '0', ORBIS_TLS: '0', ORBIS_DISCOVERY: '0', PI_CODING_AGENT_DIR: agent,
+      ...(!row.commands && NO_COMMANDS_ENV),
+      // Windows 按名字找程序会先看当前目录。搜文件时那就是工作目录，里面的 rg.exe 会被当成搜索程序运行（实测）
+      NoDefaultCurrentDirectoryInExePath: '1',
     };
+    // 搜文件用的 rg 和 fd，个人空间多半已经下载过，不必每个空间再下一次
+    const search = Object.keys(env).find((name) => /^path$/i.test(name)) ?? 'PATH';
+    env[search] = [env[search], path.join(getAgentDir(), 'bin')].filter(Boolean).join(path.delimiter);
     env[CHILD_ENV_MARKER] = childEnvMarkerStrict(Object.keys(env));
     const info = fs.lstatSync(file, { throwIfNoEntry: false });
     if (info && !info.isFile()) throw new Error('空间日志路径不是普通文件，请检查 server.log 后重试。');
@@ -184,6 +194,7 @@ export function createSpaceManager({
     tell(child, {
       initialized: row.initialized, protection: row.initialized ? null : row.protection,
       t: 'init', id: slot.id, secret: slot.secret, groups: groupsNow(), health: runner.health?.results ?? {}, tls: activeTls(),
+      commands: row.commands, home: config.dataDir, agentDir: getAgentDir(),
     });
   }
 

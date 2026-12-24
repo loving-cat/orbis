@@ -10,6 +10,8 @@
  * 3. 命令明确指向 Orbis **真实绝对入口**（`server/src/index.js` 的绝对路径）或
  *    直接执行 `orbis-server`。
  *
+ * 在空间里，主服务退了空间也跟着退，所以主服务的 PID 和空间自己的入口 `space-main.js` 也算。
+ *
  * ★ 刻意**不做**相对路径推导：桌面端拉起服务端时 `process.cwd()` 就是 `server/`，
  *   按 cwd 解析会把用户项目的 `node src/index.js` 误判成 Orbis 入口 —— 误杀比漏杀更糟。
  *
@@ -17,8 +19,11 @@
  */
 import path from 'node:path';
 
+import { spaceContext } from './spaces/context.js';
+
 /** 当前 Orbis 服务端的真实入口（`server/src/index.js`）。 */
 const ORBIS_ENTRY = path.resolve(import.meta.dirname, 'index.js');
+const SPACE_ENTRY = path.resolve(import.meta.dirname, 'space-main.js');
 
 /** 命令行里表示「杀进程」的词。 */
 const KILL_WORD = /\b(kill|killall|pkill|taskkill|stop-process)\b/i;
@@ -53,8 +58,9 @@ function deny(why) {
 export function checkSelfServiceCommand(command, { pid = process.pid, serverEntry = null } = {}) {
   const raw = String(command ?? '');
   if (!raw.trim()) return { block: false };
-  const entry = serverEntry ? path.resolve(serverEntry) : ORBIS_ENTRY;
-  const pidText = String(pid);
+  const inSpace = Boolean(spaceContext());
+  const entries = [serverEntry ? path.resolve(serverEntry) : ORBIS_ENTRY, ...(inSpace ? [SPACE_ENTRY] : [])];
+  const pids = [pid, ...(inSpace ? [process.ppid] : [])].map(String);
 
   // ---- 1) 杀进程 ----
   for (const seg of segments(raw)) {
@@ -62,9 +68,8 @@ export function checkSelfServiceCommand(command, { pid = process.pid, serverEntr
     // ★ 先剥掉 `-9` / `-15` 这类信号标志，否则 pid=9 时 `kill -9 12345` 会被误判
     const noFlags = seg.replace(/(^|\s)-\d+(?=\s|$)/g, ' ');
     const numbers = noFlags.match(/\b\d+\b/g) ?? [];
-    if (pidText && numbers.includes(pidText)) {
-      return deny('这条命令要杀的 PID ' + pidText + ' 就是当前 Orbis 服务端进程。');
-    }
+    const hit = pids.find((text) => numbers.includes(text));
+    if (hit) return deny('这条命令要杀的 PID ' + hit + ' 就是当前 Orbis 服务端进程。');
     // 无差别全杀 node（会连服务端一起杀掉）
     if (/\bkillall\b/i.test(seg) && /\bnode(\.exe)?\b/i.test(seg)) {
       return deny('按名字杀 node 进程会连 Orbis 服务端一起杀掉。');
@@ -92,13 +97,10 @@ export function checkSelfServiceCommand(command, { pid = process.pid, serverEntr
   }
 
   // ---- 2) 命令明确指向真实绝对入口 / orbis-server ----
-  const rawNorm = norm(raw);
-  const entryNorm = norm(entry);
-  const hitEntry = process.platform === 'win32'
-    ? rawNorm.toLowerCase().includes(entryNorm.toLowerCase())
-    : rawNorm.includes(entryNorm);
+  const fold = (text) => (process.platform === 'win32' ? norm(text).toLowerCase() : norm(text));
+  const hitEntry = entries.find((entry) => fold(raw).includes(fold(entry)));
   if (hitEntry) {
-    return deny('这条命令要直接启动 Orbis 服务端入口（' + entry + '），会和正在运行的实例抢端口。');
+    return deny('这条命令要直接启动 Orbis 服务端入口（' + hitEntry + '），会和正在运行的实例抢端口。');
   }
   if (/(?:^|[;&|\s"'])orbis-server(?=["'\s;&|]|$)/i.test(raw)) {
     return deny('这条命令要启动 orbis-server，会和正在运行的实例抢端口。');

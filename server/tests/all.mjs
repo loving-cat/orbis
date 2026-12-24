@@ -110,6 +110,8 @@ const TESTS = [
   'space-recovery',
   'space-gateway',
   'space-sharing',
+  'space-scope',
+  'space-extensions',
   'git-ops',
   'confirm',
   'git-push-flow',

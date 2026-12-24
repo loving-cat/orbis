@@ -15,12 +15,11 @@ import os from 'node:os';
 
 import { SKILL_LIMITS, normalizeSkill } from './skills.js';
 import { MCP_LIMITS, mcpNameError, normalizeMcpServer } from './mcp.js';
+import { spaceContext } from './spaces/context.js';
 
-/** pi 的 agent 目录（跟 SDK 的 getAgentDir 保持一致） */
+/** pi 的 agent 目录（跟 SDK 的 getAgentDir 保持一致）。空间自己的那份是空的，要扫的是用户装东西的那份。 */
 function agentDir() {
-  return process.env.PI_CODING_AGENT_DIR
-    ? process.env.PI_CODING_AGENT_DIR
-    : path.join(os.homedir(), '.pi', 'agent');
+  return spaceContext()?.agentDir || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent');
 }
 
 /**

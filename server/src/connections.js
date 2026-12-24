@@ -1,5 +1,6 @@
 /** 应用连接目录、短期验证结果和 Bot 分配；凭据由 MCP 库解析。 */
 import { testMcpServer } from './mcp.js';
+import { mcpBlocked } from './spaces/tool-scope.js';
 
 // 应用连接目录。
 //
@@ -92,6 +93,7 @@ export function createConnections({ store, runner, probe = testMcpServer, now = 
     async verify(id) {
       const saved = find(id);
       if (!saved) return { status: 404, error: '连接不存在' };
+      if (mcpBlocked()) return { status: 403, error: mcpBlocked() };
       if (pending.has(id)) {
         const result = await pending.get(id).promise;
         return { ...result, connection: connection(id) };

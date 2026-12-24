@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -40,7 +41,7 @@ export const modelCalls = [];
 /** 用例可以接管回复：返回文字；返回 `{tool, args}` 就调工具；返回 `HOLD` 就一直不答完。空着就照最后一句话回。 */
 export const script = { reply: () => null };
 export const HOLD = Symbol('hold');
-const textOf = (message) => (typeof message?.content === 'string' ? message.content : (message?.content ?? []).map((part) => part.text ?? '').join(''));
+export const textOf = (message) => (typeof message?.content === 'string' ? message.content : (message?.content ?? []).map((part) => part.text ?? '').join(''));
 const model = http.createServer(async (req, res) => {
   let raw = '';
   for await (const part of req.setEncoding('utf8')) raw += part;
@@ -131,12 +132,27 @@ export function client(server, { token = server.token, headers = {}, base = `htt
   async function talk(at, roomId, text) {
     const ws = socket(at + '/ws');
     await ws.wait((frame) => frame.t === 'hello', 'hello');
-    ws.send(JSON.stringify({ t: 'send', roomId, text, clientId: 'c1' }));
-    const done = await ws.wait((frame) => frame.t === 'msg.done' && frame.msg?.authorType === 'bot', '回复');
+    ws.send(JSON.stringify({ t: 'send', roomId, text, clientId: 'c1', requestId: 'req_' + randomUUID() }));
+    const done = await ws.wait((frame) => frame.t === 'msg.done' && frame.msg?.authorType === 'bot' && frame.msg.roomId === roomId, '回复');
     ws.close();
     return done.msg.text;
   }
-  return { call, admin, socket, talk };
+  /** 让模型在一个房间里依次调这些工具，返回每次得到的结果。 */
+  async function act(at, roomId, calls) {
+    const order = '照做' + randomUUID();
+    const queue = calls.map(([tool, args]) => ({ tool, args }));
+    const results = [];
+    script.reply = ({ body, ask }) => {
+      if (!ask.includes(order)) return null; // 别的对话照常回，例如新来的 Bot 会自己打招呼
+      const last = body.messages.at(-1);
+      if (last.role === 'tool') results.push(textOf(last));
+      return queue.shift() ?? '做完了';
+    };
+    try { await talk(at, roomId, order); } finally { script.reply = () => null; }
+    assert.equal(results.length, calls.length, '每次调用都有结果');
+    return results;
+  }
+  return { call, admin, socket, talk, act };
 }
 
 let ops = 0;

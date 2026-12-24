@@ -77,7 +77,8 @@ async function onListening({ port, runner }) {
   tell({ t: 'ready', port });
 }
 
-enterSpace({ id: init.id, secret: init.secret, groups: init.groups, onListening });
+const { id, secret, groups, commands, home, agentDir } = init;
+enterSpace({ id, secret, groups, commands, home, agentDir, onListening });
 markServerBoot();
 const { config } = await import('./config.js');
 // 获得锁以后再核对一次，防止排队等锁时旧目录消失。坏数据只允许父进程恢复或停用。

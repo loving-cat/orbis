@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { encrypt, decrypt, isEncrypted } from '../secrets.js';
+import { dataDirs, extensionBlocked } from '../spaces/tool-scope.js';
 import { contains, realDir } from './install.js';
 import { permissionArgs, record, rejectExtension, settingValue } from './manifest.js';
 
@@ -43,7 +44,8 @@ function credentials(item, key) {
 function checkedFolder(folder, roots) {
   const selected = realDir(folder);
   const { workspace, dataDir } = roots;
-  if (contains(selected, dataDir) || (contains(dataDir, selected) && !contains(workspace, selected))) {
+  // 个人的和每个空间的数据都算
+  if (dataDirs(dataDir).some((place) => contains(selected, place) || (contains(place, selected) && !contains(workspace, selected)))) {
     rejectExtension('不能授权 Orbis 数据目录或其内部文件夹', 'E_PERMISSION');
   }
   return selected;
@@ -65,6 +67,11 @@ function completeValues(schema, current, changes, active, roots) {
     else settings[name] = spec.type === 'folder' ? checkedFolder(valid, roots) : valid;
   }
   return { settings, secrets };
+}
+
+function checkScope({ permissions }) {
+  const reason = extensionBlocked(permissions);
+  if (reason) rejectExtension(reason, 'E_PERMISSION');
 }
 
 function assignment(input) {
@@ -119,6 +126,7 @@ export function approvalGrant(item) {
 
 /** 配置变化时保留未提交密钥。更新不能自动把原密钥降级成公开文本。 */
 export function nextEntry(previous, manifest, patch, roots) {
+  checkScope(manifest);
   if (!record(patch) || (patch.settings !== undefined && !record(patch.settings))) rejectExtension('扩展配置格式无效');
   const changes = patch.settings ?? {};
   if (Object.keys(changes).some(k => !Object.hasOwn(manifest.settings, k))) rejectExtension('设置未在清单中声明');
@@ -174,6 +182,7 @@ export function validateRecord(item, manifest) {
 
 export function runtimeEntry(item, roots, packageDir) {
   const { id, manifest } = item;
+  checkScope(manifest);
   const { workspace, dataDir } = roots;
   const { settings, secrets } = completeValues(manifest.settings, {
     ...item.settings, ...credentials(item, item.sealed ? roots.secretsKey : null),
