@@ -22,7 +22,8 @@ function endTree() {
   // pi-mcp 在 POSIX 以独立进程组运行。Windows 没有进程组，自己先退出就再也找不到它们，只能赶在退出前结束整棵树。
   if (process.platform === 'win32') {
     const exe = path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'taskkill.exe');
-    spawnSync(exe, ['/PID', String(process.pid), '/T', '/F'], { windowsHide: true, timeout: 1000 });
+    // 平时半秒，机器忙时要 4 秒（实测）。等不到它跑完就退出，启动的程序会一直留着
+    spawnSync(exe, ['/PID', String(process.pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 });
     return;
   }
   try { process.kill(-process.pid, 'SIGKILL'); } catch { /* 独立组已经退出 */ }

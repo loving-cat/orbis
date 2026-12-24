@@ -193,9 +193,9 @@ export function createWire(cfg, api, proxy, { log, onClose, onInspect }) {
       if (force && Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid) {
         if (process.platform === 'win32' && permissionArgs.includes('--allow-child-process')) {
           const exe = path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'taskkill.exe');
-          // taskkill 是外部进程，异步等待，不能阻塞其他扩展和会话。
+          // taskkill 是外部进程，异步等待，不能阻塞其他扩展和会话。机器忙时它要 4 秒，掐掉就会留下扩展启动的程序。
           await new Promise(resolve => execFile(exe, ['/PID', String(pid), '/T', '/F'], {
-            windowsHide: true, timeout: 1000, env: buildChildEnv({ kind: 'probe' }),
+            windowsHide: true, timeout: 10_000, env: buildChildEnv({ kind: 'probe' }),
           }, () => resolve()));
           if (transport.pid !== pid) return client.close();
         }

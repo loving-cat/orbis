@@ -40,7 +40,7 @@ function fixture(id, body, { processes = false } = {}) {
       main: 'main.js', permissions: [], settings: {}, actions: { share: { title: '分享', timeoutSec: 1 } },
       tools: { work: { title: '干活', effect: 'read', timeoutSec: 1 } } } };
 }
-async function until(check, ms = 5000) {
+async function until(check, ms = 15_000) { // 机器忙时，Windows 收掉一棵进程树要好几秒
   const end = Date.now() + ms;
   while (!check() && Date.now() < end) await sleep(25);
   assert.ok(check(), '等待超时');
@@ -136,7 +136,7 @@ await test('停止时先让正在做的事收尾，再结束它启动的程序�
     await host.stop(cfg.id);
     await call;
     assert.equal(read(cfg, 'items.json'), '{"items":[1]}');
-    await until(() => gone(pid), 3000);
+    await until(() => gone(pid));
   } finally { if (!gone(pid)) process.kill(pid, 'SIGKILL'); }
 });
 
@@ -171,7 +171,7 @@ await test('扩展崩溃时也不留下它启动的程序，日志里看得到�
   try {
     await host.call(cfg.id, 'work', {}, { caller });
     await until(() => host.get(cfg.id).status === 'error');
-    await until(() => gone(pid), 3000);
+    await until(() => gone(pid));
     assert.ok(logs.some(line => line.includes('登录信息突然失效')));
   } finally { if (!gone(pid)) process.kill(pid, 'SIGKILL'); }
   await host.stop(cfg.id);
