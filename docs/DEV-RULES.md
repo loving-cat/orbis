@@ -137,8 +137,8 @@
 
 - `server/package.json` 与 `app/pubspec.yaml` 的核心版本一致且都是合法 semver，
   允许标准预发布 `X.Y.Z-alpha|beta|rc.N`，禁 `-win`、`-macos` 和日期后缀。
-  Flutter 版本必须带一个正整数构建号 `+N`。当前正式版基线为 `2.1.5+38`，
-  同版开发可保持 `+38`，更换核心版本必须递增。每次正式发布后按正式标签的
+  Flutter 版本必须带一个正整数构建号 `+N`。当前正式版基线为 `2.2.0+39`，
+  同版开发可保持 `+39`，更换核心版本必须递增。每次正式发布后按正式标签的
   `app/pubspec.yaml` 同步 `scripts/check-release-meta.mjs` 中的 `PUBLISHED`，供无 Git 副本校验。
 - Android `applicationId`、macOS `PRODUCT_BUNDLE_IDENTIFIER`、Windows Inno `AppId` 三个
   身份标识不许改（后果见 `docs/RELEASE.md` §6）。
