@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（370 个文件）
+### 服务端 `server/src`（371 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -219,6 +219,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/reply-format.js` | 回复中的说明、代写正文和原文引用的排版规则 |
 | `server/src/repo-lock.js` | 同一个仓库共享元数据的**写锁**（规格 §7.3） |
 | `server/src/repo-trust.js` | Git 目标的**信任域判定**（规格 §7.3） |
+| `server/src/request-source.js` | 一个请求从哪来、是谁发的：设备凭据、本机 token、回环与中转、Host 与 Origin |
 | `server/src/research-browser-tools.js` | 「后台浏览器」工具：调研专用（规格 `spec-intent-and-habits-v1.md` §1） |
 | `server/src/restore-state-cli.js` | `orbis restore-state` 的命令行外壳（只有参数解析与输出，干活在 state-guard.js） |
 | `server/src/retry-messages.js` | 调度者决定下一步后结清重试占位，不让已结束的尝试永久显示等待 |
