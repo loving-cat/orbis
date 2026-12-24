@@ -116,21 +116,32 @@ export function repoTrustVerdict({ layout, roots = [] } = {}) {
  *   等于给「先建软链接目录 → 再往里写」留了后门。
  *
  * 断掉的链接也要跟过去：往里写的时候，Linux 会在它指的位置新建文件（实测）。
+ * 它带的 `..` 不能先化简：`in/../x` 是先进到 `in` 指的目录，再退一级（实测）。
  *
  * @param {string} target 绝对路径
  * @returns {string} 尽量解析过的绝对路径
  */
 export function realpathish(target) {
-  const follow = (file, depth) => {
-    try { return path.resolve(fs.realpathSync.native(file)); } catch { /* 还不存在，或者是断掉的链接 */ }
-    const parent = path.dirname(file);
-    if (parent === file || depth > 64) return file;
-    const here = path.join(follow(parent, depth + 1), path.basename(file));
+  let file = path.resolve(String(target ?? ''));
+  for (let hops = 0; ; hops += 1) {
+    let at = file;
+    let real;
+    const rest = []; // 真实存在的那一层下面，还不存在的部分
+    for (;;) {
+      try { real = fs.realpathSync.native(at); break; } catch { /* 还不存在，或者是断掉的链接 */ }
+      const parent = path.dirname(at);
+      if (parent === at) return path.resolve(file);
+      rest.unshift(path.basename(at));
+      at = parent;
+    }
+    const here = path.join(real, ...rest);
+    if (!rest.length || hops === 40) return here; // 绕圈的链接，系统自己也打不开
     let aim;
-    try { aim = fs.readlinkSync(here); } catch { return here; }
-    return follow(path.resolve(path.dirname(here), aim), depth + 1);
-  };
-  return follow(path.resolve(String(target ?? '')), 0);
+    try { aim = fs.readlinkSync(path.join(real, rest[0])); } catch { return here; }
+    if (path.sep === '\\') aim = path.resolve(real, aim);
+    else if (!aim.startsWith('/')) aim = `${real}/${aim}`;
+    file = [aim, ...rest.slice(1)].join(path.sep);
+  }
 }
 
 /**
