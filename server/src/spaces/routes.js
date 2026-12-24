@@ -36,9 +36,9 @@ export function createSpaceRoutes({ registry, manager }) {
 
     let [, id, action] = ITEM.exec(pathname) ?? [];
     if (method === 'POST' && pathname === '/api/spaces') {
-      const before = registry.list();
-      const row = registry.create(await read() ?? {});
-      if (!before.includes(row)) manager.start(row.id);
+      const input = await read();
+      const row = registry.create(input ?? {});
+      if (row.enabled) manager.start(row.id);
       id = row.id;
     } else if (!registry.get(id)) {
       reject(404, 'SPACE_NOT_FOUND', '没有这个空间。');

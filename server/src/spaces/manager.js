@@ -153,13 +153,36 @@ export function createSpaceManager({
     };
     child.once('exit', ended);
     child.once('error', (err) => { cause = err.message; if (!child.pid) ended(); });
+    let activated = false;
     child.on('message', (message) => {
       if (message.t === 'failed') cause = message.error;
       if (slot.child !== child || closing || slot.state === 'stopping' || slot.state === 'failed') return;
+      if (message.t === 'prepared') {
+        if (activated || slot.state !== 'starting' || !registry.get(slot.id)?.enabled) return;
+        try {
+          registry.checkWorkspace(registry.get(slot.id));
+          // 状态已由持锁子进程写好。登记完成前禁止调度、恢复、启用扩展或开放请求。
+          if (!registry.get(slot.id).initialized) registry.update(slot.id, { initialized: true });
+        } catch (err) {
+          clearTimeout(alarm);
+          const reason = err.message || '空间初始化没有保存，请检查磁盘后重试。';
+          sealSlot(slot);
+          void enqueue(slot, async () => {
+            if (slot.child === child) await halt(slot);
+            set(slot, 'failed', reason);
+          });
+          return;
+        }
+        activated = true;
+        tell(child, { t: 'activate' });
+        return;
+      }
+      if (message.t === 'ready' && !activated) return;
       if (message.t === 'ready' || message.t === 'problem') clearTimeout(alarm);
       receive(slot, message);
     });
     tell(child, {
+      initialized: row.initialized,
       t: 'init', id: slot.id, secret: slot.secret, groups: groupsNow(), health: runner.health?.results ?? {}, tls: activeTls(),
     });
   }
@@ -169,7 +192,6 @@ export function createSpaceManager({
     if (message.t === 'ready') {
       slot.port = message.port;
       set(slot, 'running');
-      if (!registry.get(slot.id).initialized) registry.update(slot.id, { initialized: true });
     }
     if (message.t === 'counts') {
       slot.unread = message.unread;

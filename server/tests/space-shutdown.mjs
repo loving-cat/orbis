@@ -136,3 +136,45 @@ for (const mode of ['stop', 'reload', 'exit']) {
     await waitState(owner, space.id, 'stopped');
   });
 }
+
+// 父进程验证登记并回信之前，目录可能被移走。Windows 和 POSIX 均只移动自建测试目录。
+// 直接控制真实子进程的 IPC，确保在 prepared 和 activate 之间发生，不能靠固定延迟碰运气。
+test('准备完成到允许启动之间丢失数据，禁止重新建空白空间', async () => {
+  const home = path.join(root, 'activation-check');
+  const data = path.join(home, 'data');
+  const workspace = path.join(home, 'workspace');
+  const agent = path.join(home, 'agent');
+  for (const dir of [data, workspace, agent]) fs.mkdirSync(dir, { recursive: true });
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    ['SYSTEMROOT', 'PATH', 'WINDIR', 'PATHEXT', 'COMSPEC'].includes(key.toUpperCase())));
+  const child = fork(new URL('../src/space-main.js', import.meta.url), [], {
+    cwd: home, execArgv: [], windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    env: { ...clean, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home, XDG_DATA_HOME: home,
+      TMP: home, TEMP: home, TMPDIR: home, ORBIS_HOME: data, PI_CODING_AGENT_DIR: agent, ORBIS_WORKSPACE: workspace,
+      ORBIS_HOST: '127.0.0.1', ORBIS_PORT: '0', ORBIS_PROBE: '0', ORBIS_TLS: '0', ORBIS_DISCOVERY: '0' },
+  });
+  const events = [];
+  let diagnostic = '';
+  for (const pipe of [child.stdout, child.stderr]) pipe.setEncoding('utf8').on('data', text => { diagnostic = (diagnostic + text).slice(-800); });
+  const gone = new Promise(resolve => child.once('exit', resolve));
+  child.on('message', msg => events.push(msg));
+  try {
+    child.send({ t: 'init', id: 's1234567890', initialized: false, groups: [], health: {}, tls: null, secret: randomUUID() });
+    await until(() => events.some(m => m.t === 'prepared'), '空间准备完成');
+    const moved = path.join(home, 'original');
+    const before = fs.readFileSync(path.join(data, 'state.json'));
+    fs.renameSync(data, moved);
+    child.send({ t: 'activate' });
+    const result = await until(() => {
+      assert.equal(child.exitCode, null, diagnostic);
+      return events.find(m => ['ready', 'problem', 'failed'].includes(m.t));
+    }, '准备后复查');
+    assert.deepEqual([result.t, result.problem], ['problem', 'missing']);
+    assert.equal(fs.existsSync(data), false, '目录缺失不能重新创建空间');
+    assert.ok(fs.readFileSync(path.join(moved, 'state.json')).equals(before));
+  } finally {
+    if (child.connected) child.send({ t: 'stop' });
+    if (await Promise.race([gone, new Promise(resolve => setTimeout(resolve, 5000, 'late').unref())]) === 'late') child.kill('SIGKILL');
+    await gone;
+  }
+});

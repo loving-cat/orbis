@@ -26,8 +26,13 @@ if (!process.send) {
 process.on('disconnect', leave); // 主服务没了就跟着退，不留孤儿
 
 let receive;
+const activated = Promise.withResolvers();
 const first = new Promise((resolve) => { receive = resolve; });
-process.on('message', (message) => (message.t === 'stop' ? leave() : receive(message)));
+process.on('message', (message) => {
+  if (message.t === 'stop') leave();
+  else if (message.t === 'activate') activated.resolve();
+  else receive(message);
+});
 const init = await first;
 const early = [];
 receive = (message) => early.push(message);
@@ -75,5 +80,37 @@ async function onListening({ port, runner }) {
 enterSpace({ id: init.id, secret: init.secret, groups: init.groups, onListening });
 markServerBoot();
 const { config } = await import('./config.js');
-if (config.stateProblem) tell({ t: 'problem', problem: config.stateProblem });
-await import('./server-main.js');
+// 获得锁以后再核对一次，防止排队等锁时旧目录消失。坏数据只允许父进程恢复或停用。
+async function prepare() {
+  const { checkState } = await import('./state-guard.js');
+  const before = checkState(config.dataDir);
+  if (config.stateProblem || (before.kind !== 'ok' && (init.initialized || before.kind !== 'empty'))) {
+    tell({ t: 'problem', problem: config.stateProblem ?? (before.kind === 'empty' ? 'missing' : before.kind) });
+    return;
+  }
+  if (!init.initialized) {
+    const { store } = await import('./store.js');
+    if (before.kind === 'empty') {
+      const flushed = store.flushNow();
+      if (!flushed.ok) throw new Error(flushed.text);
+    }
+  }
+  function intact() {
+    const { kind } = checkState(config.dataDir);
+    if (kind === 'ok') return true;
+    tell({ t: 'problem', problem: kind === 'empty' ? 'missing' : kind });
+    return false;
+  }
+  if (!intact()) return;
+  // 登记落盘前不加载调度器、扩展或任务恢复。父进程拒绝或失联时不能自己开始工作。
+  tell({ t: 'prepared' });
+  await activated.promise;
+  // 父进程写登记时目录也可能被移走。此刻已是登记过的空间，绝不能再走空目录初始化。
+  if (!intact()) return;
+  await import('./server-main.js');
+}
+
+await prepare().catch(async (err) => {
+  if (process.connected) await new Promise((done) => tell({ t: 'failed', error: err.message }, done));
+  process.exit(1);
+});
