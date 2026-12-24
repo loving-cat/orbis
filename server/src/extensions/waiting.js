@@ -7,14 +7,14 @@ import { actionMessage, openCards } from './action-card.js';
 
 const expired = (item, now) => item.status === 'pending' && item.expiresAt != null && item.expiresAt <= now;
 
-export function createActionWaiting({ store, manifestOf, checkExpiry, offline, clock }) {
+export function createActionWaiting({ store, manifestOf, reread, offline, clock }) {
   const pending = new Map();
   const changed = new Set();
   // 原台账保留自动核对进度。只有停用或启动失败时，详情才临时改由用户核对。
   const checking = new Map();
   let loading, loaded = false, closed = false;
 
-  function update(action, restoring = false, previousRoomId) {
+  function update(action, restoring = false) {
     if (closed) return;
     const { id, extensionId } = action;
     if (restoring && changed.has(id)) return;
@@ -29,12 +29,13 @@ export function createActionWaiting({ store, manifestOf, checkExpiry, offline, c
       if (offline(extensionId)) view = { ...action, manual: true };
     } else checking.delete(id);
     if (expired(action, now)) view = { ...action, status: 'expired' };
-    const { row, needsUser, message, room } = actionMessage(store, view, manifestOf(extensionId), now, previousRoomId);
-    if (needsUser) pending.set(id, { row, time: action.createdAt ?? 0 });
+    const { row, needsUser, message, room } = actionMessage(store, view, manifestOf(extensionId), now);
+    if (needsUser) pending.set(id, { row, time: action.createdAt ?? 0, corrupt: action.corrupt === true });
     else pending.delete(id);
     if (!restoring) {
       const event = { t: 'extension.action', ...row, needsUser, message };
-      if (room && store.roomSummary) event.unreadCount = store.roomSummary(room).unreadCount;
+      // 撤掉卡片的会话也要报，App 只认服务端给的未读数。
+      if (room && store.roomSummary) Object.assign(event, { roomId: room.id, unreadCount: store.roomSummary(room).unreadCount });
       store.bus?.emit('event', event);
     }
   }
@@ -59,13 +60,13 @@ export function createActionWaiting({ store, manifestOf, checkExpiry, offline, c
       storage.recheck();
       const previous = cards.get(extensionId);
       for (const item of storage.records(true)) {
-        update(item, true, previous?.get(item.id));
+        update(item, true);
         previous?.delete(item.id);
       }
       // 仅补齐断电前已结案、但卡片状态还没写盘的尾差，避免遍历历史消息的正文。
-      for (const [id, roomId] of previous ?? []) {
+      for (const id of previous ?? []) {
         const current = storage.read(id);
-        if (current) update(current, true, roomId);
+        if (current) update(current, true);
       }
     }
   }
@@ -82,10 +83,15 @@ export function createActionWaiting({ store, manifestOf, checkExpiry, offline, c
     await ready();
     if (!loaded) return undefined;
     const now = clock();
-    // 停用中的台账没有调度器。只在跨过截止时间时请它核实一次，同步更新卡片与会话未读。
-    for (const { row } of pending.values()) {
-      if (!expired(row, now)) continue;
-      try { checkExpiry(row); } catch { /* 盘上暂不可用，仍不把过期记录列为待批准 */ }
+    // 停用中到期、记录刚才被别的程序占用、卡片所在的会话被删，台账都不会再发变化。
+    // 只重读这几种，按现在的记录更新卡片和未读。
+    for (const entry of [...pending.values()]) {
+      const { row, corrupt } = entry;
+      if (!corrupt && !expired(row, now) && (!row.roomId || store.getRoom(row.roomId))) continue;
+      try {
+        const action = reread(row);
+        if (!action.corrupt && pending.get(row.id) === entry) update(action);
+      } catch { /* 盘上暂不可用，仍不把过期记录列为待批准 */ }
     }
     return [...pending.values()].filter(({ row }) => !expired(row, now))
       .sort((a, b) => b.time - a.time || b.row.id.localeCompare(a.row.id))

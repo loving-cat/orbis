@@ -50,7 +50,8 @@ const RUN_KID = `import { exec } from 'node:child_process';
 async function runKid(c) {
   const file = path.join(c.dataDir, 'kid.cjs'), pid = path.join(c.dataDir, 'pid');
   fs.writeFileSync(file, 'require("node:fs").writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);');
-  exec('"' + process.execPath + '" "' + file + '" "' + pid + '"');
+  // Node 继承权限时可能把路径中的空格当成分隔符。探针只需读取自身、写入 PID。
+  exec('"' + process.execPath + '" --permission "--allow-fs-read=' + file + '" "--allow-fs-write=' + pid + '" "' + file + '" "' + pid + '"');
   while (!fs.existsSync(pid) || !fs.readFileSync(pid, 'utf8')) await new Promise(resolve => setTimeout(resolve, 20));
 }
 `;

@@ -10,29 +10,29 @@ const line = value => value.replace(/[\r\n]+/g, ' ');
 
 function description(meta) {
   const { status, summary, title, name, target, needsUser, message, url } = meta;
-  const advice = '请用新版 App，或在电脑的扩展页处理';
+  const advice = needsUser ? '请用新版 App，或在电脑的扩展页处理' : '';
   return [
     (STATUS[status] ?? '等待确认') + '：' + line(summary || title),
     line(name) + ' · ' + line(target),
-    line(message || url || (needsUser ? advice : '')),
+    [line(message || url), advice].filter(Boolean).join(' · '),
   ].filter(Boolean).join('\n');
 }
 
 /** 启动时只核对还没结束的卡片。台账已写、消息尚未落盘时，不能一直显示待批准。 */
 export function openCards(store) {
   const pending = new Map();
-  for (const [roomId, messages] of store.messages ?? []) {
+  for (const messages of store.messages?.values() ?? []) {
     for (const { id, meta } of messages) {
       if (!meta?.extensionActionId || id !== 'ext_' + meta.extensionActionId || !openAction(meta.status)) continue;
-      if (!pending.has(meta.extensionId)) pending.set(meta.extensionId, new Map());
-      pending.get(meta.extensionId).set(meta.extensionActionId, roomId);
+      if (!pending.has(meta.extensionId)) pending.set(meta.extensionId, new Set());
+      pending.get(meta.extensionId).add(meta.extensionActionId);
     }
   }
   return pending;
 }
 
 /** 会话只有两个合法落点。已发过的优先原地更新，隐藏群恢复显示也不搬回去。 */
-export function actionMessage(store, action, manifest, now, previousRoomId) {
+export function actionMessage(store, action, manifest, now) {
   const { id, extensionId, status } = action;
   const key = 'ext_' + id;
   const needsUser = actionNeedsUser(action);
@@ -45,9 +45,10 @@ export function actionMessage(store, action, manifest, now, previousRoomId) {
   const summary = short(action.summary, 250), message = short(action.message, 300);
   const expiresAt = action.expiresAt ?? null;
   if (action.corrupt) {
-    // 损坏后不能沿用卡片里旧的目标和摘要。仅撤掉对应的派生卡片，不改台账。
-    if (previousRoomId) store.deleteMessage(previousRoomId, key);
-    room = null;
+    // 损坏后不能沿用卡片里旧的目标和摘要。记录里没有会话，逐个会话找出来撤掉，不改台账。
+    for (const roomId of store.messages?.keys() ?? []) {
+      if (store.deleteMessage(roomId, key)) room = store.getRoom(roomId);
+    }
   } else if (current || needsUser) {
     room ??= related && !related.hidden ? related : (dm ?? (chief && store.ensureDm(chief.id)));
     if (room) {
@@ -66,6 +67,6 @@ export function actionMessage(store, action, manifest, now, previousRoomId) {
       }
     }
   }
-  const row = { extensionId, id, name, roomId: room?.id ?? null, summary, status, expiresAt };
-  return { row, needsUser, message, room };
+  const roomId = action.corrupt ? null : room?.id ?? null;
+  return { row: { extensionId, id, name, roomId, summary, status, expiresAt }, needsUser, message, room };
 }

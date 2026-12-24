@@ -37,7 +37,7 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
 
   const waiting = createActionWaiting({
     store, clock, manifestOf: id => registry.get(id)?.manifest,
-    checkExpiry: row => ledger(row.extensionId).get(row.id),
+    reread: row => ledger(row.extensionId).get(row.id),
     offline: id => {
       const item = registry.get(id);
       return !item?.enabled || Boolean(item.error) || host.get(id).status === 'error';
@@ -168,7 +168,13 @@ export function createExtensionRuntime({ store, runner, taskHost, currentProxy, 
     resolve: id => registry.resolve(id), tasks: taskHost.tasks, access: taskHost.access,
     canWrite: id => !closing && ready.has(id) && host.get(id).status === 'running',
     lookupCall: tools.lookupCall, ledger: id => ledger(id).forCaller({ async: true }),
-    onStatus: (id, info) => { activity.set(id, info); notify(id, info.state); },
+    onStatus(id, info) {
+      // 界面只显示需要处理时的说明。重复上报同一状态不推送，否则每台设备都会重拉一次列表。
+      const shown = x => x?.state === 'attention' ? x.message : null;
+      const before = shown(activity.get(id));
+      activity.set(id, info);
+      if (before !== shown(info)) notify(id, info.state);
+    },
     redact: (id, value) => id ? host.redact(id, value) : '扩展令牌无效',
   });
 

@@ -58,8 +58,10 @@ const ledger = {
     return archived;
   },
 };
+const waiting = [{ id: action.id, extensionId: extension.id, status: 'pending', summary: '本周进展' }];
 const registry = {
   list: () => [extension],
+  waiting: async () => waiting,
   get: id => id === extension.id ? extension : null,
   ledger: id => id === extension.id ? ledger : null,
   async install(source, options) { writes.push(['install', source, options]); return extension; },
@@ -137,7 +139,7 @@ await test('配对设备只读访问不消耗 nonce，动作附件强制下载�
   const nonce = await issue(phone);
   const read = path => request('GET', path, { token: phone, headers: { [relay]: '1' } });
   const count = store.state.adminAudit?.length ?? 0;
-  assert.deepEqual((await read(base)).json.extensions, [extension]);
+  assert.deepEqual((await read(base)).json, { extensions: [extension], canManage: false, extensionActions: waiting });
   assert.deepEqual((await read(item)).json.extension, extension);
   const { payload, ...visible } = action;
   assert.deepEqual((await read(actions)).json, { actions: [visible], hasMore: false });

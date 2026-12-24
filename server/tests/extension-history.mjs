@@ -96,4 +96,10 @@ await test('open 全部列出，界面默认 50、最多 200，时间相同也�
   assert.ok(all.every((x, i) => !('payload' in x || 'preview' in x) && (!i || x.createdAt <= all[i-1].createdAt)));
   assert.equal(records.get(all[0].id).payload.body, body);
   await assert.rejects(records.pageAsync({ before: 'invalid' }), { code: 'E_INVALID' });
+  // 翻页途中，光标那条被处理掉，仍从它原来的位置往后取，不重复也不漏。
+  const waiting = await records.pageAsync({ open: true });
+  records.decide(waiting.actions.at(-1).id, 'deny', { channel: 'device' });
+  const rest = await records.pageAsync({ open: true, limit: 200, before: waiting.actions.at(-1).id });
+  assert.deepEqual([...waiting.actions, ...rest.actions].map(x => x.id), open.map(x => x.id));
+  assert.equal(rest.hasMore, false);
 });

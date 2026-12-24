@@ -105,6 +105,7 @@ async function serve(t, f) {
   }
   return {
     state: () => http('/api/state'),
+    extensions: () => http('/api/extensions'),
     approve: async a => {
       const { nonce } = await http('/api/local-nonce', { purpose: 'mcp' });
       return http('/api/extensions/' + id + '/actions/' + a.id + '/decide', { decision: 'approve' }, nonce);
@@ -211,6 +212,9 @@ await test('hello 声明能力，两台设备都收到动作变化，手机批�
   assert.equal(f.card(a).meta.target.length, 120);
   assert.equal(state.rooms.find(r => r.id === f.dm.id).unreadCount, 1);
   assert.ok(!JSON.stringify(state.extensionActions).includes('不应公开'));
+  const listed = await api.extensions();
+  assert.deepEqual(listed.extensionActions, state.extensionActions, '连上时只读扩展列表，也能拿到同一份清单');
+  assert.deepEqual(listed.extensions.map(e => e.id), [id]);
   await api.approve(a);
   const deadline = Date.now() + 3000;
   const decisions = events => events.filter(e => e.t === 'extension.action');
@@ -224,6 +228,25 @@ await test('hello 声明能力，两台设备都收到动作变化，手机批�
     assert.equal(approved.unreadCount, 0);
   }
   assert.deepEqual((await api.state()).extensionActions, []);
+});
+
+await test('扩展重复上报同一状态不推送，需要处理的说明变了才推送', async t => {
+  const f = await setup(t, false);
+  const dir = path.join(root, 'report');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'orbis-extension.json'),
+    JSON.stringify({ id: 'report', name: '日报', main: 'main.mjs', protocol: 1, version: '1.0.0' }));
+  fs.writeFileSync(path.join(dir, 'main.mjs'), `import { defineExtension } from 'orbis-agent/extension';
+    const steps = [['ok', '1/3'], ['ok', '2/3'], ['attention', '请重新登录'], ['attention', '请重新登录'],
+      ['attention', '请换账号'], ['ok', ''], ['ok', '3/3']];
+    defineExtension({ async start(ctx) { for (const [state, message] of steps) await ctx.status({ state, message }); } });`);
+  const seen = [];
+  f.runner.bus.on('event', e => {
+    if (e.t === 'extension.changed' && ['ok', 'attention'].includes(e.status)) seen.push(e.status);
+  });
+  await f.runtime.install(dir, { enabled: true });
+  assert.deepEqual(seen, ['attention', 'attention', 'ok']);
+  assert.deepEqual(f.runtime.get('report').activity, { state: 'ok', message: '3/3' });
 });
 
 await test('启动扫描已卸载扩展，遗留 executing 与损坏项能处理，结案后重启也不再计入', async t => {
@@ -252,6 +275,63 @@ await test('启动扫描已卸载扩展，遗留 executing 与损坏项能处理
   assert.deepEqual(await f.runtime.waiting(), []);
   await f.reopen();
   assert.deepEqual(await f.runtime.waiting(), []);
+});
+
+await test('记录在运行中损坏，用户结案后旧卡片和未读一起撤掉，不用等重启', async t => {
+  const f = await setup(t);
+  const a = f.records().submit(input('damaged-live'));
+  const b = f.records().submit({ ...input('damaged-planned'), runAt: Date.now() + 3600000 });
+  f.records().decide(b.id, 'approve', phone);
+  for (const item of [a, b]) {
+    fs.writeFileSync(path.join(f.dataDir, 'extension-actions', id, item.id, 'record.json'), '{');
+    assert.equal(f.records().decide(item.id, 'not_done', phone).status, 'failed');
+    assert.equal(f.card(item), null);
+  }
+  assert.equal(f.count(), 0);
+  assert.deepEqual(await f.runtime.waiting(), []);
+});
+
+await test('启动时记录被别的程序占用，放开后刷新清单就恢复原来的卡片和摘要', async t => {
+  const f = await setup(t);
+  const a = f.records().submit(input('locked'));
+  const file = path.join(f.dataDir, 'extension-actions', id, a.id, 'record.json');
+  const saved = fs.readFileSync(file);
+  fs.writeFileSync(file, '');
+  await f.reopen();
+  const seen = [];
+  f.runner.bus.on('event', e => { if (e.t === 'extension.action') seen.push(e); });
+  assert.equal((await f.runtime.waiting())[0].status, 'unknown');
+  assert.equal(seen.length, 0, '还读不出来时，刷新不重复发事件');
+  fs.writeFileSync(file, saved);
+  const [row] = await f.runtime.waiting();
+  assert.deepEqual([row.status, row.summary, row.roomId], ['pending', summary, f.dm.id]);
+  assert.equal(f.card(a).meta.needsUser, true);
+  assert.equal(f.count(), 1);
+  await f.runtime.waiting();
+  assert.deepEqual(seen.map(e => e.status), ['pending']);
+  f.records().decide(a.id, 'deny', phone);
+  assert.equal(f.card(a).meta.status, 'denied');
+});
+
+await test('群在运行中被删，下一次刷新就补到主控私聊，清单不指向已删的会话', async t => {
+  const f = await setup(t);
+  const group = f.store.createGroup({ name: '临时' });
+  const a = f.records().submit(input('gone'), { roomId: group.id });
+  f.store.deleteRoom(group.id);
+  assert.equal((await f.runtime.waiting())[0].roomId, f.dm.id);
+  assert.equal(f.card(a).meta.status, 'pending');
+  assert.equal(f.count(), 1);
+});
+
+await test('旧 App 的卡片有原因时，也写明去哪里处理', async t => {
+  const f = await setup(t);
+  const a = f.records().submit({ ...input('reason'), runAt: Date.now() + 120000 });
+  f.records().decide(a.id, 'approve', phone);
+  await f.runtime.configure(id, { enabled: true, settings: { account: '新账号' } });
+  await f.records().tick();
+  const lines = f.card(a).text.split('\n');
+  assert.equal(lines.length, 3);
+  assert.match(lines[2], /请重新确认.*扩展页处理/);
 });
 
 await test('不安装扩展不创建消息，启动时目录损坏也不能把清单误报为空', async t => {

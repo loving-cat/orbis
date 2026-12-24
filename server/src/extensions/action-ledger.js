@@ -210,11 +210,11 @@ export function createActionLedger(options) {
     await ready();
     check();
     return guarded(() => {
-      const rows = ordered(open, false);
-      const start = before == null ? 0 : rows.findIndex(r => r.id === before) + 1;
+      const all = ordered(false, false); // 光标那条可能刚处理完，先在全部记录里定位，再挑没结束的
+      const start = before == null ? 0 : all.findIndex(r => r.id === before) + 1;
       if (before != null && !start) rejectAction('E_INVALID', '没有这个动作，请刷新列表');
-      const end = start + Math.min(200, limit);
-      return { actions: rows.slice(start, end).map(brief), hasMore: end < rows.length };
+      const rows = all.slice(start).filter(r => !open || openAction(r.status));
+      return { actions: rows.slice(0, Math.min(200, limit)).map(brief), hasMore: rows.length > Math.min(200, limit) };
     });
   }
 

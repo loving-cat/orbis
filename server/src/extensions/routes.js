@@ -21,7 +21,10 @@ export async function extensionRoutes({ req, res, url, pathname, device, channel
   const canManage = Boolean(local && device?.isLocal);
   const updated = result => ok({ extension: system.get(result.id) });
   try {
-    if (method === 'GET' && pathname === '/api/extensions') return ok({ extensions: system.list(), canManage });
+    // 连上时只读这一个接口。等待清单和 /api/state 里的是同一份，读不出来时省略。
+    if (method === 'GET' && pathname === '/api/extensions') {
+      return ok({ extensions: system.list(), canManage, extensionActions: await system.waiting() });
+    }
     const parsed = ITEM.exec(pathname);
     if (!parsed || !isExtensionId(parsed[1])) return missing();
     const [, id, verb, ref, operation, index] = parsed;
