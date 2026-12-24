@@ -297,8 +297,20 @@ await test('KS-14 超出可完整传递的上限，保住已有约束，暂停�
   assert.equal((await lab.api('GET', '/api/request-results/' + sent.requestId)).body.status, 'failed');
   assert.deepEqual(board(one.id), ['constraint｜用户：不要提交']);
   assert.equal(load(one.id).state, 'paused_user');
-  assert.ok(lab.said(one.roomId, 'system').some(t => t.includes('未记入任务') && t.includes('暂停')));
+  const told = lab.said(one.roomId, 'system').find(t => t.includes('未记入任务'));
+  assert.match(told, /任务已暂停。请先说「继续」，.*存成文件发来/);
   assert.ok(!calls.slice(one.from).some(c => c.kind === '评审'));
+  // 照提示做要走得通：说「继续」，再把长内容当文件发来
+  const gate = hold('约束｜用户：不要提交');
+  await send('ws', one.roomId, '继续');
+  await gate.seen;
+  const from = calls.length;
+  await send('http', one.roomId, '按文件里的要求改', { attachments: [lab.upload('要求.txt', long)] });
+  assert.match(board(one.id)[1], /^constraint｜用户：按文件里的要求改（_inbox\/.+要求\.txt）$/);
+  gate.release();
+  await quiet(one.roomId, 20000);
+  assert.equal(load(one.id).state, 'completed');
+  assert.match(calls.slice(from).find(c => c.kind === '评审').ask, /按文件里的要求改（_inbox\/.+要求\.txt）/);
 });
 
 await test('KS-15 私聊超限返回失败，不能继续 steer', async () => {

@@ -30,8 +30,10 @@ async function pauseFullTask(runner, rootId, roomId) {
   const paused = root.state === STATE.paused_user || Boolean((await runner.taskRuntime?.onPause({ taskRunId: rootId }))?.ok);
   runner.store.appendMessage({
     roomId: roomId ?? root.owner?.departmentId ?? root.origin?.roomId, authorType: 'system', authorName: '任务', status: 'done',
-    text: '补充要求超过可完整传递的上限，这一条未记入任务。' + (paused
-      ? '任务已暂停。请在任务卡里整理目标和要求后再继续。'
+    // 用户接着说「继续」时靠它认出是哪个任务
+    ...(paused ? { meta: { via: 'user_stop', taskRunIds: [rootId] } } : {}),
+    text: '补充要求太长或太多，这一条未记入任务。' + (paused
+      ? '任务已暂停。请先说「继续」，再把要求写短一些重发，内容长就存成文件发来。'
       : '未能确认任务暂停，请立即检查任务状态。'),
   });
 }
