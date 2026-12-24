@@ -21,38 +21,64 @@ const STANDING_DUTY = /^(?:让它?们?|它们?|主要|专门|以后|长期|用�
 
 const isNoWork = (clause) => ABOUT_GROUP.test(clause) || ABOUT_GROUP_EN.test(clause) || STANDING_DUTY.test(clause);
 
+/** 引用的这句落在用户的哪个分句上：从「建个公众号运营组」里摘出「公众号运营」，说的还是建组。 */
+function quotesWork(text, clause) {
+  const parts = clausesOf(text);
+  const whole = parts.join('');
+  for (let at = whole.indexOf(clause); at >= 0; at = whole.indexOf(clause, at + 1)) {
+    let end = 0;
+    for (const part of parts) {
+      const begin = end;
+      end += part.length;
+      if (begin < at + clause.length && end > at && !isNoWork(part)) return true;
+    }
+  }
+  return false;
+}
+
 /** 这次接单会不会新建部门（没写去向、但给了部门规格，也按新建走）。 */
 export const startsNewGroup = (routing) => routing.type === 'new'
   || (!['direct', 'existing'].includes(routing.type) && Boolean(routing.departmentSpec));
 
 /**
- * @param {object} params accept_task 的入参
+ * 用户有没有说要它们现在做什么。没填 = 没说；填了就得在用户自己的消息里找到。
+ *
+ * @param {string} [userAsk]
  * @param {object} p
  * @param {object} p.store
- * @param {{roomId:string, text?:string}} p.scope 这次用户请求；活做到一半再建组的只有房间，在聊天记录里找
+ * @param {{roomId:string, text?:string}} p.scope 这次用户请求；活做到一半的只有房间，在聊天记录里找
+ * @returns {{ok:true, hasWork:boolean}|{ok:false, text:string}}
+ */
+export function readUserAsk(userAsk, { store, scope }) {
+  const clauses = clausesOf(userAsk);
+  if (!clauses.length) return { ok: true, hasWork: false };
+  const said = [scope?.text, ...(store.listMessages?.(scope?.roomId, { limit: LOOK_BACK }) ?? [])
+    .filter((message) => message.authorType === 'user').map((message) => message.text)];
+  const invented = clauses.find((clause) => !said.some((text) => bare(text).includes(clause)));
+  if (invented) return { ok: false, text: `userAsk 里的「${invented.slice(0, 40)}」用户没说过，要照抄用户原话。` };
+  if (clauses.some((clause) => !isNoWork(clause) && said.some((text) => quotesWork(text, clause)))) return { ok: true, hasWork: true };
+  return { ok: false, text: 'userAsk 写的是建组本身，或者这个组以后管什么，不是要它们现在做的事。' };
+}
+
+/**
+ * @param {object} params accept_task 的入参
+ * @param {{store:object, scope:object}} p 同 readUserAsk
  * @returns {{ok:true, params:object}|{ok:false, text:string}}
  */
 export function groundNewGroup(params, { store, scope }) {
   const routing = params?.routing;
   if (params?.kind !== 'accept_task' || !routing || !startsNewGroup(routing)) return { ok: true, params };
   const { userAsk, ...rest } = routing;
-  const clauses = clausesOf(userAsk);
-  if (routing.departmentOnly === true || !clauses.length) {
-    // 模型替用户写的目标一起丢掉：没有活，也就没有「完成了什么」
-    return { ok: true, params: { ...params, goal: undefined, routing: { ...rest, departmentOnly: true } } };
+  const asked = readUserAsk(routing.departmentOnly === true ? '' : userAsk, { store, scope });
+  if (!asked.ok) {
+    return { ok: false, text: `${asked.text}这次没有建组，也没有派活。用户确实说了要它们做什么，就照抄那句再提交一次；没说，就去掉 userAsk 再提交，只建组。` };
   }
-  const retry = '现在还没有建组。用户确实说了要它们做什么，就照抄那句再提交一次；没说，就去掉 userAsk 再提交，只建组。';
-  if (clauses.every(isNoWork)) {
-    return { ok: false, text: `userAsk 写的是建组本身，或者这个组以后管什么，不是要它们现在做的事。${retry}` };
-  }
-  const said = [scope?.text, ...(store.listMessages?.(scope?.roomId, { limit: LOOK_BACK }) ?? [])
-    .filter((message) => message.authorType === 'user').map((message) => message.text)].map(bare);
-  const invented = clauses.find((clause) => !said.some((words) => words.includes(clause)));
-  if (invented) return { ok: false, text: `userAsk 里的「${invented.slice(0, 40)}」用户没说过，要照抄用户原话。${retry}` };
-  return { ok: true, params: { ...params, routing: rest } };
+  if (asked.hasWork) return { ok: true, params: { ...params, routing: rest } };
+  // 模型替用户写的目标一起丢掉：没有活，也就没有「完成了什么」
+  return { ok: true, params: { ...params, goal: undefined, routing: { ...rest, departmentOnly: true } } };
 }
 
-/** 只建了组：告诉主控接下来该做什么，免得它又自己把活派下去。 */
-export const groupOnlyReceipt = (name, departmentId) => `部门${name ? `「${name}」` : ''}已建好，没有派活：用户还没说要它们现在做什么。`
-  + '告诉用户组建好了、都有谁，问一句先做什么。'
-  + `用户说了再用 accept_task 派过去（routing.type=existing，departmentId=${departmentId ?? ''}）。`;
+/** 只建了组：告诉主控接下来该做什么。用户说过的活可以接着派，没说过的不能替用户派。 */
+export const groupOnlyReceipt = (name, departmentId) => `部门${name ? `「${name}」` : ''}已建好，没有派活。`
+  + `用户说了要它们现在做什么，就用 accept_task 派过去：routing.type=existing，departmentId=${departmentId ?? ''}，userAsk 照抄那句原话。`
+  + '还没说，就告诉用户组建好了、都有谁，问一句先做什么。';

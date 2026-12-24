@@ -36,6 +36,9 @@ const isLead = (call) => call.kind === '工作' && call.tools.includes('assign_m
 const isMember = (call) => call.kind === '工作' && !isLead(call) && call.ask.includes('做完把结果交回给负责人');
 /** 组里有没有人开工：负责人和成员的提示词都以这两句开头。 */
 const startedWork = (from) => calls.slice(from).filter((call) => /^任务目标：|你被分配的子任务/.test(call.ask));
+/** 组里没有人干过活、说过话。 */
+const untouched = (name) => !lab.said(groupOf(name).id).length && store.taskRuns.listAll().taskRuns
+  .every((run) => (run.attempts ?? []).every((one) => !groupOf(name).botIds.includes(one.botId)));
 
 // ---------------------------------------------------------------- 只建组
 await test('★ 用户只说建组：组建好就停，没有人开工，主控问一句要做什么', async () => {
@@ -91,18 +94,20 @@ await test('★ 主控编了一句用户没说过的话：不建组也不开工�
   assert.equal(startedWork(from).length, 0);
 });
 
-await test('把「建个组」这句话本身当成活：一样退回', async () => {
-  const from = calls.length;
-  setReply((call) => {
-    if (!asChief(call)) return null;
-    if (!call.used.length) return newGroup('选题组', { userAsk: '帮我拉一个选题组' });
-    return call.used.length === 1 ? newGroup('选题组', { departmentOnly: true }) : null;
+for (const [how, name, userAsk] of [['整句', '选题组', '帮我拉一个热点选题组'], ['摘几个字', '选题二组', '热点选题']]) {
+  await test(`★ 把「建个组」这句话本身当成活（${how}）：一样退回`, async () => {
+    const from = calls.length;
+    setReply((call) => {
+      if (!asChief(call)) return null;
+      if (!call.used.length) return newGroup(name, { userAsk });
+      return call.used.length === 1 ? newGroup(name, { departmentOnly: true }) : null;
+    });
+    await send('http', chiefRoom, '帮我拉一个热点选题组吧');
+    await quiet(chiefRoom);
+    assert.match(resultOfTool(calls.slice(from).find((call) => call.used.length === 1), 'accept_task'), /写的是建组本身/);
+    assert.ok(untouched(name));
   });
-  await send('http', chiefRoom, '帮我拉一个选题组吧');
-  await quiet(chiefRoom);
-  assert.ok(groupOf('选题组'));
-  assert.equal(startedWork(from).length, 0);
-});
+}
 
 // ---------------------------------------------------------------- 自己动手建、一次建好几个
 /** 主控接单时选「自己做」，再在执行里动手；work 按它这一段用过几次工具给出下一步。 */
@@ -114,9 +119,6 @@ const byItself = (words, work) => (call) => {
 };
 const build = (name, extra = {}) => ({ tool: 'create_department', args: { ...team(name), ...extra } });
 const dispatchTo = (name) => ({ tool: 'dispatch_to_department', args: { groupId: groupOf(name).id, task: '先把首次分工做了' } });
-/** 组里没有人干过活、说过话。 */
-const untouched = (name) => !lab.said(groupOf(name).id).length && store.taskRuns.listAll().taskRuns
-  .every((run) => (run.attempts ?? []).every((one) => !groupOf(name).botIds.includes(one.botId)));
 
 await test('★ 主控自己动手建组：一样只建不开工；想替用户派活会被拦下，这件事由它自己收尾', async () => {
   const from = calls.length;
@@ -125,7 +127,7 @@ await test('★ 主控自己动手建组：一样只建不开工；想替用户�
   await quiet(chiefRoom);
   const after = (tool) => resultOfTool(calls.slice(from).find((call) => call.used.at(-1) === tool), tool);
   assert.match(after('create_department'), /「素材组」已建好，没有派活/);
-  assert.match(after('dispatch_to_department'), /刚建好，用户还没说要它们现在做什么/);
+  assert.match(after('dispatch_to_department'), /「素材组」已建好，没有派活/);
   assert.ok(untouched('素材组'));
   const run = roots().find((one) => one.goal.requirement === '建个素材组');
   assert.deepEqual([run.state, run.owner.departmentId], ['completed', chiefRoom]);
@@ -138,6 +140,69 @@ await test('★ 用户说了要做什么：主控自己动手建组时，把这�
   await quiet(groupOf('周报组').id);
   const run = roots().find((one) => one.owner.departmentId === groupOf('周报组').id);
   assert.equal(run?.state, 'completed');
+});
+
+/** 主控接单：派给已有的部门。 */
+const sendTo = (name, extra = {}) => ({ tool: 'accept_task', args: {
+  kind: 'accept_task', goal: { requirement: name + '的活', verification: [{ kind: 'expert', description: '有结果' }] },
+  routing: { type: 'existing', departmentId: groupOf(name).id, ...extra },
+} });
+/** 主控在接单那一轮里，按用过几次工具依次走这几步。 */
+const whileAccepting = (words, steps) => (call) => (asChief(call) && call.ask.includes(words) ? steps[call.used.length]?.() ?? null : null);
+
+for (const [how, topic, run, then] of [
+  ['接单时再提交一次', '晚报', whileAccepting, newGroup],
+  ['接单时按编号派', '早报', whileAccepting, sendTo],
+  ['自己动手时再建一次', '简报', byItself, build],
+  ['自己动手时按编号派', '海报', byItself, sendTo],
+]) {
+  const first = run === byItself ? build : newGroup;
+  const howMany = (name) => Object.values(store.state.rooms).filter((room) => room.name === name).length;
+
+  await test(`★ 先只建了组（${how}）：用户没说过的活派不出去`, async () => {
+    const name = topic + '一组';
+    const from = calls.length;
+    setReply(run('建个' + name, [() => first(name), () => then(name, { userAsk: '先把首次分工做了' }), () => then(name)]));
+    await send('http', chiefRoom, '帮我建个' + name);
+    await quiet(chiefRoom);
+    const told = [2, 3].map((n) => calls.slice(from).find((call) => call.used.length === n)).map((call) => resultOfTool(call, call.used.at(-1)));
+    assert.match(told[0], /用户没说过/);
+    assert.match(told[1], /已建好，没有派活/);
+    assert.equal(howMany(name), 1);
+    assert.ok(untouched(name));
+  });
+
+  await test(`★ 先只建了组（${how}）：用户说过的活，补上原话就派给它，不再建一个同名的`, async () => {
+    const name = topic + '二组';
+    setReply(run('建个' + name, [() => first(name), () => then(name, { userAsk: '把明天的稿子写了' })]));
+    await send('ws', chiefRoom, `建个${name}，把明天的稿子写了`);
+    await quiet(chiefRoom);
+    assert.equal(howMany(name), 1);
+    await quiet(groupOf(name).id);
+    const done = roots().filter((one) => one.owner.departmentId === groupOf(name).id && one.attempts.length);
+    assert.deepEqual(done.map((one) => one.state), ['completed']);
+  });
+}
+
+await test('★ 一句话里先建组、再要主控自己做一件事：两样都办', async () => {
+  const self = { kind: 'accept_task', goal: { requirement: '查一下后天的天气', verification: [{ kind: 'receipt', description: '有结果' }] }, routing: { type: 'direct' } };
+  setReply(whileAccepting('建个气象组', [() => newGroup('气象组'), () => ({ tool: 'accept_task', args: self })]));
+  await send('http', chiefRoom, '建个气象组，你自己查一下后天的天气');
+  await quiet(chiefRoom);
+  assert.ok(untouched('气象组'));
+  assert.deepEqual(roots().filter((run) => run.goal.requirement === '查一下后天的天气').map((run) => [run.state, run.owner.departmentId]), [['completed', chiefRoom]]);
+});
+
+await test('★ 一句话里先建组、再派别的活：活不会被建组那次顶掉；第二件活照实说没派', async () => {
+  const [one, two] = ['校对组', '翻译组'].map((name) => lab.department(name));
+  const from = calls.length;
+  setReply(whileAccepting('建个题库组', [() => newGroup('题库组'), () => sendTo('校对组'), () => sendTo('翻译组')]));
+  await send('http', chiefRoom, '建个题库组，让校对组校对，让翻译组翻译');
+  await quiet(chiefRoom);
+  await quiet(one.roomId);
+  assert.ok(untouched('题库组'));
+  assert.match(resultOfTool(calls.slice(from).find((call) => call.used.length === 3), 'accept_task'), /没有派给「翻译组」/);
+  assert.deepEqual([one, two].map(({ roomId }) => roots().filter((run) => run.owner.departmentId === roomId).map((run) => run.state)), [['completed'], []]);
 });
 
 for (const [how, names, reply] of [
@@ -273,7 +338,7 @@ async function chiefUses(words, tool, args = {}) {
   setReply((call) => (asChief(call) && !call.used.length ? { tool, args } : null));
   const { requestId } = await send('http', chiefRoom, words);
   await quiet(chiefRoom, 20000);
-  assert.equal(await lab.resultOf(requestId), 'answer');
+  assert.equal(await lab.settled(requestId), 'answer');
   setReply(null);
   const after = calls.slice(from).find((call) => asChief(call) && call.used.includes(tool));
   return resultOfTool(after, tool);
@@ -293,7 +358,7 @@ for (const via of ['http', 'ws']) {
     for (const room of [chiefRoom, roomId]) await says(room, new RegExp(`^已停下「${name}大活」`));
     assert.equal(calls.length, from, '「停」不该再起一轮');
     assert.equal(load(id).state, 'paused_user');
-    assert.equal(await lab.resultOf(requestId), 'answer');
+    assert.equal(await lab.settled(requestId), 'answer');
     await send(via, roomId, '继续');
     await quiet(roomId);
     assert.equal(load(id).state, 'completed');

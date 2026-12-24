@@ -24,7 +24,7 @@ import { handleIntake, ACTION, INTAKE_OUTCOME } from './intake.js';
 import { makeSpecPreparer } from './department-spec.js';
 import { readManagedSubmission, SUBMISSION } from './task-context.js';
 import { admitFirstTask, admissionBudget } from './task-admission.js';
-import { anotherInRequest, createDepartmentInTask } from './more-targets.js';
+import { afterGroupOnly, anotherInRequest, createDepartmentInTask, dispatchInTask } from './more-targets.js';
 import { groundNewGroup, groupOnlyReceipt, startsNewGroup, USER_ASK_HELP } from './user-ask.js';
 import { createRequestReceipts } from '../tasks/task-request-receipts.js';
 import { config } from '../config.js';
@@ -148,7 +148,7 @@ export function buildIntakeTools({
           Type.Object({
             type: Type.Union([Type.Literal('direct'), Type.Literal('existing'), Type.Literal('new')]),
             departmentId: Type.Optional(Type.String()),
-            userAsk: Type.Optional(Type.String({ description: '只用于新建部门：' + USER_ASK_HELP })),
+            userAsk: Type.Optional(Type.String({ description: '用于新建的、刚建好的部门：' + USER_ASK_HELP })),
             departmentSpec: Type.Optional(
               Type.Object({
                 name: Type.String(),
@@ -187,6 +187,11 @@ export function buildIntakeTools({
               store, submission, roomId, prepareSpec, request: routing.departmentSpec, userAsk: routing.departmentOnly === true ? '' : routing.userAsk,
             }));
           }
+          const room = params.kind === 'accept_task' && routing?.type === 'existing' ? store.getRoom(routing.departmentId) : null;
+          if (room?.kind === 'group' && room.id !== roomId) {
+            const sent = await dispatchInTask({ store, submission, room, roomId, userAsk: routing.userAsk });
+            return { content: [{ type: 'text', text: sent.text }], ...(sent.ok ? {} : { isError: true }), details: { outcome: sent.ok ? INTAKE_OUTCOME.existing : null, departmentId: room.id, leadBotId: room.leadBotId ?? null, createOnly: false } };
+          }
           const parsed = parseIntake(params);
           if (!parsed.ok) {
             return { content: [{ type: 'text', text: `接单结构不合法：${parsed.text}` }], isError: true };
@@ -222,17 +227,18 @@ export function buildIntakeTools({
         }
 
         const grounded = groundNewGroup(params, { store, scope });
-        if (!grounded.ok) return { content: [{ type: 'text', text: grounded.text }], isError: true };
+        const next = grounded.ok ? afterGroupOnly({ store, scope, params: grounded.params, prepareSpec }) : grounded;
+        if (!next.ok) return { content: [{ type: 'text', text: next.text }], isError: true };
         const out = await admitFirstTask({
           store,
           taskRuns: store.taskRuns,
           receipts: receipts ?? requestReceipts(runner?.config?.dataDir ?? config.dataDir),
-          scope,
-          proposal: grounded.params,
+          scope: next.scope,
+          proposal: next.params,
           prepareSpec,
         });
         const more = out.reused
-          ? await anotherInRequest({ store, first: store.taskRuns.load(out.taskRunId), params: grounded.params, prepareSpec }) : null;
+          ? await anotherInRequest({ store, first: store.taskRuns.load(out.taskRunId), params: next.params, prepareSpec }) : null;
         if (more) return groupReply(more, { accepted: true, taskRunId: out.taskRunId });
         if (!out.ok) {
           return {
@@ -252,15 +258,13 @@ export function buildIntakeTools({
         if (!out.createOnly && (out.outcome === 'created' || out.outcome === 'existing' || out.outcome === 'direct')) {
           runner.queueAdmittedTask?.(out.taskRunId);
         }
-        const say = out.outcome === 'created'
-          ? (out.createOnly ? groupOnlyReceipt(store.getRoom(out.departmentId)?.name, out.departmentId) : '部门已就绪，目标已交给负责人。')
-          : out.outcome === 'existing'
-            ? '已交给部门负责人。'
-            : out.outcome === 'direct'
-              ? '这一件由你自己做。'
-              : '已登记。';
+        const say = {
+          created: '部门已就绪，目标已交给负责人。', existing: '已交给部门负责人。', direct: '这一件由你自己做。',
+        }[out.outcome] ?? '已登记。';
+        const text = out.createOnly ? groupOnlyReceipt(store.getRoom(out.departmentId)?.name, out.departmentId)
+          : out.duplicate ? '这个请求之前已经受理过，沿用它。' : say;
         return {
-          content: [{ type: 'text', text: out.duplicate ? '这个请求之前已经受理过，沿用它。' : say }],
+          content: [{ type: 'text', text }],
           details: {
             accepted: true, duplicate: out.duplicate === true, taskRunId: out.taskRunId,
             outcome: out.outcome, departmentId: out.departmentId ?? null,

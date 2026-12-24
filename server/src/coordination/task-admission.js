@@ -145,7 +145,7 @@ export async function resumeAdmission({ store, taskRuns, taskRun, prepareSpec = 
     return {
       ok: true, accepted: true, duplicate: true, taskRunId: taskRun.id,
       outcome: admission.outcome ?? 'created', departmentId: admission.departmentId ?? null,
-      leadBotId: admission.leadBotId ?? null, resumed: false,
+      leadBotId: admission.leadBotId ?? null, createOnly: admission.createOnly === true, resumed: false,
     };
   }
   if (admission.status !== 'pending_handoff' && admission.status !== 'handoff_failed') {
