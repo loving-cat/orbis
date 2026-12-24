@@ -111,6 +111,7 @@ const TESTS = [
   'space-gateway',
   'space-sharing',
   'space-scope',
+  'space-isolation',
   'space-extensions',
   'git-ops',
   'confirm',
