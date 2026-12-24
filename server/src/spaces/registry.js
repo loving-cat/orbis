@@ -109,17 +109,24 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
   /** 登记里空着就是默认工作目录，这样数据目录整个搬走也能用。 */
   const workspaceOf = (row) => row.workspace || paths(row.id).workspace;
 
-  function checkWorkspace(chosen) {
-    const dir = String(chosen ?? '').trim();
-    if (!dir) return '';
-    if (!path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
-      reject(400, 'SPACE_WORKSPACE', '找不到这个工作目录：' + dir);
+  // 校验登记路径当下实际指向的位置。默认目录允许尚未创建，但不能以链接借用其他目录。
+  function checkWorkspace(candidate) {
+    const dir = workspaceOf(candidate);
+    const meta = fs.statSync(dir, { throwIfNoEntry: false });
+    if (!path.isAbsolute(dir) || (meta && !meta.isDirectory()) || (candidate.workspace && !meta)) {
+      reject(400, 'SPACE_WORKSPACE', '工作目录不存在或不再是目录：' + dir);
     }
-    if (overlaps(dir, dataDir)) reject(400, 'SPACE_WORKSPACE', '工作目录不能放在 Orbis 的数据目录里，也不能包含它。');
+    if (candidate.workspace) {
+      if (overlaps(dir, dataDir)) reject(400, 'SPACE_WORKSPACE', '工作目录不能放在 Orbis 的数据目录里，也不能包含它。');
+    } else {
+      const expected = path.join(folded(dataDir), 'spaces', candidate.id, 'workspace');
+      if (folded(dir) !== expected || (!meta && fs.lstatSync(dir, { throwIfNoEntry: false }))) {
+        reject(400, 'SPACE_WORKSPACE', '默认工作目录已指向别处，请检查后重试。');
+      }
+    }
     if (overlaps(dir, workspace)) reject(400, 'SPACE_WORKSPACE', '工作目录不能和个人空间的相同或互相包含。');
-    const taken = rows.find((row) => overlaps(dir, workspaceOf(row)));
+    const taken = rows.find((row) => row.id !== candidate.id && overlaps(dir, workspaceOf(row)));
     if (taken) reject(400, 'SPACE_WORKSPACE', `工作目录不能和「${taken.name}」的相同或互相包含。`);
-    return dir;
   }
 
   function checkName(input) {
@@ -130,7 +137,7 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
 
   load();
   return {
-    paths, workspaceOf,
+    paths, workspaceOf, checkWorkspace,
     get problem() {
       if (!problem) return null;
       const copy = storage.backup();
@@ -152,10 +159,11 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
       }
       if (!hasModel(defaultModel)) reject(400, 'SPACE_MODEL', '请选一个已启用的模型组里的模型。');
       const row = {
-        id: 's' + crypto.randomBytes(5).toString('hex'), name: checkName(name), workspace: checkWorkspace(chosen),
+        id: 's' + crypto.randomBytes(5).toString('hex'), name: checkName(name), workspace: String(chosen ?? '').trim(),
         defaultModel, commands: commands === true, enabled: true, initialized: false,
         createdAt: Date.now(), op: { id: opId, digest },
       };
+      checkWorkspace(row);
       save([...rows, row]);
       return row;
     },

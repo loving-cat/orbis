@@ -85,14 +85,19 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
   const tell = (child, message) => { if (child?.connected) child.send(message, () => {}); };
   const tellAll = (message) => { for (const { child } of slots.values()) tell(child, message); };
   const enqueue = (slot, job) => {
-    slot.queue = slot.queue.then(job).catch((err) => log(`空间 ${slot.id}：`, err?.stack ?? err));
+    slot.queue = slot.queue.then(job).catch((err) => {
+      set(slot, 'failed', err?.message || '空间启动失败，请检查目录后重试。');
+      log(`空间 ${slot.id}：`, err?.stack ?? err);
+    });
     return slot.queue;
   };
 
   function spawnSpace(row) {
     const { data, agent, log: file } = registry.paths(row.id);
     const workspace = registry.workspaceOf(row);
-    for (const dir of [data, agent, workspace]) fs.mkdirSync(dir, { recursive: true });
+    for (const dir of [data, agent]) fs.mkdirSync(dir, { recursive: true });
+    if (!row.workspace) fs.mkdirSync(workspace, { recursive: true });
+    registry.checkWorkspace(row);
     const env = {
       ...childEnvDirect(),
       ...Object.fromEntries(Object.entries(process.env)
@@ -102,7 +107,9 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
       ORBIS_PROBE: '0', ORBIS_TLS: '0', ORBIS_DISCOVERY: '0', PI_CODING_AGENT_DIR: agent,
     };
     env[CHILD_ENV_MARKER] = childEnvMarkerStrict(Object.keys(env));
-    if (fs.statSync(file, { throwIfNoEntry: false })?.size > LOG_MAX_BYTES) fs.renameSync(file, file + '.1');
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info && !info.isFile()) throw new Error('空间日志路径不是普通文件，请检查 server.log 后重试。');
+    if (info?.size > LOG_MAX_BYTES) fs.renameSync(file, file + '.1');
     const out = fs.openSync(file, 'a');
     try {
       return fork(ENTRY, [], {
@@ -118,7 +125,8 @@ export function createSpaceManager({ registry, runner, retries = RETRIES }) {
   function troubleOf(row) {
     const { data } = registry.paths(row.id);
     if (row.initialized && checkState(data).kind === 'empty') return '数据不见了，请把它放回原处再重试：' + data;
-    if (row.workspace && !fs.existsSync(row.workspace)) return '工作目录不见了：' + row.workspace;
+    try { registry.checkWorkspace(row); }
+    catch (err) { return err.message || '工作目录不可用，请检查后重试。'; }
     return '';
   }
 

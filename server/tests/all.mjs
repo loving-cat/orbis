@@ -102,6 +102,7 @@ const TESTS = [
   'extension-startup',
   'space-registry',
   'space-registry-io',
+  'space-workspace',
   'space-lifecycle',
   'space-recovery',
   'space-gateway',
