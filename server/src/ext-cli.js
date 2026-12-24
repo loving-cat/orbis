@@ -89,6 +89,15 @@ function previewTasks() {
   };
 }
 
+/** 正式运行时，过长的结果只给 Bot 首尾两段，全文留在交换目录。预演的目录用完就删，所以直接打印全文。 */
+function fullText(text, dir) {
+  const file = text.includes('… 全文在 ' + dir)
+    && fs.readdirSync(dir).map(name => path.join(dir, name)).find(p => text.includes('… 全文在 ' + p + ' …'));
+  if (!file) return text;
+  console.error('结果超过 20 KB。正式运行时 Bot 先看到首尾两段，全文另存成文件。以下是全文。');
+  return fs.readFileSync(file, 'utf8');
+}
+
 function report(cfg, active, inspection) {
   const { manifest, readRoots, writeRoots, snapshotDir } = cfg;
   const errors = [];
@@ -162,7 +171,8 @@ async function run(root, { source, tool, args, settings }) {
       botName: '预演', effect: item.manifest.tools[tool].effect };
     const result = await host.call(id, tool, args, { caller: actor });
     if (result.isError) throw Error(result.content.find(t => t.type === 'text')?.text || '工具调用失败');
-    for (const block of result.content) console.log(block.type === 'text' ? block.text : JSON.stringify(block));
+    const { exchangeDir } = registry.resolve(id);
+    for (const block of result.content) console.log(block.type === 'text' ? fullText(block.text, exchangeDir) : JSON.stringify(block));
   } finally {
     actor = null;
     ledger?.stop();

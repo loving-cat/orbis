@@ -66,7 +66,7 @@ node "$entry" ext call ./asset-library search '{}' --settings settings.json
 1. 在示例目录用 `node mock-platform.mjs` 启动本机模拟平台。要模拟第一次接收成功后断开连接，改用 `node mock-platform.mjs --drop`。只监听本机 19381 端口，数据在内存中，重启会清空。演示期间请保持同一进程运行。
 2. 安装素材库目录，填写可读写的测试素材目录，把扩展分给要调用工具的 Bot，并授权一个用于写文案的会话，最后启用扩展。示例只声明任务权限和这个素材目录，不需要整个工作区或子进程权限。
 3. 将一张 `cover.png` 放到素材目录的顶层。调用 `add`，传入 `{"id":"cover","title":"新品海报","category":"春季","file":"cover.png"}`。素材编号用 1 到 48 个小写字母、数字、短横线或下划线，以字母或数字开头。编号不可重复。图片可选，支持 PNG、JPEG、WebP 和 GIF。
-4. 调用 `request-copy`，传入 `id` 和实际获授权的 `roomId`。验收通过后，扩展从任务详情取回负责人的交付正文，写入素材记录。调用 `search`，用 `keyword` 或 `category` 过滤，返回文案、最近一次分享状态和图片的交换目录路径。Bot 可将该路径交给 `send_image`。
+4. 调用 `request-copy`，传入 `id` 和实际获授权的 `roomId`。验收通过后，扩展从任务详情取回负责人的交付正文，写入素材记录。还没写完时再调用会返回原任务，写完或取消后再调用就是重写。调用 `search`，用 `keyword` 或 `category` 过滤，返回文案、最近一次分享状态和图片的交换目录路径。Bot 可将该路径交给 `send_image`。图片丢失或记录损坏的素材会带上 `error`，不影响查其他素材。
 5. 调用 `share`，传入 `{"id":"cover","key":"cover-1","target":"示例平台 / 官方号"}`。没有文案时用标题。核对目标、预览和图片，在配对手机上批准。平台只会收到批准时的副本。用 `GET http://127.0.0.1:19381/posts/cover-1` 核对结果，再次检索素材时应看到 `shareStatus` 为 `done`。
 
 ## 改成自己的扩展

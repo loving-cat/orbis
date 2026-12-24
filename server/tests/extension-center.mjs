@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { answer, origin, realFetch, stopModel, workspace } from './fixtures/task-service-model.mjs';
+import { answer, holdModel, origin, realFetch, stopModel, workspace } from './fixtures/task-service-model.mjs';
 
 const source = path.resolve(import.meta.dirname, '../examples/extensions/asset-library');
 const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-assets-')));
@@ -151,6 +151,56 @@ try {
       assert.equal(platform.posts.size, 1);
     });
   }
+  await test('一个素材的图片没了或记录坏了，只影响它自己，照样能查到并说明原因', async () => {
+    const lost = path.join(folder, 'lost.png'), broken = path.join(folder, 'orbis-asset-broken.json');
+    fs.writeFileSync(lost, 'temporary');
+    await use('add', { id: 'lost', title: '丢图海报', category: '夏季', file: 'lost.png' });
+    fs.rmSync(lost);
+    fs.writeFileSync(broken, '{');
+    try {
+      const hits = await use('search', { keyword: '海报' });
+      assert.equal(hits.find(x => x.id === id).copy, answer);
+      const missing = hits.find(x => x.id === 'lost');
+      assert.equal(missing.image, '');
+      assert.match(missing.error, /图片/);
+      assert.match(hits.find(x => x.id === 'broken').error, /损坏/);
+    } finally { fs.rmSync(broken); }
+  });
+
+  await test('没写完时再请不重复派，取消或写完后再请是新的一次，新文案会存回', async () => {
+    const user = { requesterId: 'review', source: { kind: 'client' } };
+    const other = store.createGroup({ name: '文案组', botIds: [bot.id], leadBotId: bot.id });
+    await request('PATCH', extension, { rooms: [room.id, other.id] });
+    const read = async () => (await use('search', { keyword: title }))[0].copy;
+    const file = path.join(folder, 'orbis-asset-' + id + '.json');
+    const edited = { ...JSON.parse(fs.readFileSync(file, 'utf8')), copy: '用户改过的文案' };
+    fs.writeFileSync(file, JSON.stringify(edited));
+    const release = holdModel();
+    let first;
+    try {
+      first = await use('request-copy', { id, roomId: room.id });
+      assert.equal((await use('request-copy', { id, roomId: room.id })).id, first.id);
+      assert.equal((await use('request-copy', { id, roomId: other.id })).id, first.id, '换会话也不重复派');
+      await taskHost.tasks.cancel(user, first.id);
+    } finally { release(); }
+    await taskHost.runtime.idle();
+    await request('POST', extension + '/disable', {});
+    await request('POST', extension + '/enable', {});
+    assert.equal(await read(), '用户改过的文案', '重启补读不能盖掉用户改过的文案');
+    const second = await use('request-copy', { id, roomId: other.id });
+    assert.notEqual(second.id, first.id);
+    await taskHost.runtime.idle();
+    await until(async () => await read() === answer);
+    fs.writeFileSync(file, JSON.stringify(edited));
+    await request('POST', extension + '/disable', {});
+    await request('POST', extension + '/enable', {});
+    assert.equal(await read(), '用户改过的文案', '已经存过的文案不再重复写入');
+    const third = await use('request-copy', { id, roomId: other.id });
+    assert.notEqual(third.id, second.id);
+    await taskHost.runtime.idle();
+    await until(async () => await read() === answer);
+  });
+
   await test('CLI 预演派稿和分享，真实素材、任务及已发布的关联都不变', async () => {
     const file = path.join(folder, 'orbis-asset-' + id + '.json');
     const saved = fs.readFileSync(file, 'utf8');

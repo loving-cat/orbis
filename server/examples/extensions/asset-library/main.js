@@ -14,6 +14,8 @@ const label = (value, name, max = 120) => {
   }
   return value.trim();
 };
+/** @param {any} err */
+const reason = err => String(err?.message || err);
 function recordFile(folder, id) {
   if (typeof id !== 'string' || !idPattern.test(id)) throw Error('素材编号只能用小写字母、数字、短横线和下划线');
   return path.join(folder, 'orbis-asset-' + id + '.json');
@@ -31,7 +33,8 @@ function imageFile(folder, file) {
 function read(folder, id) {
   const file = recordFile(folder, id);
   if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw Error('找不到素材 ' + id);
-  const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+  let entry;
+  try { entry = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 下面统一报损坏 */ }
   if (entry?.id !== id || typeof entry.title !== 'string' || typeof entry.category !== 'string'
       || typeof entry.copy !== 'string' || typeof entry.file !== 'string') throw Error('素材记录损坏 ' + id);
   return entry;
@@ -82,18 +85,45 @@ function assetIds(folder) {
   });
 }
 
-// 事件可能早于 submit 的响应到达，停机期间也可能错过。收到编号、启动和结束事件时都可补读。
 /** @param {import('orbis-agent/extension').ExtensionContext} ctx */
 async function collectCopy(ctx, id, taskId) {
   const { folder } = ctx.settings;
   const task = await ctx.tasks.get(taskId);
   if (task.state !== 'completed') return;
   const entry = read(folder, id);
-  const current = links(ctx, entry).get();
-  if (current.taskId !== task.id || current.copyKey !== task.key || entry.copy) return;
+  const link = links(ctx, entry);
+  const current = link.get();
+  // 每个任务只存一次。存好以后用户可能改过文案，不能再盖回去。
+  if (current.taskId !== task.id || current.savedTask === task.id) return;
   const text = task.result?.summary;
   if (typeof text !== 'string' || !text.trim()) throw Error('团队没有交付文案正文');
   save(folder, { ...entry, copy: text.trim() });
+  link.update({ savedTask: task.id });
+}
+
+// 事件可能早于 submit 的响应到达，停机期间也可能错过。收到编号、启动和结束事件时都可补读。
+// 一条素材读不出来，只跳过它自己。
+/** @param {import('orbis-agent/extension').ExtensionContext} ctx */
+async function collectAll(ctx, only = '') {
+  const { folder } = ctx.settings;
+  for (const id of assetIds(folder)) {
+    try {
+      const { taskId, savedTask } = links(ctx, read(folder, id)).get();
+      if (taskId && taskId !== savedTask && (!only || taskId === only)) await collectCopy(ctx, id, taskId);
+    } catch { ctx.log('素材或对应任务暂时不可读', id); }
+  }
+}
+
+/**
+ * 还没结束的任务。找不到的按结束算，例如会话的授权已经取消。
+ * @param {import('orbis-agent/extension').ExtensionContext} ctx
+ */
+async function unfinished(ctx, taskId) {
+  if (!taskId) return null;
+  const task = await ctx.tasks.get(taskId).catch(/** @param {any} err */ err => {
+    if (err.code !== 'E_NOT_FOUND') throw err;
+  });
+  return task && task.phase !== 'done' ? task : null;
 }
 
 function endpoint(settings, key) {
@@ -148,46 +178,42 @@ defineExtension({
     const { folder } = ctx.settings;
     if (!folder) throw Error('请先选择素材目录');
     endpoint(ctx.settings, 'check');
-    for (const id of assetIds(folder)) {
-      try {
-        const item = read(folder, id);
-        const { taskId } = links(ctx, item).get();
-        if (taskId && !item.copy) await collectCopy(ctx, id, taskId);
-      } catch { ctx.log('素材或对应任务暂时不可读', id); }
-    }
+    await collectAll(ctx);
   },
   async event(event, ctx) {
-    if (event.type !== 'task.changed' || event.state !== 'completed') return;
-    for (const id of assetIds(ctx.settings.folder)) {
-      const item = read(ctx.settings.folder, id);
-      if (links(ctx, item).get().taskId === event.id) return collectCopy(ctx, id, event.id);
-    }
+    if (event.type === 'task.changed' && event.state === 'completed') await collectAll(ctx, event.id);
   },
   tools: {
     search: {
-      description: '按关键词和分类查素材。返回文案、最近一次分享状态及可发送的图片路径。',
+      description: '按关键词和分类查素材。返回文案、最近一次分享状态及可发送的图片路径。error 说明这一条的问题。',
       input: input({ keyword: { type: 'string' }, category: { type: 'string' } }, []),
       async run({ keyword = '', category = '' }, ctx) {
         const { folder } = ctx.settings;
         if (typeof keyword !== 'string' || typeof category !== 'string') throw Error('关键词和分类须为文字');
         const hits = [];
         for (const id of assetIds(folder)) {
-          const item = read(folder, id);
+          // 一条素材有问题，不能让其他素材也查不到。把原因交给 Bot，用户才知道该修哪一条。
+          let item;
+          try { item = read(folder, id); }
+          catch (err) { hits.push({ id, error: reason(err) }); continue; }
           if (category && item.category !== category) continue;
           if (![id, item.title, item.copy].some(t => t.toLowerCase().includes(keyword.toLowerCase()))) continue;
-          let image = '';
-          if (item.file) {
-            const file = imageFile(folder, item.file);
-            image = path.join(ctx.exchangeDir, 'asset-' + id + path.extname(file));
-            replaceFile(image, temp => fs.copyFileSync(file, temp, fs.constants.COPYFILE_EXCL));
-          }
+          let image = '', error = '';
+          try {
+            if (item.file) {
+              const file = imageFile(folder, item.file);
+              const copy = path.join(ctx.exchangeDir, 'asset-' + id + path.extname(file));
+              replaceFile(copy, temp => fs.copyFileSync(file, temp, fs.constants.COPYFILE_EXCL));
+              image = copy;
+            }
+          } catch (err) { error = reason(err); }
           let shareStatus = '未分享';
-          const { actionId } = links(ctx, item).get();
-          if (actionId) {
-            try { shareStatus = (await ctx.actions.get(actionId)).status; }
-            catch { shareStatus = '暂时无法查询'; }
-          }
-          hits.push({ id, title: item.title, category: item.category, copy: item.copy, image, shareStatus });
+          try {
+            const { actionId } = links(ctx, item).get();
+            if (actionId) shareStatus = (await ctx.actions.get(actionId)).status;
+          } catch { shareStatus = '暂时无法查询'; }
+          hits.push({ id, title: item.title, category: item.category, copy: item.copy, image, shareStatus,
+            ...(error && { error }) });
         }
         return hits;
       },
@@ -207,14 +233,21 @@ defineExtension({
       },
     },
     'request-copy': {
-      description: '请已授权会话的 Bot 为素材写文案。完成后自动存回该素材。',
+      description: '请已授权会话的 Bot 为素材写文案，完成后自动存回该素材。还没写完时返回原任务，写完后再请就是重写。',
       input: input({ id: idField, roomId: { type: 'string' } }, ['id', 'roomId']),
       async run({ id, roomId }, ctx) {
         const { folder } = ctx.settings;
         const item = read(folder, id);
         const link = links(ctx, item);
-        const copyKey = link.get().copyKey ?? 'copy-' + randomUUID();
-        link.update({ copyKey }); // 先保留请求编号，提交途中断开也能用它重试。
+        const last = link.get().taskId;
+        const active = await unfinished(ctx, last);
+        if (active) return { id: active.id, phase: active.phase };
+        // 上次的任务已经结束，这是新的一次。等待期间别的调用可能已经换过编号，换过就沿用它的。
+        if (last && link.get().taskId === last) link.update({ taskId: '', copyKey: '' });
+        const saved = link.get();
+        // 先保留请求编号，提交途中断开也能用它重试，不会派两份。换了会话就换编号。
+        const copyKey = saved.roomId === roomId && saved.copyKey || 'copy-' + randomUUID();
+        link.update({ copyKey, roomId });
         const task = await ctx.tasks.submit({
           key: copyKey, roomId, title: '为《' + item.title + '》写一条分享文案',
           detail: '素材分类为「' + item.category + '」，请在交付正文中直接写出文案。',
@@ -223,7 +256,7 @@ defineExtension({
         link.update({ taskId: task.id });
         try { await collectCopy(ctx, id, task.id); }
         catch { ctx.log('任务已提交，等完成通知后再取文案', task.id); }
-        return { id: task.id };
+        return { id: task.id, phase: task.phase };
       },
     },
     share: {

@@ -114,6 +114,13 @@ await test('call 支持直接 JSON 和 @文件，返回打码结果且临时目�
   }
 });
 
+await test('结果超过 20 KB 时打印全文，不指向退出后就删掉的文件', () => {
+  const result = run('call', fixture({}, extension.replace("title:p.title", "title:'长'.repeat(9000) + '结尾'")), 'echo', '{}', ...cfg);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).title, '长'.repeat(9000) + '结尾');
+  assert.match(result.stderr, /20 KB/);
+});
+
 await test('代码和清单中的工具不匹配时分别指出，不能直接调用隐藏工具', () => {
   const { peek: _, ...declared } = tools;
   const dir = fixture({ tools:{ ...declared, missing:{ title:'没写的工具', effect:'read' } } });
