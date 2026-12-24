@@ -182,7 +182,7 @@ export function createSpaceManager({
       receive(slot, message);
     });
     tell(child, {
-      initialized: row.initialized,
+      initialized: row.initialized, protection: row.initialized ? null : row.protection,
       t: 'init', id: slot.id, secret: slot.secret, groups: groupsNow(), health: runner.health?.results ?? {}, tls: activeTls(),
     });
   }

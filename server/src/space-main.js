@@ -90,7 +90,9 @@ async function prepare() {
   }
   if (!init.initialized) {
     const { store } = await import('./store.js');
-    if (before.kind === 'empty') {
+    // 初建时中断过，已有状态也必须按同一份首启快照核对。
+    if (init.protection) store.setDesktopSettings(init.protection);
+    if (before.kind === 'empty' || init.protection) {
       const flushed = store.flushNow();
       if (!flushed.ok) throw new Error(flushed.text);
     }

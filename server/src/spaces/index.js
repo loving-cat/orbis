@@ -13,7 +13,7 @@ export function createSpaces({ runner, ...options }) {
   const manager = createSpaceManager({ registry, runner, ...options, seal: (id) => gateway.seal(id) });
   const gateway = createSpaceGateway({ manager, runner });
   return {
-    forward: gateway.forward, upgrade: gateway.upgrade, routes: createSpaceRoutes({ registry, manager }),
+    forward: gateway.forward, upgrade: gateway.upgrade, routes: createSpaceRoutes({ registry, manager, protection: () => runner.store.desktopSettings() }),
     boot: manager.boot, close: manager.close,
   };
 }

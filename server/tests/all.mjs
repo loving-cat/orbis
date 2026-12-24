@@ -104,6 +104,7 @@ const TESTS = [
   'space-registry-io',
   'space-commit',
   'space-workspace',
+  'space-protection',
   'space-shutdown',
   'space-lifecycle',
   'space-recovery',

@@ -8,7 +8,7 @@ import { reject } from './registry.js';
 
 const ITEM = /^\/api\/spaces\/([^/]+)(?:\/(start|stop|restore))?$/;
 
-export function createSpaceRoutes({ registry, manager }) {
+export function createSpaceRoutes({ registry, manager, protection }) {
   /** 原因、目录和设置只给本机看。 */
   function detail(space) {
     const row = registry.get(space.id);
@@ -37,7 +37,7 @@ export function createSpaceRoutes({ registry, manager }) {
     let [, id, action] = ITEM.exec(pathname) ?? [];
     if (method === 'POST' && pathname === '/api/spaces') {
       const input = await read();
-      const row = registry.create(input ?? {});
+      const row = registry.create(input ?? {}, protection?.());
       if (row.enabled) manager.start(row.id);
       id = row.id;
     } else if (!registry.get(id)) {

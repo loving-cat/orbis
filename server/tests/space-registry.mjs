@@ -128,6 +128,8 @@ test('S5 主表和备份必须完整校验关键字段、编号与操作号', t 
   assert.equal(open().list().length, 2);
   for (const invalid of [
     [{ ...row, initialized: undefined }], [{ ...row, enabled: 'false' }], [{ ...row, commands: 0 }],
+    [{ ...row, protection: { allowLocalApproval: false } }],
+    [{ ...row, protection: { allowLocalApproval: 'false', privacyMasking: true, privacyPersonal: true } }],
     [{ ...row, defaultModel: 'bad' }],
     [{ ...row, createdAt: null }], [{ ...row, id: [row.id] }], [{ ...row, name: '   ' }],
     [{ ...row, workspace: 'relative' }], [{ ...row, defaultModel: '' }], [{ ...row, op: undefined }],

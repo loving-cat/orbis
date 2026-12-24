@@ -28,6 +28,7 @@ export function reject(status, code, message) {
 const OP_ID = /^[\w-]{8,64}$/;
 const MODEL_SLUG = /^[^/]+\/.+$/;
 const DIGEST = /^[a-f0-9]{64}$/;
+const PROTECTION = ['allowLocalApproval', 'privacyMasking', 'privacyPersonal'];
 
 function validRows(rows) {
   if (!Array.isArray(rows) || !rows.length) return false;
@@ -41,6 +42,7 @@ function validRows(rows) {
         || !Number.isSafeInteger(row.createdAt) || row.createdAt <= 0
         || typeof row.op?.id !== 'string' || !OP_ID.test(row.op.id) || ops.has(row.op.id)
         || typeof row.op.digest !== 'string' || !DIGEST.test(row.op.digest)) return false;
+    if (row.protection !== undefined && !PROTECTION.every(key => typeof row.protection?.[key] === 'boolean')) return false;
     ids.add(row.id);
     ops.add(row.op.id);
   }
@@ -148,7 +150,7 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
     get: (id) => rows.find((row) => row.id === id) ?? null,
 
     /** 同一个操作号、同样的内容返回原来那个，点两次或断线重发只建一个。 */
-    create({ opId, name, defaultModel, workspace: chosen, commands }) {
+    create({ opId, name, defaultModel, workspace: chosen, commands }, settings) {
       if (typeof opId !== 'string' || !/^[\w-]{8,64}$/.test(opId)) reject(400, 'SPACE_OP', '缺少操作号。');
       const digest = crypto.createHash('sha256')
         .update(JSON.stringify([name, defaultModel, chosen ?? '', commands === true])).digest('hex');
@@ -161,6 +163,8 @@ export function createSpaceRegistry({ dataDir, workspace, hasModel }) {
       const row = {
         id: 's' + crypto.randomBytes(5).toString('hex'), name: checkName(name), workspace: String(chosen ?? '').trim(),
         defaultModel, commands: commands === true, enabled: true, initialized: false,
+        // 只取服务端已生效的偏好，客户端请求体不能替换首启值。
+        ...(settings && { protection: Object.fromEntries(PROTECTION.map((key) => [key, settings[key]])) }),
         createdAt: Date.now(), op: { id: opId, digest },
       };
       checkWorkspace(row);
