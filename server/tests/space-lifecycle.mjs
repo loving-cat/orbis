@@ -91,3 +91,20 @@ test('S3 主服务被强杀，子进程跟着退出，马上重开也不会两�
   for (const space of [dev, ops]) await waitState(me, space.id, 'running');
   for (const pid of pids) assert.equal(alive(pid), false, '上一轮的子进程还在：' + pid);
 });
+
+test('S3 模型已回复就能从盘上读到，立即强杀主服务、再恢复两次也不丢', async () => {
+  const text = '确认交付后立即重启';
+  const answer = await me.talk(dev.at, 'dm_chief', text);
+  assert.match(answer, /确认交付后立即重启/);
+  const history = path.join(dev.dir, 'data', 'rooms', 'dm_chief.json');
+  const disk = fs.existsSync(history) ? JSON.parse(fs.readFileSync(history, 'utf8')) : [];
+  for (let pass = 0; pass < 2; pass++) {
+    await restart();
+    await waitState(me, dev.id, 'running');
+    const { messages } = (await me.call('GET', dev.at + '/api/rooms/dm_chief/messages')).body;
+    assert.equal(messages.filter((m) => m.authorType === 'user' && m.text === text).length, 1);
+    assert.equal(messages.filter((m) => m.authorType === 'bot' && m.status === 'done' && m.text === answer).length, 1);
+  }
+  assert.equal(disk.filter((m) => m.authorType === 'bot' && m.status === 'done' && m.text === answer).length, 1,
+    '不能依赖主进程断开后还有时间保存消息');
+});

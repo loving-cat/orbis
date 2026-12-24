@@ -207,6 +207,15 @@ async function main() {
     log(`本机 token 已写入 ` + config.dataDir + `/local-token`);
   }
 
+  // 主服务意外退出时，子进程未必还有机会处理 disconnect。
+  // 仅在空间完整回复时写脏记录，且先于 WebSocket 广播；流式增量仍由原来的定时器合并。
+  if (space) bus.on('event', (event) => {
+    if (event.t !== 'msg.done' || !event.msg?.roomId) return;
+    store.saveNow();
+    if (store.dirtyRooms.has(event.msg.roomId) || store.stateDirty) {
+      throw new Error('空间回复尚未保存，请检查数据目录后重试。');
+    }
+  });
   const spaces = space ? null : createSpaces({ runner });
   const lifetime = new AbortController();
   runner.taskSignal = lifetime.signal;
