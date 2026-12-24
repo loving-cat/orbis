@@ -13,7 +13,7 @@ import { WebSocket } from 'ws';
 
 import { startRelayAgent } from '../src/relay/agent.js';
 import { createRelay } from '../src/relay/server.js';
-import { addModel, addSpace, client, freePort, serve, until, waitState } from './fixtures/space-lab.mjs';
+import { addModel, addSpace, client, freePort, root as labRoot, serve, until, waitState } from './fixtures/space-lab.mjs';
 
 const tlsPort = await freePort();
 const lan = Object.values(os.networkInterfaces()).flat().find((info) => info.family === 'IPv4' && !info.internal)?.address;
@@ -57,6 +57,55 @@ test('S4 本机、局域网、中转都能用同一套接口，身份各是各�
     assert.deepEqual(new Set(list.spaces.map((space) => space.name)), new Set(['个人', '开发', '运营']));
     if (!local) assert.deepEqual(Object.keys(list.spaces[1]).sort(), ['id', 'name', 'pending', 'state', 'unread'], '手机看不到目录和设置');
   }
+});
+
+test('S4 配对手机从回环连接，带空间前缀或从根访问均不授予本机管理权限', async () => {
+  const direct = client(server, { token: phone.token });
+  const registry = path.join(dev.dir, '..', 'registry.json');
+  const before = fs.readFileSync(registry);
+  const pid = (await me.call('GET', dev.at + '/health')).body.pid;
+  for (const who of [direct, relayed, ...(onLan ? [onLan] : [])]) {
+    for (const at of ['', dev.at]) {
+      const result = await who.call('GET', at + '/api/spaces');
+      assert.equal(result.status, 200);
+      assert.equal(result.body.canManage, false);
+      const row = result.body.spaces.find((s) => s.id === dev.id);
+      assert.deepEqual(Object.keys(row).sort(), ['id', 'name', 'pending', 'state', 'unread']);
+      const target = '/api/spaces/' + dev.id;
+      for (const [method, route, body] of [
+        ['PATCH', target, { name: '改名' }], ['PATCH', target, { commands: true }],
+        ['POST', target + '/stop'], ['POST', target + '/start'], ['POST', target + '/restore'],
+        ['POST', '/api/spaces/restore'], ['POST', '/api/spaces', { name: '新空间' }],
+      ]) {
+        const denied = await who.admin(method, route, body, { at });
+        assert.equal(denied.status, 403, route);
+        assert.equal(denied.body.code, 'LOCAL_ONLY', route);
+      }
+    }
+  }
+  assert.deepEqual(fs.readFileSync(registry), before);
+  assert.equal((await me.call('GET', dev.at + '/health')).body.pid, pid);
+  assert.match(await direct.talk(dev.at, 'dm_chief', '正常配对聊天'), /正常配对聊天/);
+  assert.equal((await me.call('PATCH', dev.at + '/api/spaces/' + dev.id, { name: '改名' })).body.code, 'nonce_required');
+  const renamed = await me.admin('PATCH', '/api/spaces/' + dev.id, { name: '改名' }, { at: dev.at });
+  assert.equal(renamed.body.space.name, '改名');
+  assert.equal((await me.admin('PATCH', '/api/spaces/' + dev.id, { name: '开发' })).body.space.name, '开发');
+});
+
+test('S4 静态令牌只证明服务访问资格，不能替代本机管理身份', async (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(labRoot, 'orbis-static-space-')));
+  const token = crypto.randomUUID();
+  const data = path.join(root, 'data');
+  const fixed = await serve({ extra: {
+    ORBIS_TOKEN: token, ORBIS_HOME: data, ORBIS_WORKSPACE: path.join(root, 'workspace'),
+    PI_CODING_AGENT_DIR: path.join(root, 'agent'),
+  } });
+  t.after(() => fixed.kill());
+  const staticClient = client(fixed, { token });
+  const layout = await staticClient.call('GET', '/api/spaces');
+  assert.equal(layout.status, 200);
+  assert.equal(layout.body.canManage, false);
+  assert.equal((await staticClient.admin('POST', '/api/spaces', {})).body.code, 'LOCAL_ONLY');
 });
 
 test('S4 手机不能管空间，也不能给空间装扩展', async () => {

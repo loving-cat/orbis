@@ -458,7 +458,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
 
       if (spaces && (pathname === '/api/spaces' || pathname.startsWith('/api/spaces/'))) {
         const { status, body } = await spaces.routes({
-          method: req.method, pathname, local: isLoopback(req, config), read: () => readBody(req),
+          method: req.method, pathname, local: isLoopback(req, config) && device.isLocal === true, read: () => readBody(req),
         });
         return send(res, status, body);
       }
