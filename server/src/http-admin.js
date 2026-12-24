@@ -63,6 +63,10 @@ export const ADMIN_ROUTE_TABLE = Object.freeze([
   // 改 bot 挂哪些 MCP：等价于改"这个 bot 能用哪些外部能力"
   { method: 'PATCH', path: '/api/bots/:id', level: 'defense', action: 'policy.change', nonce: 'policy', label: '改 bot 配置（含能力）', onlyWithMcp: true },
   { method: 'PUT', path: '/api/connections/:id/bots', level: 'defense', action: 'policy.change', nonce: 'policy', label: '分配应用连接给 Bot' },
+  { method: 'POST', path: '/api/spaces', level: 'defense', action: 'policy.change', nonce: 'policy', label: '新建空间' },
+  { method: 'PATCH', path: '/api/spaces/:id', level: 'defense', action: 'policy.change', nonce: 'policy', label: '改空间设置' },
+  { method: 'POST', path: '/api/spaces/restore', level: 'defense', action: 'policy.change', nonce: 'policy', label: '恢复空间登记表' },
+  { method: 'POST', path: '/api/spaces/:id/:action', level: 'defense', action: 'policy.change', nonce: 'policy', label: '启停或恢复空间' },
   // 模型组里存 baseUrl + key：改了等于把请求发到别的地方
   { method: 'POST', path: '/api/model-groups', level: 'defense', action: 'secret.use', nonce: 'policy', label: '改模型组' },
   { method: 'DELETE', path: '/api/model-groups/:id', level: 'defense', action: 'secret.use', nonce: 'policy', label: '删除模型组' },

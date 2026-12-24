@@ -4,10 +4,6 @@
  * 盯的是这个场景：端口被占时，`server.listen` 的 EADDRINUSE 冒到
  * 进程级 uncaughtException，而那个兜底是"记日志继续跑" ——
  * 于是进程活着、端口没监听、pid 还写着，桌面端只会一直转圈。
- *
- * 另一个隐蔽点：`new WebSocketServer({ server })` 会给 http server
- * 挂一个自己的 error 监听器。用 `on()` 注册在后面时错误被它先消费掉，
- * 后注册的 error 分支永远不执行 —— 所以必须 `prependListener`。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

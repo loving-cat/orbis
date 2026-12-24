@@ -29,6 +29,7 @@ import { decrypt, encrypt, isEncrypted, loadOrCreateKey } from './secrets.js';
 import { log, newId, now, readJson, writeJsonAtomic } from './util.js';
 import { mergeGroupModels } from './model-capacity.js';
 import { mergeModelEndpoints } from './model-endpoints.js';
+import { spaceContext } from './spaces/context.js';
 export {
   MAX_ENDPOINTS,
   normalizeEndpoints,
@@ -243,14 +244,9 @@ export class ModelGroup {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 连通性测试（已拆至 model-probe.js，保持本文件不膨胀）
-// ---------------------------------------------------------------------------
 export { testModelGroup } from './model-probe.js';
 
-// ---------------------------------------------------------------------------
-// 注册表（落盘 + CRUD）
-// ---------------------------------------------------------------------------
+// ---- 注册表（落盘 + CRUD）
 
 export class ModelGroupStore {
   #groups = [];
@@ -270,6 +266,13 @@ export class ModelGroupStore {
      * （加密只为落盘服务；不落盘就不需要密钥文件）。默认 `false` = 老行为。
      */
     this.memory = opts.memory === true;
+  }
+
+  /** 整表换成主服务推来的这一份（空间子进程用，只在内存里）。 */
+  replaceAll(list) {
+    this.#groups = list.map((item) => ModelGroup.fromJson(item)).filter(Boolean);
+    this.#loaded = true;
+    return this;
   }
 
   get file() {
@@ -309,11 +312,7 @@ export class ModelGroupStore {
   }
 
   load() {
-    if (this.#loaded) return;
-    if (this.memory) {
-      this.#loaded = true;
-      return;
-    }
+    if (this.#loaded ||= this.memory) return;
     const raw = readJson(this.file, null);
     const list = Array.isArray(raw?.groups) ? raw.groups : [];
     const needsKey = list.some(
@@ -469,4 +468,5 @@ export function createModelGroupStore(opts = {}) {
   return new ModelGroupStore(opts);
 }
 
-export const modelGroups = createModelGroupStore();
+const space = spaceContext();
+export const modelGroups = space ? createModelGroupStore({ memory: true }).replaceAll(space.groups) : createModelGroupStore();

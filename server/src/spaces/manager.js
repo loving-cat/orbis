@@ -1,0 +1,265 @@
+/**
+ * 空间子进程的启动、停用和重启。
+ *
+ * 每个空间一个子进程，跑同一套服务端，只听本机的随机端口，请求由主服务转过去（见 gateway.js）。
+ * 同一个空间的操作排队执行，一个空间出事不影响别的。
+ */
+import { fork } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+import { CHILD_ENV_MARKER, childEnvDirect, childEnvMarkerStrict } from '../child-env.js';
+import { stopMcpProbeProcess as killTree } from '../mcp-probe-cleanup.js';
+import { checkState, problemText } from '../state-guard.js';
+import { activeTls } from '../tls.js';
+import { log } from '../util.js';
+import { watchCounts } from './counts.js';
+
+const ENTRY = fileURLToPath(new URL('../space-main.js', import.meta.url));
+const RETRIES = [1000, 5000, 30_000];
+const CRASH_WINDOW_MS = 10 * 60_000;
+const START_MS = 60_000;
+const STOP_MS = 10_000;
+const KILL = { timeoutMs: 5000 };
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+
+/** 由主服务替空间定，或者只归主服务用的。用户设的其他 ORBIS_* 调优项照样生效。 */
+const OWN_ENV = /^ORBIS_(HOME|WORKSPACE|HOST|PORT|TOKEN|NAME|MODEL|PROBE|TLS|TLS_PORT|DISCOVERY|DISCOVERY_PORT|TRUST_LOCAL|ALLOWED_HOSTS|ENV_ALLOW)$/i;
+/** 靠系统代理或自备证书上网的电脑，少了这些就连不上模型。 */
+const NETWORK_ENV = /^NODE_(USE_ENV_PROXY|USE_SYSTEM_CA|TLS_REJECT_UNAUTHORIZED)$/i;
+/** 全机共用的事件，每个空间里的 App 都要收到。 */
+const SHARED_EVENTS = new Set(['spaces.changed', 'device.revoked', 'pair.request', 'pair.request.resolved', 'pairing.rotated']);
+
+const UNAVAILABLE = {
+  stopped: '这个空间已停用。',
+  starting: '这个空间正在启动，请稍等。',
+  stopping: '这个空间正在停用。',
+  failed: '这个空间没能启动，请在电脑上查看原因。',
+  problem: '这个空间的数据需要处理，请在电脑上查看。',
+};
+
+export function createSpaceManager({ registry, runner, retries = RETRIES }) {
+  const { bus, config, modelGroups } = runner;
+  const slots = new Map();
+  let closing = false;
+  let personal = { unread: 0, pending: 0 };
+  let stopCounting = null;
+  let announced = false;
+
+  function slotOf(id) {
+    if (!slots.has(id)) {
+      slots.set(id, {
+        id, state: 'stopped', reason: '', child: null, port: 0, secret: '', unread: 0, pending: 0,
+        crashes: [], timer: null, queue: Promise.resolve(),
+      });
+    }
+    return slots.get(id);
+  }
+
+  /** 清单给所有设备看，只有名称、状态和两个数字。 */
+  const list = () => [
+    { id: 'personal', name: '个人', state: 'running', ...personal },
+    ...registry.list().map(({ id, name }) => {
+      const { state, unread, pending } = slotOf(id);
+      return { id, name, state, unread, pending };
+    }),
+  ];
+
+  function announce() {
+    if (announced) return;
+    announced = true;
+    setImmediate(() => {
+      announced = false;
+      bus.emit('event', { t: 'spaces.changed', spaces: list() });
+    });
+  }
+
+  function set(slot, state, reason = '') {
+    Object.assign(slot, { state, reason });
+    if (state === 'stopped') slot.unread = slot.pending = 0;
+    announce();
+  }
+
+  const tell = (child, message) => { if (child?.connected) child.send(message, () => {}); };
+  const tellAll = (message) => { for (const { child } of slots.values()) tell(child, message); };
+  const enqueue = (slot, job) => {
+    slot.queue = slot.queue.then(job).catch((err) => log(`空间 ${slot.id}：`, err?.stack ?? err));
+    return slot.queue;
+  };
+
+  function spawnSpace(row) {
+    const { data, agent, log: file } = registry.paths(row.id);
+    const workspace = registry.workspaceOf(row);
+    for (const dir of [data, agent, workspace]) fs.mkdirSync(dir, { recursive: true });
+    const env = {
+      ...childEnvDirect(),
+      ...Object.fromEntries(Object.entries(process.env)
+        .filter(([name]) => (/^ORBIS_/i.test(name) && !OWN_ENV.test(name)) || NETWORK_ENV.test(name))),
+      ORBIS_HOME: data, ORBIS_WORKSPACE: workspace, ORBIS_HOST: '127.0.0.1', ORBIS_PORT: '0',
+      ORBIS_NAME: config.serverName, ORBIS_TRUST_LOCAL: config.trustLocal ? '1' : '0', ORBIS_MODEL: row.defaultModel,
+      ORBIS_PROBE: '0', ORBIS_TLS: '0', ORBIS_DISCOVERY: '0', PI_CODING_AGENT_DIR: agent,
+    };
+    env[CHILD_ENV_MARKER] = childEnvMarkerStrict(Object.keys(env));
+    if (fs.statSync(file, { throwIfNoEntry: false })?.size > LOG_MAX_BYTES) fs.renameSync(file, file + '.1');
+    const out = fs.openSync(file, 'a');
+    try {
+      return fork(ENTRY, [], {
+        env, stdio: ['ignore', out, out, 'ipc'], windowsHide: true,
+        // POSIX 上单独成组，卡死时才能整组结束
+        detached: process.platform !== 'win32',
+        execArgv: process.execArgv.filter((arg) => !/^--(watch|inspect)/.test(arg)),
+      });
+    } finally { fs.closeSync(out); }
+  }
+
+  /** 登记过却没有数据，不能当成第一次启动，那会悄悄建出一个空白的空间。 */
+  function troubleOf(row) {
+    const { data } = registry.paths(row.id);
+    if (row.initialized && checkState(data).kind === 'empty') return '数据不见了，请把它放回原处再重试：' + data;
+    if (row.workspace && !fs.existsSync(row.workspace)) return '工作目录不见了：' + row.workspace;
+    return '';
+  }
+
+  function launch(slot) {
+    const row = registry.get(slot.id);
+    if (closing || slot.child || !row.enabled) return;
+    const trouble = troubleOf(row);
+    if (trouble) return set(slot, 'problem', trouble);
+    const child = spawnSpace(row);
+    Object.assign(slot, { child, secret: crypto.randomBytes(32).toString('hex') });
+    set(slot, 'starting', slot.reason);
+    let cause = '';
+    const alarm = setTimeout(() => { cause = '60 秒内没有启动完成'; void killTree(child, KILL); }, START_MS);
+    const ended = (code, signal) => {
+      clearTimeout(alarm);
+      if (slot.child !== child) return; // 正常停用，halt() 在等
+      slot.child = null;
+      restart(slot, cause || `进程意外退出（${signal ?? code}）`);
+    };
+    child.once('exit', ended);
+    child.once('error', (err) => { cause = err.message; if (!child.pid) ended(); });
+    child.on('message', (message) => {
+      if (message.t === 'failed') cause = message.error;
+      if (slot.child !== child) return;
+      if (message.t === 'ready' || message.t === 'problem') clearTimeout(alarm);
+      receive(slot, message);
+    });
+    tell(child, {
+      t: 'init', id: slot.id, secret: slot.secret, groups: groupsNow(), health: runner.health?.results ?? {}, tls: activeTls(),
+    });
+  }
+
+  function receive(slot, message) {
+    if (message.t === 'problem') set(slot, 'problem', problemText(message.problem));
+    if (message.t === 'ready') {
+      slot.port = message.port;
+      set(slot, 'running');
+      if (!registry.get(slot.id).initialized) registry.update(slot.id, { initialized: true });
+    }
+    if (message.t === 'counts') {
+      slot.unread = message.unread;
+      slot.pending = message.pending;
+      announce();
+    }
+  }
+
+  function restart(slot, reason) {
+    if (closing) return;
+    const now = Date.now();
+    slot.crashes = slot.crashes.filter((at) => now - at < CRASH_WINDOW_MS);
+    const wait = retries[slot.crashes.length];
+    slot.crashes.push(now);
+    log(`空间 ${slot.id}：${reason}${wait === undefined ? '，已停止重试' : `，${wait / 1000} 秒后重启`}`);
+    if (wait === undefined) return set(slot, 'failed', reason);
+    set(slot, 'starting', reason);
+    slot.timer = setTimeout(() => enqueue(slot, () => launch(slot)), wait);
+  }
+
+  async function halt(slot) {
+    clearTimeout(slot.timer);
+    const { child } = slot;
+    slot.child = null; // 从这里起它的退出不算意外
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    set(slot, 'stopping');
+    const exited = new Promise((resolve) => { child.once('exit', resolve); });
+    tell(child, { t: 'stop' });
+    if (await Promise.race([exited, sleep(STOP_MS, 'late', { ref: false })]) === 'late') await killTree(child, KILL);
+  }
+
+  function start(id) {
+    const slot = slotOf(id);
+    registry.update(id, { enabled: true });
+    begin();
+    return enqueue(slot, async () => {
+      if (slot.child && slot.state !== 'problem') return;
+      await halt(slot);
+      Object.assign(slot, { crashes: [], reason: '' });
+      launch(slot);
+    });
+  }
+
+  function stop(id) {
+    const slot = slotOf(id);
+    registry.update(id, { enabled: false });
+    return enqueue(slot, async () => {
+      await halt(slot);
+      set(slot, 'stopped');
+    });
+  }
+
+  /** 换了要重启才生效的设置。 */
+  function reload(id) {
+    const slot = slotOf(id);
+    return enqueue(slot, async () => {
+      await halt(slot);
+      launch(slot);
+    });
+  }
+
+  const groupsNow = () => modelGroups.list().map((group) => group.toJson());
+
+  const onEvent = (event) => {
+    if (SHARED_EVENTS.has(event?.t)) tellAll({ t: 'event', event });
+    if (event?.t === 'models.changed') tellAll({ t: 'models', groups: groupsNow() });
+  };
+
+  /** 建了第一个空间才开始数个人空间的未读。 */
+  function begin() {
+    if (stopCounting) return;
+    bus.on('event', onEvent);
+    if (runner.health) runner.health.onSave = (results) => tellAll({ t: 'health', results });
+    stopCounting = watchCounts(runner, (counts) => { personal = counts; announce(); });
+  }
+
+  return {
+    list, announce, start, stop, reload,
+    reasonOf: (id) => slotOf(id).reason,
+
+    /** 启动所有没停用的。 */
+    boot() {
+      const rows = registry.list();
+      if (rows.length) begin();
+      for (const row of rows) if (row.enabled) void enqueue(slotOf(row.id), () => launch(slotOf(row.id)));
+    },
+
+    /** 转发要连哪儿。连不了就给出原因，绝不落回个人空间。 */
+    target(id) {
+      const { problem } = registry;
+      if (problem) return { status: 503, code: 'SPACE_REGISTRY', error: problem.text };
+      if (!registry.get(id)) return { status: 404, code: 'SPACE_NOT_FOUND', error: '没有这个空间。' };
+      const { state, port, secret } = slotOf(id);
+      if (state === 'running') return { port, secret };
+      return { status: 503, code: 'SPACE_' + state.toUpperCase(), error: UNAVAILABLE[state] };
+    },
+
+    /** 主服务退出：全部收掉，但不改「启用」。 */
+    async close() {
+      closing = true;
+      stopCounting?.();
+      bus.off('event', onEvent);
+      await Promise.all([...slots.values()].map((slot) => enqueue(slot, () => halt(slot))));
+    },
+  };
+}

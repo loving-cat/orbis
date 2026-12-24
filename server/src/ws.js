@@ -19,9 +19,8 @@ import { projectTaskRunList } from './tasks/task-projection.js';
 import { scanMeta, taskQuery } from './tasks/task-run-query.js';
 import { attachmentDeletionRevision, withoutDeletedAttachments } from './attachments.js';
 import { serverInfo } from './http.js';
-import { LOCAL_DEVICE, hostAllowed, isLoopback, isLocalToken } from './request-source.js';
-import { log, timingSafeEqual } from './util.js';
-import { activeTls } from './tls.js';
+import { authenticate, isLoopback, verifyWsClient } from './request-source.js';
+import { log } from './util.js';
 import { collectActiveTyping } from './runner/runner-utils.js';
 import { isStreamEvent, normalizePresence, shouldDeliver } from './ws-presence.js';
 import { createDeltaCoalescer } from './ws-delta-coalescer.js';
@@ -108,14 +107,15 @@ async function startAdmittedSend({
   }
 }
 
-export function attachWs(server, { runner }) {
+/** `spaces` 只有主服务有：新空间的长连接由它转给子进程（见 spaces/gateway.js）。 */
+export function attachWs(server, { runner, spaces = null }) {
   const config = runner?.config ?? defaultConfig;
   const store = runner?.store ?? defaultStore;
   const bus = runner?.bus ?? defaultBus;
   const taskRequestReceipts = createRequestReceipts({ dir: path.join(config.dataDir, 'task-requests') });
 
   const wss = new WebSocketServer({
-    server,
+    noServer: true,
     path: '/ws',
     verifyClient: (info) => verifyWsClient(info, config),
     // ★ 跨帧压缩（手机端省流），服务端按消息重置窗口时才应用 1 KB 阈值。
@@ -127,6 +127,10 @@ export function attachWs(server, { runner }) {
       zlibDeflateOptions: { level: 3 },
       clientNoContextTakeover: true, // 手机发送时逐条重置压缩窗口
     },
+  });
+  server.on('upgrade', (req, socket, head) => {
+    if (spaces?.upgrade(req, socket, head)) return;
+    wss.handleUpgrade(req, socket, head, (client) => wss.emit('connection', client, req));
   });
   // 远程客户端的流式增量按 250ms 合并（本机回环客户端不走这条路，行为完全不变）
   const coalescer = createDeltaCoalescer({ intervalMs: 250 });
@@ -146,29 +150,8 @@ export function attachWs(server, { runner }) {
     receipts: taskRequestReceipts, taskRuns: store.taskRuns, onTerminal: publishTerminal,
   }));
 
-  const resolveDevice = (req) => {
-    const url = new URL(req.url, 'http://localhost');
-    const auth = String(req.headers.authorization || '');
-    const token = url.searchParams.get('token') || (auth.startsWith('Bearer ') ? auth.slice(7) : '');
-    if (token && token.length) {
-      if (config.staticToken && timingSafeEqual(token, config.staticToken)) {
-        return { id: 'static', name: 'static-token' };
-      }
-      // ★ 本机 token：和 HTTP 用同一份凭据（见 http.js 的 isLocalTokenValid）。
-      // ★ 必须同时来自 loopback：只校验 token 就等于“谁拿到这串 token 都能冒充本机设备”，
-      //   而本机 token 的强度远低于设备 token（它经常出现在本地脚本/日志里）。
-      if (config.trustLocal && isLoopback(req) && isLocalToken(token, config.dataDir)) {
-        return { ...LOCAL_DEVICE };
-      }
-      const device = store.findDeviceByToken(token);
-      if (device) store.touchDevice(token);
-      return device;
-    }
-    return null;
-  };
-
   wss.on('connection', (socket, req) => {
-    const device = resolveDevice(req);
+    const device = authenticate(req, new URL(req.url, 'http://localhost'), { config, store });
     if (!device) {
       socket.send(JSON.stringify({ t: 'error', error: 'unauthorized' }));
       socket.close(4401, 'unauthorized');
@@ -213,7 +196,7 @@ export function attachWs(server, { runner }) {
         // ★ 能力声明：老 App 不认识这个字段会忽略；新 App 靠它决定要不要发
         //   `presence` —— ≤2.1.3 的服务端没有这条命令，发了就是一条
         //   `unknown command: presence` 弹窗。加能力只加在这里，别让 App 猜版本号。
-        capabilities: { presence: true, extensions: true },
+        capabilities: { presence: true, extensions: true, spaces: true },
         server: serverInfo(runner),
         device,
         // 房间摘要里的 lastMessage 同样瘦身：hello 是手机上最重的一帧
@@ -374,29 +357,4 @@ export function attachWs(server, { runner }) {
   });
 
   return wss;
-}
-
-/**
- * WS 握手校验：Upgrade 不经过 HTTP 处理器，要单独防 DNS rebinding / 跨站劫持。
- * - Host 必须是本机名/本机 IP
- * - 带 Origin（浏览器）时，Origin 必须指向本服务自身（同 host 同端口）
- */
-export function verifyWsClient({ origin, req }, cfg = defaultConfig) {
-  if (!hostAllowed(req.headers.host, cfg)) return false;
-  if (!origin) return true; // 原生 App 不发 Origin
-  let o;
-  try {
-    o = new URL(origin);
-  } catch {
-    return false;
-  }
-  if (o.protocol !== 'http:' && o.protocol !== 'https:') return false;
-  // 反代 / HTTPS：浏览器发的 Origin 和 Host 完全同源时直接放行 ——
-  // 那个端口可能是 TLS 端口或反代端口，跟明文 HTTP 的 cfg.port 不是同一个数。
-  const reqHost = String(req.headers.host ?? '').trim().toLowerCase();
-  if (reqHost && o.host.toLowerCase() === reqHost && hostAllowed(o.host, cfg)) return true;
-  const port = o.port || (o.protocol === 'https:' ? '443' : '80');
-  const tlsPort = activeTls()?.port;
-  return hostAllowed(o.host, cfg) && (port === String(cfg.port) || (tlsPort && port === String(tlsPort)));
-
 }

@@ -11,7 +11,7 @@
  *   GET  /                      使用说明（纯文本）
  *   WS   /agent?code=&secret=   电脑侧接入（secret 必须等于 RELAY_SECRET）
  *   任意 /<code>/...             手机侧访问，中转成帧发给对应电脑
- *   WS   /<code>/ws?...          同上，WebSocket 桥接
+ *   WS   /<code>/ws?...          同上，WebSocket 桥接。/<code>/s/<空间编号>/ws 是新空间的
  *
  * 安全边界：
  *   · code 是 12 位十六进制随机串（48 bit），且必须与 agent 注册的一致；
@@ -91,7 +91,7 @@ export function createRelay({ secret = '', port = 8788, host = '0.0.0.0' } = {})
     if (url.pathname === '/agent') {
       return wss.handleUpgrade(req, socket, head, (ws) => onAgent(ws, url));
     }
-    const match = url.pathname.match(/^\/([0-9a-f]{12})\/ws$/);
+    const match = url.pathname.match(/^\/([0-9a-f]{12})(?:\/s\/\w+)?\/ws$/);
     if (!match) return socket.destroy();
     const code = match[1];
     const room = rooms.get(code);

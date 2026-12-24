@@ -143,7 +143,7 @@ await test('★ 服务端 hello 声明 capabilities.presence（新版 App 靠它
   const helloStart = source.indexOf("t: 'hello'");
   assert.ok(helloStart > 0, 'ws.js 里找不到 hello 载荷');
   const helloBlock = source.slice(helloStart, source.indexOf('activeTyping:', helloStart));
-  assert.match(helloBlock, /capabilities: \{ presence: true, extensions: true \}/, 'hello 必须声明 presence 和 extensions');
+  assert.match(helloBlock, /capabilities: \{ presence: true, extensions: true, spaces: true \}/, 'hello 必须声明 presence、extensions 和 spaces');
   assert.ok(helloBlock.includes('version:'), 'hello 仍然要带 version（老客户端只认它）');
 });
 

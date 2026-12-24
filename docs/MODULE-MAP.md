@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（371 个文件）
+### 服务端 `server/src`（381 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -21,6 +21,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/attachments.js` | 附件（图片/文件）存取 |
 | `server/src/audit-query.js` | 授权审计的**检索**（纯逻辑：不读盘、不改状态、不依赖 store） |
 | `server/src/automations.js` | 定时任务：到点把一句话交给它，让它在那个会话里跑一轮 |
+| `server/src/bootstrap/banner.js` | 启动时打印在控制台的说明：目录、模型，以及手机怎么连 |
 | `server/src/bootstrap/server-connections.js` | 服务端的凭据初始化和已下线 MCP 预设清理 |
 | `server/src/bootstrap/task-host.js` | 生产任务宿主装配：一个 TaskRuntime + 默认验收 access + 恢复/关闭生命周期 |
 | `server/src/bootstrap/task-lifetime.js` | 绑定运行实例的任务写入和会话生命周期 |
@@ -122,7 +123,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/headless-browser.js` | **无头浏览器**：调研用（规格 `spec-intent-and-habits-v1.md` §1 的"后台"那一档） |
 | `server/src/hooks.js` | 工具调用前的钩子：可以**改写入参**或**直接拦下** |
 | `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
-| `server/src/http-body.js` | 主服务的有界 JSON 输入，供旧接口和扩展管理路由共用 |
+| `server/src/http-body.js` | 读完整的正文，超过上限就抛 `code`（http.js 据此回 413） |
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
@@ -299,6 +300,15 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/site-runtime.js` | 站点运行时：管理登录态、把 bot 的查询转发到外部系统 |
 | `server/src/sites.js` | 外部 Web 系统的接入配置（纯逻辑：规范化、登录请求构造、token 提取） |
 | `server/src/skills.js` | 技能库（skill library）的规范化与匹配 —— 纯函数，无 IO |
+| `server/src/space-main.js` | 空间子进程的入口，只由主服务启动（见 spaces/manager.js） |
+| `server/src/spaces/context.js` | 本进程是不是某个空间的子进程 |
+| `server/src/spaces/counts.js` | 一个空间的未读数和待处理数 |
+| `server/src/spaces/gateway.js` | 空间网关：`/s/<编号>/…` 去掉前缀，转给那个空间的子进程 |
+| `server/src/spaces/index.js` | 主服务这边的空间：登记表、子进程、转发和管理接口装在一起 |
+| `server/src/spaces/lock.js` | 一个空间的数据目录同时只能有一个进程在写 |
+| `server/src/spaces/manager.js` | 空间子进程的启动、停用和重启 |
+| `server/src/spaces/registry.js` | 空间登记表：有哪些空间、工作目录在哪、要不要启动 |
+| `server/src/spaces/routes.js` | 空间管理接口 |
 | `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
 | `server/src/state-guard.js` | state.json 的读写关口：只有数据目录真的是空的，才允许新建一份空白数据 |
 | `server/src/state-recovery.js` | 启动前的关口：数据还不能用时停在这里，只说明原因，不碰任何持久化状态 |

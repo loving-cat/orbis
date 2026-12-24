@@ -2,15 +2,18 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 
-import { config, describeConfig } from './config.js';
+import { config } from './config.js';
 import { store } from './store.js';
 import { backfillProgressSenders } from './progress-migration.js';
 import { PiRunner } from './pi-runner.js';
-import { startPairing, lanAddresses } from './pairing.js';
+import { startPairing } from './pairing.js';
+import { banner } from './bootstrap/banner.js';
+import { spaceContext } from './spaces/context.js';
+import { createSpaces } from './spaces/index.js';
 import { createHttpServer } from './http.js';
 import { createSiteRuntime } from './site-runtime.js';
 import { prepareServerConnections } from './bootstrap/server-connections.js';
-import { issueLocalToken, clearLocalToken } from './local-token.js';
+import { issueLocalToken } from './local-token.js';
 import { stopDesktopHelper } from './desktop-helper-win.js';
 import { stopMacDesktopHelper } from './desktop-helper-mac.js';
 import { createExtensionRuntime } from './extensions/runtime.js';
@@ -47,52 +50,6 @@ import { ensureTlsMaterial, setActiveTls, tlsOptions } from './tls.js';
  * 每次启动换一个值 —— 崩溃/重启后旧授权（尤其是后台进程相关的）不会自动续命。
  */
 const SERVER_GENERATION = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-
-async function banner(pairing, runner) {
-  const c = describeConfig();
-  const lines = [
-    '',
-    '  ┌───────────────────────────────────────────────┐',
-    '  │               Orbis   server                 │',
-    '  └───────────────────────────────────────────────┘',
-    `  工作目录   ${c.workspace}`,
-    `  数据目录   ${c.dataDir}`,
-    `  模型       ${runner.modelLabel() ?? '(无)'}    思考 ${c.thinking}`,
-    `  工具       ${c.tools}`,
-    '',
-  ];
-  if (c.migratedFrom) {
-    lines.push(
-      `  ★ 数据已从旧位置搬过来：${c.migratedFrom}`,
-      '    搬的是会话、消息、附件和配置；bot 的工作目录（workspace）没搬，还在旧位置。',
-      '    旧目录原样保留。里面有要留的文件，先拷出来再删。',
-      '',
-    );
-  }
-  console.log(lines.join('\n'));
-
-  if (config.staticToken) {
-    console.log('  ★ 已配置固定 token（ORBIS_TOKEN），手机端直接填这个 token 即可');
-    console.log(
-      config.trustLocal
-        ? '  ⚠ 本机请求仍免 token（ORBIS_TRUST_LOCAL=1）：经反向代理进来的请求会被当成本机，公网部署不要这样设\n'
-        : '  服务器模式：所有请求（包括本机）都要带 token\n',
-    );
-    return;
-  }
-
-  const snap = pairing.snapshot();
-  console.log('  ┌─ 手机连接 ────────────────────────────────────┐');
-  console.log('  │  在 Orbis App 的配对页填下面这两项               │');
-  console.log('  └───────────────────────────────────────────────┘');
-  console.log(`  有效地址   ${snap.url}`);
-  for (const { name, address } of lanAddresses()) {
-    console.log(`             http://${address}:${config.port}      (${name})`);
-  }
-  console.log(`  配对码     ${snap.code}   （${Math.round(config.pairTtlMs / 60000)} 分钟轮换）`);
-  console.log(`  网页版     ${snap.url}/pair     ← 手机上不想手输地址就开这个`);
-  console.log('');
-}
 
 async function main() {
   // 进程级异常兜底：记录日志并保持服务运行。
@@ -143,7 +100,9 @@ async function main() {
     log('回填进度回执派活人失败（不影响启动）：', err?.message || err);
   }
 
-  const runner = await new PiRunner().init();
+  // 空间子进程的模型、配对和本机凭据都归主服务管（见 spaces/manager.js）
+  const space = spaceContext();
+  const runner = await new PiRunner(space ? { inheritHostProviders: false } : {}).init();
 
   // ★ 授权网关（P0-1）：**必须在任何会话建立之前装好**。
   //
@@ -225,7 +184,7 @@ async function main() {
   runner.taskCommands = createTaskCommands({ store, runner, taskRuns: store.taskRuns });
   // 探活结果 24 小时过期 —— 服务连跑几天也不会让「全员不可用」这种假结论冻在那儿
   if (config.autoProbe) runner.health?.startAutoRefresh();
-  const pairing = startPairing(config);
+  const pairing = space ? null : startPairing(config);
   if (pairing) pairing.onRotate = (code) => {
     console.log(`  配对码 ${code}   网页版 ${pairing.snapshot().url}/pair`);
   };
@@ -241,11 +200,14 @@ async function main() {
   //
   //   有了它，回环地址才真正等于本机用户 —— 原来任何本机进程往 127.0.0.1
   //   发请求都自动是主人，那是个洞。
-  const localToken = issueLocalToken(config.dataDir, { log });
-  log(`本机 token 已写入 ` + config.dataDir + `/local-token`);
+  if (!space) {
+    issueLocalToken(config.dataDir, { log });
+    log(`本机 token 已写入 ` + config.dataDir + `/local-token`);
+  }
 
-  const server = createHttpServer({ runner, pairing, sites });
-  attachWs(server, { runner });
+  const spaces = space ? null : createSpaces({ runner });
+  const server = createHttpServer({ runner, pairing, sites, spaces });
+  attachWs(server, { runner, spaces });
 
   // 定时任务：每 30s 看一次有没有到点的
   const scheduler = createAutomationScheduler({
@@ -261,13 +223,7 @@ async function main() {
   //   而那个兜底是"记日志继续跑" —— 于是进程活着、端口没监听、pid 照写，
   //   桌面端只会看到一直转圈（没有 banner、没有报错、也没法重试）。
   //   这种"活着但没干活"的僵尸进程比直接崩掉难查得多。
-  //
-  //   ★ 必须用 prependListener 而不是 on：
-  //     `new WebSocketServer({ server })` 会给 http server 挂一个自己的
-  //     error 监听器（native 实现，只做内部清理、不处理启动失败）。
-  //     用 on() 注册在后面时，那个 handler 先跑 —— 错误被"消费"掉了，
-  //     这里的 error 分支永远不执行，进程照样活着不监听。
-  server.prependListener('error', (err) => {
+  server.on('error', (err) => {
     const code = err?.code ?? '';
     if (code === 'EADDRINUSE') {
       log(
@@ -379,8 +335,9 @@ async function main() {
 
   await freePort();
   server.listen(config.port, config.host, async () => {
-    await banner(pairing, runner);
+    banner(pairing, runner);
     store.saveNow(); backupState(config.dataDir);
+    space?.onListening({ port: server.address().port, runner });
 
     // ★ 加密监听：手机连的是这条。证书是本机自签的（局域网里没有可信 CA），
     //   身份靠客户端固定指纹 + 6 位校验码人眼比对，见 docs/ANDROID.md。
@@ -393,7 +350,7 @@ async function main() {
         });
         tlsServer = https.createServer(tlsOptions(material), server.handler);
         // WS 也挂上来：wss:// 走同一套 upgrade 处理
-        attachWs(tlsServer, { runner });
+        attachWs(tlsServer, { runner, spaces });
         await new Promise((resolve, reject) => {
           tlsServer.once('error', reject);
           tlsServer.listen(config.tlsPort, config.host, resolve);
@@ -411,6 +368,7 @@ async function main() {
       }
     }
 
+    spaces?.boot();
     // 局域网发现：手机在同一 Wi-Fi 下能直接看到这台机器，不用手抄 IP。
     // 起不来（端口被占/防火墙）只是少了一个便利，不影响服务端本身。
     discovery = await startDiscovery({
@@ -426,7 +384,7 @@ async function main() {
     } catch (err) {
       log('任务恢复扫描失败（不影响旧聊天）：' + (err?.message || err));
     }
-    log(`listening on http://${config.host}:${config.port}  (ws://…/ws)`);
+    log(`listening on http://${config.host}:${server.address().port}  (ws://…/ws)`);
   });
 
   let closing = false;
@@ -438,6 +396,7 @@ async function main() {
     discovery?.close?.();
     try { tlsServer?.close(); } catch {}
     const extensionsClosed = runner.extensions.close();
+    const spacesClosed = spaces?.close();
     runner.grantGate.stop();
     scheduler.stop();
     clearInterval(housekeeping);
@@ -468,6 +427,7 @@ async function main() {
       ]);
     } catch { /* 收不掉也照常退出 */ }
     await extensionsClosed;
+    await spacesClosed;
     taskHost.dispose();
     runner.disposeAll();
     store.saveNow();

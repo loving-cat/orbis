@@ -91,6 +91,7 @@ export class ModelHealth {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.writeFileSync(this.file, JSON.stringify(this.results, null, 2));
+      this.onSave?.(this.results);
     } catch (err) {
       log('⚠️  写 model-health.json 失败：', err?.message || err);
     }

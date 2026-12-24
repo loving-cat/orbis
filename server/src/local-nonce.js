@@ -111,6 +111,18 @@ export function consumeNonce(nonce, purpose, nowMs = Date.now()) {
   return { ok: true };
 }
 
+/**
+ * 不看用途先核销，返回它是给什么用途的。转发给空间子进程的请求用它：
+ * 凭据只登记在主服务里，需要哪种用途由子进程的路由表决定。
+ *
+ * @returns {{ok: true, purpose: string} | {ok: false, reason: string}}
+ */
+export function redeemNonce(nonce, nowMs = Date.now()) {
+  const purpose = issued.get(String(nonce ?? '').trim())?.purpose;
+  const result = consumeNonce(nonce, purpose, nowMs);
+  return result.ok ? { ok: true, purpose } : result;
+}
+
 /** 清空（测试用）。 */
 export function clearNonces() {
   issued.clear();

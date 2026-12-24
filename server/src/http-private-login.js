@@ -4,8 +4,11 @@ import { sandboxedShellNames } from './sandboxed-shell.js';
 import { executionModeOf } from './exec-mode.js';
 import { toolsForRole } from './role-tools.js';
 import { ACTION } from './grants.js';
+import { spaceContext } from './spaces/context.js';
 
+/** 新空间不做网站登录：登录态在全机共用的浏览器里。 */
 export function loginTransportAllowed(req, local) {
+  if (spaceContext()) return false;
   return !Object.hasOwn(req.headers, 'x-pi-relay') && (local || req.socket?.encrypted === true);
 }
 

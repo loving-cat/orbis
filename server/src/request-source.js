@@ -2,12 +2,57 @@
  * 一个请求从哪来、是谁发的：设备凭据、本机 token、回环与中转、Host 与 Origin。
  *
  * HTTP、长连接和扩展管理都问这里，不各写一份。
+ *
+ * 空间子进程看到的连接都来自本机，自己判断不了。它只认主服务附上的那份来源
+ * （见 spaces/gateway.js），没有就一律拒绝。
  */
 import { config as defaultConfig } from './config.js';
 import { store as defaultStore } from './store.js';
 import { readLocalToken } from './local-token.js';
+import { consumeNonce } from './local-nonce.js';
 import { lanAddresses } from './pairing.js';
+import { spaceContext } from './spaces/context.js';
+import { activeTls } from './tls.js';
 import { timingSafeEqual } from './util.js';
+
+/** 主服务转发时附上的来源：`<启动口令>.<base64url(JSON)>`，内容是 { device, local, nonce }。 */
+export const SOURCE_HEADER = 'x-orbis-source';
+export const NONCE_HEADER = 'x-orbis-nonce';
+
+export const sealSource = (secret, source) =>
+  secret + '.' + Buffer.from(JSON.stringify(source)).toString('base64url');
+
+const opened = new WeakMap();
+
+/** 空间子进程里这个请求的来源。口令不对返回 null。 */
+function sourceOf(req) {
+  if (!opened.has(req)) opened.set(req, openSource(req.headers?.[SOURCE_HEADER], spaceContext().secret));
+  return opened.get(req);
+}
+
+function openSource(sealed, secret) {
+  const [given, body] = String(sealed ?? '').split('.');
+  if (!body || !timingSafeEqual(given, secret)) return null;
+  return JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+}
+
+const isStranger = (req) => Boolean(spaceContext()) && !sourceOf(req);
+
+/** 不该处理的 HTTP 请求返回原因，能处理返回空串。 */
+export function refusal(req, cfg = defaultConfig) {
+  // 恶意域名解析到 127.0.0.1 时，Host 会是那个域名（DNS rebinding）。
+  if (!hostAllowed(req.headers.host, cfg)) return 'bad host';
+  // 本服务没有任何需要被别的网站调用的接口。
+  if (isCrossSiteFetch(req)) return 'cross-site request rejected';
+  return isStranger(req) ? 'unknown source' : '';
+}
+
+/** 核销一次性凭据。空间的请求已经由主服务核销过，这里只对用途。 */
+export function checkNonce(req, purpose) {
+  if (!spaceContext()) return consumeNonce(req.headers[NONCE_HEADER], purpose);
+  const spent = sourceOf(req)?.nonce ?? { ok: false, reason: 'missing' };
+  return spent.ok && spent.purpose !== purpose ? { ok: false, reason: 'purpose' } : spent;
+}
 
 function extractToken(req, url) {
   const header = req.headers.authorization || '';
@@ -57,6 +102,7 @@ export function isLocalToken(provided, dataDir = defaultConfig.dataDir) {
 }
 
 export function isLoopback(req, cfg = defaultConfig) {
+  if (spaceContext()) return sourceOf(req)?.local === true;
   if (!cfg.trustLocal) return false;
   // 中转进来的请求物理上也是回环，但代表远程设备，不能当主人
   if (req.headers?.['x-pi-relay']) return false;
@@ -101,11 +147,12 @@ export function localTrustAllowed(req, cfg = defaultConfig) {
 }
 
 /** 浏览器明确声明是跨站发起的请求：不管带不带 token 都不处理。 */
-export function isCrossSiteFetch(req) {
+function isCrossSiteFetch(req) {
   return String(req.headers?.['sec-fetch-site'] ?? '').trim().toLowerCase() === 'cross-site';
 }
 
 export function authenticate(req, url, { config = defaultConfig, store = defaultStore } = {}) {
+  if (spaceContext()) return sourceOf(req)?.device ?? null;
   const token = extractToken(req, url);
   if (token) {
     if (config.staticToken && timingSafeEqual(token, config.staticToken)) {
@@ -179,4 +226,28 @@ export function hostAllowed(hostHeader, cfg = defaultConfig) {
   if (cfg.hostname && lower === String(cfg.hostname).toLowerCase()) return true;
   if (cfg.allowedHosts?.includes(lower)) return true;
   return lanAddresses().some((a) => String(a.address).toLowerCase() === lower);
+}
+
+/**
+ * 长连接的握手校验：Upgrade 不经过 HTTP 处理器，要单独防 DNS rebinding / 跨站劫持。
+ * - Host 必须是本机名/本机 IP
+ * - 带 Origin（浏览器）时，Origin 必须指向本服务自身（同 host 同端口）
+ */
+export function verifyWsClient({ origin, req }, cfg = defaultConfig) {
+  if (!hostAllowed(req.headers.host, cfg) || isStranger(req)) return false;
+  if (!origin) return true; // 原生 App 不发 Origin
+  let o;
+  try {
+    o = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (o.protocol !== 'http:' && o.protocol !== 'https:') return false;
+  // 反代 / HTTPS：浏览器发的 Origin 和 Host 完全同源时直接放行 ——
+  // 那个端口可能是 TLS 端口或反代端口，跟明文 HTTP 的 cfg.port 不是同一个数。
+  const reqHost = String(req.headers.host ?? '').trim().toLowerCase();
+  if (reqHost && o.host.toLowerCase() === reqHost && hostAllowed(o.host, cfg)) return true;
+  const port = o.port || (o.protocol === 'https:' ? '443' : '80');
+  const tlsPort = activeTls()?.port;
+  return hostAllowed(o.host, cfg) && (port === String(cfg.port) || Boolean(tlsPort && port === String(tlsPort)));
 }

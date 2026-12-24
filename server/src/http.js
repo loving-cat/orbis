@@ -32,11 +32,11 @@ import {
 } from './attachments.js';
 import { lanAddresses } from './pairing.js';
 import { log } from './util.js';
-import { authenticate, hostAllowed, isCrossSiteFetch, isLoopback } from './request-source.js';
-export { hostAllowed, resetLocalTokenCache } from './request-source.js';
+import { authenticate, checkNonce, isLoopback, refusal } from './request-source.js';
+export { hostAllowed, NONCE_HEADER, resetLocalTokenCache } from './request-source.js';
 import { currentMemory, memoryInput, MEMORY_WINDOW, reloadMemorySessions } from './memory-persistence.js';
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
-import { NONCE_PURPOSE, consumeNonce, issueNonce } from './local-nonce.js';
+import { NONCE_PURPOSE, issueNonce } from './local-nonce.js';
 import { adminRouteNeedsBody, planAdminRoute } from './http-admin.js';
 import { checkLoginRequest, handlePrivateLogin, loginTransportAllowed } from './http-private-login.js';
 import { createPairRequests } from './pair-requests.js';
@@ -161,8 +161,6 @@ async function desktopProbe() {
 // ★ 2.0（T1.3b）：旧头 `x-pi-bot-*` 已删，只认正式名。 —— legacy-guard-ok: 讲 1.7 的历史
 //   1.7.1 的 App 早就切到 `x-orbis-*` 了（那时的过渡告警就是为了这次删除）。
 export const CLIENT_HEADER = 'x-orbis-client';
-/** nonce 与通道头（都在同一个删除批次里） */
-export const NONCE_HEADER = 'x-orbis-nonce';
 export const CHANNEL_HEADER = 'x-orbis-channel';
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -206,7 +204,7 @@ export function fileResponseHeaders(meta) {
  * 桌面端走 `http://127.0.0.1:<port>`（本机回环，没有中间人可言，也就不必为它
  * 维护一张要跟网卡 IP 一起重签的证书）。两条链路不能各写一份路由。
  */
-export function createRequestHandler({ runner, pairing, sites = createSiteRuntime({ log }) }) {
+export function createRequestHandler({ runner, pairing, sites = createSiteRuntime({ log }), spaces = null }) {
   const config = runner?.config ?? defaultConfig;
   const store = runner?.store ?? defaultStore;
   const bus = runner?.bus ?? defaultBus;
@@ -236,16 +234,8 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const clientIp = (r) => String(r.socket?.remoteAddress ?? '').replace(/^::ffff:/, '');
 
-    // ★ Host 必须是本机名/本机 IP：防 DNS rebinding ——
-    //   恶意域名解析到 127.0.0.1 时，Host 会是那个域名，这里直接拒。
-    if (!hostAllowed(req.headers.host, config)) {
-      return send(res, 403, { error: 'bad host' });
-    }
-
-    // ★ 浏览器标了 cross-site 的请求一律拒：本服务没有任何需要被别的网站调用的接口。
-    if (isCrossSiteFetch(req)) {
-      return send(res, 403, { error: 'cross-site request rejected' });
-    }
+    const refused = refusal(req, config);
+    if (refused) return send(res, 403, { error: refused });
 
     if (req.method === 'OPTIONS') return send(res, 204, {});
 
@@ -375,7 +365,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       // 页面公开（地址不是秘密），配对码只返回给已鉴权的请求。
       if (pathname === '/pair' && req.method === 'GET') {
         const trustedForCode = Boolean(device) && !device.viaLocalFallback;
-        const snap = config.staticToken ? null : pairing.snapshot({ withCode: trustedForCode });
+        const snap = pairing?.snapshot({ withCode: trustedForCode }) ?? null;
         const html = pairPage(snap, config);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(html);
@@ -441,7 +431,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           //
           //   校验点集中在这里之后，各路由**不再自己消费** ——
           //   两处都消费会让第二次必然失败。
-          const check = consumeNonce(req.headers[NONCE_HEADER], adminPlan.nonce);
+          const check = checkNonce(req, adminPlan.nonce);
           if (!check.ok) {
             log(`🔒 ${adminPlan.label} 被拒：${check.reason}（${req.method} ${pathname}）`);
             return fail(
@@ -464,6 +454,13 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           deviceId: device?.id ?? null,
           deviceName: device?.name ?? '',
         });
+      }
+
+      if (spaces && (pathname === '/api/spaces' || pathname.startsWith('/api/spaces/'))) {
+        const { status, body } = await spaces.routes({
+          method: req.method, pathname, local: isLoopback(req, config), read: () => readBody(req),
+        });
+        return send(res, status, body);
       }
 
       // 配对码 / 已配对设备：都是主人才能看的东西，所以放在鉴权之后
@@ -523,7 +520,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           templates: store.templates(),
           // 用户自己是谁（bot 要知道在跟谁说话）
           user: store.userSummary(),
-          pairing: config.staticToken ? null : pairing.snapshot(),
+          pairing: pairing?.snapshot() ?? null,
         });
       }
 
@@ -1975,7 +1972,10 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
 
 /** 返回的 server 上挂着 handler，方便再挂一个 TLS listener 复用同一份路由。 */
 export function createHttpServer(options) {
-  const handler = createRequestHandler(options);
+  const { spaces } = options;
+  const own = createRequestHandler(options);
+  // 新空间的请求转给它自己的子进程，其余照旧（见 spaces/gateway.js）
+  const handler = spaces ? (req, res) => { if (!spaces.forward(req, res)) own(req, res); } : own;
   const server = http.createServer(handler);
   server.handler = handler;
   return server;
