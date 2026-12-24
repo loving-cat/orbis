@@ -6,6 +6,9 @@ import 'chat.dart';
 import 'common.dart';
 import 'desktop.dart';
 import 'errors.dart';
+import 'extension_cards.dart';
+import 'extension_events.dart';
+import 'extensions.dart';
 import 'model.dart';
 import 'onboarding.dart';
 import 'panel.dart';
@@ -24,6 +27,9 @@ const allStringAreas = <StringArea>[
   areaChat,
   areaCommon,
   areaErrors,
+  areaExtensionCards,
+  areaExtensionEvents,
+  areaExtensions,
   areaModel,
   areaOnboarding,
   areaPanel,

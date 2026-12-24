@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'server_socket.dart';
 
 import 'api.dart';
+import 'extensions_controller.dart';
+import 'l10n/app_strings.dart';
 import 'request_outbox.dart';
 import 'task_run_controller.dart';
 import 'ws_frame.dart';
@@ -42,6 +44,8 @@ import 'update_info.dart';
 import 'typing_restore.dart';
 
 part 'room_activity.dart';
+part 'pending_decisions.dart';
+part 'extension_activity.dart';
 part 'server_connection.dart';
 part 'pairing_info.dart';
 part 'bot_roster.dart';
@@ -137,6 +141,11 @@ class AppState extends ChangeNotifier {
   set api(Api? next) {
     if (identical(_api, next)) return;
     _api = next;
+    final was = extensions.epoch;
+    extensions.bindApi(next, identity: _extensionIdentity(next));
+    if (!_disposed && was != extensions.epoch && activeMobileAlert.value?.id.startsWith('extension:') == true) {
+      activeMobileAlert.value = null;
+    }
     _settingWrites.clear();
     pairing = null;
     devices = const [];
@@ -167,6 +176,10 @@ class AppState extends ChangeNotifier {
 
   /// 独立 TaskRun 状态（不并入旧 TaskItem）；连接/事件只在这里接线。
   final TaskRunController taskRuns = TaskRunController();
+  AppStrings Function()? notificationStrings;
+  void Function(String id)? onOpenExtension;
+  late final extensions = ExtensionsController(onNotice: _onExtensionNotice)
+    ..addListener(_onExtensionsChanged);
 
   /// 用户点过"以后再说"的版本号
   String skippedUpdateVersion = '';
@@ -262,7 +275,7 @@ class AppState extends ChangeNotifier {
   /// 当前角标汇总（单一真源：房间未读 + 审批 + 任务板 needs_you）。
   BadgeSummary get badgeSummary => computeBadgeSummary(
     rooms: rooms,
-    pendingApprovals: _pendingApprovalCount(),
+    pendingApprovals: _pendingApprovalCount() + extensions.waiting.length,
     pendingAttentionTasks: buildKanbanCards(
       taskRuns.tasks,
       onlyNeedsYou: true,
@@ -274,18 +287,6 @@ class AppState extends ChangeNotifier {
   /// 只靠消息扫描会漏：没打开过的房间根本不在 messages 里，角标就会少算。
   Set<String>? _pendingApprovalIds;
 
-  /// 这条审批卡在服务端还有效吗？
-  ///
-  /// 服务端 `/api/state` 会下发 `pendingApprovalIds` 权威清单；有它时以它为准，
-  /// 避免历史消息里那张早已处理/被清理的审批卡永远挂「待批准」。
-  /// 老服务端没有这个字段（`_pendingApprovalIds == null`）时保持旧行为。
-  bool isApprovalStillPending(String? approvalId) {
-    final ids = _pendingApprovalIds;
-    if (ids == null) return true;
-    if (approvalId == null || approvalId.isEmpty) return true;
-    return ids.contains(approvalId);
-  }
-
   /// 服务端权威的「还没被点」的确认 id 清单（null = 连的是老服务端）。
   ///
   /// ★ 和 `_pendingApprovalIds` 同一个设计：确认卡会**转呈**到主控私聊
@@ -293,48 +294,6 @@ class AppState extends ChangeNotifier {
   ///   消息扫描会两头出错：没加载的房间漏算，历史里那张早就处理掉的又永远挂着。
   ///   有服务端清单时以它为准；没有（老服务端）时回退到本地扫描。
   Set<String>? _pendingConfirmationIds;
-
-  /// 这条确认卡现在还需要用户点吗？
-  ///
-  /// 没从服务端拿到清单前返回 true（保持旧行为：至少不会把该显示的藏掉）。
-  bool isConfirmationStillPending(String? confirmationId) {
-    final ids = _pendingConfirmationIds;
-    if (ids == null) return true;
-    final id = confirmationId ?? '';
-    if (id.isEmpty) return true;
-    return ids.contains(id);
-  }
-
-  /// 单测用：直接指定权威清单（null = 模拟“还没从服务端拿到”）。
-  @visibleForTesting
-  void setPendingConfirmationIdsForTest(Set<String>? ids) {
-    _pendingConfirmationIds = ids == null ? null : {...ids};
-  }
-
-  /// 老服务端没有 `pendingConfirmationIds` 时兜底：拉一次确认列表自己算。
-  ///
-  /// 只保留「还没结论、也没过期」的那些（服务端会把过期的也列出来并标 expired）。
-  Future<void> loadPendingConfirmations() async {
-    final client = api;
-    if (client == null) return;
-    try {
-      final json = await client.get('/api/confirmations');
-      if (!_settingsCurrent(client)) return;
-      final list = (json['confirmations'] as List?) ?? const [];
-      final now = DateTime.now().millisecondsSinceEpoch;
-      _pendingConfirmationIds = collectPendingConfirmationIds(list, now);
-      _syncBadge();
-      _notify();
-    } catch (err) {
-      // 拉不到就保持 null（继续用本地扫描），不弹错误打扰用户
-      lastError = '$err';
-    }
-  }
-
-  /// 还没点的审批卡：有权威清单就用它，否则回退到本地消息扫描。
-  int _pendingApprovalCount() =>
-      _pendingApprovalIds?.length ??
-      countPendingApprovalsFromMessages(messages.values);
 
   void _onTaskRunsChanged() {
     if (_disposed) return;
@@ -1249,7 +1208,7 @@ class AppState extends ChangeNotifier {
     }
     token = localToken;
     api = Api(serverUrl!, token!);
-      taskRuns.bindApi(api);
+    taskRuns.bindApi(api);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kUrl, serverUrl!);
     await prefs.setString(_kToken, '');
@@ -2226,6 +2185,7 @@ class AppState extends ChangeNotifier {
     final client = api;
     if (client == null) return;
     final deletionVersion = _attachmentDeletions.version;
+    final actionRevision = extensions.revision;
     // 读取期间有新的写入确认或推送时，旧快照不再覆盖对应设置。
     final read = ++_settingSequence;
     bool current(String field) => !_settingWrites.containsKey(field) && (_settingVersions[field] ?? 0) < read;
@@ -2261,6 +2221,7 @@ class AppState extends ChangeNotifier {
         _settingVersions['decision'] = read;
       }
       tasks = snapshot.tasks;
+      extensions.applySnapshot(res['extensionActions'], since: actionRevision);
       // 服务端发的权威待审批清单（老服务端没这个字段 → 保持 null 走回退）
       final approvalIds = res['pendingApprovalIds'];
       if (approvalIds is List) {
@@ -2404,6 +2365,7 @@ class AppState extends ChangeNotifier {
 
   /// 请求切到某个会话（会通知界面，由 HomeShell 决定怎么切）
   void requestRoom(String roomId) {
+    if (roomId.startsWith('extension:')) return _openExtensionNotification(roomId);
     _pendingRoomId = roomId;
     _notify();
   }
@@ -3095,6 +3057,7 @@ class AppState extends ChangeNotifier {
         final helloDevice = ev['device'];
         if (helloDevice is Map && helloDevice['id'] is String) _deviceId = helloDevice['id'] as String;
         taskRuns.applyHello(ev);
+        _extensionHello(ev);
         unawaited(_reconcileOutbox());
         // 断线期间来的连接请求要补上，否则那台手机点完"允许"就石沉大海
         if (isHostPlatform) unawaited(loadPairRequests());
@@ -3173,6 +3136,11 @@ class AppState extends ChangeNotifier {
         } else {
           unawaited(loadSummaries());
         }
+        break;
+
+      case 'extension.action':
+      case 'extension.changed':
+        _onExtensionEvent(ev);
         break;
 
       case 'attachments.deleted':
@@ -4017,6 +3985,7 @@ class AppState extends ChangeNotifier {
     disconnect();
     taskRuns.removeListener(_onTaskRunsChanged);
     taskRuns.dispose();
+    extensions.dispose();
     browser.dispose();
     streamTick.dispose();
     lastReactionEvent.dispose();

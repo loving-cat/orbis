@@ -857,7 +857,7 @@ class _RoomRowState extends State<_RoomRow> {
             'who': last.isUser
                 ? s.t('rooms.me')
                 : (state.botById(last.authorId)?.name ?? last.authorName),
-            'text': preview(last.text, 46),
+            'text': preview(state.extensionPreview(last, s), 46),
           });
 
     return MouseRegion(

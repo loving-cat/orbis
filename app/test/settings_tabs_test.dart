@@ -124,6 +124,7 @@ void main() {
 
   Future<_State> render(WidgetTester tester, {double width = 1280}) async {
     final state = _State()
+      ..extensions.setSupported(true)
       ..skillsLoaded = true
       ..sitesLoaded = true
       ..lessonsLoaded = true

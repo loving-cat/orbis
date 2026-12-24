@@ -7,6 +7,7 @@ import '../l10n/l10n.dart';
 import '../motion.dart';
 import '../platform.dart';
 import '../theme.dart';
+import '../scope.dart';
 import 'settings_style.dart';
 
 /// 一处声明分区与可直接访问的页面，侧栏、子导航和搜索使用同一份入口。
@@ -60,6 +61,7 @@ enum SettingsPage {
   ),
   skills(SettingsGroup.skills, 'settings.library', '导入 新建 技能 import skills'),
   lessons(SettingsGroup.skills, 'lesson.title', '经验 候选 复盘 review lessons'),
+  extensions(SettingsGroup.apps, 'extensions.title', '扩展 安装 素材库 批准 plugins extensions install ZIP'),
   mcp(SettingsGroup.apps, 'settings.mcp', 'MCP 连接配置 导入 外部工具 integrations'),
   sites(SettingsGroup.apps, 'settings.sites', '网站 账号 登录 团队 site web team'),
   approvals(
@@ -89,6 +91,8 @@ enum SettingsPage {
   final String titleKey;
   final String keywords;
 
+  bool visible(BuildContext context) => this != extensions || (AppScope.maybeOf(context)?.extensions.supported ?? false);
+
   bool matches(String query, AppStrings s) {
     final parts = [
       s.t(titleKey),
@@ -114,6 +118,7 @@ extension SettingsLink on SettingsPage {
     SettingsPage.info => LucideIcons.activity,
     SettingsPage.skills => LucideIcons.bookOpen,
     SettingsPage.lessons => LucideIcons.lightbulb,
+    SettingsPage.extensions => LucideIcons.blocks,
     SettingsPage.mcp => LucideIcons.plug,
     SettingsPage.sites => LucideIcons.globe,
     SettingsPage.approvals => LucideIcons.shieldCheck,
@@ -190,7 +195,7 @@ class _SettingsSubnavState extends State<SettingsSubnav> {
         primary: false,
         child: Row(
           children: [
-            for (final page in widget.page.group.pages)
+            for (final page in widget.page.group.pages.where((p) => p.visible(context)))
               Semantics(
                 key: ValueKey('settings.page.${page.name}'),
                 button: true,
@@ -318,7 +323,7 @@ class _SettingsSearchDialogState extends State<SettingsSearchDialog> {
   List<SettingsPage> get _results {
     final query = _controller.text.toLowerCase().trim();
     final s = L10n.s(context);
-    return SettingsPage.values.where((p) => p.matches(query, s)).toList();
+    return SettingsPage.values.where((p) => p.visible(context) && p.matches(query, s)).toList();
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {

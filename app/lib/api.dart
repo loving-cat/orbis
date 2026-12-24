@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'extensions_models.dart';
 part 'private_login_api.dart';
+part 'extensions_api.dart';
 
 /// 响应体超过这个大小就丢给 isolate 解码：UTF-8 + JSON 在主线程做会把帧卡住
 /// （SPEC-PERF P3-2）。手机打开一个大房间时，这一下正好卡在滑动里。
@@ -149,7 +151,7 @@ class Api {
     if (m == 'PATCH' && path == '/api/desktop-settings') return 'policy';
     if (m == 'PUT' && path == '/api/hooks') return 'hooks';
     if (m == 'POST' && path == '/api/mcp/test') return null;
-    if (isPath('/api/mcp') && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) return 'mcp';
+    if ((isPath('/api/mcp') || isPath('/api/extensions')) && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) return 'mcp';
     if (m == 'POST' && path == '/api/local-capabilities/import') return 'import';
     if (m == 'POST' && path == '/api/files/delete') return 'files';
     if (m == 'DELETE' && isPath('/api/files')) return 'files';
@@ -244,8 +246,6 @@ class Api {
         .timeout(const Duration(seconds: 20));
     return _decode(res);
   }
-
-
   // ────────────────── 一次性 nonce（改安全配置用）──────────────────
 
   /// 申请一个一次性 nonce。

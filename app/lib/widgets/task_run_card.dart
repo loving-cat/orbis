@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../scope.dart';
+import '../l10n/l10n.dart';
 import '../task_bot_name.dart';
 import '../task_run_controller.dart';
 import '../task_run_models.dart';
@@ -155,6 +156,12 @@ class TaskRunCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                       ),
+                      if (task.extensionName case final String source)
+                        Text(
+                          L10n.s(context).tf('extensionEvent.source', {'name': source}),
+                          maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: PB.textSecondary),
+                        ),
                       if (!compact || task.waiting != null) ...[
                         const SizedBox(height: 2),
                         Text(

@@ -27,6 +27,7 @@ import '../widgets/privacy_section.dart';
 import '../widgets/server_config_section.dart';
 import '../widgets/log_section.dart';
 import '../widgets/mcp_section.dart';
+import '../widgets/extensions_section.dart';
 import '../widgets/lessons_section.dart';
 import '../widgets/desktop_approval_section.dart';
 import '../widgets/grants_section.dart';
@@ -40,14 +41,15 @@ import '../widgets/update_prompt.dart';
 ///
 /// 宿主端提供手机配对码，手机端管理当前连接。
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.extensionId});
+  final String? extensionId;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  SettingsPage _page = SettingsPage.connect;
+  late SettingsPage _page = widget.extensionId == null ? SettingsPage.connect : SettingsPage.extensions;
   final _last = <SettingsGroup, SettingsPage>{};
   final _shortcutFocus = FocusNode();
   bool _dirty = false;
@@ -69,6 +71,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final next = AppScope.of(context).api;
+    if (!_page.visible(context)) {
+      _page = SettingsPage.connect;
+      _last.remove(SettingsGroup.apps);
+      _dirty = false;
+    }
     if (identical(next, _client)) return;
     _client = next;
     _pending.clear();
@@ -90,7 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _select(SettingsPage next) async {
-    if (next == _page || (_dirty && !await _leave()) || !mounted) return;
+    if (!next.visible(context) || next == _page || (_dirty && !await _leave()) || !mounted) return;
     _shortcutFocus.requestFocus();
     setState(() {
       _last[next.group] = next;
@@ -118,6 +125,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SettingsPage.connect || SettingsPage.devices => app.loadPairingInfo(),
         SettingsPage.skills => app.loadSkills(),
         SettingsPage.lessons => app.loadLessons(),
+        SettingsPage.extensions => app.extensions.refresh(),
         SettingsPage.mcp => _connections.load(),
         SettingsPage.sites => app.loadSites(),
         SettingsPage.approvals ||
@@ -169,7 +177,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: SettingsLayout(
             page: _page,
             select: _select,
-            selectGroup: (group) => _select(_last[group] ?? group.pages.first),
+            selectGroup: (group) => _select(_last[group]?.visible(context) == true
+                ? _last[group]! : group.pages.firstWhere((p) => p.visible(context))),
             openSearch: _search,
             refresh: switch (active) {
               SettingsPage.advanced => null,
@@ -199,6 +208,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SettingsPage.info => [_serverInfo],
               SettingsPage.skills => const [SkillsLibrarySection()],
               SettingsPage.lessons => const [LessonsSection()],
+              SettingsPage.extensions => [ExtensionsSection(initialId: widget.extensionId, onDirty: edited)],
               SettingsPage.mcp => [McpSection(controller: _connections)],
               SettingsPage.sites => const [SitesSection()],
               SettingsPage.approvals => const [DesktopApprovalSection()],

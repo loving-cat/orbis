@@ -44,7 +44,7 @@ class SettingsLayout extends StatelessWidget {
                   ? (box.maxWidth * .05).clamp(28.0, 72.0)
                   : 18.0;
               final gap = desktop ? 12.0 : 8.0;
-              final bounded = page == SettingsPage.audit;
+              final bounded = page == SettingsPage.audit || page == SettingsPage.extensions;
               final section = SettingsStyle(
                 primary: true,
                 refresh: refresh,
@@ -160,6 +160,7 @@ const _groups = <String, List<SettingsPage>>{
   'settings.nav.tools': [
     SettingsPage.skills,
     SettingsPage.lessons,
+    SettingsPage.extensions,
     SettingsPage.mcp,
     SettingsPage.sites,
   ],
@@ -268,7 +269,7 @@ class _Navigation extends StatelessWidget {
                           ),
                         ),
                       ),
-                      for (final target in group.value)
+                      for (final target in group.value.where((p) => p.visible(context)))
                         _Entry(
                           key: ValueKey('settings.page.${target.name}'),
                           viewport: viewport,

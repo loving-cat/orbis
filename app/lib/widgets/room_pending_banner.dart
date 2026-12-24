@@ -3,7 +3,7 @@ import '../l10n/l10n.dart';
 import '../markdown_inline.dart';
 import '../models.dart';
 
-enum PendingActionKind { confirmation, approval, ask, taskNeedsUser }
+enum PendingActionKind { extensionAction, confirmation, approval, ask, taskNeedsUser }
 
 class PendingRoomAction {
   const PendingRoomAction({
@@ -21,6 +21,7 @@ class PendingRoomAction {
   final bool irreversible;
 
   String badgeLabel(AppStrings s) => switch (kind) {
+        PendingActionKind.extensionAction => s.t('extensionEvent.pending'),
         PendingActionKind.confirmation => s.t('rooms.badgeConfirm'),
         PendingActionKind.approval => s.t('rooms.badgeApproval'),
         PendingActionKind.ask || PendingActionKind.taskNeedsUser =>
@@ -30,6 +31,11 @@ class PendingRoomAction {
 
 /// 检测单个会话是否存在待用户确认 / 审批 / 回复的阻塞项。
 PendingRoomAction? detectRoomPendingAction(AppState state, Room room) {
+  final pending = state.extensions.waiting.where((row) => row.roomId == room.id).firstOrNull;
+  if (pending != null) {
+    return PendingRoomAction(room: room, kind: PendingActionKind.extensionAction,
+      actionId: pending.id, summary: pending.summary.isEmpty ? pending.name : pending.summary);
+  }
   final loaded = state.messages[room.id];
   final msgs = (loaded != null && loaded.isNotEmpty)
       ? loaded

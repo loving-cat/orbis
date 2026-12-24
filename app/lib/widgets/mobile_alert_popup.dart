@@ -98,7 +98,7 @@ class _MobileAlertBannerState extends State<MobileAlertBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_mobile) return widget.child;
+    if (!_mobile && !(_alert?.id.startsWith('extension:') ?? false)) return widget.child;
     final alert = _alert;
     return Stack(
       children: [

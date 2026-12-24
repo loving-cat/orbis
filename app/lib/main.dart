@@ -18,6 +18,7 @@ import 'frame_log.dart';
 import 'widgets/mobile_alert_popup.dart';
 import 'widgets/avatar_life.dart';
 import 'notify.dart';
+import 'screens/settings_screen.dart';
 import 'scope.dart';
 import 'screens/migration_gate.dart';
 import 'screens/state_recovery_screen.dart';
@@ -219,17 +220,11 @@ class _OrbisAppState extends State<OrbisApp>
     // 明暗偏好要在第一帧之前读回来，否则会先闪一下深色再变浅
     loadColorMode();
     Notifier.init();
-    // 点通知 → 直接进那个会话
-    Notifier.onTap = (roomId) {
-      if (roomId == null) return;
-      final ctx = _navKey.currentContext;
-      // 还没挂载就先记着，HomeShell 一上来会消费掉
-      if (ctx == null) {
-        _state.requestRoom(roomId);
-      } else {
-        requestRoom(ctx, roomId);
-      }
+    _state.notificationStrings = () => _locale.strings;
+    _state.onOpenExtension = (id) {
+      _navKey.currentState?.push(MaterialPageRoute(builder: (_) => SettingsScreen(extensionId: id)));
     };
+    Notifier.onTap = (id) { if (id != null && mounted) _state.requestRoom(id); };
     // 手机通过"附近的电脑"找上来时，电脑这边要当场弹窗问一句。
     // 监听放在 bootstrap 之前：请求可能在连上 WS 的第一帧就到了。
     _state.addListener(_maybePromptPairRequest);

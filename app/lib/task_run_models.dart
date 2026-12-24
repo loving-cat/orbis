@@ -117,6 +117,7 @@ class TaskRun {
     required this.state,
     required this.stateText,
     required this.title,
+    this.extensionName,
     required this.scope,
     required this.deliverables,
     required this.verificationCount,
@@ -155,6 +156,7 @@ class TaskRun {
   final String state;
   final String stateText;
   final String title;
+  final String? extensionName;
   final String scope;
   final List<String> deliverables;
   final int verificationCount;
@@ -234,6 +236,7 @@ class TaskRun {
         state: state,
         stateText: stateText,
         title: title,
+        extensionName: extensionName,
         scope: scope,
         deliverables: deliverables,
         verificationCount: verificationCount,
@@ -269,6 +272,7 @@ class TaskRun {
         : null;
     final legacy = !json.containsKey('childrenComplete') && !json.containsKey('childrenVersion');
     final usable = legacy || version != null;
+    final source = json['source'];
     return TaskRun(
       id: _asString(json['id']),
       roomId: json['roomId'] == null ? null : _asString(json['roomId']),
@@ -282,6 +286,11 @@ class TaskRun {
       state: _asString(json['state'], 'unknown'),
       stateText: _asString(json['stateText'], '未知'),
       title: _asString(json['title']),
+      extensionName: switch (source) {
+        {'kind': 'extension', 'id': String id, 'name': String name}
+            when id.isNotEmpty && name.trim().isNotEmpty => name.trim(),
+        _ => null,
+      },
       scope: _asString(json['scope']),
       deliverables: ((json['deliverables'] as List?) ?? const [])
           .map(_asString)

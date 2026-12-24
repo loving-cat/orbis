@@ -386,7 +386,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（264 个文件）
+### 客户端 `app/lib`（279 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -421,6 +421,10 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/desktop_tray.dart` | 点窗口关闭按钮时该做什么 |
 | `app/lib/discovery.dart` | 局域网发现：喊一嗓子，服务端应答，于是手机能"看到附近的电脑" |
 | `app/lib/error_text.dart` | 把任意异常转成当前语言下的可读文案 |
+| `app/lib/extension_activity.dart` | (无文件头说明) |
+| `app/lib/extensions_api.dart` | 扩展中心的用户操作只走主服务，所有写请求均在发起时申请单次凭据 |
+| `app/lib/extensions_controller.dart` | 扩展状态、动作等待清单与合并通知 |
+| `app/lib/extensions_models.dart` | 扩展管理和批准卡的只读投影 |
 | `app/lib/frame_log.dart` | 帧耗时采样 —— 只在启动时带了环境变量 `ORBIS_FRAME_LOG=<文件路径>` 才工作 |
 | `app/lib/grant_view.dart` | 授权记录的展示口径（纯逻辑，无网络、无 Widget） |
 | `app/lib/highlight.dart` | 代码高亮：一个够用就好的小分词器 |
@@ -437,6 +441,9 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/l10n/strings/common.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/desktop.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/errors.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/extension_cards.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/extension_events.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/extensions.dart` | 扩展中心的安装、配置与管理 |
 | `app/lib/l10n/strings/model.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/onboarding.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/panel.dart` | (无文件头说明) |
@@ -466,6 +473,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/pair_request.dart` | 连接请求（"附近的电脑"那条路） |
 | `app/lib/pairing_info.dart` | 配对码和设备列表并行读取，独立报告错误，过期请求不影响当前主机 |
 | `app/lib/paste_paths.dart` | macOS `autofs` 目录前缀：对其调用 `existsSync()` 可能触发内核阻塞等待，必须跳过 |
+| `app/lib/pending_decisions.dart` | /// 这条审批卡在服务端还有效吗？ |
 | `app/lib/pinned_http.dart` | 证书指纹固定（certificate pinning） |
 | `app/lib/platform.dart` | 运行环境判断 |
 | `app/lib/private_login_api.dart` | 网站登录仅限已认证的当前连接 |
@@ -566,6 +574,12 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/desktop_approval_section.dart` | 设置里「这台电脑上的批准与操作」面板（系统标签页，和授权面板同页） |
 | `app/lib/widgets/desktop_window_frame.dart` | 页面保持全尺寸，只在控制角绘制窗口操作 |
 | `app/lib/widgets/diagnostics_sheet.dart` | 后台诊断日志面板（Mac 实机 UX-4） |
+| `app/lib/widgets/extension_access.dart` | 共享的权限说明、确认窗口和安装流程 |
+| `app/lib/widgets/extension_action_card.dart` | 聊天和扩展历史共用的批准卡 |
+| `app/lib/widgets/extension_action_preview.dart` | 只从动作台账读取审批时的文件副本 |
+| `app/lib/widgets/extension_detail.dart` | 扩展详情使用一套保存操作 |
+| `app/lib/widgets/extension_settings.dart` | 扩展设置在本机保留草稿 |
+| `app/lib/widgets/extensions_section.dart` | 响应式扩展中心 |
 | `app/lib/widgets/floating_menu.dart` | 悬浮菜单里的一项 |
 | `app/lib/widgets/gate_page.dart` | 进主界面之前的说明页骨架：图标 + 标题，下面是各页自己的内容（迁移、数据恢复共用） |
 | `app/lib/widgets/grant_audit_table.dart` | 判定记录表 |
@@ -586,6 +600,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/md_text.dart` | Markdown 渲染（面向 agent 输出，流式友好） |
 | `app/lib/widgets/message_actions.dart` | 长按消息 → 底部操作面板 |
 | `app/lib/widgets/message_anchor_rail.dart` | 聊天区右侧的滑轮式滚动条（可拖拽） |
+| `app/lib/widgets/message_cards.dart` | (无文件头说明) |
 | `app/lib/widgets/mobile_alert_popup.dart` | /// 测试用：强制按移动端渲染（避免依赖真实平台） |
 | `app/lib/widgets/mobile_connect_section.dart` | 手机端「连接」页：我连的是哪台电脑 / 是不是加密 / 怎么换一台 |
 | `app/lib/widgets/mobile_main_bot.dart` | 手机主控是会话列表首行，随列表滚动，不覆盖服务端的隐藏与置顶偏好 |
@@ -655,7 +670,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/ws_frame.dart` | 共享 WS 帧解码：直连文本帧、relay 二进制 UTF-8 JSON 都接受 |
 | `app/lib/ws_presence.dart` | 手机端 / 桌面端的「可见性」口径（与服务端 `ws-presence.js` 配对） |
 
-> 其中 25 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
+> 其中 29 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
 <!-- module-map:auto:end -->
 
 ## 测试地图
