@@ -94,6 +94,31 @@ test('R4 空间改开关，未提交不换进程，重试成功后一定重载',
   assert.equal((await stateOf(owner, healthy.id)).commands, true);
 });
 
+test('恢复一个原本停用的空间不改变用户的停用选择', async () => {
+  const { id, at } = await addSpace(owner, '备份空间', model.slug);
+  await control(id, 'stop');
+  await waitState(owner, id, 'stopped');
+  const target = path.join(data(id), 'state.json');
+  fs.writeFileSync(target, '{"invalid":');
+  const restored = await control(id, 'restore');
+  assert.equal(restored.status, 200);
+  assert.ok(JSON.parse(fs.readFileSync(target, 'utf8')).bots);
+  assert.equal(rows().find((r) => r.id === id).enabled, false);
+  assert.equal((await stateOf(owner, id)).state, 'stopped');
+  assert.equal((await owner.call('GET', at + '/api/state')).status, 503);
+});
+
+test('恢复与实际执行互斥，不能在运行中改写状态文件', async () => {
+  const item = await addSpace(owner, '恢复互斥', model.slug);
+  const target = path.join(data(item.id), 'state.json');
+  const current = fs.readFileSync(target);
+  const restore = await control(item.id, 'restore');
+  assert.equal(restore.status, 409);
+  assert.equal(restore.body.code, 'SPACE_BUSY');
+  assert.ok(fs.readFileSync(target).equals(current));
+  assert.equal((await stateOf(owner, item.id)).state, 'running');
+});
+
 test('回收进程树后仍未退出，不允许标记停用或启动第二代', async () => {
   const { createSpaceManager } = await import('../src/spaces/manager.js');
   const { createSpaceRegistry } = await import('../src/spaces/registry.js');

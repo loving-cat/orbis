@@ -12,7 +12,7 @@ import fs from 'node:fs';
 
 import { CHILD_ENV_MARKER, childEnvDirect, childEnvMarkerStrict } from '../child-env.js';
 import { stopMcpProbeProcess as killTree } from '../mcp-probe-cleanup.js';
-import { checkState, problemText } from '../state-guard.js';
+import { checkState, problemText, restoreState } from '../state-guard.js';
 import { activeTls } from '../tls.js';
 import { log } from '../util.js';
 import { watchCounts } from './counts.js';
@@ -278,6 +278,24 @@ export function createSpaceManager({
     });
   }
 
+  /** 恢复不能与旧进程并发写状态。用户已停用的空间修好后仍保持停用。 */
+  async function restore(id) {
+    const slot = slotOf(id);
+    if (closing || !['stopped', 'problem', 'failed'].includes(slot.state)) {
+      return { ok: false, code: 'SPACE_BUSY', text: '请先停用空间，等它停止后再恢复。' };
+    }
+    sealSlot(slot);
+    let result;
+    await enqueue(slot, async () => {
+      await halt(slot);
+      result = restoreState(registry.paths(id).data);
+      if (!result.ok) set(slot, 'problem', result.text);
+      else if (registry.get(id).enabled) launch(slot);
+      else set(slot, 'stopped');
+    });
+    return result ?? { ok: false, text: slot.reason };
+  }
+
   const groupsNow = () => modelGroups.list().map((group) => group.toJson());
 
   const onEvent = (event) => {
@@ -294,7 +312,7 @@ export function createSpaceManager({
   }
 
   return {
-    list, announce, start, stop, reload,
+    list, announce, start, stop, reload, restore,
     reasonOf: (id) => slotOf(id).reason,
 
     /** 启动所有没停用的。 */

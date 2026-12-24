@@ -3,7 +3,7 @@
  *
  * 身份、一次性凭据和操作记录由 http.js 统一处理（见 http-admin.js 的表）。
  */
-import { backupTime, restoreState } from '../state-guard.js';
+import { backupTime } from '../state-guard.js';
 import { reject } from './registry.js';
 
 const ITEM = /^\/api\/spaces\/([^/]+)(?:\/(start|stop|restore))?$/;
@@ -49,9 +49,8 @@ export function createSpaceRoutes({ registry, manager }) {
       manager.announce();
       if (switched) manager.reload(id);
     } else if (method === 'POST' && action === 'restore') {
-      const result = restoreState(registry.paths(id).data);
-      if (!result.ok) reject(409, 'SPACE_RESTORE', result.text);
-      if (!result.already) manager.start(id);
+      const result = await manager.restore(id);
+      if (!result.ok) reject(409, result.code ?? 'SPACE_RESTORE', result.text);
     } else if (method === 'POST' && action) {
       manager[action](id);
     } else reject(404, 'NOT_FOUND', '没有这个接口。');
