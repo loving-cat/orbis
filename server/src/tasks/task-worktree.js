@@ -766,7 +766,7 @@ export function createWorktreeManager({
     if (taskRuns) {
       await taskRuns.mutate(taskRun.id, {
         mutate: (cur) => {
-          if (!cur) return null;
+          if (!cur || cur.worktree?.status === 'merged') return null; // 排队时已经合入主仓，照实留着
           // ★ 没清干净就**不**标 cleaned：以前不管成没成都写 cleaned，
           //   启动扫描从此不再碰它 —— 目录和分支永远留在磁盘上。
           //   保持 active + 记下原因，下次启动的残留扫描（pruneOrphanWorktrees）会再试。
