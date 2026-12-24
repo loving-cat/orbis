@@ -44,9 +44,9 @@ export const LOCKED = Object.freeze({
  */
 const SEMVER = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 
-// 取自正式标签 v2.2.0 的 app/pubspec.yaml。正式发布后同步这条基线，
+// 取自正式标签 v2.2.1 的 app/pubspec.yaml。正式发布后同步这条基线，
 // 让浅克隆和无 Git 的打包副本也能校验，不能由待检查的 pubspec 自证。
-const PUBLISHED = Object.freeze({ core: '2.2.0', build: 39 });
+const PUBLISHED = Object.freeze({ core: '2.2.1', build: 40 });
 
 function readText(file) {
   try {
