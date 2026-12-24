@@ -22,6 +22,7 @@
 - 忙时新的独立请求按信封排队，不 steer 进正在跑的目标，不借身份。
 - **新建部门默认只建组**（`coordination/user-ask.js`）：要马上开工，得在 `routing.userAsk` 里照抄用户说的那件事，宿主在用户自己的消息里核对到才派活。没填就只建组，模型替用户写的目标不算数；填了用户没说过的话、或者填的就是「建个组」，退回重提，部门也不先建。主控活做到一半再建组（`create_department`）守同一条。
 - **不止一个去处**（`coordination/more-targets.js`）：只建组没有活，一句话里建几个都行，也不占接单的位置：组建好之后，这句话里的活照样接，另记一件（请求编号加 `_work`）；派给刚建好的组同样要有核对得到的 `userAsk`。活只派得出一件：同一句话、同一件事里再派给别的部门，工具照实说没派，不拿第一件的结果来答。
+- **交出去就由接手的人收尾**（`runner/runner-utils.js` 的 `handedOverTo`）：主控做到一半把整件事交给一个部门，它这一段再申请完成不算数，也不再催它接着做；接手的部门随后开工，做完再验收。
 - 残缺 managed 上下文明确拒绝，不降级到准入或 legacy；群聊明确拒绝（REQUEST_GROUP_UNSUPPORTED），不静默走旧路径。
 - 预算由宿主给（`ORBIS_TASK_MAX_RUNS`，默认不限额，按次计）；理解轮不计入任务额度。
 - 预算也能用 token 维度：`ORBIS_TASK_MAX_TOKENS`（部门 `maxTokens` 只收紧不放大）→ 根上按 `attempt.usage` 的 `inputTokens + outputTokens` 跨整棵树原子幂等累计；用尽进 `paused_budget`，扩额（`extraTokens`）后可继续。**超额不算坏数据**——跨过上限的那次执行只能结算后才知道。

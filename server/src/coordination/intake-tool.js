@@ -24,7 +24,7 @@ import { handleIntake, ACTION, INTAKE_OUTCOME } from './intake.js';
 import { makeSpecPreparer } from './department-spec.js';
 import { readManagedSubmission, SUBMISSION } from './task-context.js';
 import { admitFirstTask, admissionBudget } from './task-admission.js';
-import { afterGroupOnly, anotherInRequest, createDepartmentInTask, dispatchInTask } from './more-targets.js';
+import { admitInRequest, createDepartmentInTask, dispatchInTask } from './more-targets.js';
 import { groundNewGroup, groupOnlyReceipt, startsNewGroup, USER_ASK_HELP } from './user-ask.js';
 import { createRequestReceipts } from '../tasks/task-request-receipts.js';
 import { config } from '../config.js';
@@ -227,19 +227,15 @@ export function buildIntakeTools({
         }
 
         const grounded = groundNewGroup(params, { store, scope });
-        const next = grounded.ok ? afterGroupOnly({ store, scope, params: grounded.params, prepareSpec }) : grounded;
-        if (!next.ok) return { content: [{ type: 'text', text: next.text }], isError: true };
-        const out = await admitFirstTask({
-          store,
-          taskRuns: store.taskRuns,
-          receipts: receipts ?? requestReceipts(runner?.config?.dataDir ?? config.dataDir),
-          scope: next.scope,
-          proposal: next.params,
-          prepareSpec,
+        if (!grounded.ok) return { content: [{ type: 'text', text: grounded.text }], isError: true };
+        const { out, reply } = await admitInRequest({
+          store, scope, params: grounded.params, prepareSpec,
+          admit: (next) => admitFirstTask({
+            store, taskRuns: store.taskRuns, prepareSpec, ...next,
+            receipts: receipts ?? requestReceipts(runner?.config?.dataDir ?? config.dataDir),
+          }),
         });
-        const more = out.reused
-          ? await anotherInRequest({ store, first: store.taskRuns.load(out.taskRunId), params: next.params, prepareSpec }) : null;
-        if (more) return groupReply(more, { accepted: true, taskRunId: out.taskRunId });
+        if (reply) return groupReply(reply, out ? { accepted: true, taskRunId: out.taskRunId } : {});
         if (!out.ok) {
           return {
             content: [{ type: 'text', text: `接单未完成：${out.text ?? out.code}` }],

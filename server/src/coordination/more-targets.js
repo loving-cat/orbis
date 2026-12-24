@@ -17,6 +17,9 @@ const tagOf = (name) => createHash('sha256').update(name).digest('hex').slice(0,
 /** 这句话、这件事里刚建的组：操作编号都以同一段开头。 */
 const bornHere = (room, prefix) => room?.kind === 'group' && String(room.createdByOperation ?? '').startsWith(prefix);
 
+/** 整件事交出去之后跟主控说的话。 */
+const YOUR_PART_ENDS = '你这一段到这里就结束：告诉用户交给谁了，不用你申请完成。';
+
 /** 派给刚建好的组要有用户原话，不能替用户派活。返回 null = 可以派。 */
 function refuseInvented({ store, scope, room, userAsk }) {
   const asked = readUserAsk(userAsk, { store, scope });
@@ -56,20 +59,24 @@ export async function createDepartmentInTask({ store, submission, roomId, reques
   const { name } = prepared.spec;
   const hasWork = asked.params.routing.departmentOnly !== true;
   const operationId = newOperationId(submission.taskRunId, submission.revision, tagOf(name));
-  const built = store.listRooms().find((room) => room.createdByOperation === operationId);
   const { handoff } = store.taskRuns.load(submission.taskRunId) ?? {};
-  const given = handoff?.revision === submission.revision;
-  const toThis = given && (handoff.departmentSpec?.name === name || (built && handoff.departmentId === built.id));
-  if (given ? !toThis : !hasWork) return buildGroup({ store, spec: prepared.spec, hasWork, operationId });
-  // 先前只建了组、现在才说到活：交给那个组，不再建一个同名的
-  const action = built ? { type: ACTION.dispatchExisting, departmentId: built.id, leadBotId: built.leadBotId ?? null }
-    : { type: ACTION.createDepartment, request };
-  const out = await handleIntake({ action, submission, store, taskRuns: store.taskRuns, prepareSpec });
-  if (!out.ok) return { ok: false, text: `交接没完成：${out.text ?? out.code}` };
-  return {
-    ok: true, departmentId: out.departmentId, leadBotId: out.leadBotId, createOnly: false,
-    text: `已建部门「${nameOf(store, out.departmentId)}」(roomId=${out.departmentId})，这件事已经交给负责人 ${store.getBot(out.leadBotId)?.name ?? ''} 接着做。`,
-  };
+  const givenTo = handoff?.revision === submission.revision ? handoff.departmentSpec?.name ?? nameOf(store, handoff.departmentId) : null;
+  if (givenTo ? givenTo === name : hasWork) {
+    // 先前只建了组、现在才说到活：交给那个组，不再建一个同名的
+    const built = store.listRooms().find((room) => room.createdByOperation === operationId);
+    const action = built ? { type: ACTION.dispatchExisting, departmentId: built.id, leadBotId: built.leadBotId ?? null }
+      : { type: ACTION.createDepartment, request };
+    const out = await handleIntake({ action, submission, store, taskRuns: store.taskRuns, prepareSpec });
+    if (!out.ok) return { ok: false, text: `交接没完成：${out.text ?? out.code}` };
+    if (nameOf(store, out.departmentId) === name) {
+      return {
+        ok: true, departmentId: out.departmentId, leadBotId: out.leadBotId, createOnly: false,
+        text: `已建部门「${name}」(roomId=${out.departmentId})，这件事已经交给负责人 ${store.getBot(out.leadBotId)?.name ?? ''} 接着做。${YOUR_PART_ENDS}`,
+      };
+    }
+    // 同时在建的另一个组先接走了这件事：这个组照样建，活没有它的份
+  }
+  return buildGroup({ store, spec: prepared.spec, hasWork, operationId });
 }
 
 /** 活做到一半，主控把它派给一个部门。userAsk 只在派给刚建好的组时才看。 */
@@ -88,21 +95,36 @@ export async function dispatchInTask({ store, submission, room, roomId = null, u
   }
   return {
     ok: true, queueRef: out.queueRef,
-    text: `已把这件事记进「${room.name}」的待办（负责人 ${store.getBot(room.leadBotId)?.name ?? '?'}），由持续任务统一推进。`,
+    text: `已把这件事记进「${room.name}」的待办（负责人 ${store.getBot(room.leadBotId)?.name ?? '?'}），由持续任务统一推进。${YOUR_PART_ENDS}`,
   };
 }
 
 /**
- * 这句话先前只建了组：后面说的活照样接，另记一件（编号由请求编号推出来，重试找得回）。
+ * 接下这句话里的一次提交。一句话里可能提交好几次，也可能一次同时提交几件。
  *
  * @param {object} p
  * @param {object} p.store
  * @param {object} p.scope 这次用户请求
  * @param {object} p.params 这次的入参（已核对过用户原话）
  * @param {Function} p.prepareSpec
- * @returns {{ok:true, scope:object, params:object}|{ok:false, text:string}}
+ * @param {(p:{scope:object, proposal:object})=>Promise<object>} p.admit 准入，见 admitFirstTask
+ * @returns {Promise<{out?:object, reply?:object|null}>} 有 reply 就用它回话：out 说的是先前那一件
  */
-export function afterGroupOnly({ store, scope, params, prepareSpec }) {
+export async function admitInRequest({ store, scope, params, prepareSpec, admit }) {
+  const aim = () => afterGroupOnly({ store, scope, params, prepareSpec });
+  for (;;) {
+    const next = aim();
+    if (!next.ok) return { reply: next };
+    const out = await admit({ scope: next.scope, proposal: next.params });
+    if (!out.reused) return { out };
+    // 准入这会儿，同时提交的另一次先建好了组：组不算活，这次的重新接
+    if (next.scope === scope && aim().scope !== scope) continue;
+    return { out, reply: await anotherInRequest({ store, first: store.taskRuns.load(out.taskRunId), params: next.params, prepareSpec }) };
+  }
+}
+
+/** 这句话先前只建了组：后面说的活照样接，另记一件（编号由请求编号推出来，重试找得回）。 */
+function afterGroupOnly({ store, scope, params, prepareSpec }) {
   const found = store.taskRuns.findByRequest(scope.requesterId, scope.requestId);
   const first = found?.status === 'found' ? found.taskRun.admission : null;
   const routing = params?.routing ?? {};
@@ -129,7 +151,7 @@ export function afterGroupOnly({ store, scope, params, prepareSpec }) {
  * @param {Function} p.prepareSpec
  * @returns {Promise<null|{ok:boolean, text:string, departmentId?:string, leadBotId?:string}>} null = 说的是同一件，沿用
  */
-export async function anotherInRequest({ store, first, params, prepareSpec }) {
+async function anotherInRequest({ store, first, params, prepareSpec }) {
   const routing = params?.routing ?? {};
   const admission = first?.admission ?? {};
   if (startsNewGroup(routing)) {

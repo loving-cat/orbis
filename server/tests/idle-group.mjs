@@ -133,14 +133,39 @@ await test('★ 主控自己动手建组：一样只建不开工；想替用户�
   assert.deepEqual([run.state, run.owner.departmentId], ['completed', chiefRoom]);
 });
 
-await test('★ 用户说了要做什么：主控自己动手建组时，把这件事整件交过去', async () => {
+/** 等交到这个组名下的活做完、主控也总结完，返回每件是谁做的（只建组的那条没有人做过，不算）。 */
+async function doneBy(name) {
+  const mine = () => roots().filter((run) => run.owner.departmentId === groupOf(name).id && run.attempts.length);
+  await lab.until(() => mine().length && mine().every((run) => run.state === 'completed'), name + '做完');
+  await quiet(chiefRoom);
+  return mine().map((run) => run.attempts.map((one) => store.getBot(one.botId).name));
+}
+const chiefName = store.mainBot().name;
+
+await test('★ 用户说了要做什么：主控自己动手建组时，把这件事整件交过去，由组里的人做完', async () => {
+  const from = calls.length;
   setReply(byItself('建个周报组', [() => build('周报组', { userAsk: '把这周的周报写了' })]));
   await send('http', chiefRoom, '建个周报组，把这周的周报写了');
   await quiet(chiefRoom);
-  await quiet(groupOf('周报组').id);
-  const run = roots().find((one) => one.owner.departmentId === groupOf('周报组').id);
-  assert.equal(run?.state, 'completed');
+  assert.deepEqual(await doneBy('周报组'), [[chiefName, '周报组组长']]);
+  const claimed = calls.slice(from).find((call) => call.used.at(-1) === 'task_report' && call.used.includes('create_department'));
+  assert.match(resultOfTool(claimed, 'task_report'), /这件事已经交给「周报组」/);
 });
+
+const claim = { tool: 'task_report', args: { phase: 'apply_completion', done: ['已经安排好了'] } };
+for (const [how, steps] of [
+  ['交出去之后', (name) => [() => dispatchTo(name), () => claim]],
+  ['交出去之前', (name) => [() => claim, () => dispatchTo(name)]],
+  ['和交出去同时', (name) => [() => ({ tools: [claim, dispatchTo(name)] })]],
+]) {
+  await test(`★ 主控做到一半把活派给已有的部门，${how}申请完成：不算数，由那个部门做完`, async () => {
+    const name = how + '的部门';
+    lab.department(name);
+    setReply(byItself('月底盘点' + how, steps(name)));
+    await send('http', chiefRoom, '月底盘点' + how);
+    assert.deepEqual(await doneBy(name), [[chiefName, name + '组长']]);
+  });
+}
 
 /** 主控接单：派给已有的部门。 */
 const sendTo = (name, extra = {}) => ({ tool: 'accept_task', args: {
@@ -178,9 +203,7 @@ for (const [how, topic, run, then] of [
     await send('ws', chiefRoom, `建个${name}，把明天的稿子写了`);
     await quiet(chiefRoom);
     assert.equal(howMany(name), 1);
-    await quiet(groupOf(name).id);
-    const done = roots().filter((one) => one.owner.departmentId === groupOf(name).id && one.attempts.length);
-    assert.deepEqual(done.map((one) => one.state), ['completed']);
+    assert.deepEqual(await doneBy(name), [[...(run === byItself ? [chiefName] : []), name + '组长']]);
   });
 }
 
@@ -203,6 +226,36 @@ await test('★ 一句话里先建组、再派别的活：活不会被建组那�
   assert.ok(untouched('题库组'));
   assert.match(resultOfTool(calls.slice(from).find((call) => call.used.length === 3), 'accept_task'), /没有派给「翻译组」/);
   assert.deepEqual([one, two].map(({ roomId }) => roots().filter((run) => run.owner.departmentId === roomId).map((run) => run.state)), [['completed'], []]);
+});
+
+for (const [how, build1st] of [['建组在前', true], ['派活在前', false]]) {
+  await test(`★ 建组和派给别的组同时提交（${how}）：两样都办`, async () => {
+    const [born, other] = [how + '新组', how + '老组'];
+    const { roomId } = lab.department(other);
+    const both = () => (build1st ? [newGroup(born), sendTo(other)] : [sendTo(other), newGroup(born)]);
+    setReply(whileAccepting('建个' + born, [() => ({ tools: both() })]));
+    await send('http', chiefRoom, `建个${born}，让${other}把稿子校对了`);
+    await quiet(chiefRoom);
+    await quiet(roomId);
+    assert.ok(untouched(born));
+    assert.deepEqual(roots().filter((run) => run.owner.departmentId === roomId).map((run) => run.state), ['completed']);
+  });
+}
+
+await test('★ 自己动手时同时建两个组、都带着活：两个都建出来，只交得出一件，另一个照实说没派', async () => {
+  const from = calls.length;
+  const [one, two] = ['采购组', '仓储组'];
+  setReply(byItself('建采购和仓储', [() => ({ tools: [one, two].map((name) => build(name, { userAsk: '把月底盘点做了' })) })]));
+  await send('http', chiefRoom, '建采购和仓储两个组，把月底盘点做了');
+  await quiet(chiefRoom);
+  for (const name of [one, two]) assert.equal(Object.values(store.state.rooms).filter((room) => room.name === name).length, 1, name);
+  const answers = calls.slice(from).find((call) => call.used.length === 2 && call.used[0] === 'create_department').messages
+    .filter((m) => m.role === 'tool').slice(-2).map((m) => (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text ?? '').join('')));
+  assert.equal(answers.filter((text) => /已经交给负责人/.test(text)).length, 1, answers.join('\n'));
+  assert.equal(answers.filter((text) => /已建好，但它的活还没派/.test(text)).length, 1, answers.join('\n'));
+  const [taker, other] = untouched(one) && roots().some((run) => run.owner.departmentId === groupOf(two).id) ? [two, one] : [one, two];
+  assert.deepEqual(await doneBy(taker), [[chiefName, taker + '组长']]);
+  assert.ok(untouched(other));
 });
 
 for (const [how, names, reply] of [
