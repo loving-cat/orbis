@@ -165,6 +165,20 @@ await test('#2/#16 insideRealRoot：词法在根内、真实路径在根外 → 
   }
 });
 
+await test('链接断了也按它指的位置算：往里写会在外面新建文件（Linux 实测）', () => {
+  const root = makeWorkspaceRoot('ws-broken');
+  const later = path.join(outsideDir, 'later');
+  if (!trySymlink(later, path.join(root, 'broken'), 'junction')) return;
+  assert.equal(insideRealRoot(root, path.join(root, 'broken')).reason, 'symlink_outside');
+  assert.equal(insideRealRoot(root, path.join(root, 'broken', 'a.txt')).reason, 'symlink_outside');
+  // 指回自己里面的照样能用，绕圈的链接也不会卡住
+  assert.equal(trySymlink(path.join(root, 'soon'), path.join(root, 'fine'), 'junction'), true);
+  assert.equal(insideRealRoot(root, path.join(root, 'fine', 'a.txt')).ok, true);
+  trySymlink(path.join(root, 'two'), path.join(root, 'one'), 'junction');
+  trySymlink(path.join(root, 'one'), path.join(root, 'two'), 'junction');
+  assert.equal(insideRealRoot(root, path.join(root, 'one', 'a.txt')).ok, true);
+});
+
 await test('#2/#16 接线：tools.insideWorkspace 与 task-worktree 的落点都过真实路径校验', async () => {
   const tools = readSrc('tools.js');
   assert.match(tools, /insideRealRoot\(cfg\.workspace, full\)/, 'insideWorkspace 必须按真实路径再判一次');

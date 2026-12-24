@@ -115,26 +115,22 @@ export function repoTrustVerdict({ layout, roots = [] } = {}) {
  *   （`write` / `extract` 的落点）。目标不存在就判定"不可校验"而放行，
  *   等于给「先建软链接目录 → 再往里写」留了后门。
  *
+ * 断掉的链接也要跟过去：往里写的时候，Linux 会在它指的位置新建文件（实测）。
+ *
  * @param {string} target 绝对路径
- * @param {object} [deps] `{ realpathSync, existsSync }`（单测注入）
- * @returns {string} 尽量解析过的绝对路径（解析失败时退回 path.resolve）
+ * @returns {string} 尽量解析过的绝对路径
  */
-export function realpathish(target, deps = {}) {
-  const realpathSync = deps.realpathSync ?? fs.realpathSync.native ?? fs.realpathSync;
-  let current = path.resolve(String(target ?? ''));
-  const rest = [];
-  for (let i = 0; i < 64; i += 1) {
-    try {
-      const real = realpathSync(current);
-      return rest.length ? path.resolve(real, ...rest.reverse()) : path.resolve(real);
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      rest.push(path.basename(current));
-      current = parent;
-    }
-  }
-  return path.resolve(String(target ?? ''));
+export function realpathish(target) {
+  const follow = (file, depth) => {
+    try { return path.resolve(fs.realpathSync.native(file)); } catch { /* 还不存在，或者是断掉的链接 */ }
+    const parent = path.dirname(file);
+    if (parent === file || depth > 64) return file;
+    const here = path.join(follow(parent, depth + 1), path.basename(file));
+    let aim;
+    try { aim = fs.readlinkSync(here); } catch { return here; }
+    return follow(path.resolve(path.dirname(here), aim), depth + 1);
+  };
+  return follow(path.resolve(String(target ?? '')), 0);
 }
 
 /**
@@ -150,17 +146,15 @@ export function realpathish(target, deps = {}) {
  *
  * @param {string} root 授权根（工作目录）
  * @param {string} candidate 待校验路径（可为尚未创建的文件）
- * @param {object} [deps] `{ realpathSync, platform }`
  * @returns {{ ok:boolean, path:string, reason:string }}
  */
-export function insideRealRoot(root, candidate, deps = {}) {
-  const platform = deps.platform ?? process.platform;
-  const norm = (p) => (platform === 'win32' ? String(p).toLowerCase() : String(p));
+export function insideRealRoot(root, candidate) {
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
   const rawRoot = path.resolve(String(root ?? ''));
   const rawTarget = path.resolve(String(candidate ?? ''));
   if (!insideRoot(rawRoot, rawTarget)) return { ok: false, path: rawTarget, reason: 'lexical_outside' };
-  const realRoot = realpathish(rawRoot, deps);
-  const realTarget = realpathish(rawTarget, deps);
+  const realRoot = realpathish(rawRoot);
+  const realTarget = realpathish(rawTarget);
   if (!insideRoot(norm(realRoot), norm(realTarget))) {
     return { ok: false, path: realTarget, reason: 'symlink_outside' };
   }
