@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-p0-'));
@@ -153,6 +154,17 @@ await test('② 值本身像凭据时也遮（不靠键名）', () => {
 await test('② 与已存 env 同名但值像凭据的也要遮', () => {
   const s = mcpApprovalSummary({ FOO: 'ghp_' + 'a'.repeat(20) }, { secretKeys: ['FOO'] });
   assert.match(s, /FOO=\[已隐藏\]/);
+});
+
+await test('② 连接名带 - 时，它已存的键名照样遮', () => {
+  cleared();
+  store.useSecretsKey(randomBytes(32));
+  const added = store.addMcpServer({ name: 'team-db', type: 'stdio', command: 'node', args: ['db.js'], env: { LOGIN: 'harbor' } });
+  assert.ok(!added.error, '建 MCP 应成功：' + (added.error ?? ''));
+  callTool(install(), 'mcp__team_db__query', { LOGIN: 'harbor-seal', table: 'orders' });
+  const card = JSON.stringify(store.listApprovals({ status: 'pending' }));
+  assert.match(card, /LOGIN=\[已隐藏\], table=orders/);
+  assert.doesNotMatch(card, /harbor-seal/);
 });
 
 await test('② Bearer / Basic / 长随机串被遮', () => {

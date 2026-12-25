@@ -1,5 +1,6 @@
 /** 外部工具分类与会话授权快照；配置或分配变化后旧会话停止调用。 */
 import { createHash } from 'node:crypto';
+import { mcpNamespace } from '@earendil-works/pi-mcp';
 
 import { windowsSandboxMessage } from './sandbox-win.js';
 
@@ -19,6 +20,10 @@ export function mcpAccessSignature(bot, library = []) {
  * 把 `mcp__<server>__<tool>` 拆成 { server, tool }；资源类工具返回 null
  * （它们不属于任何具体 server 的 tools/list）。
  */
+/** 这个工具所属的连接存了哪些凭据，只有键名。名字只差 `-` 和 `_` 的连接，工具名开头一样，分不清就都算。 */
+export const mcpCredentialKeys = (tool, library = []) => library
+  .filter((s) => String(tool).startsWith(mcpNamespace(s.name) + '__')).flatMap((s) => s.credentialKeys ?? []);
+
 /** 沙箱不可用时给用户的话。 */
 export function sandboxUnavailableMessage(reason, detail = '') {
   if (reason === 'unsupported_platform') {

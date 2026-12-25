@@ -20,7 +20,7 @@ import { bus as defaultBus } from './bus.js';
 import { loadHooks, applyHooks } from './hooks.js';
 import { readonlyBlockReason, opaqueScriptBlockReason, MUTATING_TOOLS, isSecurityConfigCall, isJarvisApprovalCall, CHIEF_ONLY_TOOLS, needsSecondFactor } from './role-tools.js';
 import { buildConfirmation, checkConfirmation, confirmChannelNotice, digestOf } from './confirm.js';
-import { isExternalMcpTool, mcpAccessSignature } from './mcp-access.js';
+import { isExternalMcpTool, mcpAccessSignature, mcpCredentialKeys } from './mcp-access.js';
 import { summarizeToolCall } from './tool-approval-summary.js';
 export { summarizeToolCall };
 
@@ -182,22 +182,6 @@ function botHasMcp(bot, st = defaultStore) {
     return st.mcpServersFor(bot.id).length > 0;
   } catch {
     return false;
-  }
-}
-
-function mcpServerSecretKeys(tool, st = defaultStore) {
-  try {
-    const parts = /^mcp__([A-Za-z0-9_-]{1,80})__/.exec(String(tool ?? ''));
-    if (!parts) return [];
-    const name = parts[1].toLowerCase();
-    const record = st.state.mcpServers?.find(
-      (s) => String(s?.name ?? '').toLowerCase() === name,
-    );
-    return Array.isArray(record?.credentialKeys)
-      ? record.credentialKeys.filter((k) => typeof k === 'string')
-      : [];
-  } catch {
-    return [];
   }
 }
 
@@ -623,7 +607,7 @@ export function createPolicyExtension({
           // MCP：把那个 server 已存的 env/header 键名交给摘要器，
           // 这样"模型把凭据当普通参数传"的情况也能遮住（光看键名判断不出来）。
           const mcpOpts = isExternalMcpTool(tool)
-            ? { secretKeys: mcpServerSecretKeys(tool, store) }
+            ? { secretKeys: mcpCredentialKeys(tool, store.mcpLibrary()) }
             : null;
           const summary = extension?.summary(event?.input) ?? summarizeToolCall(tool, event?.input, mcpOpts);
           const approval = store.createApproval({
