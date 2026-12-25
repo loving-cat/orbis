@@ -11,7 +11,8 @@ export function summarizeToolCall(tool, input = {}, mcpOpts = null) {
     //   原来这里只回一句"调用外部工具 mcp__x__y"，用户等于盲批；
     //   直接把 input 贴上去又会让模型传进来的 key/token 落进审批记录。
     //   见 mcp-approval-summary.js：结构保留、值按凭据特征打码。
-    const detail = mcpApprovalSummary(input, mcpOpts ?? {});
+    //   发帖一类接口的正文常套在五六层里，所以往里多写几层。
+    const detail = mcpApprovalSummary(input, { ...mcpOpts, depth: 8 });
     return `${externalApprovalSummary(tool)}｜${detail}`;
   }
   const pick = (k) => (typeof input?.[k] === 'string' ? input[k] : '');

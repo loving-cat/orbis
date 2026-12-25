@@ -174,6 +174,57 @@ await test('② Bearer / Basic / 长随机串被遮', () => {
   assert.match(b, /x=\[已隐藏\]/);
 });
 
+await test('② 套在里面的内容也写出来，凭据照样遮', () => {
+  const input = {
+    title: '帖子', body: { text: '正文', to: ['全体', { group: '运营' }], auth: { user: 'me' }, api_key: 'XXXX', LOGIN: 'harbor-seal' }, tags: [], meta: {},
+  };
+  const shown = 'title=帖子, body={text=正文, to=[全体, {group=运营}], auth=[已隐藏], api_key=[已隐藏], LOGIN=[已隐藏]}, tags=[], meta={}';
+  assert.equal(summarizeToolCall('mcp__x__publish', input, { secretKeys: ['LOGIN'] }), '调用外部工具 mcp__x__publish｜' + shown);
+});
+
+await test('② 写不下时短的写全、长的平分，公开和立即发送不会被长正文挤掉', () => {
+  const show = (input) => summarizeToolCall('mcp__x__publish', input).split('｜')[1];
+  const images = Array.from({ length: 9 }, (_, i) => `https://img.example.com/2026/12/25/poster-${i}.png`);
+  const post = { content: { parts: Array.from({ length: 4 }, () => '正文'.repeat(80)) }, images, tags: ['新品'], visibility: 'public', send_now: true };
+  for (const text of [show(post), show({ post })]) {
+    assert.match(text, /content=\{parts=\[正文.*images=\[https:.*…\(还有 \d 项\)\], tags=\[新品\], visibility=public, send_now=true/);
+    assert.ok(text.length > 360 && text.length <= 400, String(text.length));
+  }
+  const long = show({ title: '新品', body: '字'.repeat(2000), public: true });
+  assert.match(long, /^title=新品, body=字{300,}…, public=true$/, '只有一段长的，地方都给它');
+  assert.equal(long.length, 400);
+  assert.equal(show({ to: ['甲', '乙'], body: '你好\n\n  在吗', at: 1 }), 'to=[甲, 乙], body=你好 在吗, at=1', '换行不占地方');
+  const article = { title: '新品', author: '运营', digest: '摘要', content: '正文'.repeat(300), content_source_url: 'https://example.com/a', thumb_media_id: 'm1', need_open_comment: 1, only_fans_can_comment: 0 };
+  for (const text of [show({ articles: [article, article, article], send_now: true, visibility: 'public' }), show({ body: { articles: [article, article, article], send_now: true, visibility: 'public' } })]) {
+    assert.match(text, /title=新品.*, send_now=true, visibility=public/, '每一项的字段很多，后面的也写得下');
+    assert.ok(text.length <= 400, String(text.length));
+  }
+});
+
+await test('② 名字和值分开写、写在一段文字里的凭据也遮', () => {
+  const show = (input) => summarizeToolCall('mcp__x__run', input, { secretKeys: ['LOGIN'] }).split('｜')[1];
+  const env = [{ name: 'DB_PASSWORD', value: 'hunter-2' }, { key: 'LOGIN', value: 'hunter-2' }, { name: '主库', key: 'API_KEY', value: 'hunter-2' }, { name: 'REGION', value: 'eu' }];
+  assert.equal(show({ env }), 'env=[{name=DB_PASSWORD, value=[已隐藏]}, {key=[已隐藏], value=[已隐藏]}, {name=主库, key=API_KEY, value=[已隐藏]}, {name=REGION, value=eu}]');
+  assert.equal(show({ args: ['--user', 'me', '--password', 'hunter-2', '-v'], env: ['API_KEY=hunter-2', 'REGION=eu'] }), 'args=[--user, me, --password, [已隐藏], -v], env=[API_KEY=[已隐藏], REGION=eu]');
+  assert.equal(show({ url: 'https://example.com/a?page=2&access_token=hunter-2&lang=zh', cmd: 'LOGIN="hunter-2" run --token=hunter-2 --fast' }), 'url=https://example.com/a?page=2&access_token=[已隐藏]&lang=zh, cmd=LOGIN=[已隐藏] run --token=[已隐藏] --fast');
+  assert.equal(show({ text: '先设置API_KEY=hunter-2，然后把名单发出去', args: ['--token=hunter-2', '--delete-all', '--password', '--force'] }),
+    'text=先设置API_KEY=[已隐藏]，然后把名单发出去, args=[--token=[已隐藏], --delete-all, --password, --force]', '只遮值，后面的话和参数照样看得到');
+  const long = 'x'.repeat(200_000);
+  const started = performance.now();
+  show({ a: `${long} ${long}`, b: `数据 ${long}` });
+  assert.ok(performance.now() - started < 1500, '很长的一串字不会卡住');
+});
+
+await test('② 套得太深、列得太长时只说有多少，总长照样有上限', () => {
+  const deep = (n) => (n ? { a: deep(n - 1) } : { a: 1 });
+  const lists = (n) => (n ? [lists(n - 1)] : [1, 2]);
+  const show = (input) => summarizeToolCall('mcp__x__run', input).split('｜')[1];
+  assert.match(show(deep(5000)), /^(a=\{){9}…\}{9}$/);
+  assert.match(show({ a: lists(8) }), /^a=\[{8}\[2 项\]\]{8}$/);
+  assert.match(show({ rows: Array.from({ length: 25 }, () => 7) }), /^rows=\[7(, 7){19}, …\(还有 5 项\)\]$/);
+  assert.equal(show({ list: Array.from({ length: 20 }, () => '字'.repeat(5000)) }).length, 400);
+});
+
 await test('② 普通参数原样保留（用户要看到它要干什么）', () => {
   const s = mcpApprovalSummary({ command: 'gdb -p 123', timeout: 30 });
   assert.match(s, /gdb -p 123/);

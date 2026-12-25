@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/widgets/approval_card.dart';
 
 void main() {
-  Msg card({String? decision}) => Msg(
+  Msg card({String? decision, String summary = 'rm -rf build'}) => Msg(
     id: 'm1',
     roomId: 'r1',
     authorType: 'bot',
@@ -17,7 +18,7 @@ void main() {
     meta: {
       'approvalId': 'ap_1',
       'tool': 'bash',
-      'summary': 'rm -rf build',
+      'summary': summary,
       if (decision != null) 'decision': decision,
     },
   );
@@ -38,6 +39,22 @@ void main() {
     // 点过之后按钮禁用（不重复发）
     final btn = tester.widget<FilledButton>(find.byType(FilledButton));
     expect(btn.onPressed, isNull);
+  });
+
+  testWidgets('手机上批之前看得到全部内容，处理完只留几行', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 780));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final long = '正文' * 200;
+    bool cut() => tester.renderObject<RenderParagraph>(find.text(long)).didExceedMaxLines;
+    await tester.pumpWidget(host(card(summary: long), (_) {}));
+    expect(cut(), isFalse);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pump();
+    expect(cut(), isFalse, reason: '系统字号调大也看得全');
+    await tester.pumpWidget(host(card(summary: long, decision: 'approved'), (_) {}));
+    expect(cut(), isTrue);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('拒绝：回调 false', (tester) async {

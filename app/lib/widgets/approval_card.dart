@@ -106,7 +106,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
               const SizedBox(height: 8),
               Text(
                 summary,
-                maxLines: 4,
+                // 批之前要看得全，处理完只留几行
+                maxLines: decided ? 4 : 20,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: PB.monoFamily,
