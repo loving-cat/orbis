@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { DefaultResourceLoader } from '@earendil-works/pi-coding-agent';
 
 import { addModel, addSpace, client, dataDir, modelCalls, modelUrl, root, serve, textOf, until } from './fixtures/space-lab.mjs';
 
@@ -18,7 +19,7 @@ const me = client(server);
 const model = await addModel(me);
 await me.call('PATCH', '/api/bots/chief', { model: model.slug });
 const [off, on] = await Promise.all([addSpace(me, '关着', model.slug), addSpace(me, '开着', model.slug, { commands: true })]);
-const home = { at: '' };
+const home = { at: '', dir: root };
 const workspace = (space) => path.join(space.dir, 'workspace');
 
 const act = ({ at }, calls) => me.act(at, 'dm_chief', calls);
@@ -148,11 +149,16 @@ function plantSettings(dir) {
   return () => fs.existsSync(mark);
 }
 
-test('工作目录里的 pi 设置和同名程序不会被运行', async () => {
-  for (const [space, runs] of [[off, false], [on, true]]) {
+test('工作目录里的 pi 设置和同名程序不会被运行，个人空间也一样', async () => {
+  const trap = path.join(root, 'trap');
+  fs.mkdirSync(trap);
+  const sprung = plantSettings(trap);
+  await new DefaultResourceLoader({ cwd: trap, agentDir: path.join(root, 'trap-pi') }).reload().catch(() => {});
+  assert.equal(sprung(), true, '信任这个目录时，这份设置真的会运行程序');
+  for (const space of [home, off, on]) {
     const ran = plantSettings(workspace(space));
     await me.talk(space.at, await dmOf(space, await hire(space, '新来的')), '在吗');
-    assert.equal(ran(), runs, runs ? '这份设置真的会运行程序' : '');
+    assert.equal(ran(), false, workspace(space));
     fs.rmSync(path.join(workspace(space), '.pi'), { recursive: true });
   }
 
@@ -227,7 +233,7 @@ test('复盘另开的会话也不认工作目录里的 pi 设置，会话自己�
   const ran = plantSettings(here);
   Object.assign(process.env, { ORBIS_HOME: path.join(here, 'data'), ORBIS_WORKSPACE: here, PI_CODING_AGENT_DIR: agentDir, ORBIS_PROBE: '0', ORBIS_LESSON_SIGNAL_GATE: '0' });
   const { enterSpace } = await import('../src/spaces/context.js');
-  enterSpace({ commands: false, groups: [{ id: 'mg', name: '测试', baseUrl: modelUrl, api: 'openai-completions', apiKey: 'fixture', models: ['fixture'] }] });
+  enterSpace({ commands: true, groups: [{ id: 'mg', name: '测试', baseUrl: modelUrl, api: 'openai-completions', apiKey: 'fixture', models: ['fixture'] }] });
   const { store } = await import('../src/store.js');
   const { PiRunner } = await import('../src/pi-runner.js');
   const runner = new PiRunner({ inheritHostProviders: false });

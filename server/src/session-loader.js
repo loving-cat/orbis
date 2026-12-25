@@ -17,7 +17,6 @@ import { sanitizeContextMessages } from './raw-tool-call.js';
 import { createMcpExtension } from './mcp-hook.js';
 import { isInside } from './data-migration.js';
 import { createContextHygieneExtension } from './context-hygiene.js';
-import { commandsOff } from './spaces/context.js';
 import { createScopeExtension } from './spaces/tool-scope.js';
 import { createOpeningExtension } from './opening-turn.js';
 
@@ -84,12 +83,10 @@ export function contextFilesWithin(agentsFiles, roots) {
 }
 
 /**
- * 空间没打开「允许运行命令」时，不认工作目录里的 `.pi`。它的 settings.json 能让 pi 一建会话就运行指定的程序（实测），
- * 扩展更是直接加载代码，而这个目录 Bot 写得进去。其他情况返回空，pi 照旧自己读。
+ * 不认工作目录里的 `.pi`。它的 settings.json 能让 pi 一建会话就运行指定的程序，扩展更是直接加载代码，
+ * 而这个目录 Bot 写得进去，也可能是从别处拿来的仓库。用户自己的 pi 目录和 AGENTS.md 照读。
  */
-export function sessionSettings(cwd, agentDir) {
-  return commandsOff() ? SettingsManager.create(cwd, agentDir, { projectTrusted: false }) : undefined;
-}
+export const sessionSettings = (cwd, agentDir) => SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 
 /**
  * 资源加载器的全套默认参数。
@@ -116,11 +113,10 @@ export function buildLoaderDefaults({
   cwd, agentDir, roomId, botId, bot, runner, execMode, sandboxedShell,
   isolatedLane, isDeptLead, effectivePolicy, config, store, bus, laneKey, extensionTools = null, appendSystemPrompt,
 }) {
-  const settingsManager = sessionSettings(cwd, agentDir);
   return {
     cwd,
     agentDir,
-    ...(settingsManager && { settingsManager }),
+    settingsManager: sessionSettings(cwd, agentDir),
     // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
     extensionFactories: [
       MODEL_IDENTITY_EXTENSION,
