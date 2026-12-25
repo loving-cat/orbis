@@ -7,6 +7,7 @@ import '../models.dart';
 import '../scope.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
+import '../widgets/bot_add_button.dart';
 import '../widgets/bot_delete_confirm.dart';
 import '../widgets/model_picker_field.dart';
 import '../widgets/thinking_slider.dart';
@@ -32,11 +33,7 @@ class BotsScreen extends StatelessWidget {
           toolbarHeight: 58,
           title: Text(L10n.s(context).t('bots.title')),
           actions: [
-            IconButton(
-              tooltip: L10n.s(context).t('bots.newBot'),
-              onPressed: () => _createBot(context),
-              icon: const Icon(LucideIcons.plus, size: 20),
-            ),
+            const BotAddButton(),
             const SizedBox(width: 8),
           ],
         ),
@@ -63,67 +60,6 @@ class BotsScreen extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-
-  Future<void> _createBot(BuildContext context) async {
-    final nameController = TextEditingController();
-    final personaController = TextEditingController();
-    final emojiController = TextEditingController(text: '🤖');
-    final state = AppScope.read(context);
-
-    final created = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(L10n.s(ctx).t('bots.newBot')),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: emojiController,
-                decoration: InputDecoration(
-                  labelText: L10n.s(ctx).t('bots.emojiLabel'),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: nameController,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: L10n.s(ctx).t('bots.nameLabel'),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: personaController,
-                maxLines: 4,
-                decoration: InputDecoration(
-                  labelText: L10n.s(ctx).t('bots.personaLabel'),
-                  alignLabelWithHint: true,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(L10n.s(ctx).t('common.cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(L10n.s(ctx).t('bots.create')),
-          ),
-        ],
-      ),
-    );
-
-    if (created != true || nameController.text.trim().isEmpty) return;
-    await state.createBot(
-      name: nameController.text.trim(),
-      persona: personaController.text.trim(),
-      emoji: emojiController.text.trim(),
     );
   }
 }

@@ -408,7 +408,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（296 个文件）
+### 客户端 `app/lib`（297 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -583,6 +583,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/avatar_solid.dart` | 连续侧壁的数据：顶点色连接表面，同向实体覆盖消除内部共享边的抗锯齿接缝 |
 | `app/lib/widgets/avatar.dart` | 兼容头像入口，使用统一角色绘制并保留可访问名称 |
 | `app/lib/widgets/blob_avatar.dart` | 角色头像宿主，协调交互、动画及独立绘制模块 |
+| `app/lib/widgets/bot_add_button.dart` | 成员页右上角的「+」：新建一个 Bot |
 | `app/lib/widgets/bot_appearance_controls.dart` | 形象与颜色的即时选择入口 |
 | `app/lib/widgets/bot_appearance_feedback.dart` | 外观选择的保存进度、结果和重试入口 |
 | `app/lib/widgets/bot_appearance_section.dart` | 将外观选择绑定到当前服务和 Bot 的共享保存队列 |
