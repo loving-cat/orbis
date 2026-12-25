@@ -8,7 +8,7 @@ const _kSpace = 'current_space';
 extension SpaceConnection on AppState {
   String get currentSpaceId => _spaceId ?? personalSpaceId;
 
-  /// 新空间里没有网站登录和鼠标键盘，也不再走一遍首次授权页。
+  /// 全机只有一份的东西归个人空间：网站登录、鼠标键盘、首次授权页，新空间里都不出现。
   bool get inNewSpace => _spaceId != null;
 
   /// 正在切过去的那个空间，还没确认它能用。

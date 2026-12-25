@@ -6,6 +6,8 @@ const areaDesktop = StringArea(
   zh: {
     'desk.title': '本机权限',
     'desk.subtitle': '允许本机批准或信任合成输入会放宽限制。每次更改都会记入审计。',
+    'desk.space.subtitle': '允许本机批准会放宽限制。每次更改都会记入审计。',
+    'desk.space.allowLocalHint': '关闭后，要你批准的事只能在手机上批准。允许本机批准时，可执行命令的 Bot 也有可能自行批准操作。',
     'desk.allowLocal': '允许在这台电脑上批准',
     'desk.allowLocalHint': '关闭后，操作鼠标、执行命令和推送代码只能在手机上批准。允许本机批准时，可执行命令的 Bot 也有可能自行批准操作。',
     'desk.trustPhantom': '信任合成输入',
@@ -22,6 +24,9 @@ const areaDesktop = StringArea(
   en: {
     'desk.title': 'Desktop access',
     'desk.subtitle': 'Local approvals and trusted synthetic input relax restrictions. Each change is audited.',
+    'desk.space.subtitle': 'Local approvals relax restrictions. Each change is audited.',
+    'desk.space.allowLocalHint':
+        'Turn off to require phone approval for anything that needs it. When enabled, a bot with command access could approve its own actions.',
     'desk.allowLocal': 'Allow approving on this computer',
     'desk.allowLocalHint': 'Turn off to require phone approval for mouse control, commands and pushes. When enabled, a bot with command access could approve its own actions.',
     'desk.trustPhantom': 'Trust synthetic input',

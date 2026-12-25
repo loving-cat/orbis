@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
@@ -61,10 +62,12 @@ class _PrivacySectionState extends State<_PrivacyControls> {
   @override
   Widget build(BuildContext context) {
     final s = L10n.s(context);
-    final settings = AppScope.of(context).desktopSettings;
+    final state = AppScope.of(context), settings = state.desktopSettings;
     final supported = settings['privacyMasking'] is bool;
     final masking = settings['privacyMasking'] == true;
     final login = settings['privateLoginAvailable'] == true;
+    // 登录态在全机共用的浏览器里，新空间不做网站登录
+    final signIn = !state.inNewSpace;
     final enabled = supported && !_loading && !_saving;
     return SettingsPanel(
       child: Column(
@@ -95,8 +98,7 @@ class _PrivacySectionState extends State<_PrivacyControls> {
                 : null,
           ),
           const Divider(),
-          PrivateLoginEntry(enabled: enabled),
-          const Divider(),
+          if (signIn) ...[PrivateLoginEntry(enabled: enabled), const Divider()],
           if (_saving || _loading) const LinearProgressIndicator(minHeight: 2),
           if (!_loading && (!supported || _failed))
             Padding(
@@ -116,7 +118,7 @@ class _PrivacySectionState extends State<_PrivacyControls> {
               ),
             ),
           const SizedBox(height: 28),
-          PrivacyDemo(loginAvailable: login),
+          PrivacyDemo(loginAvailable: login && signIn),
           const SizedBox(height: 14),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -132,7 +134,7 @@ class _PrivacySectionState extends State<_PrivacyControls> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  s.t('privacy.notice'),
+                  s.t(signIn ? 'privacy.notice' : 'privacy.space.notice'),
                   style: SettingsStyle.text(
                     12.5,
                     color: SettingsStyle.secondary,

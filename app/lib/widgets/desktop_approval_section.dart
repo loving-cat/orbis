@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../scope.dart';
 import '../theme.dart';
@@ -64,6 +65,8 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
     final awayMs = (settings['awayAfterMs'] as num?)?.toInt() ?? 0;
     final displayMs = awayMs > 0 ? awayMs : defaultAwayMs;
     final synthetic = state.desktopEnvironment?['syntheticSource'] == true;
+    // 鼠标键盘全机只有一份，归个人空间管
+    final shared = !state.inNewSpace;
 
     return SettingsPanel(
       child: Column(
@@ -73,7 +76,7 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
             icon: LucideIcons.shieldAlert,
             color: PB.warn,
             title: s.t('desk.title'),
-            subtitle: s.t('desk.subtitle'),
+            subtitle: s.t(shared ? 'desk.subtitle' : 'desk.space.subtitle'),
           ),
           const SizedBox(height: 14),
           const Divider(),
@@ -81,44 +84,46 @@ class _DesktopApprovalSectionState extends State<DesktopApprovalSection> {
             value: allowLocal,
             onChanged: _busy ? null : (v) => _patch({'allowLocalApproval': v}),
             title: s.t('desk.allowLocal'),
-            subtitle: s.t('desk.allowLocalHint'),
+            subtitle: s.t(shared ? 'desk.allowLocalHint' : 'desk.space.allowLocalHint'),
           ),
           const Divider(),
-          SettingsToggleRow(
-            value: trustPhantom,
-            onChanged: _busy ? null : (v) => _patch({'trustPhantomInput': v}),
-            title: s.t('desk.trustPhantom'),
-            subtitle: s.t('desk.trustPhantomHint'),
-          ),
-          const Divider(),
-          SettingsToggleRow(
-            value: awayMs > 0,
-            onChanged: _busy
-                ? null
-                : (v) => _patch({'awayAfterMs': v ? defaultAwayMs : 0}),
-            title: s.t('desk.awayAfter'),
-            subtitle: displayMs % 60000 == 0
-                ? s.tf('desk.awayAfterHint', {'minutes': displayMs ~/ 60000})
-                : s.tf('desk.awaySecondsHint', {'seconds': (displayMs / 1000).ceil()}),
-          ),
-          const Divider(),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Icon(
-                synthetic ? LucideIcons.activity : LucideIcons.checkCircle2,
-                size: 13,
-                color: synthetic ? PB.warn : PB.success,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '${s.t('desk.diagnose')}：${synthetic ? s.t('desk.synthetic') : s.t('desk.clean')}',
-                  style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
+          if (shared) ...[
+            SettingsToggleRow(
+              value: trustPhantom,
+              onChanged: _busy ? null : (v) => _patch({'trustPhantomInput': v}),
+              title: s.t('desk.trustPhantom'),
+              subtitle: s.t('desk.trustPhantomHint'),
+            ),
+            const Divider(),
+            SettingsToggleRow(
+              value: awayMs > 0,
+              onChanged: _busy
+                  ? null
+                  : (v) => _patch({'awayAfterMs': v ? defaultAwayMs : 0}),
+              title: s.t('desk.awayAfter'),
+              subtitle: displayMs % 60000 == 0
+                  ? s.tf('desk.awayAfterHint', {'minutes': displayMs ~/ 60000})
+                  : s.tf('desk.awaySecondsHint', {'seconds': (displayMs / 1000).ceil()}),
+            ),
+            const Divider(),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Icon(
+                  synthetic ? LucideIcons.activity : LucideIcons.checkCircle2,
+                  size: 13,
+                  color: synthetic ? PB.warn : PB.success,
                 ),
-              ),
-            ],
-          ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '${s.t('desk.diagnose')}：${synthetic ? s.t('desk.synthetic') : s.t('desk.clean')}',
+                    style: TextStyle(fontSize: PB.fsSm, color: PB.textTertiary),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
