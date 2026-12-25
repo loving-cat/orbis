@@ -1,6 +1,6 @@
 {
   "name": "orbis-agent",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "private": false,
   "type": "module",
   "description": "Orbis: Multi-Agent Foundation & Jarvis Runtime",
