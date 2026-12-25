@@ -14,7 +14,8 @@ import 'support/space_host.dart';
 void main() {
   late SpaceHost server;
   late SpaceApp state;
-  setUp(() => server = SpaceHost());
+  late int managed;
+  setUp(() => (server = SpaceHost(), managed = 0));
 
   Future<void> show(WidgetTester tester, Future<void> Function() body, {String? space, AppLanguage language = AppLanguage.zh}) => server.online(() async {
     state = await SpaceApp.open(server, space: space);
@@ -24,7 +25,7 @@ void main() {
       state: state,
       child: L10n(
         controller: locale,
-        child: MaterialApp(home: Scaffold(body: Row(children: [const Flexible(child: SpaceSwitcher()), const Text('旁边')]))),
+        child: MaterialApp(home: Scaffold(body: Row(children: [Flexible(child: SpaceSwitcher(onManage: () => managed++)), const Text('旁边')]))),
       ),
     ));
     await tester.pumpAndSettle();
@@ -80,16 +81,61 @@ void main() {
     });
   });
 
-  testWidgets('停着的点了说清楚，不去切；切不过去时留在原处并说原因', (tester) async {
-    server.spaces = [row('personal', '个人'), row(ops, '运营'), row(dev, '开发', state: 'stopped')];
+  testWidgets('手机上点停着的留在原处说原因，也没有管理入口', (tester) async {
+    server
+      ..canManage = false
+      ..spaces = [row('personal', '个人'), row(ops, '运营'), row(dev, '开发', state: 'stopped')];
     await show(tester, () async {
-      server.requests.clear();
+      server.refuse('/s/$dev/api/state', 503, 'SPACE_STOPPED');
+      await open(tester);
+      expect(find.text('管理空间'), findsNothing);
+      await tester.tap(find.text('开发'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect((find.text('这个空间已停用').evaluate().length, state.currentSpaceId, managed), (1, 'personal', 0));
+    });
+  });
+
+  testWidgets('电脑上点停着的直接去修它的地方；正在启动的等一下就好，不用去', (tester) async {
+    server.spaces = [row('personal', '个人'), row(ops, '运营', state: 'starting'), row(dev, '开发', state: 'failed')];
+    server.refuse('/s/$ops/api/state', 503, 'SPACE_STARTING');
+    await show(tester, () async {
+      await open(tester);
+      await tester.tap(find.text('运营'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect((find.text('这个空间正在启动，请稍后再试').evaluate().length, managed), (1, 0));
       await open(tester);
       await tester.tap(find.text('开发'));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('这个空间已停用'), findsOneWidget);
-      expect(server.sent, isEmpty);
+      expect(managed, 1);
+      await open(tester);
+      await tester.tap(find.text('管理空间'));
+      expect(managed, 2);
+    });
+  });
 
+  testWidgets('登记表坏了，清单里只剩个人空间，也看得到出了什么事', (tester) async {
+    server
+      ..canManage = false
+      ..spaces = [row('personal', '个人')]
+      ..problem = {'code': 'damaged', 'text': '登记表损坏', 'canRestore': true};
+    await show(tester, () async {
+      await open(tester);
+      await tester.tap(find.text('空间登记表用不了，新空间都停着'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('个人空间不受影响'), findsOneWidget);
+      // 电脑上恢复好了，这句说明跟着消失
+      server
+        ..problem = null
+        ..spaces = [row('personal', '个人'), row(ops, '运营')];
+      state.applyServerEvent({'t': 'spaces.changed', 'spaces': server.spaces});
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect((state.spaces.problem, state.spaces.hasMore), (null, true));
+    });
+  });
+
+  testWidgets('切不过去时留在原处并说原因', (tester) async {
+    await show(tester, () async {
       server.refuse('/s/$ops/api/state', 503, 'SPACE_FAILED');
       await open(tester);
       await tester.tap(find.text('运营'));

@@ -18,7 +18,10 @@ import 'toast.dart';
 
 /// 一个新空间都没建过时和以前一样，只写用户自己的名字。
 class SpaceSwitcher extends StatefulWidget {
-  const SpaceSwitcher({super.key});
+  const SpaceSwitcher({super.key, required this.onManage});
+
+  /// 打开设置里的「空间」页。只有运行 Orbis 的电脑用得到。
+  final VoidCallback onManage;
 
   @override
   State<SpaceSwitcher> createState() => _SpaceSwitcherState();
@@ -28,11 +31,9 @@ class _SpaceSwitcherState extends State<SpaceSwitcher> {
   final _anchor = GlobalKey();
 
   Future<void> _go(AppState state, SpaceInfo space) async {
-    final s = L10n.s(context);
-    // 停着的进去也只会看到说明页，先在这里说清楚
-    if (space.id != state.currentSpaceId && space.trouble != null) {
-      return toast(context, spaceTroubleText(space.trouble!, s));
-    }
+    final s = L10n.s(context), stuck = space.trouble?.settling == false && space.id != state.currentSpaceId;
+    // 停着的切不过去。电脑上直接去能修它的地方，手机上由主机说原因
+    if (stuck && state.spaces.canManage) return widget.onManage();
     try {
       await state.switchSpace(space.id);
     } catch (error) {
@@ -53,6 +54,13 @@ class _SpaceSwitcherState extends State<SpaceSwitcher> {
             title: spaceName(space, s), subtitle: spaceSummary(space, s),
             highlight: space.id == state.currentSpaceId, onTap: () => unawaited(_go(state, space)),
           ),
+        if (state.spaces.problem != null)
+          AnchoredMenuItem(
+            icon: LucideIcons.triangleAlert, title: s.t('err.SPACE_REGISTRY'),
+            onTap: state.spaces.canManage ? widget.onManage : () => toast(context, spaceTroubleText(SpaceTrouble.registry, s)),
+          ),
+        if (state.spaces.canManage)
+          AnchoredMenuItem(icon: LucideIcons.slidersHorizontal, title: s.t('spaces.manage'), onTap: widget.onManage),
       ],
     ));
   }
@@ -61,7 +69,7 @@ class _SpaceSwitcherState extends State<SpaceSwitcher> {
   Widget build(BuildContext context) {
     final state = AppScope.of(context), s = L10n.s(context);
     final spaces = state.spaces, here = spaces.find(state.currentSpaceId);
-    final entry = spaces.hasMore || state.inNewSpace;
+    final entry = spaces.hasMore || state.inNewSpace || spaces.problem != null;
     final label = Text(
       entry
           ? (here == null ? s.t('spaces.title') : spaceTitle(here, s))

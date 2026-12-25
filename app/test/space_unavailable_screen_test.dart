@@ -91,7 +91,7 @@ void main() {
       server.on['/api/spaces/$ops/start'] = () => {'space': server.spaces.last};
       await press(tester, '重试');
       expect(server.lines, contains('POST /api/spaces/$ops/start'));
-      expect(find.text('2026-12-22 14:05'), findsOneWidget);
+      expect(find.textContaining('备份是 2026-12-22 14:05 的'), findsOneWidget);
       await press(tester, '用备份恢复');
       expect(server.lines, contains('POST /api/spaces/$ops/restore'));
     });

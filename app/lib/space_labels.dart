@@ -19,5 +19,12 @@ String spaceSummary(SpaceInfo space, AppStrings s) => [
   if (space.pending > 0) s.tf('spaces.pending', {'n': space.pending}),
 ].join(' · ');
 
+/// 有备份时说清它是什么时候的、恢复会改掉什么。2026-12-22 14:05，不带秒。
+String spaceBackupText(SpaceInfo space, AppStrings s) {
+  final at = space.backupAt;
+  if (at == null) return '';
+  return s.tf('spaces.backup', {'at': '${DateTime.fromMillisecondsSinceEpoch(at)}'.substring(0, 16)});
+}
+
 String spaceStateText(SpaceState state, AppStrings s) => s.t('spaces.state.${state.name}');
 String spaceTroubleText(SpaceTrouble trouble, AppStrings s) => s.t('spaces.trouble.${trouble.name}');

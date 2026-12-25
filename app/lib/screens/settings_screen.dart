@@ -33,6 +33,7 @@ import '../widgets/desktop_approval_section.dart';
 import '../widgets/grants_section.dart';
 import '../widgets/skills_library.dart';
 import '../widgets/sites_section.dart';
+import '../widgets/spaces_section.dart';
 import '../widgets/mobile_connect_section.dart';
 import '../widgets/update_check_button.dart';
 
@@ -40,15 +41,18 @@ import '../widgets/update_check_button.dart';
 ///
 /// 宿主端提供手机配对码，手机端管理当前连接。
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.extensionId});
+  const SettingsScreen({super.key, this.extensionId, this.initial = SettingsPage.connect});
   final String? extensionId;
+
+  /// 打开时先停在哪一页。这一页不能用时停在第一页。
+  final SettingsPage initial;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late SettingsPage _page = widget.extensionId == null ? SettingsPage.connect : SettingsPage.extensions;
+  late SettingsPage _page = widget.extensionId == null ? widget.initial : SettingsPage.extensions;
   final _last = <SettingsGroup, SettingsPage>{};
   final _shortcutFocus = FocusNode();
   bool _dirty = false;
@@ -71,8 +75,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.didChangeDependencies();
     final next = AppScope.of(context).api;
     if (!_page.visible(context)) {
+      _last.remove(_page.group);
       _page = SettingsPage.connect;
-      _last.remove(SettingsGroup.apps);
       _dirty = false;
     }
     if (identical(next, _client)) return;
@@ -125,6 +129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SettingsPage.skills => app.loadSkills(),
         SettingsPage.lessons => app.loadLessons(),
         SettingsPage.extensions => app.extensions.refresh(),
+        SettingsPage.spaces => app.spaces.refresh(),
         SettingsPage.mcp => _connections.load(),
         SettingsPage.sites => app.loadSites(),
         SettingsPage.approvals ||
@@ -201,6 +206,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const LogSection(),
                 UserNameSection(onDirty: edited),
               ],
+              SettingsPage.spaces => const [SpacesSection()],
               SettingsPage.models => const [ModelGroupsSection()],
               SettingsPage.limits => [GroupLimitsSection(onDirty: edited)],
               SettingsPage.decision => [DecisionSection(onDirty: edited)],

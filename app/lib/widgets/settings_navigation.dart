@@ -38,11 +38,8 @@ enum SettingsPage {
     'settings.devices',
     '设备 撤销 移除 配对 devices revoke',
   ),
-  overview(
-    SettingsGroup.server,
-    'settings.overview',
-    '名字 称呼 日志 诊断 name log diagnostics',
-  ),
+  overview(SettingsGroup.server, 'settings.overview', '名字 称呼 日志 诊断 name log diagnostics'),
+  spaces(SettingsGroup.server, 'spaces.title', '空间 新建 隔离 分开 停用 启用 恢复 运行命令 spaces commands'),
   models(
     SettingsGroup.server,
     'model.groupTitle',
@@ -69,11 +66,7 @@ enum SettingsPage {
     'settings.approvals',
     '批准 鼠标 合成输入 桌面 desktop approval',
   ),
-  grants(
-    SettingsGroup.system,
-    'settings.grants.title',
-    '授权 收回 权限 grants permission',
-  ),
+  grants(SettingsGroup.system, 'settings.grants.title', '授权 收回 权限 grants permission'),
   audit(SettingsGroup.system, 'settings.audit', '审计 放行 拒绝 audit denied'),
   privacy(
     SettingsGroup.system,
@@ -91,7 +84,12 @@ enum SettingsPage {
   final String titleKey;
   final String keywords;
 
-  bool visible(BuildContext context) => this != extensions || (AppScope.maybeOf(context)?.extensions.supported ?? false);
+  bool visible(BuildContext context) => switch (this) {
+    extensions => AppScope.maybeOf(context)?.extensions.supported ?? false,
+    // 新建、改名、启停只在运行 Orbis 的电脑上
+    spaces => AppScope.maybeOf(context)?.spaces.canManage ?? false,
+    _ => true,
+  };
 
   bool matches(String query, AppStrings s) {
     final parts = [
@@ -112,6 +110,7 @@ extension SettingsLink on SettingsPage {
     SettingsPage.devices => LucideIcons.monitorSmartphone,
     SettingsPage.advanced => LucideIcons.slidersHorizontal,
     SettingsPage.overview => LucideIcons.server,
+    SettingsPage.spaces => LucideIcons.layers,
     SettingsPage.models => LucideIcons.boxes,
     SettingsPage.limits => LucideIcons.messagesSquare,
     SettingsPage.decision => LucideIcons.zap,

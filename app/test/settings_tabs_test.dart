@@ -61,6 +61,9 @@ class _State extends AppState {
   }
 }
 
+/// 「空间」页只在运行 Orbis 的电脑上有，在 spaces_section_test 里单独查。
+final _pages = SettingsPage.values.where((page) => page != SettingsPage.spaces);
+
 void main() {
   group('技能条目解析', () {
     test('完整字段', () {
@@ -160,7 +163,7 @@ void main() {
     await render(tester);
     expect(find.byType(SettingsSubnav), findsNothing);
     final positions = <double>{};
-    for (final page in SettingsPage.values) {
+    for (final page in _pages) {
       final row = find.byKey(ValueKey('settings.page.${page.name}'));
       expect(row, findsOneWidget, reason: page.name);
       final rect = tester.getRect(row);
@@ -168,7 +171,7 @@ void main() {
       expect(rect.height, lessThanOrEqualTo(40));
       positions.add(rect.top);
     }
-    expect(positions.length, SettingsPage.values.length);
+    expect(positions.length, _pages.length);
     await select(tester, 'settings.page.overview');
     expect(find.byType(UserNameSection), findsOneWidget);
     expect(find.byType(ModelGroupsSection), findsNothing);
@@ -322,9 +325,7 @@ void main() {
 
   testWidgets('刷新跟随各页主标题，偏好设置与侧栏没有通用刷新', (tester) async {
     await render(tester);
-    for (final page in SettingsPage.values.where(
-      (p) => p != SettingsPage.connect,
-    )) {
+    for (final page in _pages.where((p) => p != SettingsPage.connect)) {
       await select(tester, 'settings.page.${page.name}');
       final refresh = find.byTooltip('刷新');
       if (page == SettingsPage.advanced) {

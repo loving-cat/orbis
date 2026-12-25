@@ -28,6 +28,7 @@ import '../widgets/blob_avatar.dart';
 import '../widgets/main_bot_mark.dart';
 import '../widgets/mobile_main_bot.dart';
 import '../widgets/floating_menu.dart';
+import '../widgets/settings_navigation.dart' show SettingsPage;
 import '../widgets/skeleton.dart';
 import '../widgets/space_switcher.dart';
 import 'bots_screen.dart';
@@ -73,6 +74,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
     super.dispose();
   }
 
+  void _openSettings([SettingsPage page = SettingsPage.connect]) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsScreen(initial: page)));
+
   void _openRoom(Room room) {
     final state = AppScope.read(context);
     // ★ 打开有未读的房间 = 已读（服务端是未读单一真源，这里只上报）
@@ -80,10 +84,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
     if (widget.onSelect != null) {
       widget.onSelect!(room);
     } else {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => ChatScreen(room: room)),
-      );
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(room: room)));
     }
   }
 
@@ -191,7 +192,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     //   主机名在「设置 → 服务端」里查看。
                     Row(
                       children: [
-                        const Flexible(child: SpaceSwitcher()),
+                        Flexible(child: SpaceSwitcher(onManage: () => _openSettings(SettingsPage.spaces))),
                         const SizedBox(width: 8),
                         // 明暗切换：放在用户名旁边，一进来就能看到
                         const ThemeToggleButton(),
@@ -285,10 +286,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
             const SizedBox(width: 10),
             _CircleIcon(
               icon: LucideIcons.settings,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              ),
+              onTap: _openSettings,
             ),
             const SizedBox(width: 18),
           ],

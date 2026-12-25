@@ -132,8 +132,8 @@ class SpacesController extends ChangeNotifier {
       return known == null || known.state != space.state || known.name != space.name;
     });
     _apply([for (final space in rows) space.withDetailsOf(find(space.id))]);
-    // 原因、目录这些只有本机看得到，推送里没有
-    if (stale && _manage && _reload?.isActive != true) {
+    // 原因、目录这些只有本机看得到，登记表好没好也不在推送里
+    if (stale && (_manage || _problem != null) && _reload?.isActive != true) {
       _reload = Timer(const Duration(milliseconds: 160), () => unawaited(refresh()));
     }
     notifyListeners();

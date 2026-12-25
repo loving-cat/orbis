@@ -152,6 +152,7 @@ const _groups = <String, List<SettingsPage>>{
   ],
   'settings.nav.services': [
     SettingsPage.overview,
+    SettingsPage.spaces,
     SettingsPage.models,
     SettingsPage.limits,
     SettingsPage.decision,
