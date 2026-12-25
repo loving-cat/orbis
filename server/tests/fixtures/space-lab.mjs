@@ -38,7 +38,7 @@ export async function freePort() {
 
 // ---- 本机假模型：记下每次请求的凭据和正文，照着最后一句话回
 export const modelCalls = [];
-/** 用例可以接管回复：返回文字；返回 `{tool, args}` 就调工具；返回 `HOLD` 就一直不答完。空着就照最后一句话回。 */
+/** 用例可以接管回复：返回文字，或者等一会儿才有的文字；返回 `{tool, args}` 就调工具；返回 `HOLD` 就一直不答完。空着就照最后一句话回。 */
 export const script = { reply: () => null };
 export const HOLD = Symbol('hold');
 export const textOf = (message) => (typeof message?.content === 'string' ? message.content : (message?.content ?? []).map((part) => part.text ?? '').join(''));
@@ -49,7 +49,7 @@ const model = http.createServer(async (req, res) => {
   const ask = textOf(body.messages.findLast((message) => message.role === 'user'));
   const call = { key: req.headers.authorization, body, raw, ask };
   modelCalls.push(call);
-  const answer = script.reply(call) ?? '收到：' + ask.replace(/\s+/g, ' ').slice(-40);
+  const answer = await script.reply(call) ?? '收到：' + ask.replace(/\s+/g, ' ').slice(-40);
   const chunk = (delta, reason = null) => res.write('data: ' + JSON.stringify({
     id: 'c1', model: body.model, created: 1, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: reason }],
   }) + '\n\n');
