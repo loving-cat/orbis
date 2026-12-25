@@ -1,8 +1,8 @@
 # Orbis 2.2 第 5 步：空间
 
-> **5A 已实现并复审，5B 已实现、等复审。5D、5C 还没开始，按这个顺序做。** 每段做完先停下交审，通过后再做下一段。整体安排见 [SPEC-2.2.md](SPEC-2.2.md) 第 5 节。
+> **5A 已实现并复审，5B、5D 已实现、等复审，5C 还没做。随 2.3 发布。** 整体安排见 [SPEC-2.2.md](SPEC-2.2.md) 第 5 节。
 > 个人数据的兼容基准是 v2.1.5（`55a4ca0`），开发基线是 4B 提交后的 `b804106`。
-> **四段都做完才能发布。**
+> **四段都做完才能发布。发布前先更新中转**，老中转会断开新空间的长连接（3.3）。
 
 **目标：「开发」和「运营」两个团队同时干活，彼此看不见。手机只配对一次，左上角切换。**
 
@@ -180,13 +180,15 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 
 ## 5. 5D 客户端
 
-- **入口**　左上角显示当前空间，点开是列表，每行有名称、状态、未读数和待处理数。一个新空间都没有时，只在电脑的设置里有「新建空间」。
-- **管理**　新建、改名、开关、启停和恢复只在电脑上。手机能切换、聊天、批准。
-- **切换**　复用 `app/lib/server_connection.dart` 先验证再切换的做法，但不走整套换机流程，那会改写主机地址、关掉本机模式。验证不过就留在原空间。连点几次只认最后一次。
-- **切换时**　草稿按「主机、空间、会话」分开存，老草稿归个人空间。旧空间的弹窗、上传、迟到的回包一律作废，不带到新空间。已经发出的消息留在原空间继续跑。
-- **提醒**　通知写「运营空间有 2 条待批准」，点开先切过去。左上角有别的空间待处理时显示红点。
-- **每台设备各记各的选择。** 新设备先进个人空间。
-- **隐藏**　新空间里不显示网站登录和鼠标键盘的设置。
+- **入口**　左上角显示当前空间，点开是列表，每行有名称、状态、未读数和待处理数。一个新空间都没有时和以前一样，只在电脑的设置里有「新建空间」。
+- **管理**　设置里的「空间」页，只在运行 Orbis 的电脑上有：新建、改名、开关、启停、恢复。手机能切换、聊天、批准。登记表坏了时清单里只剩个人空间，左上角和这一页都写明，先恢复才能新建。
+- **切换**　先问那边的 `/api/state`，能用才切，不能用就留在原处并说明原因。不走整套换机流程，那会改写主机地址、关掉本机模式。连点几次只认最后一次。
+- **切换时**　草稿按「主机、空间、会话」分开存，老草稿归个人空间。旧空间的页面、弹窗、上传、迟到的回包一律作废，不带到新空间。已经发出的消息留在原空间继续跑；按下发送的同时切走了，那句话回到原空间的草稿。
+- **连不上**　分清是这个空间的事，还是整台电脑连不上。空间的事显示说明页：停用、启动失败、数据要处理、登记表坏了、没有这个空间、电脑版本太旧，各有各的话。能修的在电脑上直接给按钮，手机上说去电脑处理，总能回个人空间。正在启动时自己隔一会儿再问，好了就进去。
+- **提醒**　通知写「运营空间有 2 条待批准」，点开先切过去。只在变多时提醒，几条一起来合成一次。左上角有别的空间待处理时显示红点，角标也算上。
+- **每台设备各记各的选择。** 新设备先进个人空间。换了电脑或数据目录，从那边的个人空间开始。
+- **隐藏**　新空间里不显示网站登录和鼠标键盘的设置，首次授权页也只在个人空间出现。「网站集成」每个空间各存各的，照常显示。
+- **停服务端**　macOS 和 Linux 上，服务端要把每个空间收好才退出，App 最多等 20 秒。退出 App 后马上重开，先等上一个服务端退完再起新的。
 
 <a id="part-c"></a>
 
@@ -241,6 +243,8 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 
 5B 的用例：`space-isolation`（S6）、`space-scope`（S7）、`space-extensions`（S9）。
 
+5D 的用例都在 `app/test/` 下。`space_live_test` 连着真主机走 S13、S14 和管理空间，主机脚本是 `server/tests/fixtures/space-live.mjs`。其余用假主机，把少见的情形走全：`space_connection_test`（切换、草稿、迟到的回包、连不上的原因、提醒）、`space_switch_pages_test`（旧页面、弹窗和上传）、`spaces_controller_test`（清单、推送和管理动作）、`space_switcher_test`、`space_unavailable_screen_test`、`spaces_section_test`、`space_settings_test`（四处界面）。停服务端的等待在 `server_supervisor_test`，只在 macOS 和 Linux 上跑。S15 用 2.1.5 的真代码做了一次性检查，结果写在交审说明里。
+
 <a id="files"></a>
 
 ## 9. 改哪些文件
@@ -260,9 +264,18 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 | `server/src/spaces/index.js` | 5A | 把上面几块装到主服务上 |
 | `server/src/bootstrap/banner.js` | 5A | 启动横幅，从 `server-main.js` 搬出来 |
 | `server/src/spaces/tool-scope.js` | 5B | 两档的工具和路径 |
+| `app/lib/spaces_models.dart`、`app/lib/spaces_api.dart` | 5D | 清单和错误码的解析，3.6 的接口 |
+| `app/lib/spaces_controller.dart` | 5D | 清单、管理动作、别的空间的提醒 |
+| `app/lib/space_connection.dart` | 5D | 切换、记住选择、判断连不上的原因 |
+| `app/lib/space_route.dart`、`app/lib/space_labels.dart` | 5D | 通知点开去哪儿；名称、状态和原因的说法 |
+| `app/lib/space_actions.dart` | 5D | 每种问题能怎么修，说明页和管理页共用 |
+| `app/lib/widgets/space_switcher.dart` | 5D | 左上角的入口和菜单 |
+| `app/lib/screens/space_unavailable_screen.dart` | 5D | 连不上时的说明页 |
+| `app/lib/widgets/spaces_section.dart`、`app/lib/widgets/space_form.dart` | 5D | 设置里的「空间」页，新建和改名的表单 |
 
 - 历史大文件不能变大：`http.js` 靠搬走来源判断腾地方，`server-main.js` 把启动横幅搬出去。
 - 5A 还动了 `ws.js`、`http-admin.js`、`http-body.js`、`http-private-login.js`、`local-nonce.js`、`model-groups.js`（内存版和整表替换）、`model-health.js`、`relay/server.js`。
 - 5B 还动了 `session-factory.js`、`session-loader.js`、`lesson-reflect.js`、`self-service-guard.js`、`grant-request-tools.js`、`mcp-library.js`、`connections.js`、`local-capabilities.js`、`extensions/settings.js`、`extensions/registry.js`、`data-migration.js`。
+- 5D 先把四块原样搬出大文件，再接线：`app/lib/room_drafts.dart`（草稿存取）、`app/lib/widgets/pair_request_prompt.dart`（配对弹窗）、`app/lib/widgets/update_check_button.dart`、`app/lib/pick_folder.dart`。另外动了 `app/lib/server/supervisor.dart` 和 `app/lib/server/launcher.dart`（停服务端的等待）。
 - 5B 有两处修正个人空间也用得到：`repo-trust.js` 认得断掉的链接；新加的 `tasks/task-worktree-closed.js` 给关掉独立工作树以后剩下的活收口，不再当成完成。
 - 每段都要服务端全量、门禁和本段用例全过。5D 再加客户端全量。没跑的项目照实写「未验证」。
