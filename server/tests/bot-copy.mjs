@@ -33,6 +33,10 @@ test('名字去掉前后空格，太长先截断再查重名', () => {
   assert.equal(planBotCopy({ ...full, name: '   ' }).code, 'NAME_REQUIRED');
 });
 
+test('几个字符拼成的符号不会被切坏', () => {
+  for (const emoji of ['👨‍👩‍👧‍👦', '👩🏽‍❤️‍👨🏻', '🏴󠁧󠁢󠁥󠁮󠁧󠁿']) assert.equal(planBotCopy({ ...full, emoji }).input.emoji, emoji);
+});
+
 test('操作号不对就不收', () => {
   for (const bad of [undefined, null, 5, 'short', 'a'.repeat(65), '有中文的操作号', 'copy:op:123456']) {
     assert.equal(planBotCopy({ ...full, opId: bad }).code, 'BOT_OP', String(bad));

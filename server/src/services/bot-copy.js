@@ -17,7 +17,7 @@ export function planBotCopy(body) {
   const input = {
     name: text(name).trim().slice(0, 40).trim(),
     tagline: text(tagline),
-    emoji: text(emoji).trim().slice(0, 8),
+    emoji: text(emoji).trim().slice(0, 32),
     avatarShape: avatarShape ?? null,
     avatarColor: avatarColor ?? null,
     persona: text(persona),
