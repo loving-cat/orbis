@@ -47,6 +47,7 @@ import { recoverFromLengthTruncation } from './turn-length-recovery.js';
 import { releaseTurnLane, sessionLaneKey } from './session-lanes.js';
 import { handleTurnFailure } from './turn-failure.js';
 import { isGroupInternalReply } from '../unread.js';
+import { beginOpening, hearInput } from '../opening-turn.js';
 import { withRequestPrivacy } from '../privacy-runtime.js';
 /** 执行一次 bot 会话回合（带 provider 配置更新租约与受管报告通道作用域） */
 export async function executeTurn(runner, roomId, botId, prompt, options = {}) {
@@ -283,11 +284,10 @@ async function runWithLease(
     if (cancelled()) throw turnController.signal.reason ?? Object.assign(new Error('已终止'), { name: 'AbortError' });
   };
 
-  entry.lastUsed = Date.now();
+  entry.lastUsed = entry.startedAt = entry.progressAt = Date.now();
   entry.summaryTurn = isSummaryTurn;
+  beginOpening(entry, meta);
   bot = entry.bot;
-  entry.startedAt = Date.now();
-  entry.progressAt = entry.startedAt;
   entry.stallNotified = false;
   entry.toolsRunning = 0; // 工具在跑时看门狗放宽阈值（安静跑着的构建不是卡死）
   ({ idle, sdkWatch } = wireModelWait({
@@ -505,7 +505,7 @@ async function runWithLease(
         break;
       }
       case 'message_start':
-        if (event.message?.role === 'user') confirmGroupAmends(entry, event.message);
+        if (event.message?.role === 'user') { confirmGroupAmends(entry, event.message); hearInput(entry); }
         if (event.message?.role === 'assistant') {
           // ★ 换条的最佳时机（D1）：新 turn 还没吐任何 delta，draft 里全是旧内容。
           //   在这里封口，旧的 steps 一并写进旧气泡，新气泡从空开始。

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（376 个文件）
+### 服务端 `server/src`（377 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -187,6 +187,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/net-guard.js` | 出站 SSRF 拦截 |
 | `server/src/onboarding.js` | 首次授权流程（规格 §13.2）—— **只算该说什么、该让用户选什么，不创建任何授权** |
 | `server/src/opening-reply.js` | 私聊开场那一轮的文案收尾（纯逻辑，无 IO、不读时钟） |
+| `server/src/opening-turn.js` | 私聊开场那一轮：打个招呼、弹张卡片就停，等用户说要做什么（纯逻辑 + 具名扩展） |
 | `server/src/overrides.js` | 用户自定义覆盖层（纯逻辑，无 IO、无时钟）—— 规格 §13.1 四层配置的第②层 |
 | `server/src/pair-requests.js` | 连接请求：手机点"附近的电脑"之后，**电脑上要弹窗问一句**才放进来 |
 | `server/src/pairing.js` | 配对码 + 二维码 |

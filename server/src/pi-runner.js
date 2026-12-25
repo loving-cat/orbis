@@ -17,7 +17,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { config as defaultConfig } from './config.js';
 import { createBus, bus as defaultBus } from './bus.js';
 import { store as defaultStore } from './store.js';
-import { dmOpeningPrompt } from './dm.js';
+import { departmentNamesOf, dmOpeningPrompt } from './dm.js';
 import { loadExtraProviders, settingsDefaultModel } from './providers.js';
 import { modelGroups as defaultModelGroups, rotateCursor } from './model-groups.js';
 import { ProviderUpdates } from './provider-updates.js';
@@ -607,7 +607,7 @@ export class PiRunner {
     if (this.isBusy(roomId, botId)) return { ok: false, skipped: 'busy' };
 
     this.store.markRoomGreeted(roomId);
-    return this.run(roomId, botId, dmOpeningPrompt(bot), {
+    return this.run(roomId, botId, dmOpeningPrompt(bot, departmentNamesOf(this.store, botId)), {
       skipUserMessage: true,
       meta: { opening: true },
     });

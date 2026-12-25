@@ -13,15 +13,24 @@ export function excerpt(text, limit = 80) {
   return `${flat.slice(0, Math.max(0, limit - 1))}…`;
 }
 
-/** 私聊开场指令（写给模型，不会出现在聊天记录里） */
-export function dmOpeningPrompt(bot = {}) {
+/** 这个 Bot 在哪些部门（名字）。 */
+export const departmentNamesOf = (store, botId) => store.listRooms()
+  .filter((room) => room.kind === 'group' && room.botIds.includes(botId)).map((room) => room.name);
+
+/**
+ * 私聊开场指令（写给模型，不会出现在聊天记录里）。
+ *
+ * @param {string[]} departments 它所在部门的名字：私聊里只有这里会告诉它，好分清哪些文件是自己部门的
+ */
+export function dmOpeningPrompt(bot = {}, departments = []) {
   const name = bot.name || '你';
+  const where = departments.length ? `你在的部门：${departments.map((one) => `「${one}」`).join('、')}。` : '';
   return [
-    `【私聊开场】用户刚打开和「${name}」的私聊，还没有说话。`,
+    `【私聊开场】用户刚打开和「${name}」的私聊，还没有说话。${where}`,
     '请按顺序做两件事：',
     '1) 用一句话介绍自己：名字 + 你负责什么（不要提模型、线路、工具、思考等级）。',
     '2) 调用 ask_user 弹一张卡片，问用户现在想做什么：给 2–3 个跟你职责相关的具体选项，',
-    '   每个选项带一句代价/说明；留出"我自己说"的入口。',
+    '   每个选项带一句代价/说明；留出"我自己说"的入口。卡片发出去这一轮就结束，等他开口再动手。',
     '不要复述这段说明，也不要解释你的身份设定。整段不超过 60 字，像一个同事刚坐下开口。',
   ].join('\n');
 }

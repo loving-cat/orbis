@@ -67,6 +67,8 @@ const PURE_MODULES = [
   'privacy-text.js',
   'update-check.js',
   'opening-reply.js',
+  // 私聊开场那一轮：用户没开口之前只放行弹卡片（状态挂在会话条目上，零 IO）
+  'opening-turn.js',
   'pass-marker.js',
   'task-title.js',
   'tasks/legacy-task-migration.js',

@@ -276,6 +276,8 @@ const TESTS = [
   'task-title',
   'tasks/legacy-task-migration',
   'opening-reply',
+  // 私聊开场：弹完卡片就停，用户开口才动手（真服务 + 假模型）
+  'opening-turn',
   'pass-marker',
   'model-failure-hint',
   'runner-modular',

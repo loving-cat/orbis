@@ -13,6 +13,7 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { isToolBlockedInSummaryTurn, SUMMARY_TURN_BLOCK_MESSAGE } from './chief-summary.js';
 import { isMainChatBusy } from './runner/chief-summary-runner.js';
+import { isOpening } from './opening-turn.js';
 import { Type } from 'typebox';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -369,10 +370,10 @@ export function buildCommonTools({
           .filter((o) => o.label)
           .slice(0, 6);
         if (!opts.length) return fail('至少要给一个选项');
-        const waitForUser = blocking === true;
+        const opening = isOpening(turnEntry()); // 私聊开场：用户还没说要做什么，没有「先按哪个做」
+        const waitForUser = opening || blocking === true;
         // 默认选项：给了就用它（必须是卡片上真有的那个），没给就第一个
-        const wanted = String(defaultOption ?? '').trim();
-        const chosen = (wanted && opts.find((o) => o.label === wanted)) || opts[0];
+        const chosen = opts.find((o) => o.label === String(defaultOption ?? '').trim()) ?? opts[0];
         const msg = store.appendMessage({
           roomId,
           authorType: 'bot',
@@ -386,7 +387,7 @@ export function buildCommonTools({
             options: opts,
             allowCustom: allowCustom !== false,
             // 界面据此显示「它先按 X 继续做了，选别的会改过来」
-            ...(waitForUser ? { blocking: true } : { defaultOption: chosen.label }),
+            ...(opening ? { opening: true } : waitForUser ? { blocking: true } : { defaultOption: chosen.label }),
           },
         });
         bus.emit('event', { t: 'msg.new', msg });
@@ -395,10 +396,8 @@ export function buildCommonTools({
         //   用户不在旁边，一张卡能让整件事停一整夜。先按默认选项做下去、把假设说清，
         //   用户回来点了别的再改 —— 只有选错了没法回头的才停下来等。
         if (waitForUser) {
-          return ok(
-            '卡片已经发给用户了。你标了 blocking：这一轮先停在这里，等他点了再接着做。',
-            { options: opts.map((o) => o.label), blocking: true },
-          );
+          return ok('卡片已经发给用户了。这一轮先停在这里，等他点了再接着做。',
+            { options: opts.map((o) => o.label), blocking: true });
         }
         return ok(
           `卡片已经发给用户了。**不要停下来等**：先按「${chosen.label}」接着做，` +
