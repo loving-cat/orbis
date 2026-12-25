@@ -1,4 +1,5 @@
 /** 完成一次 MCP 初始化和有界工具发现；不调用任何业务工具。 */
+import { credentialMask } from './mcp-credentials.js';
 import { createHttpProbe } from './mcp-probe-http.js';
 import { createStdioProbe } from './mcp-probe-stdio.js';
 import { McpProbeError, displayText, isRecord, probeError, PROBE_LIMITS, PROBE_VERSIONS } from './mcp-probe-protocol.js';
@@ -10,25 +11,6 @@ function validateInitialize(result) {
     throw probeError('protocol_error');
   }
   if (!PROBE_VERSIONS.includes(result.protocolVersion)) throw probeError('unsupported_protocol');
-}
-
-/** 先替换完整凭据再裁剪，避免长凭据被裁成无法匹配的前缀。 */
-function metadataRedactor(server) {
-  const values = new Set();
-  for (const raw of [...Object.values(server.headers ?? {}), ...Object.values(server.env ?? {})]) {
-    const value = String(raw ?? '');
-    if (!value) continue;
-    values.add(value);
-    if (value.trim()) values.add(value.trim());
-    const bearer = value.match(/^\s*Bearer\s+(.+?)\s*$/i);
-    if (bearer?.[1]) values.add(bearer[1]);
-  }
-  const secrets = [...values].sort((a, b) => b.length - a.length);
-  return (raw, max) => {
-    let text = typeof raw === 'string' ? raw : '';
-    for (const secret of secrets) text = text.split(secret).join('[已隐藏]');
-    return displayText(text, max);
-  };
 }
 
 function toolSummary(tool, redact) {
@@ -54,7 +36,9 @@ export async function probeMcpServer(server = {}, options = {}) {
   let transport;
   let result;
   try {
-    const redact = metadataRedactor(server);
+    const hide = credentialMask(server);
+    // 先去凭据再裁剪，免得长凭据裁成半截就认不出来
+    const redact = (raw, max) => displayText(hide(typeof raw === 'string' ? raw : ''), max);
     transport = server.type === 'http'
       ? createHttpProbe(server, controller.signal, options)
       : createStdioProbe(server, controller.signal);

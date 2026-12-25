@@ -1,5 +1,6 @@
 /** 应用连接目录、短期验证结果和 Bot 分配；凭据由 MCP 库解析。 */
 import { testMcpServer } from './mcp.js';
+import { credentialMask } from './mcp-credentials.js';
 import { mcpBlocked } from './spaces/tool-scope.js';
 
 // 应用连接目录。
@@ -28,13 +29,8 @@ export const VERIFICATION_TTL = 10 * 60 * 1000;
 
 /** 只返回探测协议定义的字段，并移除可能被服务端回显的凭据。 */
 export function publicProbeResult(result = {}, config = {}) {
-  const secrets = [...Object.values(config.env ?? {}), ...Object.values(config.headers ?? {})]
-    .flatMap((v) => [String(v), String(v).replace(/^Bearer\s+/i, '')]).filter((v) => v.length >= 3);
-  const safe = (value, limit) => {
-    let text = String(value ?? '');
-    for (const secret of secrets) text = text.split(secret).join('[已隐藏]');
-    return text.slice(0, limit);
-  };
+  const hide = credentialMask(config);
+  const safe = (value, limit) => hide(value).slice(0, limit);
   const ok = result.ok === true;
   const tools = (Array.isArray(result.tools) ? result.tools : []).slice(0, 500)
     .filter((t) => t && typeof t.name === 'string')

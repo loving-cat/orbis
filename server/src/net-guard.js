@@ -286,7 +286,7 @@ export async function assertPublicTarget(url, { lookup, scope } = {}) {
   return { url: u, addresses: rows };
 }
 
-function pinnedLookup(addresses) {
+export function pinnedLookup(addresses) {
   const list = addresses.map((a) => ({
     address: a.address,
     family: a.family === 6 ? 6 : 4,

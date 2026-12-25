@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（392 个文件）
+### 服务端 `server/src`（393 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -150,13 +150,14 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-approval-summary.js` | 审批卡上的 MCP 参数摘要 —— 能看到"它要干什么"，但看不到凭据 |
 | `server/src/mcp-capability.js` | MCP 能力画像：把「这个服务能干什么」变成可判定的标签 |
 | `server/src/mcp-credentials.js` | MCP 凭据的加密、编辑合并与公共摘要 |
+| `server/src/mcp-fetch.js` | 请求用户填的 MCP 地址 |
 | `server/src/mcp-hook.js` | 把用户在「设置 → MCP」里配的服务注册进 pi 会话 |
 | `server/src/mcp-library.js` | MCP 服务库的公共投影、运行配置、迁移和原子编辑 |
 | `server/src/mcp-limits.js` | MCP 服务字段上限 |
 | `server/src/mcp-preset-shapes.js` | 预设形状相关 —— **已全部停用** |
 | `server/src/mcp-presets.js` | 曾经的内置 MCP 预设 —— **已全部下线** |
 | `server/src/mcp-probe-cleanup.js` | 回收本次探测拥有的进程 |
-| `server/src/mcp-probe-http.js` | 带目标校验、固定解析地址和响应上限的短时 MCP HTTP 探测 |
+| `server/src/mcp-probe-http.js` | 有响应上限的短时 MCP HTTP 探测 |
 | `server/src/mcp-probe-protocol.js` | MCP 探测的消息校验、资源上限和面向用户的固定错误 |
 | `server/src/mcp-probe-stdio.js` | 使用跨平台命令启动器执行有界 MCP stdio 探测，并回收探测进程 |
 | `server/src/mcp-probe.js` | 完成一次 MCP 初始化和有界工具发现 |

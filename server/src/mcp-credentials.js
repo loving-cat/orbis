@@ -185,6 +185,16 @@ export function publicMcpTarget(record) {
   return out;
 }
 
+/** 把这些连接的凭据从一段文字里去掉。`Bearer` 后面那截单独出现也算；一两个字符的不算，不然正文会被换得没法看。 */
+export function credentialMask(...records) {
+  const values = records.flatMap((record) => [...Object.values(record?.env ?? {}), ...Object.values(record?.headers ?? {})])
+    .flatMap((raw) => [String(raw ?? '').trim(), String(raw ?? '').trim().replace(/^Bearer\s+/i, '')])
+    .filter((value) => value.length >= 3);
+  // 长的先换：一个凭据是另一个的开头时，不能只换掉前半截
+  const secrets = [...new Set(values)].sort((a, b) => b.length - a.length);
+  return (text) => secrets.reduce((out, secret) => out.split(secret).join('[已隐藏]'), String(text ?? ''));
+}
+
 /** 公共列表只返回已保存键名；不返回明文或密文。 */
 export function publicMcpCredentials(record) {
   const out = publicMcpTarget(record);
