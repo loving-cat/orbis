@@ -494,6 +494,9 @@ export let childEnvScrubInstalled = false;
 export function installChildEnvScrub() {
   if (childEnvScrubInstalled) return;
   childEnvScrubInstalled = true;
+  // Windows 按名字找程序会先看当前目录。搜文件和用 git 时那就是工作目录，里面同名的程序会被当成 rg 或 git 运行。
+  // 只管本进程怎么找程序：这一项不在白名单里，Bot 跑的命令照旧
+  if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';
   const origSpawn = cp.ChildProcess.prototype.spawn;
   cp.ChildProcess.prototype.spawn = function patchedChildSpawn(options) {
     scrubSpawnOptions(options);

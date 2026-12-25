@@ -113,8 +113,6 @@ export function createSpaceManager({
       ORBIS_NAME: config.serverName, ORBIS_TRUST_LOCAL: config.trustLocal ? '1' : '0', ORBIS_MODEL: row.defaultModel,
       ORBIS_PROBE: '0', ORBIS_TLS: '0', ORBIS_DISCOVERY: '0', PI_CODING_AGENT_DIR: agent,
       ...(!row.commands && NO_COMMANDS_ENV),
-      // Windows 按名字找程序会先看当前目录。搜文件时那就是工作目录，里面的 rg.exe 会被当成搜索程序运行（实测）
-      NoDefaultCurrentDirectoryInExePath: '1',
     };
     // 搜文件用的 rg 和 fd，个人空间多半已经下载过，不必每个空间再下一次
     const search = Object.keys(env).find((name) => /^path$/i.test(name)) ?? 'PATH';

@@ -168,9 +168,16 @@ test('工作目录里的 pi 设置和同名程序不会被运行，个人空间�
   fs.writeFileSync(path.join(bin, 'orbis-probe'), '#!/bin/sh\necho 找得到\n', { mode: 0o755 });
   assert.match((await act(on, [['bash', { command: 'orbis-probe' }]]))[0], /找得到/);
   if (!WIN || !hasRg) return;
-  fs.copyFileSync(process.execPath, path.join(workspace(off), 'rg.exe'));
-  assert.match((await act(off, [['grep', { pattern: '工作日志', path: 'notes' }]]))[0], /^a b\.txt:1: 工作日志$/);
-  assert.match((await act(off, [['grep', { pattern: '工作日志' }]]))[0], /^notes\/a b\.txt:1: 工作日志$/);
+  for (const space of [home, off]) {
+    fs.copyFileSync(process.execPath, path.join(workspace(space), 'rg.exe'));
+    fs.mkdirSync(path.join(workspace(space), 'notes'), { recursive: true });
+    fs.writeFileSync(path.join(workspace(space), 'notes', 'a b.txt'), '工作日志');
+    assert.match((await act(space, [['grep', { pattern: '工作日志', path: 'notes' }]]))[0], /^a b\.txt:1: 工作日志$/);
+    assert.match((await act(space, [['grep', { pattern: '工作日志' }]]))[0], /^notes\/a b\.txt:1: 工作日志$/);
+  }
+  spawnSync('git', ['init', '-q', workspace(home)], { windowsHide: true });
+  fs.copyFileSync(process.execPath, path.join(workspace(home), 'git.exe'));
+  assert.match((await act(home, [['git_status', {}]]))[0], /^分支：[\s\S]*git\.exe/);
 });
 
 test('要求逐次批准时，关着的主控也要批，开着的照旧有宿主豁免', async () => {
