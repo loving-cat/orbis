@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../extensions_controller.dart';
 import '../l10n/l10n.dart';
+import '../pick_folder.dart';
 import '../scope.dart';
 import '../theme.dart';
 import 'extension_access.dart';
@@ -406,7 +407,7 @@ class ExtensionSettingsState extends State<ExtensionSettings> with AutomaticKeep
   Future<void> _folder(String key, TextEditingController controller) async {
     final epoch = widget.controller.epoch;
     try {
-      final path = await pickExtensionFolder();
+      final path = await pickFolder();
       if (!mounted || path == null || epoch != widget.controller.epoch) return;
       controller.text = path;
       _set(key, path);

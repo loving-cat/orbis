@@ -1,8 +1,6 @@
 /// 共享的权限说明、确认窗口和安装流程。在重新确认时始终复用本次服务端返回的指纹。
 library;
 
-import 'dart:isolate';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../api.dart';
 import '../extensions_controller.dart';
 import '../l10n/l10n.dart';
+import '../pick_folder.dart';
 import '../theme.dart';
 import 'settings_style.dart';
 
@@ -114,18 +113,8 @@ Future<bool> confirmExtension(
       false;
 }
 
-/// file_picker 8 的 Windows 目录选择是同步 COM 调用，等用户时不能占用 UI isolate。
-/// 只传已注册的选择器方法，其他平台仍由主 isolate 调用平台通道。
-Future<String?> pickExtensionFolder() {
-  final pick = FilePicker.platform.getDirectoryPath;
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-    return Isolate.run(pick);
-  }
-  return pick();
-}
-
 Future<String?> pickExtensionSource(bool zip) async {
-  if (!zip) return pickExtensionFolder();
+  if (!zip) return pickFolder();
   final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['zip']);
   return picked?.files.firstOrNull?.path;
 }
