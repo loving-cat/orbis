@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../bot_thinking_levels.dart';
 import '../l10n/l10n.dart';
 import '../model_display.dart';
 import '../models.dart';
@@ -15,60 +16,6 @@ import '../widgets/bot_appearance_section.dart';
 import 'chat_screen.dart';
 
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-const _thinkingLevels = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-];
-
-/// 解析 bot 当前选的模型属于哪个模型组里的哪个模型。
-///
-/// bot.model 的写法有两种：`<组id>/<模型id>`（正规）、或者裸 `<模型id>`（只给了后半截）。
-/// 解不出来就返回 null —— 宁可不展示思考档位，也不要瞎猜一个。
-ModelSpec? _modelSpecFor(List<ModelGroup> groups, String? slug) {
-  final raw = (slug ?? '').trim();
-  if (raw.isEmpty) return null;
-  final slash = raw.indexOf('/');
-  if (slash > 0) {
-    final groupId = raw.substring(0, slash);
-    final modelId = raw.substring(slash + 1);
-    for (final g in groups) {
-      if (g.id != groupId) continue;
-      for (final m in g.models) {
-        if (m.id == modelId) return m;
-      }
-    }
-    return null;
-  }
-  // 裸模型名：只有唯一匹配才认
-  final hits = [
-    for (final g in groups)
-      for (final m in g.models)
-        if (m.id == raw) m,
-  ];
-  return hits.length == 1 ? hits.single : null;
-}
-
-/// 前台要展示的思考档位。
-///
-/// 后台关掉思考 → 返回空 → 整个思考等级区域不展示。
-/// 模型配置未声明档位时使用内置七档。
-List<String> _levelsFor(ModelSpec? spec) {
-  if (spec == null) return _thinkingLevels;
-  if (!spec.reasoning) return const [];
-  final levels = spec.thinkingLevels;
-  if (levels.isEmpty) return _thinkingLevels;
-  // 只保留前台认识的那几档，顺序跟着前台走
-  return [
-    for (final level in _thinkingLevels)
-      if (levels.contains(level)) level,
-  ];
-}
 
 class BotsScreen extends StatelessWidget {
   const BotsScreen({super.key});
@@ -404,12 +351,7 @@ class _BotRow extends StatelessWidget {
                     ModelPickerField(
                       controller: modelController,
                       onPicked: (_) => setLocal(() {
-                        final levels = _levelsFor(
-                          _modelSpecFor(
-                            state.modelGroups,
-                            modelController.text,
-                          ),
-                        );
+                        final levels = thinkingLevelsFor(state.modelGroups, modelController.text);
                         if (levels.isNotEmpty && !levels.contains(thinking)) {
                           thinking = levels.first;
                         }
@@ -419,11 +361,7 @@ class _BotRow extends StatelessWidget {
                     //   后台模型组里关掉思考 → 这里整块不出现，
                     //   避免用户选了一个根本不生效的档位。
                     ...(() {
-                      final spec = _modelSpecFor(
-                        state.modelGroups,
-                        modelController.text,
-                      );
-                      final levels = _levelsFor(spec);
+                      final levels = thinkingLevelsFor(state.modelGroups, modelController.text);
                       if (levels.isEmpty) {
                         return <Widget>[
                           const SizedBox(height: 12),

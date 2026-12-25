@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../app_state.dart';
 import '../bot_model_selection.dart';
+import '../bot_thinking_levels.dart';
 import '../l10n/l10n.dart';
 import '../model_selection_save.dart';
 import '../models.dart';
@@ -33,49 +34,6 @@ class BotRunSection extends StatefulWidget {
 }
 
 class _BotRunSectionState extends State<BotRunSection> {
-  /// pi 的七个档位（顺序即强弱顺序）。具体给哪几档由模型能力决定。
-  static const _allLevels = [
-    'off',
-    'minimal',
-    'low',
-    'medium',
-    'high',
-    'xhigh',
-    'max',
-  ];
-
-  /// 这个 bot 当前模型真正支持的档位（模型组里没声明就退回内置档位，保持兼容）
-  List<String> _levelsFor(AppState state) {
-    final slug = (widget.bot.model ?? '').trim();
-    ModelSpec? spec;
-    if (slug.contains('/')) {
-      final i = slug.indexOf('/');
-      final gid = slug.substring(0, i);
-      final mid = slug.substring(i + 1);
-      for (final g in state.modelGroups) {
-        if (g.id != gid) continue;
-        for (final m in g.models) {
-          if (m.id == mid) spec = m;
-        }
-      }
-    } else if (slug.isNotEmpty) {
-      final hits = [
-        for (final g in state.modelGroups)
-          for (final m in g.models)
-            if (m.id == slug) m,
-      ];
-      if (hits.length == 1) spec = hits.single;
-    }
-    if (spec == null) return _allLevels;
-    if (!spec.reasoning) return const [];
-    final declared = spec.thinkingLevels;
-    if (declared.isEmpty) return _allLevels;
-    return [
-      for (final level in _allLevels)
-        if (declared.contains(level)) level,
-    ];
-  }
-
   late final TextEditingController _model = TextEditingController(
     text: widget.bot.model ?? '',
   );
@@ -322,7 +280,7 @@ class _BotRunSectionState extends State<BotRunSection> {
         // 为什么不做成一排 chip：七个档位横排会挤成一团，看不出"现在到哪、还能往哪走"。
         // 滑条更贴合"思考强度是一根刻度尺"的心理模型；顶格（max）时小球会呼吸发光。
         ThinkingLevelField(
-          levels: _levelsFor(AppScope.of(context)),
+          levels: thinkingLevelsFor(AppScope.of(context).modelGroups, widget.bot.model),
           value: thinking.isEmpty ? null : thinking,
           enabled: !saving,
           onChanged: (level) => unawaited(thinkingSave.select(level)),

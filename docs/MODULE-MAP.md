@@ -408,7 +408,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（295 个文件）
+### 客户端 `app/lib`（296 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -424,6 +424,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/bot_appearance_save.dart` | 外观保存绑定到原连接 |
 | `app/lib/bot_model_selection.dart` | 将模型写入队列绑定到原服务端和 Bot，成功响应只回写仍相同的连接 |
 | `app/lib/bot_roster.dart` | 花名册快照、推送与单次保存回执分开处理，既防止旧读取回滚，也避免误报保存失败 |
+| `app/lib/bot_thinking_levels.dart` | Bot 能选哪几档思考，由它用的模型决定 |
 | `app/lib/browser_navigation.dart` | 网络主框架地址的比较键 |
 | `app/lib/browser_pane_state.dart` | 展示栏状态、完整导航历史与多栏活动顺序 |
 | `app/lib/browser_platform_policy.dart` | 桌面展示栏的网页导航与原生资源限制 |
@@ -509,7 +510,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/room_drafts.dart` | 没发出去的草稿：按会话存取并落盘，带凭据的只放内存 |
 | `app/lib/save_file.dart` | 把附件存到用户选的位置 |
 | `app/lib/scope.dart` | 用 InheritedNotifier 把 AppState 发给整棵树，避免引 provider 依赖 |
-| `app/lib/screens/bots_screen.dart` | 解析 bot 当前选的模型属于哪个模型组里的哪个模型 |
+| `app/lib/screens/bots_screen.dart` | (无文件头说明) |
 | `app/lib/screens/chat_screen.dart` | (无文件头说明) |
 | `app/lib/screens/home_shell.dart` | 外层容器：宽屏左右分栏（左边会话列表 + 右边对话），窄屏走原来的单页导航 |
 | `app/lib/screens/host_connect_screen.dart` | 桌面端专用：本机服务端连不上时的兜底页 |
@@ -708,7 +709,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/ws_frame.dart` | 共享 WS 帧解码：直连文本帧、relay 二进制 UTF-8 JSON 都接受 |
 | `app/lib/ws_presence.dart` | 手机端 / 桌面端的「可见性」口径（与服务端 `ws-presence.js` 配对） |
 
-> 其中 29 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
+> 其中 30 个文件还没有文件头说明（表格里写 "（无文件头说明）"）：给它们补一句 `/** … */`（Dart 用 `///`），下一轮生成就会显示出来。
 <!-- module-map:auto:end -->
 
 ## 测试地图
