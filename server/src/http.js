@@ -62,6 +62,7 @@ import { createConnections } from './connections.js';
 import { extensionRoutes } from './extensions/routes.js';
 import { pendingState } from './extensions/waiting.js';
 import { readBody, readBytes } from './http-body.js';
+import { botRoutes } from './http-bots.js';
 import { createTaskRunRoutes } from './task-routes.js';
 import { createRequestResultService, createTerminalPublisher } from './tasks/task-request-result.js';
 import { openRequest, createRequestLifecycle, resumeAdmitted } from './coordination/task-request-gate.js';
@@ -1470,33 +1471,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       }
 
       // ---------- Bot ----------
-      if (pathname === '/api/bots' && req.method === 'GET') {
-        return send(res, 200, { bots: services.bots.list() });
-      }
-
-      if (pathname === '/api/bots' && req.method === 'POST') {
-        const body = await readBody(req);
-        const r = services.bots.create(body, { createdBy: device.id, greet: true });
-        if (!r.ok) return fail(res, r.status, r.code, r.error);
-        return send(res, 200, { bot: r.bot });
-      }
-
-      const botMatch = pathname.match(/^\/api\/bots\/([^/]+)$/);
-      if (botMatch && req.method === 'PATCH') {
-        const r = services.bots.update(botMatch[1], adminBody, { checkModel: 'resolve', checkCapacity: true });
-        if (!r.ok) {
-          return r.code === 'BOT_NOT_FOUND'
-            ? fail(res, 404, r.code, r.error)
-            : send(res, r.status, { error: r.error });
-        }
-        return send(res, 200, { bot: r.bot });
-      }
-      if (botMatch && req.method === 'DELETE') {
-        const r = services.bots.remove(botMatch[1]);
-        if (!r.ok) return fail(res, 400, r.code, r.error);
-        const { ok: _ok, ...rest } = r;
-        return send(res, 200, rest);
-      }
+      if (await botRoutes({ req, res, pathname, device, bots: services.bots, adminBody, send, fail })) return undefined;
 
       // ---------- 用户身份 ----------
       if (pathname === '/api/user' && req.method === 'GET') {

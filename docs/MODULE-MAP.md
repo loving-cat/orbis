@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（390 个文件）
+### 服务端 `server/src`（391 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -127,6 +127,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/hooks.js` | 工具调用前的钩子：可以**改写入参**或**直接拦下** |
 | `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
 | `server/src/http-body.js` | 读完整的正文，超过上限就抛 `code`（http.js 据此回 413） |
+| `server/src/http-bots.js` | Bot 的 HTTP 接口：列表、新建、修改、删除 |
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
