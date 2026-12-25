@@ -47,7 +47,7 @@ import { recoverFromLengthTruncation } from './turn-length-recovery.js';
 import { releaseTurnLane, sessionLaneKey } from './session-lanes.js';
 import { handleTurnFailure } from './turn-failure.js';
 import { isGroupInternalReply } from '../unread.js';
-import { beginOpening, hearInput } from '../opening-turn.js';
+import { beginOpening, hearInput, ownWords } from '../opening-turn.js';
 import { withRequestPrivacy } from '../privacy-runtime.js';
 /** 执行一次 bot 会话回合（带 provider 配置更新租约与受管报告通道作用域） */
 export async function executeTurn(runner, roomId, botId, prompt, options = {}) {
@@ -873,9 +873,9 @@ async function runWithLease(
         isCancelled: cancelled,
         failure: responseFailure,
         nudge: () => withTimeout(
-          entry.session.prompt(steps.length
+          entry.session.prompt(ownWords(entry, steps.length
             ? '请用一两句话说明刚才操作的结果，不要调用工具。'
-            : '请直接用文字回答刚才的问题，不要调用工具。'),
+            : '请直接用文字回答刚才的问题，不要调用工具。')),
           runner.config.recoveryTimeoutMs ?? 90_000,
           '空回复恢复超时',
           { onTimeout: () => { try { entry.session.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },

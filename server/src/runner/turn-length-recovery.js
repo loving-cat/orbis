@@ -22,6 +22,7 @@
  * 不抛异常：抢救失败也只是"这轮没有完整结论"，不该把整轮升级成失败。
  */
 import { lengthTruncationOf } from '../context-budget.js';
+import { ownWords } from '../opening-turn.js';
 import { withTimeout } from '../session-refresh.js';
 
 /** 续答用的一句话：明确告诉它不要重新做一遍，只基于已有工具结果收口。 */
@@ -55,7 +56,7 @@ export async function recoverFromLengthTruncation({
     await runner.compactIfNeeded(entry, bot, roomId, { signal, deadline, force: true });
     // ★ 假死的流在这里同样会永远不返回：补单次超时，到点先 abort 会话再抛
     await withTimeout(
-      entry.session.prompt(LENGTH_RESUME_PROMPT),
+      entry.session.prompt(ownWords(entry, LENGTH_RESUME_PROMPT)),
       runner?.config?.recoveryTimeoutMs ?? 90_000,
       '截断续答超时',
       { onTimeout: () => { try { entry?.session?.abort?.()?.catch?.(() => {}); } catch { /* 已结束 */ } } },

@@ -17,6 +17,12 @@ export function hearInput(entry) {
   if (entry?.opening && ++entry.opening.inputs > 1) entry.opening = null;
 }
 
+/** 服务端自己补问一句时，要发的话先过这里：这一句不算用户开口。 */
+export function ownWords(entry, text) {
+  if (entry?.opening) entry.opening.inputs = 0;
+  return text;
+}
+
 export const isOpening = (entry) => Boolean(entry?.opening);
 
 /** @param {() => object|undefined} entryOf 现取会话条目：同一个会话先开场、后干活 */

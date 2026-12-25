@@ -21,6 +21,7 @@ const { lengthTruncationOf, estimateUsagePercent, latestPromptTokens, LENGTH_NOT
   await import('../src/context-budget.js');
 const { recoverFromLengthTruncation, LENGTH_RESUME_PROMPT } = await import('../src/runner/turn-length-recovery.js');
 const { compactIfNeeded } = await import('../src/runner/memory-compactor.js');
+const { beginOpening, hearInput, isOpening } = await import('../src/opening-turn.js');
 
 let pass = 0;
 let fail = 0;
@@ -204,6 +205,20 @@ await test('★ 截断 + 逼近上限：先强制压缩、再续答一次；续�
   assert.equal(calls[1]?.[0], 'prompt');
   assert.equal(calls[1]?.[1], LENGTH_RESUME_PROMPT);
   assert.equal(out.notice, true, 'facts 没变化（续答仍判截断）→ 仍然要提示');
+});
+
+await test('开场那一轮被截断：续答的那句不算用户开口', async () => {
+  const entry = { opening: null };
+  entry.session = fakeSession({ onPrompt: () => hearInput(entry) });
+  beginOpening(entry, { opening: true });
+  hearInput(entry); // 开场说明本身
+  await recoverFromLengthTruncation({
+    runner: fakeRunner(), entry, bot: { name: '新来的' }, log: () => {},
+    facts: () => ({ stopReason: 'length', hadText: false, promptTokens: 125_000, contextWindow: 128_000 }),
+  });
+  assert.equal(isOpening(entry), true, '用户还没说话');
+  hearInput(entry);
+  assert.equal(isOpening(entry), false, '用户一开口就照常干活');
 });
 
 await test('★ 截断 + 离上限还很远：不压缩不续答，直接给提示', async () => {

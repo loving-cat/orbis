@@ -44,6 +44,23 @@ await lab.test('弹完卡片就停：用户没开口，工作目录一眼都没�
   assert.ok(!seen.some((text) => text.includes('不要停下来等')), '开场的卡片不该催它接着做');
 });
 
+await lab.test('只弹了卡片没说话，补问它的那句不算用户开口', async () => {
+  const { bot, roomId } = lab.dm('只弹卡片不说话');
+  lab.setReply((call) => {
+    if (call.kind !== '工作') return null;
+    if (call.ask.includes(OPENING)) {
+      return call.used.includes('ask_user') ? ' ' : { tools: [{ tool: 'ask_user', args: { question: '想先做什么？', options: OPTIONS } }] };
+    }
+    return call.used.includes('ls') ? '我是新来的，等你挑。' : { tools: [{ tool: 'ls', args: { path: '.' } }] };
+  });
+  const from = lab.calls.length;
+  await openDm(bot.id);
+  await lab.quiet(roomId);
+  const made = lab.calls.slice(from);
+  assert.ok(made.some((call) => !call.ask.includes(OPENING) && call.used.includes('ls')), '应当补问过，它也真的想翻目录');
+  assert.ok(!made.flatMap(resultsOf).some((text) => text.includes(NEIGHBOUR)), '用户没开口就翻了共用的工作目录');
+});
+
 await lab.test('开场的卡片不说「先按某一项做了」，也不算在等用户处理', async () => {
   const { bot, roomId } = lab.dm('开场的卡片');
   lab.setReply(eager);
