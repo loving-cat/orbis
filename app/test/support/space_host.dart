@@ -72,6 +72,9 @@ class SpaceApp extends AppState {
   int cuts = 0;
   bool gone = false;
 
+  /// 真的去拨，走用例给的 HttpClient。
+  bool dialing = false;
+
   /// 已经打开、停在 [space] 的应用。
   static Future<SpaceApp> open(SpaceHost server, {String? space, SpaceApp? app}) async {
     SharedPreferences.setMockInitialValues({'server_url': host, 'server_token': 'token', if (space != null) 'current_space': space});
@@ -95,7 +98,7 @@ class SpaceApp extends AppState {
 
   @override
   void connect() {
-    if (spaceTrouble != null) return super.connect();
+    if (spaceTrouble != null || dialing) return super.connect();
     dials.add(api!.baseUrl);
     link = LinkState.online;
   }

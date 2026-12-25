@@ -2,6 +2,7 @@
 // 连不上时分得清是空间的事还是整台主机的事（SPEC-2.2-SPACES 第 5 节，S13、S14）。
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/api.dart';
@@ -67,6 +68,18 @@ class _Slow extends Api {
   Future<Map<String, dynamic>> delete(String path) => _reply();
   @override
   Future<Map<String, dynamic>> upload(List<int> bytes, String name) => _reply();
+}
+
+/// 长连接一拨就被拒，也不说原因：老服务端不认识空间的地址时就是这样。
+class _Refused extends Fake implements HttpClient {
+  @override
+  set connectionTimeout(Duration? value) {}
+  @override
+  set badCertificateCallback(bool Function(X509Certificate, String, int)? value) {}
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async => throw const WebSocketException('refused');
+  @override
+  void close({bool force = false}) {}
 }
 
 void main() {
@@ -346,6 +359,30 @@ void main() {
     expect((state.spaceTrouble, state.currentSpaceId), (SpaceTrouble.unsupported, ops));
     expect(server.sent.where((p) => p.endsWith('/api/spaces')), isEmpty);
     state.dispose();
+  }));
+
+  testWidgets('正停在新空间，电脑换回了老版本：长连接接不上又没说原因，也讲得清要更新', (tester) => online(() async {
+    void dial() => HttpOverrides.runZoned(state.connect, createHttpClient: (_) => _Refused());
+    await state.switchSpace(ops);
+    server.on['/s/$ops/health'] = () => throw StateError('断网');
+    state.dialing = true;
+    dial();
+    await wait(tester, 3);
+    expect((state.link, state.spaceTrouble), (LinkState.offline, null), reason: '整台主机连不上，不怪空间');
+
+    server.refuse('/s/$ops/health', 404);
+    server.refuse('/s/$ops/api/state', 404);
+    await wait(tester, 6);
+    expect((state.spaceTrouble, state.spaceBlocked), (SpaceTrouble.unsupported, true));
+
+    await state.switchSpace('personal');
+    server.requests.clear();
+    dial();
+    await wait(tester, 6);
+    expect((state.link, state.spaceTrouble), (LinkState.offline, null));
+    expect(server.sent.where((p) => p.endsWith('/health')), isEmpty, reason: '个人空间照旧，不多问');
+    state.dispose();
+    await wait(tester, 15); // 拨号各有 15 秒的时限
   }));
 
   group('别的空间的提醒', () {

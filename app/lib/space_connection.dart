@@ -100,6 +100,19 @@ extension SpaceConnection on AppState {
     if (trouble != null) _setTrouble(trouble);
   }
 
+  /// 老服务端不认识空间的地址，长连接只是接不上，不说原因。用接口问一句。
+  Future<void> _askWhyRefused() async {
+    final client = api;
+    if (client == null || _spaceId == null || spaceTrouble != null) return;
+    try {
+      await client.get('/health');
+    } catch (err) {
+      if (!_settingsCurrent(client)) return;
+      _judgeSpace(err);
+      _notify();
+    }
+  }
+
   void _setTrouble(SpaceTrouble? next) {
     if (next == spaceTrouble) return;
     spaceTrouble = next;

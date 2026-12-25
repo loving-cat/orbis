@@ -3757,6 +3757,7 @@ class AppState extends ChangeNotifier {
   void _onClosed(String reason) {
     disconnect(keepConfig: true);
     if (_disposed) return;
+    if (link == LinkState.connecting) unawaited(_askWhyRefused());
     link = LinkState.offline;
     if (reason.isNotEmpty && !reason.contains('连接已断开')) lastError = reason;
     _notify();
@@ -3770,10 +3771,7 @@ class AppState extends ChangeNotifier {
     final most = foreground && (spaceTrouble?.settling ?? false) ? 2 : 6;
     final delay = Duration(seconds: [1, 2, 3, 5, 8, 13, 20][_attempt.clamp(0, most)]);
     _attempt++;
-    _reconnectTimer = Timer(delay, () {
-      if (_disposed) return;
-      connect();
-    });
+    _reconnectTimer = Timer(delay, connect);
   }
 
   void disconnect({bool keepConfig = false}) {
