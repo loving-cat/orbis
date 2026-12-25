@@ -9,6 +9,7 @@ import 'package:pi_bot/server/options.dart';
 import 'package:pi_bot/server/supervisor.dart';
 
 const _fixture = r'''
+const fs = require('node:fs');
 const http = require('node:http');
 const server = http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
@@ -17,9 +18,13 @@ const server = http.createServer((req, res) => {
     data: process.env.ORBIS_HOME, entry: __filename}));
 });
 server.listen(Number(process.env.ORBIS_PORT), '127.0.0.1');
+const note = (text) => fs.appendFileSync(process.env.ORBIS_HOME + '.events', text + '\n');
+note('起 ' + process.pid);
 process.on('SIGTERM', () => {
   if (process.env.IGNORE_TERM) return;
-  setTimeout(() => server.close(() => process.exit(0)),
+  // 和真的一样：先关入口，再慢慢收尾
+  server.close();
+  setTimeout(() => { note('退 ' + process.pid); process.exit(0); },
     Number(process.env.STOP_DELAY || 0));
 });
 ''';
@@ -142,11 +147,11 @@ void main() {
     expect(await serverAlive(url), isTrue);
   });
 
-  test('停止等待 SIGTERM 收尾，返回后原端口已经释放', () async {
-    final url = await start(extra: {'STOP_DELAY': '250'});
+  test('停止等待 SIGTERM 收尾，开着空间要收十来秒也不算失败；返回后原端口已经释放', () async {
+    final url = await start(extra: {'STOP_DELAY': '5500'});
     final watch = Stopwatch()..start();
     await supervisor.stop();
-    expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(200));
+    expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(5400));
     final socket = await ServerSocket.bind('127.0.0.1', Uri.parse(url).port);
     await socket.close();
   }, skip: Platform.isWindows ? 'Windows 使用 taskkill 强制结束' : false);
@@ -159,6 +164,26 @@ void main() {
     );
     expect(supervisor.pidFile.existsSync(), isTrue);
     expect(await serverAlive(url), isTrue);
+  }, skip: Platform.isWindows ? 'Windows 使用 taskkill 强制结束' : false);
+
+  test('退出 App 后马上重开：等上一个服务端收完尾再起新的', () async {
+    final old = Uri.parse(await start(extra: {'STOP_DELAY': '1500'}));
+    final previous = supervisor.readPid();
+    // 退出时只等一小会儿，服务端还在收尾 App 就没了
+    await expectLater(supervisor.stop(timeout: const Duration(milliseconds: 50)), throwsStateError);
+    Directory('${temp.path}/node_modules').createSync();
+    Directory('${temp.path}/src').createSync();
+    final entry = File('${temp.path}/src/index.cjs')..writeAsStringSync(_fixture);
+    final launcher = LocalServerLauncher(
+      stateDir: temp,
+      options: ServerLaunchOptions(
+        entryPath: entry.path, nodePath: node, dataDir: '${temp.path}/data', port: old.port,
+      ),
+    );
+    expect((await launcher.ensureRunning(baseUrl: '$old')).ok, isTrue);
+    expect(File('${temp.path}/data.events').readAsLinesSync(), [
+      '起 $previous', '退 $previous', '起 ${supervisor.readPid()}',
+    ]);
   }, skip: Platform.isWindows ? 'Windows 使用 taskkill 强制结束' : false);
 
   test('切换启动配置清理定位缓存，再次安装新目录的依赖', () async {

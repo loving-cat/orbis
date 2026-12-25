@@ -317,8 +317,7 @@ class LocalServerLauncher {
       //   直接复用，不新起进程。
       // 最多试两次：第一次用选出来的端口，若启动瞬间被抢走再换下一个重试一次。
       // 两次合起来覆盖的端口仍落在「偏好端口 + 20」范围内（choosePort 自己保证）。
-      late PortChoice choice;
-      choice = await choosePort(options.port, expectedDataDir: expectedDataDir);
+      var choice = await choosePort(options.port, expectedDataDir: expectedDataDir);
       if (choice.problem != null) {
         return ServerLaunchResult(
           ok: false,
@@ -351,6 +350,7 @@ class LocalServerLauncher {
         log.note('加密端口 $kDefaultTlsPort 被占用，改用 $tlsPort');
       }
 
+      await supervisor.waitForPrevious();
       var lastTriedPort = choice.port;
       for (var attempt = 1; attempt <= 2; attempt++) {
         final port = choice.port;

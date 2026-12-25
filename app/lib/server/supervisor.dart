@@ -103,8 +103,11 @@ class ServerSupervisor {
     );
   }
 
+  /// 服务端收尾最多要多久。开着空间时要先把每一个收好，卡住的要等约 16 秒才结束掉。
+  static const _stopLimit = Duration(seconds: 20);
+
   /// Windows 结束服务端及子进程；其它平台等待 SIGTERM 退出，超时保留 pid 并报错。
-  Future<void> stop({Duration timeout = const Duration(seconds: 5)}) async {
+  Future<void> stop({Duration timeout = _stopLimit}) async {
     final pid = readPid();
     if (pid == null) return;
     if (Platform.isWindows) {
@@ -114,17 +117,34 @@ class ServerSupervisor {
           await _isRunning(pid)) {
         throw StateError('无法向服务端进程 $pid 发送退出信号');
       }
-      final deadline = DateTime.now().add(timeout);
-      while (await _isRunning(pid)) {
-        if (DateTime.now().isAfter(deadline)) {
-          throw StateError('服务端进程 $pid 未在 ${timeout.inMilliseconds}ms 内退出');
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!await _exited(pid, timeout)) {
+        throw StateError('服务端进程 $pid 未在 ${timeout.inMilliseconds}ms 内退出');
       }
     }
     if (readPid() == pid) {
       pidFile.deleteSync();
     }
+  }
+
+  /// 退出 App 以后服务端可能还在收尾。起新的之前先等它退完，两个进程不能同时写一份数据。
+  Future<void> waitForPrevious({Duration timeout = _stopLimit}) async {
+    final pid = readPid();
+    if (pid == null || Platform.isWindows) return;
+    try {
+      await _exited(pid, timeout);
+    } catch (_) {
+      // 查不到就照旧启动
+    }
+  }
+
+  Future<bool> _exited(int pid, Duration timeout) async {
+    // 不看系统时间，它会被改，也会跳
+    final waited = Stopwatch()..start();
+    while (await _isRunning(pid)) {
+      if (waited.elapsed > timeout) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return true;
   }
 
   /// 仅查询 pid 是否仍存在，不读取进程参数或用户数据。
