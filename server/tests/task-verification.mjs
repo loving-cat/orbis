@@ -225,12 +225,23 @@ await test('7. 显式指定无效或未结算 attemptId → 全部条件（含 e
   assert.equal(res.verdicts[0].verdict, VERDICT.blocked);
 });
 
-await test('8. checkMechanical 空格式规格或不支持格式直接 blocked', async () => {
-  const emptySpec = await checkMechanical({ id: 'c1', kind: 'format', spec: {} }, { allowedRefs: ['a.txt'], access: makeFsAccess({ 'a.txt': 'x' }) });
-  assert.equal(emptySpec.verdict, VERDICT.blocked);
-
-  const badFmt = await checkMechanical({ id: 'c2', kind: 'format', spec: { format: 'xml' } }, { allowedRefs: ['a.txt'], access: makeFsAccess({ 'a.txt': 'x' }) });
-  assert.equal(badFmt.verdict, VERDICT.blocked);
+await test('8. 条件写得不够机器去查：不放行、也不算没过，交给复核；只认对着这次产出做的复核', async () => {
+  const loose = [
+    { kind: 'format' }, { kind: 'format', spec: {} }, { kind: 'format', spec: { format: 'xml' } },
+    { kind: 'artifact', spec: { count: 0 } }, { kind: 'count', spec: { count: '三份' } }, { kind: 'receipt', spec: { count: 1.5 } },
+  ];
+  const ctx = { allowedRefs: ['a.txt'], access: makeFsAccess({ 'a.txt': 'x' }), ledger: { attempts: [{ attemptId: 'at_2' }] } };
+  const review = (attemptId, more = {}) => ({ conditionId: 'c1', source: 'critic_review', verdict: 'passed', reason: '核对过', attemptId, ...more });
+  for (const one of loose) {
+    const condition = { id: 'c1', description: '写明口径', ...one };
+    const name = JSON.stringify(one);
+    assert.equal((await checkMechanical(condition, ctx)).verdict, VERDICT.needsReview, name);
+    assert.equal((await checkMechanical(condition, { ...ctx, expertReviews: [review('at_1')] })).verdict, VERDICT.needsReview, '上一次产出的复核不算：' + name);
+    assert.equal((await checkMechanical(condition, { ...ctx, expertReviews: [review('at_2')] })).verdict, VERDICT.passed, name);
+  }
+  // 写清了查什么，照旧由机器查
+  const strict = await checkMechanical({ id: 'c1', kind: 'format', spec: { mustContain: ['没有的字'] } }, { ...ctx, expertReviews: [review('at_2')] });
+  assert.equal(strict.verdict, VERDICT.failed);
 });
 
 await test('9. revalidateEvidenceForRevision 将旧版本证据标记为 pending / staleForRevision', () => {

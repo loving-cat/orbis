@@ -145,7 +145,7 @@ export async function resumeAdmission({ store, taskRuns, taskRun, prepareSpec = 
     return {
       ok: true, accepted: true, duplicate: true, taskRunId: taskRun.id,
       outcome: admission.outcome ?? 'created', departmentId: admission.departmentId ?? null,
-      leadBotId: admission.leadBotId ?? null, resumed: false,
+      leadBotId: admission.leadBotId ?? null, createOnly: admission.createOnly === true, resumed: false,
     };
   }
   if (admission.status !== 'pending_handoff' && admission.status !== 'handoff_failed') {
@@ -275,7 +275,7 @@ export function findAdmittedTask({ taskRuns, requesterId, requestId }) {
   return { status: 'absent' };
 }
 
-/** 首次接单：proposal → 一次落盘完整事实 → 组织交接。 */
+/** 首次接单：proposal → 一次落盘完整事实 → 组织交接。`reused` = 这个请求先前已经受理过，沿用那一件。 */
 export async function admitFirstTask({
   store, taskRuns, receipts, scope, proposal, prepareSpec = null, clock = () => Date.now(),
 }) {
@@ -287,7 +287,7 @@ export async function admitFirstTask({
   if (existingTask.status === 'found') {
     const run = existingTask.taskRun;
     if (run.request?.fingerprint !== scope.fingerprint) return { ok: false, code: 'request_conflict', text: '任务记录的内容指纹与请求不一致' };
-    return resumeAdmission({ store, taskRuns, taskRun: run, prepareSpec, clock });
+    return { ...await resumeAdmission({ store, taskRuns, taskRun: run, prepareSpec, clock }), reused: true };
   }
 
   const recovered = receipts.recover({ requesterId: scope.requesterId, requestId: scope.requestId, fingerprint: scope.fingerprint, taskRuns: null });
@@ -403,7 +403,7 @@ export async function admitFirstTask({
   if (accepted.created !== true) {
     const fresh = taskRuns.read(taskRun.id)?.taskRun ?? taskRun;
     if (!fresh.admission) return { ok: false, accepted: false, taskRunId: fresh.id, code: 'admission_intent_missing', text: '同一请求的任务缺少持久准入意图' };
-    return resumeAdmission({ store, taskRuns, taskRun: fresh, prepareSpec, clock });
+    return { ...await resumeAdmission({ store, taskRuns, taskRun: fresh, prepareSpec, clock }), reused: true };
   }
 
   const receiptPersisted = finishReceipt({ stage: 'accepted' }).ok === true;

@@ -72,6 +72,11 @@
 - 部门里所有 bot 互相知道对方存在（花名册 / 部门列表 / 读部门聊天记录）
 - **成员面板能自己加 bot**：不用再跟主控说
 
+**扩展**
+- 在电脑的「设置 → 扩展」里从文件夹或 ZIP 安装，分给指定的 Bot，它就多了工具
+- 对外发布先给你看内容，在电脑或手机上批准以后才执行，断电也不会重复发
+- 写法见[扩展协议](docs/EXTENSION-PROTOCOL.md)，仓库里有[素材库示例](server/examples/extensions/asset-library/README.md)
+
 **运维**
 - **模型菜单完全来自你自己配的模型组**（任何 OpenAI 兼容接口：baseUrl + key + 模型名）
 - **独立模型卡片**：Windows/macOS 共用，每个模型分别填写 ID、显示名、上下文窗口与最大输出（tokens）

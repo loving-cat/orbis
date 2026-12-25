@@ -3,7 +3,7 @@
   "id": "asset-library",
   "name": "素材库",
   "version": "1.0.0",
-  "engines": { "orbis": ">=2.1.5" },
+  "engines": { "orbis": ">=2.2.0" },
   "main": "main.js",
   "description": "登记素材、查找图片、请 Bot 写文案，并在用户确认后分享到示例平台。",
   "permissions": ["tasks"],

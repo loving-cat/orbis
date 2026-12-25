@@ -47,11 +47,11 @@
 
 | 文件 | 讲什么 |
 |---|---|
-| [`SPEC-2.2.md`](SPEC-2.2.md) | **2.2 规格评审稿** · 先修三个 bug，再做任务接口、扩展底座、扩展中心和最小版空间，含顺序与验收 |
+| [`SPEC-2.2.md`](SPEC-2.2.md) | **2.2 规格** · 修三个 bug，做任务接口、扩展底座和扩展中心，含顺序与验收。空间挪到 2.3 |
 | [`SPEC-2.2-TASKS.md`](SPEC-2.2-TASKS.md) | **2.2 第 2 步规格** · 先让任务做得完，再开放任务接口，含现状、做法、测试和审核清单 |
 | [`SPEC-2.2-CENTER.md`](SPEC-2.2-CENTER.md) | **2.2 第 4 步规格** · 扩展中心：批准卡、未读和通知、安装更新、开发命令、示例扩展和设置页，含现状、做法、测试和审核清单 |
-| [`SPEC-2.2-SPACES.md`](SPEC-2.2-SPACES.md) | **2.2 第 5 步规格** · 空间：独立子进程、转发和来源、两档权限、客户端切换和复制 Bot，含接口、兼容和验收 |
-| [`EXTENSION-PROTOCOL.md`](EXTENSION-PROTOCOL.md) | **扩展协议 v1 评审稿** · 清单、权限、工具、任务、对外动作的批准与防重复、作者 SDK |
+| [`SPEC-2.2-SPACES.md`](SPEC-2.2-SPACES.md) | **2.3 规格** · 空间：独立子进程、转发和来源、两档权限、客户端切换和复制 Bot，含接口、兼容和验收 |
+| [`EXTENSION-PROTOCOL.md`](EXTENSION-PROTOCOL.md) | **扩展协议 v1** · 清单、权限、工具、任务、对外动作的批准与防重复、作者 SDK |
 | [`COMPACTION-AND-BUDGET.md`](COMPACTION-AND-BUDGET.md) | 上下文压缩与预算 |
 | [`AGENT-MODEL.md`](AGENT-MODEL.md) | 模型角色与分工 |
 | [`AGENT-PATTERNS.md`](AGENT-PATTERNS.md) | 派活 / 协作的既有模式 |

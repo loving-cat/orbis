@@ -38,7 +38,7 @@ import {
 } from './turn-slicing.js';
 import { createTurnDraft } from './turn-draft.js';
 import { artifactPathsOf, createLessonSplicer, createSkillSplicer } from './turn-injection.js';
-import { emitContext, summarizeArgs, textOf, throttle, finishWorkTyping } from './runner-utils.js';
+import { emitContext, handedOverTo, summarizeArgs, textOf, throttle, finishWorkTyping } from './runner-utils.js';
 import { settleRunningSteps, applyPendingReseat, settleTurnExit } from './stream-bubbles.js';
 import { wireModelWait, resolveIdleFailure, onSdkRetryStart } from './model-idle.js';
 import { isDelegatingLead } from '../role-tools.js';
@@ -760,7 +760,7 @@ async function runWithLease(
           askFirst: askFirstAtStart || wantsAskFirst(entry.turnAmends ?? []),
           isDeptLead: groupTurn && isDelegatingLead(room, bot),
           // 群聊里已经通过 @ 同事或成功 assign_member_task / approve_subtask_checkpoint 把活交出去 → 不再误催
-          handedOff: hasGroupHandOff({ store: runner.store, roomId, botId, text: render() || lastAssistantText, managed: isManaged, delegated }),
+          handedOff: Boolean(handedOverTo(runner, roomId, managed.context)) || hasGroupHandOff({ store: runner.store, roomId, botId, text: render() || lastAssistantText, managed: isManaged, delegated }),
         }),
         onNudge: (verdict, n) => {
           // 只记日志：以前往正文拼「（自动继续：不用等确认）」，用户看到的是系统口吻的尾巴

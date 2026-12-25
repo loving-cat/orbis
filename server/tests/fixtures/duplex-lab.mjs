@@ -243,6 +243,9 @@ export async function resultOf(requestId, device = '手机') {
   return event ? event.kind ?? event.stage ?? event.result?.kind ?? 'done' : null;
 }
 
+/** 等这个请求结清再看怎么结的：结果走 WS，可能比消息落库晚一步。 */
+export const settled = (requestId, device) => until(() => resultOf(requestId, device), '回执结清');
+
 export const messages = (roomId) => store.listMessages(roomId, { limit: 200 });
 export const said = (roomId, by = null) => messages(roomId)
   .filter((m) => m.status !== 'aborted' && (!by || m.authorType === by || m.authorName === by)).map((m) => m.text);
@@ -339,7 +342,10 @@ export const card = (id, type, body = {}) => api('POST', `/api/task-runs/${id}/c
 
 let failed = 0;
 let total = 0;
+/** 命令行上给了词，就只跑名字里带这个词的用例。 */
+const only = process.argv[2];
 export async function test(name, fn) {
+  if (only && !name.includes(only)) return;
   total += 1;
   const from = Date.now();
   try {

@@ -54,6 +54,17 @@ export function readRun(runner, id) {
   return out?.status === 'found' ? out.taskRun : null;
 }
 
+/**
+ * 这一段执行做到一半，把整件事交给了哪个部门（返回部门名，没交出去是 null）。
+ * 交出去以后，做没做完由接手的人说，这一段不能再替它申请完成。
+ */
+export function handedOverTo(runner, roomId, context) {
+  const handoff = readRun(runner, context?.taskRunId)?.handoff;
+  if (handoff?.step !== 'done' || handoff.attemptId !== context.attemptId) return null;
+  if (handoff.createOnly === true || handoff.departmentId === roomId) return null;
+  return runner.store.getRoom(handoff.departmentId)?.name ?? '别的部门';
+}
+
 /** 附件 id -> 完整元信息（存进消息里的必须是对象，不然 App 渲染不了） */
 export function hydrate(ids) {
   const out = [];

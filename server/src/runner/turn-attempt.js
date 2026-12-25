@@ -15,6 +15,7 @@
  */
 import { MANAGED, adaptRunOutcome, planAttemptEvent } from '../tasks/task-progress.js';
 import { registerClaimedArtifacts } from './claimed-artifacts.js';
+import { handedOverTo } from './runner-utils.js';
 
 /**
  * 取本轮新出现的第一条待审批 id（老审批不算「这一轮在等」）。
@@ -78,6 +79,9 @@ export function createAttemptBuilder({ runner, managed, reports, roomId, botId, 
 
   return (payload, facts = {}) => {
     if (!isManaged) return payload;
+    // 先申请了完成、后来又把整件事交给别的部门：那条申请不算数
+    const claimed = reports?.appliedCompletion() === true;
+    const dropped = claimed && Boolean(handedOverTo(runner, roomId, managed.context));
     const adapted = adaptRunOutcome({
       ok: payload.ok === true,
       cancelled: facts.cancelled === true,
@@ -87,11 +91,11 @@ export function createAttemptBuilder({ runner, managed, reports, roomId, botId, 
       empty: facts.empty === true,
       usage: facts.usage ?? null,
       artifacts: facts.artifacts ?? [],
-      appliedCompletion: facts.appliedCompletion ?? reports?.appliedCompletion() === true,
+      appliedCompletion: facts.appliedCompletion ?? (claimed && !dropped),
       needsApproval: facts.needsApproval ?? waitingOf('need_approval') ?? newApproval(),
       needsInput: facts.needsInput ?? waitingOf('need_input'),
       waitingDependency: facts.waitingDependency ?? waitingOf('waiting_dependency'),
-      report: reports?.latest() ?? null,
+      report: dropped ? null : reports?.latest() ?? null,
     });
 
     registerClaimedArtifacts({ runner, context: managed.context, roomId, botId, workDir, mode: facts.execMode, adapted });

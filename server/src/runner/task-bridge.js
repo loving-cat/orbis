@@ -12,7 +12,7 @@ import { createEscalator } from '../escalation.js';
 import { deliverDirectInput } from '../direct-message-delivery.js';
 import { requestIdentityKey } from '../tasks/task-request-result.js';
 import { modelFailure } from '../model-reply.js';
-import { sessionKey } from './runner-utils.js';
+import { handedOverTo, sessionKey } from './runner-utils.js';
 import { runGroupEscalation } from './group-dispatch.js';
 import { drainNextGroupDispatch } from './round-queue.js';
 
@@ -290,6 +290,12 @@ export function collectReport(runner, roomId, botId, input, laneKey = null) {
       why: '这次执行没有报告通道（不是受管轮次，或已经结束）；'
         + '普通对话/普通群聊无需调用 task_report，直接在回复正文里写清进度或结果即可。',
     };
+  }
+
+  const taker = String(input?.phase ?? input?.kind ?? '').trim() === 'apply_completion'
+    ? handedOverTo(runner, roomId, currentTaskContext(runner, roomId, botId, laneKey)) : null;
+  if (taker) {
+    return { ok: false, why: `这件事已经交给「${taker}」，做没做完由它们说。你这一段到这里就结束，告诉用户交给谁了就行。` };
   }
 
   // ★ 泳道键必须一起传：分身 / `#fb` 泳道上的阻塞记录挂在各自那份 collector 上，

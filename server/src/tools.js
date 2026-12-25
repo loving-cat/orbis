@@ -48,7 +48,8 @@ import { log, now, newId, isBusyError } from './util.js';
 import { siteDrafts, describeDraftForConfirm, draftConfirmOptions } from './site-draft.js';
 import { readManagedSubmission, SUBMISSION } from './coordination/task-context.js';
 import { makeSpecPreparer } from './coordination/department-spec.js';
-import { handleIntake, ACTION } from './coordination/intake.js';
+import { createDepartmentInTask, dispatchInTask } from './coordination/more-targets.js';
+import { USER_ASK_HELP } from './coordination/user-ask.js';
 import { createServices } from './services/index.js';
 import { buildJarvisTools } from './jarvis-tools.js';
 
@@ -2177,13 +2178,14 @@ export function buildChiefTools({
       promptSnippet: '新建一个部门。**先 list_departments 核对**，不要重复创建已存在的部门。',
       description:
         '★ 用户说「建个团队 / 拉几个人 / 做个多角色协作」时用这个，一次搞定：' +
-        '造 N 个人 + 建部门 + 指定部门老大 + 发开工说明。\n' +
+        '造 N 个人 + 建部门 + 指定部门老大。默认只把组建好、不开工；用户同时说了要它们现在做什么，才填 userAsk。\n' +
         '每个成员都要有独立的名字、emoji、人设，模型和思考等级按分工分别选。\n' +
         '**部门老大（lead）**：用户往部门里发消息时由它先接，负责把活拆开 @ 给成员。' +
         '选最有统筹能力、懂全局的那个人当老大（通常是产品/架构/负责人角色），别选只会闷头写代码的。',
       parameters: Type.Object({
         name: Type.String({ description: '部门名，如「爬虫攻坚组」「A股数据看板开发组」' }),
         topic: Type.Optional(Type.String({ description: '这个部门负责什么' })),
+        userAsk: Type.Optional(Type.String({ description: USER_ASK_HELP })),
         templateId: Type.Optional(
           Type.String({
             description:
@@ -2239,23 +2241,11 @@ export function buildChiefTools({
 
         // ---- 受管：创建副作用只在持久认领之后发生
         if (submission.kind === SUBMISSION.managed) {
-          const out = await handleIntake({
-            action: { type: ACTION.createDepartment, request },
-            submission,
-            store,
-            taskRuns: store.taskRuns,
-            prepareSpec,
-          });
-          if (!out.ok) return fail(`交接没完成：${out.text ?? out.code}`);
+          const out = await createDepartmentInTask({ store, submission, roomId, request, userAsk: params.userAsk, prepareSpec });
+          if (!out.ok) return fail(out.text);
           if (params.saveAs) store.saveTemplateFromRoom(out.departmentId, { name: params.saveAs });
-          const room = store.getRoom(out.departmentId);
-          const lead = store.getBot(out.leadBotId);
-          log(`chief 建部门（受管）：${room?.name}，老大=${lead?.name}`);
-          return ok(
-            `已建部门「${room?.name ?? prepared.spec.name}」(roomId=${out.departmentId})。\n` +
-              `用户往这个群发消息时，由 ${lead?.name} 先接单拆活。`,
-            { roomId: out.departmentId, leadBotId: out.leadBotId },
-          );
+          log(`chief 建部门（受管）：${prepared.spec.name}，老大=${store.getBot(out.leadBotId)?.name}`);
+          return ok(out.text, { roomId: out.departmentId, leadBotId: out.leadBotId });
         }
 
         // ---- legacy：保持既有行为（模板原语、公告、模板保存、成员复用）
@@ -2352,21 +2342,8 @@ export function buildChiefTools({
           return fail(`这次执行不能派活：${submission.text}`);
         }
         if (submission.kind === SUBMISSION.managed) {
-          const out = await handleIntake({
-            action: {
-              type: ACTION.dispatchExisting,
-              departmentId: groupId,
-              leadBotId: room.leadBotId ?? null,
-            },
-            submission,
-            store,
-            taskRuns: store.taskRuns,
-          });
-          if (!out.ok) return fail(`没能记进这个部门的待办：${out.text ?? out.code}`);
-          return ok(
-            `已把这件事记进「${room.name}」的待办（负责人 ${lead?.name ?? '?'}），由持续任务统一推进。`,
-            { roomId: groupId, queueRef: out.queueRef },
-          );
+          const out = await dispatchInTask({ store, submission, room });
+          return out.ok ? ok(out.text, { roomId: groupId, queueRef: out.queueRef }) : fail(out.text);
         }
 
         // ★ 主控总汇总登记：主控在自己私聊里派活才建批次
@@ -2443,7 +2420,7 @@ export function buildChiefTools({
       name: 'announce',
       label: '在部门里说一句',
       description:
-        '以总经理身份往部门里发一条消息（不会触发部门老大接单）。用于宣布决定、给结论、提醒注意事项。' +
+        '以总经理身份往部门里发一条消息（不会触发部门老大接单，也不会让正在跑的人停下；叫停请调用 task_stop）。用于宣布决定、给结论、提醒注意事项。' +
         '要派活请用 dispatch_to_department。',
       parameters: Type.Object({
         groupId: Type.Optional(Type.String({ description: '部门 id；不填就是当前会话' })),

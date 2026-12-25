@@ -4,10 +4,9 @@
  *
  * ## 守什么
  *
- * 部门子任务跑完/受阻时，`reportTerminal` 要在**主控私聊**里把它记进汇总账本，
- * 而不是刷一条 400 字 system 卡。这段接线用了两个跨模块函数
- * （`shouldSealTaskRunBatch` / `isMainChatBusy`）；漏掉任何一个 import，
- * 整段就会被 `try/catch` 吞成「任务终态回报失败」——
+ * 主控派出去的那件跑完/受阻时，`reportTerminal` 要在**主控私聊**里把它记进汇总账本，
+ * 而不是刷一条 400 字 system 卡；部门内部派给成员的分工不报。这段接线用了跨模块函数
+ * （`isMainChatBusy`）；漏掉 import，整段就会被 `try/catch` 吞成「任务终态回报失败」——
  * 用户那边表现为：任务明明结束了，主控却永远不给汇总。
  *
  * 这条路径只在「部门任务 + 来源是主控私聊」时才走到，所以从没被点过。
@@ -104,77 +103,51 @@ function makeRuntime() {
   });
 }
 
-await test('★ 部门子任务受阻 → 进主控汇总账本（不再因漏导 throws 而静默失败）', async () => {
-  const root = await makeTask('A');
-  const kid = await createChildTask({
-    taskRuns,
-    parentTaskRun: root,
-    botId: member.id,
-    goal: { requirement: '子活', verification: [{ id: 'v1', kind: 'expert', description: '成员确认' }] },
-  });
-  assert.equal(kid.ok, true, kid.text ?? '');
-  await forceState(kid.child.id, EVENT.blocked, { reason: '鉴权失败' });
-
+const batchesOf = (root) => store.chiefSummaries().filter((b) => b.originTurnKey === `task:${root.id}`);
+/** 让宿主把这棵任务树的变化报一遍（走的就是任务变化时的那条通知路径）。 */
+async function report(id) {
   const runtime = makeRuntime();
   try {
-    // 根任务还没结束 → onSetAutonomy 会走一遍整棵树的 notifyTaskChanged，
-    // 其中就包含刚受阻的子任务（这就是要测的那条终态回报路径）。
-    const r = await runtime.onSetAutonomy({ taskRunId: kid.child.id, autonomous: false });
+    const r = await runtime.onSetAutonomy({ taskRunId: id, autonomous: false });
     assert.equal(r.ok, true, r.text ?? '');
-
-    const batches = store.chiefSummaries().filter((b) => b.originTurnKey === `task:${root.id}`);
-    assert.equal(batches.length, 1, '同一根任务只能有一个汇总批次');
-    const batch = batches[0];
-    assert.equal(batch.originRoomId, dm.id, '批次要落在主控私聊');
-    const target = (batch.targets ?? []).find((t) => t.refId === kid.child.id);
-    assert.ok(target, '受阻的子任务必须是这条批次里的一个目标');
-    assert.equal(target.status, 'failed', '受阻 = failed');
-    assert.equal(target.error, '鉴权失败', '失败原因要带过去');
-    // 快速失败：没有兄弟在跑 → 立刻封口
-    assert.equal(batch.dispatchOpen, false, '没有兄弟在跑时必须立刻封口，否则汇总永远发不出去');
   } finally {
     runtime.supervisor.dispose?.();
   }
-  assert.equal(
-    logs.some((l) => l.includes('任务终态回报失败')), false,
-    '这条路径不许被 catch 吞掉：' + logs.filter((l) => l.includes('任务终态回报失败')).join(' | '),
-  );
-});
+  assert.deepEqual(logs.filter((l) => l.includes('任务终态回报失败')), [], '这条路径不许被 catch 吞掉');
+}
 
-await test('已有兄弟在跑时不封口（等它们回来，不把批次催熟）', async () => {
-  const root = await makeTask('B');
-  const kidA = await createChildTask({
-    taskRuns, parentTaskRun: root, botId: member.id,
-    goal: { requirement: '子活A', verification: [{ id: 'v1', kind: 'expert', description: '确认' }] },
-  });
-  const kidB = await createChildTask({
-    taskRuns, parentTaskRun: root, botId: member.id,
-    goal: { requirement: '子活B', verification: [{ id: 'v1', kind: 'expert', description: '确认' }] },
-  });
-  assert.equal(kidA.ok, true, kidA.text ?? '');
-  assert.equal(kidB.ok, true, kidB.text ?? '');
-  // A 完成（带交付），B 还在 queued → 批次要等 B
-  await taskRuns.mutate(kidA.child.id, {
+await test('★ 成员的分工受阻或完成：由部门负责人收口，不叫醒主控；受阻的在部门群里留一条', async () => {
+  const root = await makeTask('A');
+  const kids = [];
+  for (const requirement of ['子活甲', '子活乙']) {
+    const kid = await createChildTask({
+      taskRuns, parentTaskRun: root, botId: member.id,
+      goal: { requirement, verification: [{ id: 'v1', kind: 'expert', description: '成员确认' }] },
+    });
+    assert.equal(kid.ok, true, kid.text ?? '');
+    kids.push(kid.child);
+  }
+  await forceState(kids[0].id, EVENT.blocked, { reason: '鉴权失败' });
+  await taskRuns.mutate(kids[1].id, {
     mutate: (cur) => ({
-      ...cur,
-      revision: cur.revision + 1,
-      sequence: cur.sequence + 1,
-      state: 'completed',
-      delivery: { summary: 'A 干完了', artifacts: [], messageId: null },
-      updatedAt: Date.now(),
+      ...cur, revision: cur.revision + 1, sequence: cur.sequence + 1, state: 'completed',
+      delivery: { summary: '乙干完了', artifacts: [], messageId: null }, updatedAt: Date.now(),
     }),
   });
+  await report(kids[0].id);
+  assert.deepEqual(batchesOf(root), [], '整件事还在做，主控这时总结只会和群里对不上');
+  assert.ok(store.listMessages(dept.id, { limit: 50 }).some((m) => m.meta?.via === 'task_blocked_dept' && m.meta.taskRunId === kids[0].id));
+});
 
-  const runtime = makeRuntime();
-  try {
-    const r = await runtime.onSetAutonomy({ taskRunId: kidA.child.id, autonomous: false });
-    assert.equal(r.ok, true, r.text ?? '');
-    const batch = store.chiefSummaries().find((b) => b.originTurnKey === `task:${root.id}`);
-    assert.ok(batch, 'A 报过一次之后批次就该存在');
-    assert.equal(batch.dispatchOpen, true, 'B 还在 queued，这批不能封口');
-  } finally {
-    runtime.supervisor.dispose?.();
-  }
+await test('★ 派出去的那件受阻：进主控汇总账本，并立刻封口', async () => {
+  const root = await makeTask('B');
+  await forceState(root.id, EVENT.blocked, { reason: '鉴权失败' });
+  await report(root.id);
+  const [first, ...more] = batchesOf(root);
+  assert.equal(more.length, 0, '同一件事只能有一个汇总批次');
+  assert.equal(first.originRoomId, dm.id, '批次要落在主控私聊');
+  assert.equal(first.dispatchOpen, false, '不封口汇总就永远发不出去');
+  assert.deepEqual(first.targets.map((t) => [t.refId, t.status, t.error]), [[root.id, 'failed', '鉴权失败']]);
 });
 
 clearTimeout(store.saveTimer);

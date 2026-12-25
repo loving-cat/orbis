@@ -171,12 +171,31 @@ await test('链接断了也按它指的位置算：往里写会在外面新建�
   if (!trySymlink(later, path.join(root, 'broken'), 'junction')) return;
   assert.equal(insideRealRoot(root, path.join(root, 'broken')).reason, 'symlink_outside');
   assert.equal(insideRealRoot(root, path.join(root, 'broken', 'a.txt')).reason, 'symlink_outside');
-  // 指回自己里面的照样能用，绕圈的链接也不会卡住
-  assert.equal(trySymlink(path.join(root, 'soon'), path.join(root, 'fine'), 'junction'), true);
-  assert.equal(insideRealRoot(root, path.join(root, 'fine', 'a.txt')).ok, true);
-  trySymlink(path.join(root, 'two'), path.join(root, 'one'), 'junction');
-  trySymlink(path.join(root, 'one'), path.join(root, 'two'), 'junction');
-  assert.equal(insideRealRoot(root, path.join(root, 'one', 'a.txt')).ok, true);
+  // 指回自己里面的照样能用，绕圈的链接也不会卡住。
+  // 工作目录有两个叫法时结果一样：Windows 的短文件名、macOS 的 /var 都是这样
+  const alias = path.join(fixture, 'ws-alias');
+  assert.equal(trySymlink(root, alias, 'junction'), true);
+  assert.equal(trySymlink(path.join(alias, 'soon'), path.join(root, 'fine'), 'junction'), true);
+  trySymlink(path.join(alias, 'two'), path.join(root, 'one'), 'junction');
+  trySymlink(path.join(alias, 'one'), path.join(root, 'two'), 'junction');
+  for (const at of [root, alias]) {
+    assert.equal(insideRealRoot(at, path.join(at, 'fine', 'a.txt')).ok, true);
+    assert.equal(insideRealRoot(at, path.join(at, 'one', 'a.txt')).ok, true);
+  }
+});
+
+await test('断掉的链接带着 ..：先进它指的目录再退一级，不能先化简（Linux 实测写到了外面）', () => {
+  if (process.platform === 'win32') return; // Windows 建这种链接要管理员权限
+  const root = makeWorkspaceRoot('ws-dotdot');
+  const deep = path.join(outsideDir, 'deep');
+  fs.mkdirSync(deep);
+  fs.symlinkSync(deep, path.join(root, 'in'));
+  fs.symlinkSync('in/../made.txt', path.join(root, 'sneaky'));
+  assert.equal(insideRealRoot(root, path.join(root, 'sneaky')).reason, 'symlink_outside');
+  fs.writeFileSync(path.join(root, 'sneaky'), 'x');
+  assert.equal(fs.existsSync(path.join(outsideDir, 'made.txt')), true, '前提：真写的话确实落在外面');
+  fs.symlinkSync('./made.txt', path.join(root, 'plain'));
+  assert.equal(insideRealRoot(root, path.join(root, 'plain')).ok, true);
 });
 
 await test('#2/#16 接线：tools.insideWorkspace 与 task-worktree 的落点都过真实路径校验', async () => {

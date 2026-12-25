@@ -139,6 +139,9 @@ export function stopDirective(text) {
 // 停止词后面得收住（句末、了、掉、这个、手上…）：「停车场」「取消按钮」「停止发布」不算提到停
 const STOP_WORD_RE = /(?:停(?:止|下来?|掉|一?停|手|工)?|暂停|取消|中止|终止|中断|作废|放弃|撤销|打住|收手|重来|重做|重新(?:来|做|开始))(?=$|[，,、；;：:。.!！?？\s了吧掉一这那它当现目手所全任])|\b(?:stop|cancel|abort|pause|halt|redo|restart)\b/i;
 
+/** 整句只是「算了」：多半在回 Bot 的话，不拿它去停别的房间。 */
+export const isNeverMind = (text) => NEVER_MIND_RE.test(String(text ?? '').trim().replace(/[!！。.~～…\s]+$/, ''));
+
 /** 有没有一句没被否定的「停 / 取消 / 重来」。外部判定器说要停时，用它核对一遍。 */
 export function mentionsStop(text) {
   const clean = String(text ?? '').replace(QUOTED_RE, '〃');

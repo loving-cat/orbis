@@ -323,7 +323,7 @@ export const TOOL_SPECS = Object.freeze({
   accept_task: { action: null, readonly: true, coordination: true },
   task_status: { action: null, readonly: true, coordination: true },
   task_revise: { action: null, coordination: true },
-  task_unblock: { action: null, coordination: true },
+  task_unblock: { action: null, coordination: true }, task_stop: { action: null, coordination: true },
   task_extend_budget: { action: null, coordination: true },
 
   // ---------------- 贾维斯（主控）对话式系统管家

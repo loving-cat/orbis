@@ -12,6 +12,9 @@ import { EVENT, STATE, STOP } from './task-contract.js';
 import { reduceTaskRun } from './task-reduce.js';
 import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat, segmentTextKey } from './task-next-action.js';
 import { verifyTaskRun } from './task-verification.js';
+import {
+  bumpStall, countRejection, outstandingOf, rejectionVerdict, stallVerdict as stallVerdictOf, workDoneBy,
+} from './task-stall.js';
 import { recordReviewedFiles } from './task-result.js';
 import { remainingRuns, tokenCountOf } from './task-budget.js';
 import { TaskRunStore } from './task-run-store.js';
@@ -99,6 +102,10 @@ const BUSY_RETRY_MS = 15_000;
  * 等 15 秒会让排队显得像卡住，而 5 秒只是多几次无副作用的到点唤醒。
  */
 const CLAIM_RETRY_MS = 5_000;
+
+/** 说清是哪个维度用尽：Token 与执行次数是两条独立的闸门。 */
+const spentReason = (budget, tokensLeft) => (tokensLeft <= 0 && Number.isInteger(budget?.maxTokens)
+  ? `Token 预算已用尽（${budget.usedTokens ?? 0}/${budget.maxTokens}）` : '执行次数预算已用尽');
 
 /** 永久受阻：不会自己再动的那种（可恢复阻塞 / 排队中都不算）。 */
 function permanentlyBlocked(run) {
@@ -318,35 +325,7 @@ export function createTaskSupervisor({
     return (root ?? taskRun)?.flags?.autonomous === true;
   }
 
-  /**
-   * 两档停滞判定（只读，不累加）：该不该停下来让用户看一眼。
-   *
-   *   · 第一档 rounds：连续几轮既没推进目标、也没改动任何东西 → 真卡住了；
-   *   · 第二档 milestoneRounds：连续几段一直在干活、目标却没推进 → 可能在原地打转。
-   *
-   * @returns {{code:string, why:string}|null}
-   */
-  function stallVerdict(run) {
-    const stall = run?.stall ?? {};
-    const rounds = Number(stall.rounds ?? 0);
-    const milestoneRounds = Number(stall.milestoneRounds ?? 0);
-    const stallCap = Math.max(1, Number(maxStallRounds) || 2);
-    const milestoneCap = Math.max(stallCap, Number(maxMilestoneRounds) || 12);
-    if (rounds >= stallCap) {
-      return {
-        code: 'yield_stall',
-        why: '连续 ' + rounds + ' 轮既没推进目标、也没改动任何东西，像是卡住了，需要你看一下',
-      };
-    }
-    if (milestoneRounds >= milestoneCap) {
-      return {
-        code: 'milestone_stall',
-        why: '已经连续 ' + milestoneRounds + ' 段在干活，但目标一直没推进（缺项没减少、没有新交付、没有申请完成），'
-          + '可能在原地打转，需要你看一下',
-      };
-    }
-    return null;
-  }
+  const stallVerdict = (run) => stallVerdictOf(run, { maxStallRounds, maxMilestoneRounds });
 
   const queue = new Set();
   let draining = null;
@@ -432,9 +411,14 @@ export function createTaskSupervisor({
    */
   const slotWaiters = new Set();
 
+  /** 调度循环在等手上的活时，新来的靠它叫醒循环：有名额就马上开工，不用等别的部门全部做完。 */
+  let arrival = Promise.withResolvers();
+
   function notify(taskRunId) {
     if (!taskRunId || isClosed()) return;
     queue.add(taskRunId);
+    // 父任务正在推进的，由它那边接着安排，不在它说到一半时抢跑
+    if (draining && !running.has(read(taskRunId)?.parentTaskId)) arrival.resolve();
     schedule();
   }
 
@@ -771,8 +755,9 @@ export function createTaskSupervisor({
           return true;
         };
 
-        while (queue.size && !isClosed()) {
+        while ((queue.size || active.size) && !isClosed()) {
           let launched = false;
+          arrival = Promise.withResolvers();
           // 每轮按当前部门人数和上游健康度取一次预算。
           const budget = concurrencyBudget();
           // 换 tick 就把上限缓存清掉：预算/健康度/根预算都可能在上一波里变了
@@ -824,10 +809,10 @@ export function createTaskSupervisor({
               }
               break;
             }
-            await Promise.race([...active.values()]);
+            await Promise.race([arrival.promise, ...active.values()]);
           }
         }
-        // 让还在跑的收尾，保证 idle() 语义不变
+        // 关停时让还在跑的收尾，保证 idle() 语义不变
         if (active.size) await Promise.allSettled([...active.values()]);
       })
       .finally(() => {
@@ -1247,17 +1232,19 @@ export function createTaskSupervisor({
           // ★ 子任务共享根预算：它因为 token 用尽进了 paused_budget 时，父任务也要跟着停，
           //   否则父任务会停在「排队中」傻等一个再也不会自己动起来的分工。
           //   （子任务自己先跑完 verify/deliver —— 零 token 的验收与交付照旧能做。）
-          if (stuck.length && stuck.every((k) => k.state === STATE.paused_budget)) {
+          //   有人额度用完、有人受阻，同样是全停了。
+          if (stuck.some((k) => k.state === STATE.paused_budget)
+            && stuck.every((k) => k.state === STATE.paused_budget || isStuckLike(k, allKidsNow))) {
             const parentNow2 = read(taskRunId) ?? taskRun;
             const rootId = parentNow2.rootTaskId ?? parentNow2.id;
             const rootBudget = (rootId === parentNow2.id ? parentNow2 : read(rootId))?.budget ?? {};
             const paused = await settle(taskRunId, {
               type: EVENT.budget_exhausted, revision: parentNow2.revision, at: clock(),
-              reason: `Token 预算已用尽（${rootBudget.usedTokens ?? 0}/${rootBudget.maxTokens}）`,
+              reason: spentReason(rootBudget, remainingTokensOf(parentNow2)),
             });
             if (paused.ok) {
               await patch(taskRunId, { nextAction: null });
-              return { status: 'paused_budget', why: 'children_tokens_exhausted' };
+              return { status: 'paused_budget', why: 'children_budget_exhausted' };
             }
           }
           const resumable = stuck.find((k) => k.state === STATE.blocked && k.recoverableBlock);
@@ -1318,12 +1305,7 @@ export function createTaskSupervisor({
         return { status: 'wait', gate: action.gate ?? null, why: action.why };
       }
       if (action.kind === NEXT.pausedBudget) {
-        // 说清是哪个维度用尽：token 与次数是两条独立的闸门
-        const rootId = taskRun.rootTaskId ?? taskRun.id;
-        const rootBudget = (rootId === taskRun.id ? taskRun : read(rootId))?.budget ?? {};
-        const reason = remainingTokensOf(taskRun) <= 0 && Number.isInteger(rootBudget.maxTokens)
-          ? `Token 预算已用尽（${rootBudget.usedTokens ?? 0}/${rootBudget.maxTokens}）`
-          : '执行次数预算已用尽';
+        const reason = spentReason(rootRunOf(taskRun)?.budget, remainingTokensOf(taskRun));
         const paused = await settle(taskRun.id, {
           type: EVENT.budget_exhausted, revision: taskRun.revision, at: clock(), reason,
         });
@@ -1352,6 +1334,7 @@ export function createTaskSupervisor({
           continue;
         }
         if (out === 'critic_blocked') return { status: 'blocked', why: 'critic_exhausted' };
+        if (out === 'verify_exhausted') return { status: 'blocked', why: out };
         if (out === 'worktree_blocked') return { status: 'blocked', why: 'worktree_merge_failed' };
         if (out === 'worktree_wait') {
           return { status: 'retry_scheduled', why: '主仓暂时不能安全合入，分支已保留，到点自动重试合入' };
@@ -2177,10 +2160,11 @@ export function createTaskSupervisor({
       }
     }
 
+    const missing = finalVerdict?.passed === true ? [] : outstandingOf(finalVerdict);
     const out = await settle(taskRun.id, {
       type: EVENT.verification_finished, revision: taskRun.revision, at: clock(),
       passed: finalVerdict?.passed === true,
-      unmet: finalVerdict?.unmet ?? [],
+      unmet: missing,
       // ★ 通过时必须给出依据，否则归约器不会接受（防「空壳完成」）。
       //   验收器没写理由时由这里补一条可核对的说明，而不是让它被拒。
       reason: String(finalVerdict?.reason ?? '').trim()
@@ -2189,10 +2173,18 @@ export function createTaskSupervisor({
     const after = read(taskRun.id);
     // ★ 顺手清掉上一轮遗留的 `retryAt`（评审员故障重试时写下的）：
     //   不清就会让返工轮白等到期，或被误判成“重试到期”。
-    if (after) await patch(taskRun.id, { stall: bumpStall(after), retryAt: null });
+    const rejections = finalVerdict?.passed === true ? null
+      : countRejection(after?.rejections, { revision: taskRun.revision, items: missing });
+    if (after) await patch(taskRun.id, { stall: bumpStall(after), retryAt: null, rejections });
     if (!out.ok) {
       log('验收归约被拒：', taskRun.id, out.text ?? out.code);
       return 'rejected';
+    }
+    // 总卡在同样几条上，再重做也不会好：停下说清楚，不拿额度去撞
+    const givenUp = rejections && rejectionVerdict(rejections, missing);
+    if (givenUp) {
+      await block(taskRun.id, givenUp);
+      return 'verify_exhausted';
     }
     log('验收', taskRun.id, 'passed=', finalVerdict?.passed === true,
       critic ? '(' + String(critic.kind) + ')' : '');
@@ -3214,52 +3206,5 @@ export function createTaskSupervisor({
   };
 }
 
-/**
- * 停滞计数（两档）。
- *
- *   · `milestoneRounds`：目标签名没变 +1，变了清零 —— 「目标有没有推进」；
- *   · `rounds`：签名没变**且这一段没干活**才 +1；干了活或签名变了都清零 ——
- *     「是不是真卡住了」。
- *
- * 不传 didWork（验收、失败善后等非执行路径）时两档一起按签名累计，与旧行为一致。
- * `textKey`（这一段正文指纹）只有执行路径传；不传就沿用上一段的，供下一段判「字面复读」。
- *
- * @param {object} taskRun
- * @param {{didWork?:boolean, textKey?:string}} [opts]
- */
-export function bumpStall(taskRun, { didWork = false, textKey } = {}) {
-  const sig = progressSignature(taskRun);
-  const prev = taskRun?.stall ?? { rounds: 0, lastSignature: null, milestoneRounds: 0 };
-  const lastTextKey = textKey === undefined ? prev.lastTextKey : textKey;
-  const keep = lastTextKey ? { lastTextKey } : {};
-  if (prev.lastSignature !== sig) return { rounds: 0, lastSignature: sig, milestoneRounds: 0, ...keep };
-  // 旧记录没有 milestoneRounds：按 rounds 起算，别让升级后的第一轮把计数清零
-  const milestoneRounds = Number(prev.milestoneRounds ?? prev.rounds ?? 0) + 1;
-  const rounds = didWork ? 0 : Number(prev.rounds ?? 0) + 1;
-  return { rounds, lastSignature: sig, milestoneRounds, ...keep };
-}
-
-/**
- * 这一段执行有没有真实干活。
- *
- * 只认运行层观察到的事实，不认模型自己说的：
- *   · 工作区里有文件被新增/修改（执行器的 change-watch 结果 `work.files`）；
- *   · 这一段登记了产物（附件 / 交付物）。
- *
- * @param {object|null} raw 执行器原始返回
- * @returns {boolean}
- */
-export function workDoneBy(raw) {
-  if (!raw || typeof raw !== 'object') return false;
-  if (Number(raw.work?.files ?? 0) > 0) return true;
-  // ★ 只读实测（浏览器/接口核验）不改文件，但工具调用数是运行层的真实事件计数。
-  //   只认 files 会把「查了一小时接口、一份文件没改」误判成 no_progress 直接阻塞；
-  //   无界空转仍由双档停滞里的 maxMilestoneRounds 兜底。
-  if (Number(raw.work?.tools ?? 0) > 0) return true;
-  const listed = Array.isArray(raw.attemptEvent?.attempt?.artifacts)
-    ? raw.attemptEvent.attempt.artifacts
-    : (Array.isArray(raw.artifacts) ? raw.artifacts : []);
-  return listed.some((a) => (typeof a === 'string' ? a.trim() : a));
-}
-
+export { bumpStall, workDoneBy };
 export { NEXT, LEAD_PHASE, buildLeadPrompt, buildMemberPrompt, buildDeliverySummary };
