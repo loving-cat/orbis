@@ -1,5 +1,5 @@
 /**
- * Bot 的 HTTP 接口：列表、新建、修改、删除。
+ * Bot 的 HTTP 接口：列表、新建、从其他空间复制、修改、删除。
  *
  * 登录和管理口的凭据在 http.js 里已经查过。这里只把请求交给 Bot 服务，再把结果写成回复。
  * 不是这里的接口返回 false，由 http.js 接着找。
@@ -17,6 +17,11 @@ export async function botRoutes({ req, res, pathname, device, bots, adminBody, s
 
   if (pathname === '/api/bots' && method === 'POST') {
     const r = bots.create(await readBody(req), { createdBy: device.id, greet: true });
+    return r.ok ? reply({ bot: r.bot }) : refuse(r.status, r);
+  }
+
+  if (pathname === '/api/bots/copy' && method === 'POST') {
+    const r = bots.copy(await readBody(req));
     return r.ok ? reply({ bot: r.bot }) : refuse(r.status, r);
   }
 

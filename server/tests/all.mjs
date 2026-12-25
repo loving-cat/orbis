@@ -113,6 +113,8 @@ const TESTS = [
   'space-scope',
   'space-isolation',
   'space-extensions',
+  'bot-copy',
+  'space-copy',
   'git-ops',
   'confirm',
   'git-push-flow',

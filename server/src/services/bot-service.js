@@ -11,6 +11,7 @@ import { checkAssignableModel } from '../coordination/department-spec.js';
 import { CODING_BASELINE_HOWTO, CODING_BASELINE_TITLE, isCodingRole } from '../coding-baseline.js';
 import { shells as defaultShells } from '../shells.js';
 import { previewDepartment } from '../department-preview.js';
+import { findCopy, planBotCopy } from './bot-copy.js';
 export function normalizeAvatarShape(raw) {
   if (raw === -1 || raw === null) return null;
   if (Number.isInteger(raw)) return Math.max(0, Math.min(15, raw));
@@ -79,6 +80,14 @@ export function createBotService({
     }
     return '';
   }
+
+  /** 核对一个模型在这里能不能用。空值表示用默认模型。 */
+  const pickModel = (model) => resolveBotModelSelection(model, {
+    entries: modelGroups.menuEntries(),
+    groups: modelGroups.list(),
+    availableModels: runner?.availableModels ?? [],
+    resolveModel: (slug) => runner?.resolveModel?.(slug),
+  });
 
   const bots = {
     list() {
@@ -161,6 +170,18 @@ export function createBotService({
       return { ok: true, bot, coding };
     },
 
+    /** 从其他空间复制：只收 bot-copy.js 里列的内容，得到一个普通成员。同一次提交只建一个。 */
+    copy(body) {
+      const plan = planBotCopy(body);
+      if (!plan.ok) return plan;
+      const made = findCopy(store.listBots(), plan.by);
+      if (made?.same) return { ok: true, bot: made.bot };
+      if (made) return { ok: false, status: 409, code: 'BOT_OP', error: '这个操作号已经用来建了另一个 Bot。' };
+      const { model, error } = pickModel(plan.input.model);
+      if (error) return { ok: false, status: 400, code: 'MODEL_INVALID', error };
+      return bots.create({ ...plan.input, model }, { uniqueName: true, createdBy: plan.by });
+    },
+
     update(id, patch = {}, {
       checkModel = 'none', // 'none' | 'resolve' | 'assignable'
       checkCapacity = false,
@@ -183,12 +204,7 @@ export function createBotService({
       let selectedModel = null;
       let modelWarning = null;
       if (checkModel === 'resolve' && Object.hasOwn(nextPatch, 'model')) {
-        const checked = resolveBotModelSelection(nextPatch.model, {
-          entries: modelGroups.menuEntries(),
-          groups: modelGroups.list(),
-          availableModels: runner?.availableModels ?? [],
-          resolveModel: (slug) => runner?.resolveModel?.(slug),
-        });
+        const checked = pickModel(nextPatch.model);
         if (checked.error) return { ok: false, status: 400, code: 'MODEL_INVALID', error: checked.error };
         nextPatch.model = checked.model;
         selectedModel = checked.resolved ?? runner?.model;

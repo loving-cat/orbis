@@ -83,6 +83,8 @@ const PURE_MODULES = [
   'tasks/claim-match.js',
   'tasks/task-result.js',
   'services/task-input.js',
+  // 从其他空间复制 Bot：收哪些内容、怎么认出同一次提交
+  'services/bot-copy.js',
   'text-tokens.js',
   'extensions/manifest.js',
   'extensions/action-contract.js',

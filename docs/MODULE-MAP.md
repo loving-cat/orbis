@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（391 个文件）
+### 服务端 `server/src`（392 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -127,7 +127,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/hooks.js` | 工具调用前的钩子：可以**改写入参**或**直接拦下** |
 | `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
 | `server/src/http-body.js` | 读完整的正文，超过上限就抛 `code`（http.js 据此回 413） |
-| `server/src/http-bots.js` | Bot 的 HTTP 接口：列表、新建、修改、删除 |
+| `server/src/http-bots.js` | Bot 的 HTTP 接口：列表、新建、从其他空间复制、修改、删除 |
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
@@ -285,6 +285,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/self-service-guard.js` | 防自杀守卫：禁止模型用 shell 杀掉/重启**正在服务它的 Orbis 服务端** |
 | `server/src/server-main.js` | (无文件头说明) |
 | `server/src/services/automation-service.js` | 定时任务领域服务（SDK / HTTP / Jarvis 工具共用） |
+| `server/src/services/bot-copy.js` | 从其他空间复制 Bot：收哪些内容，怎么认出同一次提交（纯判断，不碰存储） |
 | `server/src/services/bot-service.js` | Bot 与部门/会话管理领域服务（SDK / HTTP / Agent 工具共用） |
 | `server/src/services/capability-service.js` | 能力库领域服务：全局技能、经验库、MCP 服务库与本机 pi 能力导入（SDK / HTTP / Jarvis 共用） |
 | `server/src/services/index.js` | 统一领域服务聚合入口 |
