@@ -364,6 +364,7 @@
   },
   "services": {
     "bots": [
+      "copy",
       "create",
       "get",
       "list",
