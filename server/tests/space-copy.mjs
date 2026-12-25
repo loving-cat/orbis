@@ -80,7 +80,8 @@ test('同一次提交点几次都只建一个，主服务重启后重发也一�
   await first.kill();
   await sleep(500);
   const again = client(await serve());
-  await until(async () => (await again.call('GET', dev.at + '/api/bots')).status === 200, '空间重新起来');
+  // 两个空间一起等：只等 dev 的话，下一个用例头一次读 ops 时它可能还没起来
+  for (const space of [dev, ops]) await until(async () => (await again.call('GET', space.at + '/api/bots')).status === 200, '空间重新起来');
   const resent = await copy(dev, body, again);
   assert.deepEqual([resent.status, resent.body.bot?.id], [200, answers[0].body.bot.id]);
   assert.equal((await bots(dev, again)).filter((bot) => bot.name === '只建一个').length, 1);
