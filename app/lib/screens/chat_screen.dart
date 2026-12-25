@@ -1800,9 +1800,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
       // ★ 把附件（图片 / PDF / Word…）直接拖进聊天框。
       //   只在桌面端有效（desktop_drop 在移动端不注册），移动端就是普通 Scaffold。
-      //   反馈用提示条 —— 不做布满全屏的高亮层（容易把 body 的嵌套改坏）。
+      //   切走后还留着的、被别的页面盖住的会话也收得到拖拽事件，松手时只让眼前这个收文件。
       body: DropTarget(
-        onDragEntered: (_) => setState(() => _draggingOver = true),
+        onDragEntered: (_) => setState(() => _draggingOver = ModalRoute.of(context)?.isCurrent != false),
         onDragExited: (_) => setState(() => _draggingOver = false),
         onDragDone: (detail) async {
           setState(() => _draggingOver = false);
@@ -1810,7 +1810,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               .map((f) => f.path.trim())
               .where((p) => p.isNotEmpty)
               .toList();
-          if (paths.isEmpty) return;
+          if (paths.isEmpty || !widget.isActive || ModalRoute.of(context)?.isCurrent == false) return;
           // ★ 文件夹也能拖：展开成（带相对路径的）文件列表再上传。
           //   名字里带 `文件夹/子目录/文件名`，bot 能看出目录结构。
           final items = _expandDroppedPaths(paths);
