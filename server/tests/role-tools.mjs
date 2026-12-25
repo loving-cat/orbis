@@ -42,8 +42,8 @@ function fixture() {
     DefaultResourceLoader: class {
       constructor(options) { this.options = options; this.handlers = new Map(); this.mcp = []; }
       async reload() {
-        const pi = { on: (name, fn) => this.handlers.set(name, fn),
-          registerMcpServer: name => this.mcp.push(name), unregisterMcpServer() {} };
+        const pi = { on: (name, fn) => this.handlers.set(name, [...(this.handlers.get(name) ?? []), fn]),
+          registerMcpServer: name => this.mcp.push(name), getAllTools: () => [] };
         for (const ext of this.options.extensionFactories) (ext.factory ?? ext)(pi);
       }
     },
@@ -54,6 +54,7 @@ function fixture() {
       return { session: {
         model, options, disposed: false, settingsManager: { applyOverrides() {} },
         subscribe(fn) { listener = fn; return () => {}; },
+        extensionRunner: { async emit() {} }, async bindExtensions() {},
         dispose() { this.disposed = true; }, async abort() {},
         async prompt() { listener({ type: 'message_end', message: {
           role: 'assistant', content: [{ type: 'text', text: 'fixture done' }],
@@ -70,7 +71,8 @@ function department() {
   const lead = store.createBot({ name: 'fixture lead' }), member = store.createBot({ name: 'fixture member' });
   return { lead, member, room: store.createGroup({ name: 'fixture department', botIds: [lead.id, member.id], leadBotId: lead.id }) };
 }
-const guard = (options, toolName) => options.resourceLoader.handlers.get('tool_call')({ toolName, input: { command: 'fixture-command' } });
+const guard = (options, toolName) => options.resourceLoader.handlers.get('tool_call')
+  .map(fn => fn({ toolName, input: { command: 'fixture-command' } }, {})).find(verdict => verdict?.block);
 async function run(f, room, bot) {
   const result = await f.runner.run(room.id, bot.id, 'fixture task');
   assert.equal(result.ok, true, result.error);
@@ -133,7 +135,7 @@ try {
     assert.ok(c.tools.includes('create_bot') && c.tools.includes('run_background'));
     assert.equal(b.resourceLoader.options.noExtensions, false);
     assert.equal(c.resourceLoader.options.noMcp, false);
-    assert.equal(guard(b, 'run_background'), undefined);
+    assert.match(guard(b, 'run_background').reason, /需要用户批准/, '有外部能力的成员，命令要逐次批准');
     assert.equal(guard(c, 'run_background'), undefined);
   });
   await test('晋升后旧会话仍然能执行（能力不再随角色消失），审批也走原有路径', async () => {

@@ -14,7 +14,6 @@ import { readBrandEnv } from './brand.js';
 import { isReadonlyPolicy } from './role-tools.js';
 import { createPolicyExtension } from './policy-hook.js';
 import { sanitizeContextMessages } from './raw-tool-call.js';
-import { createMcpExtension } from './mcp-hook.js';
 import { isInside } from './data-migration.js';
 import { createContextHygieneExtension } from './context-hygiene.js';
 import { createScopeExtension } from './spaces/tool-scope.js';
@@ -107,17 +106,17 @@ export const sessionSettings = (cwd, agentDir) => SettingsManager.create(cwd, ag
  * @param {object} p.store
  * @param {object|null} p.bus
  * @param {string} p.laneKey
+ * @param {{extension: object|null}|null} [p.mcp] 这个会话挂的外部服务，隔离通道没有
  * @param {string[]} p.appendSystemPrompt
  */
 export function buildLoaderDefaults({
   cwd, agentDir, roomId, botId, bot, runner, execMode, sandboxedShell,
-  isolatedLane, isDeptLead, effectivePolicy, config, store, bus, laneKey, extensionTools = null, appendSystemPrompt,
+  isolatedLane, isDeptLead, effectivePolicy, config, store, bus, laneKey, extensionTools = null, mcp = null, appendSystemPrompt,
 }) {
   return {
     cwd,
     agentDir,
     settingsManager: sessionSettings(cwd, agentDir),
-    // 旁路 Talk 不挂载 MCP，保留策略钩子兜底只读
     extensionFactories: [
       MODEL_IDENTITY_EXTENSION,
       DSML_CONTEXT_EXTENSION,
@@ -140,7 +139,7 @@ export function buildLoaderDefaults({
         managedContextOf: () => runner.currentTaskContext?.(roomId, bot.id, laneKey) ?? null,
         onBlocked: (approval, info) => runner.notePolicyBlocked?.(roomId, bot.id, approval, info, laneKey),
       }),
-      ...(isolatedLane ? [] : [createMcpExtension({ botId, roomId, store })]),
+      ...(mcp?.extension ? [mcp.extension] : []),
     ],
     extensionsOverride: (base) => {
       const needles = (readBrandEnv(process.env, 'DISABLED_EXTENSIONS') ?? 'context-mode')

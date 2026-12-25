@@ -37,6 +37,7 @@ const { providerKeys } = await import('../src/provider-keys.js');
 const { ShellRegistry } = await import('../src/shells.js');
 const { spawnCommand } = await import('../src/spawn-command.js');
 const { toMcpServersConfig } = await import('../src/mcp.js');
+const { openMcpTransport } = await import('../src/mcp-transport.js');
 
 let pass = 0;
 let fail = 0;
@@ -346,7 +347,7 @@ await test('子进程默认环境只有白名单，没有 token 和 key', () => 
   assertClean(readEnv({ env: forged }));
 });
 
-await test('MCP 显式 env 在并上 process.env 之后仍然留下，继承的 key 不留', () => {
+await test('MCP 本地服务拿到的环境：用户填的留下，继承的 key 不留', () => {
   const cfg = toMcpServersConfig([{
     name: 'local',
     type: 'stdio',
@@ -354,12 +355,9 @@ await test('MCP 显式 env 在并上 process.env 之后仍然留下，继承的 
     enabled: true,
     env: { SPECIAL_API_KEY: 'test-key-e', PLAIN_OK: 'hello-explicit' },
   }]);
-  assert.equal(cfg.local.inheritEnv, false);
-  assert.equal(cfg.local.env.SPECIAL_API_KEY, 'test-key-e');
-  assert.equal(cfg.local.env.PLAIN_OK, 'hello-explicit');
-  assert.equal(cfg.local.env.ORBIS_TOKEN, undefined);
-  const merged = { ...process.env, ...cfg.local.env };
-  assertClean(readEnv({ env: merged }), {
+  const { options } = openMcpTransport(cfg.local);
+  assert.equal(options.inheritEnv, false);
+  assertClean(readEnv({ env: options.env }), {
     SPECIAL_API_KEY: 'test-key-e',
     PLAIN_OK: 'hello-explicit',
   });

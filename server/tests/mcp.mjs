@@ -189,6 +189,8 @@ await test('工具名暴露方式只认 pi 支持的取值', () => {
   assert.equal(normalizeMcpServer({ name: 'x', command: 'n', exposure: 'direct' }).exposure, 'direct');
   assert.equal(normalizeMcpServer({ name: 'x', command: 'n', exposure: '乱写' }).exposure, 'direct');
   assert.equal(normalizeMcpServer({ name: 'x', command: 'n', exposure: 'hidden' }).exposure, 'hidden');
+  const listed = ['direct', 'deferred', 'codemode', 'hidden'].map((exposure) => normalizeMcpServer({ name: exposure, command: 'n', enabled: true, exposure }));
+  assert.deepEqual(Object.values(toMcpServersConfig(listed)).map((server) => server.exposure), ['direct', 'direct', 'direct'], '会话里只认直接声明，不露出的不连');
 });
 
 await test('提示词清单列出服务及启用状态', () => {
@@ -286,7 +288,7 @@ await test('whichOnWindows：按 PATHEXT 找到 .cmd，并能区分带路径的�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-which-'));
   try {
     fs.writeFileSync(path.join(dir, 'npx.cmd'), '@echo off\r\n');
-    fs.writeFileSync(path.join(dir, 'tool.exe'), '');
+    for (const name of ['tool.exe', 'py3.11.exe']) fs.writeFileSync(path.join(dir, name), '');
     const env = {
       // whichOnWindows 是 Windows 语义：PATH 用分号分隔（不随宿主机变）
       PATH: `${dir};${process.env.PATH ?? ''}`,
@@ -302,6 +304,7 @@ await test('whichOnWindows：按 PATHEXT 找到 .cmd，并能区分带路径的�
       norm(whichOnWindows(path.join(dir, 'npx.cmd'), env)),
       norm(path.join(dir, 'npx.cmd')),
     );
+    assert.equal(norm(whichOnWindows('py3.11', { ...env, PATH: `C:\\nope;"${dir}"` })), norm(path.join(dir, 'py3.11.exe')), '名字带点，PATH 带引号');
     assert.equal(whichOnWindows('definitely-not-here', env), null);
     assert.equal(whichOnWindows('', env), null);
   } finally {

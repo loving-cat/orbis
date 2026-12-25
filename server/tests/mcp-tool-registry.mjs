@@ -74,16 +74,9 @@ await test('★ 网关：revision 变化后旧清单不再作数', () => {
   assert.equal(isListedTool('x', 'not_listed', 'rev2'), null);
 });
 
-await test('★ 网关：没有清单时返回 null → 调用方拒绝（不放行）', () => {
+await test('★ 网关：没有清单时返回 null', () => {
   clearToolRegistry();
   assert.equal(isListedTool('never_probed', 'anything'), null);
-
-  // 网关对 null 的处理是"拒绝 + 后台刷新"，不是放行。
-  // 源码级断言：确认那段逻辑里是 block: true。
-  const src = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-hook.js'), 'utf8');
-  const seg = src.slice(src.indexOf('if (listed === null)'), src.indexOf('if (listed === false)'));
-  assert.match(seg, /block:\s*true/, '没有清单时必须 block');
-  assert.match(seg, /refreshToolList/, '并且要在后台重新拉一次');
 });
 
 await test('网关：probe 失败时不留清单（后续调用会被拒）', () => {

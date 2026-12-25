@@ -281,23 +281,6 @@ export function childEnv(base = process.env, extra) {
 }
 
 /**
- * 只留下显式变量和标记，不把白名单抄进配置。
- * pi 会把配置里的 `$` / `!` 再解释一遍，白名单的值不该走那一层；
- * 真正启动时由 spawn 补丁从本进程补上白名单。
- *
- * @param {Record<string, string|undefined|null>} [extra]
- * @returns {NodeJS.ProcessEnv}
- */
-export function explicitChildEnv(extra) {
-  /** @type {NodeJS.ProcessEnv} */
-  const env = {};
-  const names = [];
-  applyExtra(env, names, extra);
-  env[CHILD_ENV_MARKER] = markerValue(names);
-  return env;
-}
-
-/**
  * 交给子进程的最终环境：白名单 + 显式项，没有内部标记。
  *
  * @param {NodeJS.ProcessEnv|Record<string, string|undefined|null>} [source]

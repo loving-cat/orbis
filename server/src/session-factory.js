@@ -47,7 +47,7 @@ import { buildPrivateLoginTool } from './private-login-tool.js';
 // 会话历史净化扩展搬到 session-loader.js；这里原样转出（既有测试从工厂导入它）
 export { DSML_CONTEXT_EXTENSION } from './session-loader.js';
 import { buildTeamRosterSnapshot } from './session-roster.js';
-import { mcpSectionForPrompt } from './mcp-hook.js';
+import { mcpSectionForPrompt, sessionMcp } from './mcp-hook.js';
 import { capabilityGuideForPrompt } from './mcp-capability.js';
 import { log } from './util.js';
 import { sessionLaneKey } from './runner/session-lanes.js';
@@ -352,12 +352,8 @@ export function createSessionBuilder({
       customTools.push(buildPrivateLoginTool({ runner, store, roomId, botId, sessionManager, mode:execMode }));
     }
 
-    // ★ 这个会话建的时候 Bot 有没有挂外部 MCP。与「现在」不一致 = 会话过期，
-    //   必须重建一版（见 configurationCurrent）。
-    const hasMcpNow = () => {
-      try { return store.mcpServersFor(botId).length > 0; } catch { return false; }
-    };
-    const initialHasMcp = hasMcpNow();
+    // 旁路 Talk 和独立评审不挂外部服务
+    const mcp = isolatedLane ? null : sessionMcp({ store, roomId, botId });
 
     const scope = scopePrompt();
     const baseAppendList = buildAppendSystemPrompt(bot, {
@@ -449,7 +445,7 @@ export function createSessionBuilder({
     const loaderDefaults = buildLoaderDefaults({
       cwd: effectiveWorkDir, agentDir: getAgentDir(), roomId, botId, bot, runner, execMode,
       sandboxedShell: shellTools.length > 0, isolatedLane, isDeptLead, effectivePolicy,
-      config, store, bus, laneKey, extensionTools, appendSystemPrompt: criticAppendPrompt,
+      config, store, bus, laneKey, extensionTools, mcp, appendSystemPrompt: criticAppendPrompt,
     });
 
     const resourceLoader = typeof resourceLoaderFactory === 'function'
@@ -484,7 +480,7 @@ export function createSessionBuilder({
       resourceLoader,
       settingsManager: loaderDefaults.settingsManager,
       // 沙箱版 shell 工具与内置同名，放在后面即可覆盖
-      ...allowedTools(baseTools, [...customTools, ...shellTools]),
+      ...allowedTools([...baseTools, ...(mcp?.toolNames ?? [])], [...customTools, ...shellTools]),
       // ★★★ 保留 runner 的 model runtime，先处理 DSML，再决定能否还原普通回复。
       // ★ DSML 挽救：有些上游把工具调用当正文吐出来（`<｜DSML｜...`）。
       //   包一层 streamSimple 之后，这种回复会被改写成标准 toolCall，
@@ -515,6 +511,7 @@ export function createSessionBuilder({
       runner.taskSignal.throwIfAborted();
     }
     activeSession = session;
+    await mcp?.start(session);
     if (modelFallbackMessage) log(`[${bot.name}] 模型回退：${modelFallbackMessage}`);
 
     applyCompactionBudget(session, bot);
@@ -536,7 +533,7 @@ export function createSessionBuilder({
         // ★ MCP 挂载状态也是"这份会话够不够新"的一部分：
         //   会话建好后用户才给 Bot 挂上 MCP → 这版会话里没有沙箱命令工具，
         //   再复用它就是「有外部能力却没沙箱」。判成过期，让它重建。
-        && initialHasMcp === hasMcpNow() && (extensionTools?.current() ?? !runner.extensions),
+        && (mcp?.current() ?? true) && (extensionTools?.current() ?? !runner.extensions),
     };
   };
 }

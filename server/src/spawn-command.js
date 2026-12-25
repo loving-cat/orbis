@@ -44,15 +44,15 @@ export function whichOnWindows(command, env = process.env) {
     .split(';')
     .map((x) => x.trim().toLowerCase())
     .filter(Boolean);
-  const hasExtension = path.win32.extname(raw) !== '';
-  const exts = hasExtension ? [''] : pathext;
+  // 带点的不一定是写了扩展名（python3.11），原样找不到就再补着找
+  const exts = path.win32.extname(raw) ? ['', ...pathext] : pathext;
 
   const candidates = [];
   if (/[\\/]/.test(raw)) {
     // 已经带了路径：只按原样（或补扩展名）检查
     for (const ext of exts) candidates.push(raw + ext);
   } else {
-    const dirs = String(env.PATH || '').split(';').filter(Boolean);
+    const dirs = String(env.PATH || '').split(';').map((dir) => dir.replace(/^"(.*)"$/, '$1')).filter(Boolean);
     for (const dir of dirs) {
       // 按目录自己的分隔符拼：Windows 的 PATH 里也可能出现 `/c/...` 这种
       // Git Bash / MSYS 风格路径，一律 path.win32.join 会拼成 `\c\...`，找不到。

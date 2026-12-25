@@ -36,6 +36,7 @@ globalThis.fetch = () => {
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const { store } = await import(src('store.js'));
 const { createPolicyExtension } = await import(src('policy-hook.js'));
+const { sessionMcp } = await import(src('mcp-hook.js'));
 const { insideRealRoot, insideRoot } = await import(src('repo-trust.js'));
 const { publicFetch } = await import(src('net-guard.js'));
 const { webFetch } = await import(src('web.js'));
@@ -109,11 +110,18 @@ await test('#1 有沙箱的会话 → 新规则不触发（照旧走审批）', 
   assert.notEqual(String(verdict?.reason ?? '').includes('尚未挂载沙箱'), true);
 });
 
-await test('#1 接线：session-factory 传 sandboxedShell，并把 MCP 挂载状态算进"会话是否过期"', async () => {
+await test('#1 接线：session-factory 传 sandboxedShell，外部能力从无到有时会话算过期', async () => {
   const text = readSrc('session-factory.js');
   assert.match(text, /sandboxedShell:\s*shellTools\.length > 0/, '必须把"这一版有没有沙箱"传下去');
-  assert.match(text, /initialHasMcp/, '必须记下建会话时的 MCP 挂载状态');
-  assert.match(text, /initialHasMcp === hasMcpNow\(\)/, 'MCP 挂载状态变了要判会话过期（重建后才有沙箱）');
+  assert.match(text, /mcp\?\.current\(\)/, 'MCP 挂载状态要算进"会话是否过期"');
+  // 名字先选上、服务后来才加，而且没启用：外部能力也算有了，要重建才有沙箱
+  const bot = store.createBot({ name: '先选名字的成员', role: 'member', persona: '测试' });
+  store.updateBot(bot.id, { mcpServers: ['dbg_srv_v212d'] });
+  const mcp = sessionMcp({ store, roomId: store.ensureDm(bot.id).id, botId: bot.id });
+  assert.equal(mcp.current(), true);
+  store.addMcpServer({ name: 'dbg_srv_v212d', type: 'stdio', command: 'node', args: ['w.js'] });
+  assert.equal(store.mcpServersFor(bot.id).length, 1);
+  assert.equal(mcp.current(), false);
 });
 
 // ---------------------------------------------------------------------------

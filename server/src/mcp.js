@@ -1,4 +1,3 @@
-import { explicitChildEnv } from './child-env.js';
 import { probeMcpServer } from './mcp-probe.js';
 import { MCP_LIMITS } from './mcp-limits.js';
 // 凭据名表只有一张（mcp-credentials.js 里导出），别再内联抄一份 ——
@@ -229,7 +228,9 @@ export function normalizeMcpList(list = [], now = Date.now()) {
  * 把一个库里的服务转成 pi 认识的 `mcpServers` 配置。
  *
  * 只转换**启用**的那些 —— 停用的仍然留在库里（用户可能只是暂时关掉），
- * 但绝不能出现在会话配置里，否则关掉等于没关。
+ * 但绝不能出现在会话配置里，否则关掉等于没关。选了「不露出」的也不连，连上也没人用得到。
+ *
+ * 其余一律直接声明给模型：另外两种露出方式要靠 pi 的 codemode 和 tool_search，Bot 的会话里没有它们。
  *
  * @param {Array} servers 服务库
  * @returns {Record<string, object>} `{ [name]: McpServerConfig }`
@@ -237,9 +238,9 @@ export function normalizeMcpList(list = [], now = Date.now()) {
 export function toMcpServersConfig(servers = []) {
   const out = {};
   for (const server of Array.isArray(servers) ? servers : []) {
-    if (!server || server.enabled !== true) continue;
+    if (!server || server.enabled !== true || server.exposure === 'hidden') continue;
     const base = {
-      exposure: server.exposure || 'direct',
+      exposure: 'direct',
       timeout: server.timeout || 60,
     };
     if (server.description) base.description = server.description;
@@ -261,10 +262,7 @@ export function toMcpServersConfig(servers = []) {
         type: 'stdio',
         command: server.command,
         ...(server.args?.length ? { args: server.args } : {}),
-        // 只放用户显式写的 env。pi 默认还会并上 process.env，
-        // spawn 补丁见到标记后改回白名单，并留下这些显式项。
-        env: explicitChildEnv(server.env),
-        inheritEnv: false,
+        ...(server.env ? { env: server.env } : {}),
         ...(server.cwd ? { cwd: server.cwd } : {}),
       };
     }

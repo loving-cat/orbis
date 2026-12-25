@@ -381,7 +381,19 @@ Orbis 里可能同时开几十个 bot 会话，每个都挂一份会直接把机
 这个内联扩展，在建会话时按 `store.mcpServersFor(botId)` 逐个注册。
 改配置无法热替换（工具 schema 在连接时就定了），只能作废重建会话。
 
-**回归测试**：`server/tests/mcp.mjs` 断言"停用不进配置""bot 没选返回空"。
+**只登记配置，工具到不了 bot**：`registerMcpServer` 只记下一条配置。去连服务、把工具交给模型的是
+pi 自带的 MCP 扩展，SDK 建的会话默认不带它，也不报错。下面四件事缺一不可，都在 `mcp-hook.js` 里：
+
+1. 挂上 `createMcpExtension`；
+2. 会话的工具白名单放行 `mcp__*` 和三个资源工具；
+3. 会话建好后调 `bindExtensions()`，扩展收到"会话开始"才去连；
+4. 会话释放时发 `session_shutdown`，外部进程才会退出 —— `dispose()` 自己不发。
+
+只断言"注册函数被调用过"看不出缺了哪一件，要断言模型收到了工具、调用到了服务那边。
+
+**回归测试**：`server/tests/mcp.mjs` 断言"停用不进配置""bot 没选返回空"；
+`server/tests/mcp-session.mjs` 从服务端入口一直走到一个假的 MCP 服务，
+`server/tests/mcp-hook.mjs` 和 `server/tests/mcp-transport.mjs` 各管其中一层。
 
 ---
 

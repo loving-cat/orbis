@@ -9,17 +9,14 @@ export function isExternalMcpTool(name) {
   return typeof name === 'string' && (name.startsWith('mcp__') || RESOURCE_TOOLS.has(name));
 }
 
+/** 停用的也记一笔：Bot 选了它就算有外部能力，命令要进沙箱。停用期间怎么改都不影响。 */
 export function mcpAccessSignature(bot, library = []) {
   const names = new Set((bot?.mcpServers ?? []).map((name) => String(name).toLowerCase()));
-  const selected = library.filter((s) => s.enabled && names.has(s.name.toLowerCase()))
-    .map((s) => [s.id, s.name, s.configurationRevision ?? s.updatedAt]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const selected = library.filter((s) => names.has(s.name.toLowerCase()))
+    .map((s) => [s.id, s.name, s.enabled ? s.configurationRevision ?? s.updatedAt : null]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return createHash('sha256').update(JSON.stringify([bot?.enabled !== false, [...names].sort(), selected])).digest('hex');
 }
 
-/**
- * 把 `mcp__<server>__<tool>` 拆成 { server, tool }；资源类工具返回 null
- * （它们不属于任何具体 server 的 tools/list）。
- */
 /** 这个工具所属的连接存了哪些凭据，只有键名。名字只差 `-` 和 `_` 的连接，工具名开头一样，分不清就都算。 */
 export const mcpCredentialKeys = (tool, library = []) => library
   .filter((s) => String(tool).startsWith(mcpNamespace(s.name) + '__')).flatMap((s) => s.credentialKeys ?? []);
@@ -41,13 +38,6 @@ export function sandboxUnavailableMessage(reason, detail = '') {
     return windowsSandboxMessage(reason, detail);
   }
   return '沙箱启动失败（' + reason + '），为安全起见拒绝执行，不降级成无沙箱运行。';
-}
-
-export function splitExternalToolName(name) {
-  if (typeof name !== 'string') return null;
-  const m = /^mcp__([A-Za-z0-9_-]{1,80})__(.+)$/.exec(name);
-  if (!m) return null;
-  return { server: m[1], tool: m[2] };
 }
 
 export function externalApprovalSummary(tool) {

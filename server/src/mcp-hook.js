@@ -1,183 +1,117 @@
 /**
- * 把用户在「设置 → MCP」里配的服务注册进 pi 会话。
+ * 一个会话怎么用外部 MCP 服务：挂哪些、放行哪些工具名、什么时候连、什么时候断。
  *
- * ## 为什么要走扩展
+ * 连接和登记工具由 pi 自带的 MCP 扩展来做。SDK 建的会话默认不带它，要自己挂上、放行它的工具名，
+ * 再发一次会话开始；会话释放时也得告诉它，外部进程才会退出。
  *
- * pi 的 MCP 不是 session option，而是**扩展注册**：
- * `pi.registerMcpServer(name, config)`，然后在 `session_start` 时才真正连。
- * 所以这里以内联扩展的形式挂进每个会话，按"这个 bot 选了哪几个"逐个注册。
- *
- * ## 为什么默认一个都不连
- *
- * MCP 是**真的会起子进程 / 连远端**（一个 npx 服务就是几百 MB 内存）。
- * Orbis 里可能同时开几十个 bot 会话，每个都挂一份 MCP 会直接把机器拖死。
- * 所以：用户配了 ≠ 生效，必须（1）服务自己在库里启用 +（2）这个 bot 选中它，
- * 两条都满足才连。默认两条都是空的。
- *
- * ## 和 pi 自己的 mcp.json 的关系
- *
- * 完全不碰。pi 的 mcp.json 是终端用户自己的；这里注册的是 Orbis 自己的服务，
- * 名字冲突时以这里为准（因为 bot 会话本来就默认不加载 mcp.json，
- * 见 config.js 的 resourceSwitches）。
+ * 外部服务真的会起进程，几十个会话各挂一份会把机器拖死，所以默认一个都不连：
+ * 服务要启用，还要分给这个 Bot。用户给自己的 pi 配的 mcp.json 不读。
  */
-import { store as defaultStore } from './store.js';
+import os from 'node:os';
+import { createMcpExtension } from '@earendil-works/pi-coding-agent';
+import { mcpNamespace } from '@earendil-works/pi-mcp';
+
+import { isExternalMcpTool, mcpAccessSignature } from './mcp-access.js';
+import { credentialMask } from './mcp-credentials.js';
+import { openMcpTransport } from './mcp-transport.js';
 import { toMcpServersConfig } from './mcp.js';
-import { probeMcpServer } from './mcp-probe.js';
-import { log } from './util.js';
 import { isDelegatingLead, isReadonlyPolicy } from './role-tools.js';
-import { isExternalMcpTool, mcpAccessSignature, splitExternalToolName } from './mcp-access.js';
-import { isListedTool, rememberTools } from './mcp-tool-registry.js';
+import { store as defaultStore } from './store.js';
+import { log } from './util.js';
+
+/** pi 给外部工具起的名字都在这里面。只有挂了服务的会话才放行。 */
+const TOOL_NAMES = ['mcp__*', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'];
+/** 有服务一直没连上时，至少隔这么久才重开会话再试。 */
+const RETRY_MS = 60_000;
 
 /**
- * 造一个只注册 MCP 服务的扩展。
- *
- * @param {object} deps
- * @param {string} deps.botId 这个会话属于哪个 bot（决定连哪几个）
- * @param {string} [deps.roomId] 房间（日志用）
- * @param {object} [deps.store] 可选 Store 实例
- * @returns {(pi: any) => void} 扩展工厂
+ * 交给 pi 那个扩展的接口。`/mcp` 命令和界面用不上。
+ * 服务报错时可能把凭据也带出来，所以报错不管是进日志还是给模型看，都先去掉。
  */
-export function createMcpExtension({ botId, roomId = null, store: scopedStore = null }) {
-  const store = scopedStore ?? defaultStore;
-  return function mcpExtension(pi) {
-    // 只读模式不连接 MCP：工具名不固定，连上之后就能写文件、跑命令。
-    if (isReadonlyPolicy(store.policy())) return;
-    // 负责人的外部能力由成员执行，不在此会话连接或注册 MCP。
-    if (isDelegatingLead(store.getRoom(roomId), store.getBot(botId))) return;
-    // 建会话时就把名字定下来：会话中途用户改了配置也不会突然多连/少连，
-    // 避免跑到一半 MCP 的工具有的有一一没有（那种 bug 极难查）。
-    const servers = store.mcpServersFor(botId);
-    const config = toMcpServersConfig(servers);
+function apiFor(pi, { hide, warn, onTool }) {
+  const notify = (text) => warn(hide(text));
+  const failed = (error) => {
+    const text = hide(error.message);
+    throw text === error.message ? error : new Error(text);
+  };
+  return {
+    ...pi,
+    on: (event, handler) => pi.on(event, (data, ctx) => handler(data, Object.create(ctx, { ui: { value: { notify } } }))),
+    registerCommand() {},
+    registerToolRenderer() {},
+    registerTool(tool) {
+      const before = new Set(pi.getActiveTools());
+      pi.registerTool({ ...tool, execute: (...args) => tool.execute(...args).catch(failed) });
+      onTool(tool);
+      // pi 会顺手把会话放行的工具全部重新打开，这一轮特意摘掉的要继续摘着
+      const after = pi.getActiveTools();
+      const keep = after.filter((name) => before.has(name) || name === tool.name);
+      if (keep.length < after.length) pi.setActiveTools(keep);
+    },
+  };
+}
 
-    const names = Object.keys(config);
-    if (!names.length) return; // 没选/没启用 → 什么都不做，零开销
+/**
+ * 建会话时定下来，中途改了配置不会突然多连或少连，由 `current` 说这个会话过没过期。
+ *
+ * @param {object} p
+ * @param {object} [p.store]
+ * @param {string} p.roomId
+ * @param {string} p.botId
+ */
+export function sessionMcp({ store = defaultStore, roomId, botId }) {
+  const access = () => mcpAccessSignature(store.getBot(botId), store.mcpLibrary());
+  const granted = access();
+  const openedAt = Date.now();
+  // 只读时不连：工具名不固定，连上就能写文件、跑命令。负责人的外部能力由成员执行
+  const off = isReadonlyPolicy(store.policy()) || isDelegatingLead(store.getRoom(roomId), store.getBot(botId));
+  const servers = off ? {} : toMcpServersConfig(store.mcpServersFor(botId));
+  const names = Object.keys(servers);
+  const open = new Set();
+  const offered = new Set();
+  // 给出过工具的，断了 pi 会在下次调用时自己重连；从没连上的，它不会再试
+  const reached = (name) => open.has(name) || offered.has(mcpNamespace(name));
 
-    const signature = mcpAccessSignature(store.getBot(botId), store.mcpLibrary());
-
-    /** 当前 server 配置的 revision（网关判断清单是否可信要用）。 */
-    const revisionOf = (serverName) => {
-      const server = store.mcpLibrary().find(
-        (s) => String(s?.name ?? '').toLowerCase() === String(serverName ?? '').toLowerCase(),
-      );
-      return String(server?.configurationRevision ?? '');
-    };
-
-    /** 同步拉一次某 server 的 tools/list 并写进注册表；失败返回 false。 */
-    const refreshToolList = async (serverName) => {
-      const serverConfig = config[serverName]
-        ?? config[Object.keys(config).find((n) => n.toLowerCase() === String(serverName).toLowerCase())];
-      if (!serverConfig) return false;
-      try {
-        const probe = await probeMcpServer(serverConfig, { timeoutMs: 15_000 });
-        const toolNames = (probe?.tools ?? []).map((t) => t.name).filter(Boolean);
-        rememberTools(serverName, toolNames, revisionOf(serverName));
-        return true;
-      } catch (err) {
-        log(`⚠️ MCP「${serverName}」工具清单刷新失败：${err?.message || err}`);
-        return false;
-      }
-    };
-
-    pi.on?.('tool_call', (event) => {
-      if (!isExternalMcpTool(event?.toolName)) return;
-
-      // ★ D5 网关：工具名必须在这个 server **当前**的 tools/list 里。
-      //
-      //   不在就直接拒绝，请求**不会到达 MCP 子进程** ——
-      //   模型幻觉出的工具名（或 server 升级后改名的旧名）在这里就被挡下，
-      //   而不是打到子进程去触发它内部的兜底分支。
-      //
-      //   ★ 没有可信清单时（还没拉过 / revision 变了 / 上次 probe 失败）
-      //     一律**拒绝**，同时在后台重新拉一次清单。
-      //     tool_call 处理器是同步的（返回 Promise 不会阻止工具执行），
-      //     所以不能在这里 await —— 只能把这次调用挡下，让下一次能通过。
-      //     宁可让用户重试一次，也不让来路不明的工具名打到子进程。
-      const parts = splitExternalToolName(event?.toolName);
-      if (parts) {
-        const revision = revisionOf(parts.server);
-        let listed = isListedTool(parts.server, parts.tool, revision);
-
-        if (listed === null) {
-          // ★ 没有可信清单（还没拉过 / revision 变了 / 上次 probe 失败）。
-          //
-          //   不能在这里 await —— tool_call 处理器是同步的，返回 Promise
-          //   不会阻止工具执行。所以：**当场拒绝这次调用**，同时在后台
-          //   重新拉一次清单，让用户的下一次尝试（或重试）能通过。
-          //
-          //   宁可让用户点一下"重试"，也不在"不知道这个工具存不存在"的
-          //   情况下把请求转发给子进程。
-          refreshToolList(parts.server).catch(() => {});
-          return {
-            block: true,
-            reason:
-              `拿不到「${parts.server}」的工具清单（还没拉取成功，或配置刚改过），` +
-              '无法确认这个工具名是否真实存在，调用已拒绝。' +
-              '正在后台重新拉取 —— 稍等几秒再试一次；如果一直这样，请让用户重新验证这个 MCP 连接。',
-          };
-        }
-
-        if (listed === false) {
-          return {
-            block: true,
-            reason:
-              `这个 MCP 服务没有叫「${parts.tool}」的工具（不在它当前的 tools/list 里），` +
-              '调用没有转发出去。让用户重新验证这个连接，或换个工具名。',
-          };
-        }
-      }
-
-      const currentBot = store.getBot(botId);
-      if (!currentBot || currentBot.enabled === false ||
-          signature !== mcpAccessSignature(currentBot, store.mcpLibrary())) {
-        return { block: true, reason: '应用连接或 Bot 授权已更改，请在新会话中重试。' };
-      }
-    });
-
-    for (const [name, serverConfig] of Object.entries(config)) {
-      try {
-        pi.registerMcpServer(name, serverConfig);
-      } catch (err) {
-        // 单个服务注册失败不能拖垮整个会话 —— 其它服务还得能用
-        log(`⚠️ MCP「${name}」注册失败：${err?.message || err}`);
-      }
+  function mount(pi) {
+    pi.on('tool_call', ({ toolName }) => (isExternalMcpTool(toolName) && access() !== granted
+      ? { block: true, reason: '应用连接或 Bot 授权已更改，请在新会话中重试。' } : undefined));
+    for (const name of names) {
+      // 一个服务的配置不对，别的还得能用
+      try { pi.registerMcpServer(name, servers[name]); } catch (err) { log(`⚠️ MCP「${name}」注册失败：${err?.message || err}`); }
     }
+    createMcpExtension({
+      loadConfig: () => ({ servers: [], errors: [], autoEnableCodemode: false }),
+      logPath: os.devNull, // 服务自己发来的日志不留，里面可能带着凭据
+      // pi 还会递来用户给自己的 pi 存的登录信息，这里不接，只用连接里填的请求头
+      createTransport({ name, config }) {
+        const transport = openMcpTransport(config);
+        open.add(name);
+        transport.onClose(() => open.delete(name));
+        return transport;
+      },
+    })(apiFor(pi, {
+      hide: credentialMask(...Object.values(servers)),
+      warn: (text) => log(`⚠️ [${roomId}] ${text.replace(/\nRun \/mcp .*$/, '')}`),
+      onTool: (tool) => offered.add(tool.namespace?.name),
+    }));
+    log(`🔌 [${roomId}] MCP 已挂载 ${names.length} 个：${names.join(', ')}`);
+  }
 
-    // ★ 记下每个 server 的工具清单，供网关校验（D5）。
-    //
-    //   不阻塞会话建立：拉清单要真的连一次，慢的 server 会拖住整个会话。
-    //   所以放到微任务里异步做，失败只是"网关对那个 server 视为未知"，
-    //   行为退化成"放行但仍要审批"——安全侧仍然正确。
-    Promise.resolve().then(async () => {
-      for (const [name, serverConfig] of Object.entries(config)) {
-        try {
-          const probe = await probeMcpServer(serverConfig, { timeoutMs: 15_000 });
-          const toolNames = (probe?.tools ?? []).map((t) => t.name).filter(Boolean);
-          // ★ revision 必须用 server 的 configurationRevision —— 网关拿它比对。
-          //   用 probe 自己返回的字段对不上，会导致网关永远认为"清单不可信"，
-          //   每次调用都白跑一次 probe。
-          rememberTools(name, toolNames, revisionOf(name));
-        } catch (err) {
-          // 拉不到就**不留清单** —— 网关会把后续调用挡下并要求重新验证
-          log(`⚠️ MCP「${name}」工具清单拉取失败（网关将拒绝未知调用）：${err?.message || err}`);
-        }
-      }
-    });
-
-    log(
-      `🔌 ${roomId ? `[${roomId}]` : ''}MCP 已挂载 ${names.length} 个：${names.join(', ')}`,
-    );
-
-    // 连上之后 pi 会把工具塞进来。这里只做一件事：断开时把连接关掉，
-    // 否则反复建会话会积一堆子进程（长驻服务最常见的泄漏点）。
-    pi.on?.('session_shutdown', () => {
-      for (const name of names) {
-        try {
-          pi.unregisterMcpServer?.(name);
-        } catch {
-          // 关不掉就算了，进程退出时操作系统会回收
-        }
-      }
-    });
+  return {
+    toolNames: names.length ? TOOL_NAMES : [],
+    extension: names.length ? { name: 'orbis-mcp', hidden: true, factory: mount } : null,
+    /** 过期就重开会话（记忆照旧）：连接或分配变了，或者有服务一直没连上，该再试一次。 */
+    current: () => access() === granted && (Date.now() - openedAt < RETRY_MS || names.every(reached)),
+    /** 会话建好以后开始连。连接在后台进行，第一句话会等它一会儿。 */
+    async start(session) {
+      if (!names.length) return;
+      const dispose = session.dispose.bind(session);
+      session.dispose = () => {
+        void session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+        dispose();
+      };
+      await session.bindExtensions({});
+    },
   };
 }
 

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（393 个文件）
+### 服务端 `server/src`（394 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -151,7 +151,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-capability.js` | MCP 能力画像：把「这个服务能干什么」变成可判定的标签 |
 | `server/src/mcp-credentials.js` | MCP 凭据的加密、编辑合并与公共摘要 |
 | `server/src/mcp-fetch.js` | 请求用户填的 MCP 地址 |
-| `server/src/mcp-hook.js` | 把用户在「设置 → MCP」里配的服务注册进 pi 会话 |
+| `server/src/mcp-hook.js` | 一个会话怎么用外部 MCP 服务：挂哪些、放行哪些工具名、什么时候连、什么时候断 |
 | `server/src/mcp-library.js` | MCP 服务库的公共投影、运行配置、迁移和原子编辑 |
 | `server/src/mcp-limits.js` | MCP 服务字段上限 |
 | `server/src/mcp-preset-shapes.js` | 预设形状相关 —— **已全部停用** |
@@ -163,6 +163,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-probe.js` | 完成一次 MCP 初始化和有界工具发现 |
 | `server/src/mcp-risk.js` | 外部 MCP 工具一律需要逐次审批 —— 没有"只读免审批"这一档 |
 | `server/src/mcp-tool-registry.js` | MCP 工具名注册表：记住每个 server **最近一次 tools/list 的结果** |
+| `server/src/mcp-transport.js` | Bot 的会话怎么连外部 MCP 服务：本地命令怎么启动，远端地址怎么请求 |
 | `server/src/mcp.js` | (无文件头说明) |
 | `server/src/memory-digest.js` | 记忆摘要的"材料挑选"：纯函数，方便单测 |
 | `server/src/memory-persistence.js` | 记忆读写共用同一个历史窗口和可见性 |

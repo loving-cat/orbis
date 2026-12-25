@@ -23,7 +23,7 @@ for (const dir of [process.env.HOME, process.env.PI_CODING_AGENT_DIR, process.en
 
 const { store } = await import('../src/store.js');
 const { createPolicyExtension } = await import('../src/policy-hook.js');
-const { createMcpExtension } = await import('../src/mcp-hook.js');
+const { sessionMcp } = await import('../src/mcp-hook.js');
 const { buildCommonTools } = await import('../src/tools.js');
 const { shells } = await import('../src/shells.js');
 const { createSessionBuilder } = await import('../src/session-factory.js');
@@ -80,7 +80,7 @@ const call = (handler, toolName, input = {}) => handler({ toolName, input });
 
 function mcpNames(botId, roomId) {
   const names = [];
-  createMcpExtension({ botId, roomId })({
+  sessionMcp({ botId, roomId }).extension?.factory({
     registerMcpServer: (name) => names.push(name),
     on() {},
   });

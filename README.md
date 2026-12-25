@@ -223,6 +223,7 @@ server/
     model-thinking.js 思考强度：会不会思考 / 各档位映射 / 上游思考格式（纯逻辑）
     mcp.js            MCP 服务库：规范化 + 校验 + 转成 pi 的 mcpServers
     mcp-hook.js       按 bot 选择把 MCP 注册进会话（默认一个都不连）
+    mcp-transport.js  会话怎么连 MCP 服务：本地命令怎么启动，远端地址怎么请求
     model-health.js   模型/档位探活
     coding-baseline.js  ★ 开发类 bot 自动挂载的工程铁律
     attachments.js    附件存取
