@@ -4,7 +4,8 @@
  *
  * 集成测试（smoke/org/steer/attach）需要先起服务端，单独跑：见 README。
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 
 const TESTS = [
@@ -389,30 +390,48 @@ const TESTS = [
 /** node:test 里值得进日志的行：哪个用例红了、为什么、实际值和期望值。 */
 const FAILED_LINE = /^\s*(?:not ok \d|✖ |error: |expected: |actual: |\w*Error(?: \[\w+\])?: )/;
 
-let failed = 0;
-const rows = [];
-for (const name of TESTS) {
-  const file = path.join(process.cwd(), 'tests', `${name}.mjs`);
-  const res = spawnSync(process.execPath, [file], { encoding: 'utf8' });
-  const ok = res.status === 0;
-  if (!ok) failed++;
-  const tail = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
-  rows.push(`${ok ? '✓' : '✗'} ${name.padEnd(16)} ${tail}`);
-  if (!ok) {
-    // 把子文件里红的用例打出来：CI 日志只留最后一行的话，
-    // 根本看不出是哪一个用例红的（排查一次要重跑一轮）。
-    // 自己写的 runner 用 ✗。node:test 的写法随 Node 版本变：22 是 not ok 和 error 行，24 是 ✖ 和 Error 行。
-    const detail = (res.stdout || '')
-      .split(/\r?\n/)
-      .filter((line, i, lines) => (line.includes('✗') && !line.includes('通过'))
-        || FAILED_LINE.test(line) || (lines[i - 1] ?? '').endsWith('error: |-'))
-      .slice(0, 24);
-    if (detail.length) rows.push(detail.map((line) => `    ${line.trim()}`).join('\n'));
-  }
-  if (!ok && res.stderr) rows.push(res.stderr.trim().split(/\r?\n/).slice(-3).join('\n'));
+/** 同时跑几个文件。每个文件自己一个进程，有的还会再起几个服务，所以只占一半的核。 */
+const LANES = Math.max(2, Math.floor(os.availableParallelism() / 2));
+/** 一个文件最多跑这么久，卡住的按红算，别的照样跑完。 */
+const LIMIT_MS = 5 * 60_000;
+
+const run = (name) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [path.join(process.cwd(), 'tests', `${name}.mjs`)], { timeout: LIMIT_MS, killSignal: 'SIGKILL' });
+  const out = { stdout: '', stderr: '' };
+  for (const key of Object.keys(out)) child[key].setEncoding('utf8').on('data', (text) => { out[key] += text; });
+  child.stdin.end();
+  // 它起的程序可能还占着输出管道，它自己退出后最多再等 2 秒
+  child.once('exit', () => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 2000).unref());
+  child.once('close', (code, signal) => resolve({ ok: code === 0, signal, ...out }));
+});
+
+function report(name, { ok, signal, stdout, stderr }, seconds) {
+  const lines = stdout.split(/\r?\n/);
+  const tail = signal ? `被 ${signal} 停掉` : lines.map((line) => line.trimEnd()).filter(Boolean).pop() ?? '';
+  console.log(`${ok ? '✓' : '✗'} ${name.padEnd(16)} ${tail}（${seconds} 秒）`);
+  if (ok) return;
+  // 把子文件里红的用例打出来：CI 日志只留最后一行的话，
+  // 根本看不出是哪一个用例红的（排查一次要重跑一轮）。
+  // 自己写的 runner 用 ✗。node:test 的写法随 Node 版本变：22 是 not ok 和 error 行，24 是 ✖ 和 Error 行。
+  const detail = lines
+    .filter((line, i) => (line.includes('✗') && !line.includes('通过'))
+      || FAILED_LINE.test(line) || (lines[i - 1] ?? '').endsWith('error: |-'))
+    .slice(0, 24);
+  if (detail.length) console.log(detail.map((line) => `    ${line.trim()}`).join('\n'));
+  if (stderr.trim()) console.log(stderr.trim().split(/\r?\n/).slice(-3).join('\n'));
 }
 
-console.log('\n================ 全部纯单测 ================');
-console.log(rows.join('\n'));
-console.log(`\n${TESTS.length - failed}/${TESTS.length} 个测试文件通过`);
-process.exit(failed ? 1 : 0);
+// 跑完一个就打一行，整轮超时的时候也看得出停在哪
+console.log(`${TESTS.length} 个测试文件，同时跑 ${LANES} 个`);
+const waiting = TESTS.values();
+const failed = [];
+await Promise.all(Array.from({ length: LANES }, async () => {
+  for (const name of waiting) {
+    const started = performance.now();
+    const result = await run(name);
+    if (!result.ok) failed.push(name);
+    report(name, result, Math.round((performance.now() - started) / 1000));
+  }
+}));
+console.log(`\n${TESTS.length - failed.length}/${TESTS.length} 个测试文件通过${failed.length ? `，没过的：${failed.join('、')}` : ''}`);
+process.exitCode = failed.length ? 1 : 0;

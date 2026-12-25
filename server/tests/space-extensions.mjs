@@ -61,7 +61,8 @@ test('同一个动作键，一个空间停用、一个跟着主服务被强杀�
   await me.admin('POST', `/api/spaces/${dev.id}/start`);
   for (const space of [dev, ops]) {
     await waitState(me, space.id, 'running');
-    await until(async () => (await actionsOf(space))[0].status === 'done', '核对以后算发成功');
+    // 扩展刚恢复时会切换一次，那一下读不到就再等等
+    await until(async () => (await actionsOf(space))?.[0]?.status === 'done', '核对以后算发成功');
   }
   assert.deepEqual(posts.map(({ account, key, text }) => [account, key, text]).sort(),
     [[dev, '开发海报'], [ops, '运营海报']].map(([{ id }, text]) => ['Bearer token-' + id, 'same-key', text]).sort());
