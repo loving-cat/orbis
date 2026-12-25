@@ -1,8 +1,8 @@
 # Orbis 2.2 第 5 步：空间
 
-> **5A 已实现并复审，5B、5D 已实现、等复审，5C 还没做。随 2.3 发布。** 整体安排见 [SPEC-2.2.md](SPEC-2.2.md) 第 5 节。
+> **四段都已实现。5A 复审过，5B、5D、5C 等复审。随 2.3 发布。** 整体安排见 [SPEC-2.2.md](SPEC-2.2.md) 第 5 节。
 > 个人数据的兼容基准是 v2.1.5（`55a4ca0`），开发基线是 4B 提交后的 `b804106`。
-> **四段都做完才能发布。发布前先更新中转**，老中转会断开新空间的长连接（3.3）。
+> **发布前先更新中转**，老中转会断开新空间的长连接（3.3）。
 
 **目标：「开发」和「运营」两个团队同时干活，彼此看不见。手机只配对一次，左上角切换。**
 
@@ -194,13 +194,15 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 
 ## 6. 5C 复制 Bot
 
-在目标空间选「从其他空间复制」，挑一个 Bot，确认后新建。
+在目标空间的成员页点「+」，选「从其他空间复制」，挑一个 Bot，看过、改好，再新建。电脑和手机都能用，一个新空间都没有时没有这一项。
 
-- **带过去**：名字、简介、形象、颜色、人设、勾选的技能、模型和思考档位。都能先改再确认。
+- **带过去**：名字、简介、符号、形象、颜色、人设、勾选的技能、模型和思考档位。都能先改再确认。
 - **不带**：会话、记忆、偏好、群关系、任务、附件、MCP、扩展、授权、审批。
-- 界面把用户看到的内容提交上去，服务端按上面的字段新建，不回头核对源 Bot。之后两边互不影响。
-- 复制主控得到的是普通成员。同名要改名，不覆盖。
-- 带操作号，点两次只建一个。
+- 界面直接读另一个空间的 Bot 清单，不切过去。停着的空间说明原因，开起来以后自己列出来。
+- 界面把用户看到的内容提交给目标空间的 `POST /api/bots/copy`。服务端按上面的字段新建，别的一概不收，也不回头核对源 Bot。之后两边互不影响。
+- 没设过形象和颜色的 Bot，样子由编号算出。复制时写明源那边看到的样子，换了编号也长得一样。
+- 复制主控得到的是普通成员，界面上说明，人设由用户自己改。同名要改名，不覆盖。所选模型在这里用不了就不建，要另选一个。
+- 带操作号，和内容的摘要一起记在新 Bot 的 `createdBy` 里。点两次、断线重发、主服务重启后重发都只建一个，同一个操作号换了内容就拒绝。
 
 <a id="compat"></a>
 
@@ -245,6 +247,8 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 
 5D 的用例都在 `app/test/` 下。`space_live_test` 连着真主机走 S13、S14 和管理空间，主机脚本是 `server/tests/fixtures/space-live.mjs`。其余用假主机，把少见的情形走全：`space_connection_test`（切换、草稿、迟到的回包、连不上的原因、提醒）、`space_switch_pages_test`（旧页面、弹窗和上传）、`spaces_controller_test`（清单、推送和管理动作）、`space_switcher_test`、`space_unavailable_screen_test`、`spaces_section_test`、`space_settings_test`（四处界面）。停服务端的等待在 `server_supervisor_test`，只在 macOS 和 Linux 上跑。S15 用 2.1.5 的真代码做了一次性检查，结果写在交审说明里。
 
+5C 的用例：`server/tests/space-copy.mjs`（S10，两个真空间）、`server/tests/bot-copy.mjs`（收哪些内容、认操作号）、`app/test/bot_copy_test.dart`（入口和两页界面）。`space_live_test` 里另有一条，在界面上点完，由真主机新建。
+
 <a id="files"></a>
 
 ## 9. 改哪些文件
@@ -272,10 +276,16 @@ Windows 的受限执行跑不了 git、node、npm、python、flutter，也没有
 | `app/lib/widgets/space_switcher.dart` | 5D | 左上角的入口和菜单 |
 | `app/lib/screens/space_unavailable_screen.dart` | 5D | 连不上时的说明页 |
 | `app/lib/widgets/spaces_section.dart`、`app/lib/widgets/space_form.dart` | 5D | 设置里的「空间」页，新建和改名的表单 |
+| `server/src/http-bots.js` | 5C | Bot 的接口，从 `http.js` 搬出来，加上复制 |
+| `server/src/services/bot-copy.js` | 5C | 收哪些内容，怎么认出同一次提交 |
+| `app/lib/bot_copy.dart` | 5C | 读另一个空间的 Bot，交给现在这个空间新建 |
+| `app/lib/screens/bot_copy_screen.dart`、`app/lib/screens/bot_copy_form.dart` | 5C | 挑一个；看过、改好再建 |
+| `app/lib/widgets/bot_add_button.dart` | 5C | 成员页的「+」，从 `bots_screen.dart` 搬出来 |
 
 - 历史大文件不能变大：`http.js` 靠搬走来源判断腾地方，`server-main.js` 把启动横幅搬出去。
 - 5A 还动了 `ws.js`、`http-admin.js`、`http-body.js`、`http-private-login.js`、`local-nonce.js`、`model-groups.js`（内存版和整表替换）、`model-health.js`、`relay/server.js`。
 - 5B 还动了 `session-factory.js`、`session-loader.js`、`lesson-reflect.js`、`self-service-guard.js`、`grant-request-tools.js`、`mcp-library.js`、`connections.js`、`local-capabilities.js`、`extensions/settings.js`、`extensions/registry.js`、`data-migration.js`。
 - 5D 先把四块原样搬出大文件，再接线：`app/lib/room_drafts.dart`（草稿存取）、`app/lib/widgets/pair_request_prompt.dart`（配对弹窗）、`app/lib/widgets/update_check_button.dart`、`app/lib/pick_folder.dart`。另外动了 `app/lib/server/supervisor.dart` 和 `app/lib/server/launcher.dart`（停服务端的等待）。
+- 5C 先把成员页和右侧面板各写一遍的「能选哪几档思考」合成 `app/lib/bot_thinking_levels.dart`，再接线。`app/lib/models.dart` 补上一直没读的 Bot 简介。SDK 的 `runtime.bots` 多一个 `copy`，契约快照 `server/tests/sdk-contract.snapshot.json` 记了这一项。
 - 5B 有两处修正个人空间也用得到：`repo-trust.js` 认得断掉的链接；新加的 `tasks/task-worktree-closed.js` 给关掉独立工作树以后剩下的活收口，不再当成完成。
-- 每段都要服务端全量、门禁和本段用例全过。5D 再加客户端全量。没跑的项目照实写「未验证」。
+- 每段都要服务端全量、门禁和本段用例全过。5D、5C 再加客户端全量。没跑的项目照实写「未验证」。
