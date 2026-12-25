@@ -159,7 +159,7 @@ class Api {
       return m == 'POST' && path == '/api/model-groups/test' ? null : 'policy';
     }
     if (isPath('/api/decision') && (m == 'PATCH' || m == 'PUT')) return 'policy';
-    if (isPath('/api/skills') && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) return 'policy';
+    if ((isPath('/api/skills') || isPath('/api/spaces')) && (m == 'POST' || m == 'PATCH' || m == 'DELETE')) return 'policy';
     // 应用连接分配给 Bot：改的是“谁能用哪个应用”，和改规矩同一档。
     if (m == 'PUT' && isPath('/api/connections') && path.endsWith('/bots')) return 'policy';
     if (isPath('/api/bots') && (m == 'PATCH' || m == 'DELETE')) return 'policy';

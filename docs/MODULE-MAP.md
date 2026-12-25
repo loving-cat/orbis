@@ -406,7 +406,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（280 个文件）
+### 客户端 `app/lib`（283 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -530,6 +530,9 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/server/state_problem.dart` | 恢复模式：数据目录里有东西，但 `state.json` 用不了（`/health` 的 `stateProblem`） |
 | `app/lib/server/supervisor.dart` | 启动本机服务端，并让它独立于 App 运行 |
 | `app/lib/settings_writer.dart` | 设置请求只接收当前主机的应答，写入确认后直接更新相应字段 |
+| `app/lib/spaces_api.dart` | 空间接口：读清单谁都能用，其余只有运行 Orbis 的电脑能用 |
+| `app/lib/spaces_controller.dart` | 主机上有哪些空间：清单、管理动作，以及别的空间有新的待批准时提醒一声 |
+| `app/lib/spaces_models.dart` | 空间清单的数据：回包逐项核对，坏掉的条目丢掉，不认识的状态不当成能用 |
 | `app/lib/task_bot_name.dart` | 任务面板里的「这是谁」统一从这一处解析 |
 | `app/lib/task_kanban_model.dart` | 任务看板的**归类纯逻辑**（W5a） |
 | `app/lib/task_run_api.dart` | TaskRun HTTP API：只封装协议，不持状态 |
