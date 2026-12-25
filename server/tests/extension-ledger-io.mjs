@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { createActionLedger } from '../src/extensions/action-ledger.js';
+import { renameWithRetry } from '../src/util.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-ledger-io-'));
 process.once('exit', () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
@@ -149,11 +150,11 @@ await test('目录不可读时预热失败而且允许修好后重试，损坏�
   const ledger = createActionLedger(f.config);
   const file = f.record(action.id);
   const dir = path.dirname(path.dirname(file));
-  fs.renameSync(dir, dir + '-kept');
+  renameWithRetry(dir, dir + '-kept');
   fs.writeFileSync(dir, 'unavailable');
   await assert.rejects(ledger.ready(), { code: 'E_INTERNAL' });
   fs.unlinkSync(dir);
-  fs.renameSync(dir + '-kept', dir);
+  renameWithRetry(dir + '-kept', dir);
   fs.writeFileSync(file, '{');
   await ledger.ready();
   assert.deepEqual((await ledger.listAsync({ open: true })).map(r => r.status), ['unknown']);
@@ -221,7 +222,7 @@ await test('复制期间授权根被替换为内容一致的外部目录链接�
   const wait = pause(t, 'copyFile');
   const result = f.ledger.submitAsync(f.request);
   await wait.waiting;
-  fs.renameSync(owned, renamed);
+  renameWithRetry(owned, renamed);
   fs.symlinkSync(renamed, owned, 'junction');
   wait.resume();
   await assert.rejects(result, { code: 'E_PERMISSION' });

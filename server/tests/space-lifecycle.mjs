@@ -87,9 +87,13 @@ test('S3 停用之后重启仍然停用，正常退出时存好数据', async ()
 
 test('S3 主服务被强杀，子进程跟着退出，马上重开也不会两个进程写同一份数据', async () => {
   const pids = [await pidOf(me, dev.at), await pidOf(me, ops.at)];
+  // 退出的进程号很快会分给别的程序，所以从强杀起就盯着它有没有消失过，不看最后在不在
+  const gone = [];
+  const watching = pids.map((pid) => until(() => !alive(pid), '上一轮的子进程退出：' + pid).then(() => gone.push(pid)));
   await restart();
   for (const space of [dev, ops]) await waitState(me, space.id, 'running');
-  for (const pid of pids) assert.equal(alive(pid), false, '上一轮的子进程还在：' + pid);
+  assert.deepEqual(gone.toSorted(), pids.toSorted(), '新的能用之前，上一轮的都退了');
+  await Promise.all(watching);
 });
 
 test('S3 模型已回复就能从盘上读到，立即强杀主服务、再恢复两次也不丢', async () => {
