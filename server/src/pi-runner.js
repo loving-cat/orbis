@@ -17,7 +17,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { config as defaultConfig } from './config.js';
 import { createBus, bus as defaultBus } from './bus.js';
 import { store as defaultStore } from './store.js';
-import { dmOpeningPrompt } from './dm.js';
+import { departmentNamesOf, dmOpeningPrompt } from './dm.js';
 import { loadExtraProviders, settingsDefaultModel } from './providers.js';
 import { modelGroups as defaultModelGroups, rotateCursor } from './model-groups.js';
 import { ProviderUpdates } from './provider-updates.js';
@@ -607,7 +607,7 @@ export class PiRunner {
     if (this.isBusy(roomId, botId)) return { ok: false, skipped: 'busy' };
 
     this.store.markRoomGreeted(roomId);
-    return this.run(roomId, botId, dmOpeningPrompt(bot), {
+    return this.run(roomId, botId, dmOpeningPrompt(bot, departmentNamesOf(this.store, botId)), {
       skipUserMessage: true,
       meta: { opening: true },
     });
@@ -750,12 +750,12 @@ export class PiRunner {
   }
 
   resetRoomSessions(roomId) {
-    const removed = disposeMatching(this.sessions, (key) => key.startsWith(`${roomId}:`));
-    for (const key of removed) {
-      this.store.clearSessionFile(roomId, key.slice(roomId.length + 1));
-    }
+    const mine = (key) => key.startsWith(`${roomId}:`);
+    // 没开着的会话只剩文件，要一起清，不然下一句话又读回来
+    const keys = new Set([...disposeMatching(this.sessions, mine), ...Object.keys(this.store.state.sessions).filter(mine)]);
+    for (const key of keys) this.store.clearSessionFile(roomId, key.slice(roomId.length + 1));
     this.store.clearMemorySummariesForRoom(roomId);
-    return removed.length;
+    return keys.size;
   }
 
   disposeAll() {

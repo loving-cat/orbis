@@ -19,6 +19,7 @@ import { isInside } from './data-migration.js';
 import { createContextHygieneExtension } from './context-hygiene.js';
 import { commandsOff } from './spaces/context.js';
 import { createScopeExtension } from './spaces/tool-scope.js';
+import { createOpeningExtension } from './opening-turn.js';
 
 // pi 1.10 默认把用户填写的显示名和本地 provider 标识放进 <model>。
 // 只覆盖这一段，保留 SDK 的工具声明、提示增量和历史。每轮重新取当前路由。
@@ -126,6 +127,8 @@ export function buildLoaderDefaults({
       DSML_CONTEXT_EXTENSION,
       createContextHygieneExtension(() => config?.contextHygiene ?? {}),
       createScopeExtension({ cwd, config }),
+      // 排在策略前面：开场里不该用的工具，不必再走到弹审批那一步
+      ...(isolatedLane ? [] : [createOpeningExtension(() => runner.sessions?.get?.(laneKey))]),
       createPolicyExtension({
         roomId,
         bot,
