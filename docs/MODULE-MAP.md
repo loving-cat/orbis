@@ -406,7 +406,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（291 个文件）
+### 客户端 `app/lib`（292 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -688,6 +688,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/toast.dart` | 轻提示（toast）—— 悬浮在窗口右上角，不占布局、不挡输入 |
 | `app/lib/widgets/tool_steps.dart` | 工具调用状态：默认只显示运行中提示 |
 | `app/lib/widgets/update_banner.dart` | 左侧栏顶部的常驻更新提示条 |
+| `app/lib/widgets/update_check_button.dart` | 「检查更新」按钮：手动问一次有没有新版本，有就走和首页一样的更新流程 |
 | `app/lib/widgets/update_prompt.dart` | 更新提示：问用户要不要下载，确认后才真正开始下载 |
 | `app/lib/widgets/user_msg_error_hint.dart` | 用户气泡下方的失败提示 |
 | `app/lib/widgets/user_name_section.dart` | 设置里的「我是谁」 |

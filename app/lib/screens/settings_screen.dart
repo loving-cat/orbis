@@ -33,9 +33,8 @@ import '../widgets/desktop_approval_section.dart';
 import '../widgets/grants_section.dart';
 import '../widgets/skills_library.dart';
 import '../widgets/sites_section.dart';
-import '../app_state.dart';
 import '../widgets/mobile_connect_section.dart';
-import '../widgets/update_prompt.dart';
+import '../widgets/update_check_button.dart';
 
 /// 设置页。
 ///
@@ -264,7 +263,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SettingsHeading(
             icon: LucideIcons.server,
             title: s.t('settings.info'),
-            actions: [_UpdateRow(state: state)],
+            actions: [UpdateCheckButton(state: state)],
           ),
           const SizedBox(height: 14),
           _InfoRow(
@@ -407,79 +406,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
     ];
-  }
-}
-
-/// 设置页里的"检查更新"一行。
-///
-/// 为什么手动入口有必要：启动时那次检查是静默的（失败不报错、点了"以后再说"就不再问），
-/// 用户想主动确认一下有没有新版本时，得有个地方点。
-class _UpdateRow extends StatefulWidget {
-  const _UpdateRow({required this.state});
-
-  final AppState state;
-
-  @override
-  State<_UpdateRow> createState() => _UpdateRowState();
-}
-
-class _UpdateRowState extends State<_UpdateRow> {
-  bool _checking = false;
-
-  Future<void> _check() async {
-    if (_checking) return;
-    final s = L10n.s(context);
-    setState(() => _checking = true);
-    final info = await widget.state.checkUpdate(force: true);
-    if (!mounted) return;
-    setState(() => _checking = false);
-
-    if (info == null) {
-      toast(context, s.t('settings.update.failed'));
-      return;
-    }
-    if (!info.ok) {
-      // 原样显示服务端给的原因（例如 HTTP 403、超时 8 秒）。
-      // 以前统一说「服务端没连上或网络不通」，可实际失败经常是
-      // GitHub API 限流 —— 用户看到「网络不通」会去查网络，白折腾。
-      toast(
-        context,
-        info.reason.isEmpty ? s.t('settings.update.failed') : info.reason,
-      );
-      return;
-    }
-    if (!info.update) {
-      toast(context, s.tf('settings.update.latest', {'version': info.current}));
-      return;
-    }
-    // 有新版本：走与首页启动弹窗**完全相同**的那一套流程
-    // （安全校验、取消语义、文案只有一处；这里不再自己拼一份）。
-    if (!mounted) return;
-    await runUpdatePromptFlow(
-      context,
-      info,
-      onSkip: (version) => widget.state.skipUpdateVersion(version),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = L10n.s(context);
-    return OutlinedButton.icon(
-      onPressed: _checking ? null : _check,
-      icon: _checking
-          ? const SizedBox(
-              width: 12,
-              height: 12,
-              child: CircularProgressIndicator(strokeWidth: 1.6),
-            )
-          : const Icon(LucideIcons.download, size: 15),
-      label: Text(
-        _checking
-            ? s.t('settings.update.checking')
-            : s.t('settings.update.check'),
-      ),
-    );
   }
 }
 
