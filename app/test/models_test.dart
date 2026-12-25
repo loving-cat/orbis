@@ -50,6 +50,12 @@ void main() {
     });
   });
 
+  test('Bot.fromJson 读出简介，助手的用界面自己的说法', () {
+    expect(Bot.fromJson({'id': 'b1', 'name': '编辑', 'tagline': '写稿子的'}).tagline, '写稿子的');
+    expect(Bot.fromJson({'id': 'b2', 'name': '编辑'}).tagline, '');
+    expect(Bot.fromJson({'id': 'chief', 'name': 'Orbis', 'role': 'main', 'tagline': '服务端的说法'}).tagline, '');
+  });
+
   group('BotSkill / Bot.skills（教它做一项任务）', () {
     test('Bot.fromJson 能读出 skills', () {
       final b = Bot.fromJson({

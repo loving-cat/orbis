@@ -587,10 +587,10 @@ class Bot {
     thinking: json['thinking'] as String?,
     reserveTokens: (json['reserveTokens'] as num?)?.toInt(),
     keepRecentTokens: (json['keepRecentTokens'] as num?)?.toInt(),
-    avatarColor: json['avatarColor'] is String
-        ? json['avatarColor'] as String
-        : null,
+    avatarColor: json['avatarColor'] is String ? json['avatarColor'] as String : null,
     avatarShape: json['avatarShape'] is int ? json['avatarShape'] as int : null,
+    // 助手自带的那句是服务端的说法，界面用自己的
+    tagline: json['role'] == 'main' ? '' : json['tagline'] as String? ?? '',
     persona: json['persona'] as String? ?? '',
     skills: ((json['skills'] as List?) ?? const [])
         .whereType<Map>()
