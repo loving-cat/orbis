@@ -406,7 +406,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（279 个文件）
+### 客户端 `app/lib`（280 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -502,6 +502,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/reconnect_sweep.dart` | 重连之后，哪些房间的本地消息需要重新拉一次 |
 | `app/lib/request_outbox.dart` | 请求 outbox：保存完整不可变请求信封与所属服务，支持原操作重传 |
 | `app/lib/room_activity.dart` | 房间预览与活动排序，兼容仅广播消息 ID 的旧服务端 |
+| `app/lib/room_drafts.dart` | 没发出去的草稿：按会话存取并落盘，带凭据的只放内存 |
 | `app/lib/save_file.dart` | 把附件存到用户选的位置 |
 | `app/lib/scope.dart` | 用 InheritedNotifier 把 AppState 发给整棵树，避免引 provider 依赖 |
 | `app/lib/screens/bots_screen.dart` | 解析 bot 当前选的模型属于哪个模型组里的哪个模型 |

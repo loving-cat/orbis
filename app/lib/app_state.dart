@@ -13,6 +13,7 @@ import 'api.dart';
 import 'extensions_controller.dart';
 import 'l10n/app_strings.dart';
 import 'request_outbox.dart';
+import 'room_drafts.dart';
 import 'task_run_controller.dart';
 import 'ws_frame.dart';
 import 'attachment_preview_request.dart';
@@ -329,96 +330,21 @@ class AppState extends ChangeNotifier {
     tick.value++;
   }
 
-  /// 每个会话未发送的草稿。切换 bot/会话时输入框会被重建，草稿必须放在
-  /// 会话之外，切回来才能恢复；发送成功或清空时移除。
-  ///
-  /// ★ 普通草稿必须落盘：只放内存的话，切换会话能保住，但**重启应用就全丢**。
-  ///   用户写了一长段话，关一次 App 就没了 —— 这是最容易被骂的那类丢数据。
-  final Map<String, String> _drafts = {};
-  final _privateDrafts = <(String, String), String>{};
-  static const _kDrafts = 'room_drafts';
-
-  /// 是否已经从磁盘载入过草稿（避免用空表覆盖已存内容）。
-  bool _draftsLoaded = false;
+  /// 没发出去的草稿（落盘、归属、只放内存的那些都在独立模块里）。
+  final _drafts = RoomDrafts();
+  DraftSlot _draftSlot(String id) => (
+    key: localMode ? id : draftAddress(serverUrl, token, id), identity: _serviceIdentity, roomId: id,
+  );
 
   /// 启动时载入草稿。重复调用无副作用。
   Future<void> loadDrafts() async {
-    if (_draftsLoaded) return;
-    _draftsLoaded = true;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_kDrafts);
-      if (raw == null || raw.isEmpty) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      final base = prefs.getString(_kUrl), credential = prefs.getString(_kToken);
-      for (final entry in decoded.entries) {
-        final raw = entry.key?.toString() ?? '';
-        final key = raw.startsWith('remote:') ? raw : _draftAddress(base, credential, raw);
-        final value = entry.value?.toString() ?? '';
-        if (key.isNotEmpty && value.isNotEmpty) _drafts[key] = value;
-      }
-      notifyListeners();
-    } catch (_) {
-      // 读不出来就当没有；草稿不值得阻塞启动
-    }
+    final found = await _drafts.load((prefs, id) =>
+        draftAddress(prefs.getString(_kUrl), prefs.getString(_kToken), id));
+    if (found && !_disposed) notifyListeners();
   }
-
-  Future<void> _persistDrafts() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (_drafts.isEmpty) {
-        await prefs.remove(_kDrafts);
-      } else {
-        await prefs.setString(_kDrafts, jsonEncode(_drafts));
-      }
-    } catch (_) {
-      // 写盘失败不影响当前会话继续输入
-    }
-  }
-
-  /// 读取某会话的草稿；没有返回空串。
-  String _draftKey(String id) => localMode ? id : _draftAddress(serverUrl, token, id);
-  String draftFor(String roomId) =>
-      _privateDrafts[(_serviceIdentity, roomId)] ?? _drafts[_draftKey(roomId)] ?? '';
-
-  /// 保存某会话草稿；空内容即删除，避免留一堆空串。
-  void setDraft(String roomId, String text) {
-    if (draftFor(roomId) == text) return;
-    final key = (_serviceIdentity, roomId);
-    _drafts.remove(_draftKey(roomId));
-    _privateDrafts.remove(key);
-    if (keepCredentialInMemory(text, desktopSettings['privacyMasking'])) {
-      _privateDrafts[key] = text;
-    } else if (text.isNotEmpty) {
-      _drafts[_draftKey(roomId)] = text;
-    }
-    // 防抖：输入每个字符都写盘既费电又没必要。
-    //
-    // ★ 但**不能留下悬挂的 Timer**：组件销毁后它还挂着，测试里会直接报
-    //   「A Timer is still pending」，真机上则是销毁后仍可能触发写盘。
-    //   在测试环境（binding 存在）直接同步写，不留定时器。
-    void save() {
-      _draftSaveTimer = null;
-      if (_disposed) return;
-      unawaited(_persistDrafts());
-    }
-    _draftSaveTimer?.cancel();
-    if (_isTestBinding()) return save();
-    _draftSaveTimer = Timer(const Duration(milliseconds: 600), save);
-  }
-
-  Timer? _draftSaveTimer;
-
-  /// 是否跑在 widget test 里（测试不允许悬挂定时器）。
-  static bool _isTestBinding() {
-    try {
-      // 生产环境没有 AutomatedTestWidgetsFlutterBinding
-      return WidgetsBinding.instance.runtimeType.toString().contains('Test');
-    } catch (_) {
-      return false;
-    }
-  }
+  String draftFor(String roomId) => _drafts.read(_draftSlot(roomId));
+  void setDraft(String roomId, String text) =>
+      _drafts.write(_draftSlot(roomId), text, masking: desktopSettings['privacyMasking']);
   final AttachmentDeletions _attachmentDeletions = AttachmentDeletions();
 
   /// 记忆摘要缓存（roomId → 摘要）
@@ -1575,7 +1501,7 @@ class AppState extends ChangeNotifier {
     await _connectionSave;
     disconnect();
     await Native.stopService();
-    if (_draftsLoaded) await _persistDrafts();
+    if (_drafts.loaded) await _drafts.save();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kUrl);
     await prefs.remove(_kToken);
@@ -3788,7 +3714,7 @@ class AppState extends ChangeNotifier {
       final room = rooms.where((r) => r.id == open).firstOrNull;
       if (room != null && room.hasUnread) unawaited(markRoomRead(open));
     }
-    if (_disposed || !paired || _isTestBinding()) return;
+    if (_disposed || !paired || isTestBinding()) return;
     if (link == LinkState.offline || _channel == null) {
       if (!serverStarting) {
         _attempt = 0;
@@ -3977,9 +3903,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    // 草稿落盘定时器必须一起取消，否则组件销毁后还挂着一个 Timer
-    _draftSaveTimer?.cancel();
-    _draftSaveTimer = null;
+    _drafts.dispose();
     _serverWatch?.cancel();
     _serverWatch = null;
     disconnect();

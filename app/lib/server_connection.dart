@@ -1,13 +1,6 @@
 /// 换机只在目标 /api/state 认证和结构验证完成后切换，不提前覆盖旧连接。
 part of 'app_state.dart';
 
-String _draftAddress(String? url, String? credential, String roomId) {
-  if (url == null || url.isEmpty || credential == null || credential.isEmpty)
-    return roomId;
-  final key = sha256Of(utf8.encode('$url\u0000$credential'));
-  return 'remote:$key:$roomId';
-}
-
 // 普通刷新和换机校验共用解析。先完整构造，再替换状态，避免坏字段造成半切换。
 class _ServerSnapshot {
   _ServerSnapshot(this.raw, {bool verify = false}) {
@@ -199,8 +192,8 @@ extension _ServerConnection on AppState {
         AppState._kFingerprint: pin,
         AppState._kDevice: label,
         // 旧草稿只有房间 ID。替换主机身份之前先把它们归到原主机，避免重启串到新 dm_chief。
-        if (_draftsLoaded && prefs.containsKey(AppState._kDrafts))
-          AppState._kDrafts: jsonEncode(_drafts),
+        if (_drafts.loaded && prefs.containsKey(RoomDrafts.storageKey))
+          RoomDrafts.storageKey: _drafts.encoded,
       };
       final originals = {for (final k in updates.keys) k: prefs.getString(k)};
       try {
@@ -252,7 +245,7 @@ extension _ServerConnection on AppState {
     _countedUnreadMsgIds.clear();
     _attachmentDeletions.bind(null);
     _settingVersions.clear();
-    _privateDrafts.clear();
+    _drafts.forgetPrivate();
     _disposeIdleStreamTicks();
     _summariesLoaded = false;
     _summariesInFlight = null;
