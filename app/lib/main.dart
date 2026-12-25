@@ -30,6 +30,7 @@ import 'widgets/window_resize_overlay.dart';
 import 'window_chrome.dart';
 import 'screens/home_shell.dart';
 import 'screens/host_connect_screen.dart';
+import 'screens/space_unavailable_screen.dart';
 import 'theme.dart';
 import 'update_installer.dart';
 import 'update_poller.dart';
@@ -657,11 +658,7 @@ class _OrbisThemedApplicationState extends State<OrbisThemedApplication> {
     //   用户在设置里选了中文，框架文案也得跟着中文。
     locale: locale,
     supportedLocales: const [Locale('zh'), Locale('en')],
-    localizationsDelegates: const [
-      GlobalMaterialLocalizations.delegate,
-      GlobalWidgetsLocalizations.delegate,
-      GlobalCupertinoLocalizations.delegate,
-    ],
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
 
     // ★ themeMode 必须跟着当前模式走。
     //
@@ -747,6 +744,8 @@ class _Root extends StatelessWidget {
     }
     // ★ 服务端停在启动前（旧数据没迁移，或者数据文件用不了）时，进去只会看到一页空聊天：必须先说清楚原因和办法。
     if (state.migrationNeeded) return state.migrationStatus.problem == null ? const MigrationGateScreen() : const StateRecoveryScreen();
+    // 主机连得上、只是这个空间进不去：要排在「正在启动」那一页前面，那页会反复去拉起整个服务端
+    if (state.spaceBlocked) return const SpaceUnavailableScreen();
     // 桌面端是宿主：永远不显示手机那套配对界面。
     //
     // ★ "本机服务端" 这条路要有三个状态：
@@ -779,9 +778,7 @@ class _Root extends StatelessWidget {
     if (state.needsOnboarding) return const PermissionSetupGate();
 
     if (_devOpen.isNotEmpty) {
-      final match = state.rooms.where(
-        (r) => r.id == _devOpen || r.name == _devOpen,
-      );
+      final match = state.rooms.where((r) => r.id == _devOpen || r.name == _devOpen);
       if (match.isNotEmpty) return HomeShell(initialRoomId: match.first.id);
     }
     return HomeShell(key: ValueKey(state.connectionEpoch));

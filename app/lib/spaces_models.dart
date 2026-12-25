@@ -38,6 +38,9 @@ class SpaceInfo {
   bool get isPersonal => id == personalSpaceId;
   bool get running => state == SpaceState.running;
 
+  /// 按清单看进不进得去。认不出的状态不拦，进去以后以主机的回答为准。
+  SpaceTrouble? get trouble => SpaceTrouble.values.where((trouble) => trouble.name == state.name).firstOrNull;
+
   static SpaceInfo? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final id = raw['id'], name = raw['name'];

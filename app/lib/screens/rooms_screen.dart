@@ -29,6 +29,7 @@ import '../widgets/main_bot_mark.dart';
 import '../widgets/mobile_main_bot.dart';
 import '../widgets/floating_menu.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/space_switcher.dart';
 import 'bots_screen.dart';
 import 'chat_screen.dart';
 import 'settings_screen.dart';
@@ -184,23 +185,13 @@ class _RoomsScreenState extends State<RoomsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
+                    // 有新空间时写当前空间，点开切换；没有就和以前一样：
                     // ★ 显示**用户自己**的名字，不是主机名。
                     //   主机名对用户没意义，而 bot 们要称呼的正是这个名字。
                     //   主机名在「设置 → 服务端」里查看。
                     Row(
                       children: [
-                        Flexible(
-                          child: Text(
-                            state.userName.isNotEmpty
-                                ? state.userName
-                                : (state.serverUrl ?? 'Orbis'),
-                            style: const TextStyle(
-                              fontSize: PB.fsLg,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
+                        const Flexible(child: SpaceSwitcher()),
                         const SizedBox(width: 8),
                         // 明暗切换：放在用户名旁边，一进来就能看到
                         const ThemeToggleButton(),

@@ -118,6 +118,15 @@ extension SpaceConnection on AppState {
     spaceTrouble == null ? connect() : _scheduleReconnect();
   }
 
+  /// 该让说明页挡在前面：不会自己好的，或者还在等、眼下又什么内容都没有。
+  bool get spaceBlocked => spaceTrouble != null && (!spaceTrouble!.settling || rooms.isEmpty);
+
+  /// 刚启用、恢复过，或者用户点了重新检查：马上再问一次，不等下一轮。
+  Future<void> recheckSpace() {
+    _attempt = 0;
+    return _probeSpace();
+  }
+
   void _spacesHello(Map<String, dynamic> event) {
     final caps = event['capabilities'];
     spaces.setSupported(caps is Map && caps['spaces'] == true);

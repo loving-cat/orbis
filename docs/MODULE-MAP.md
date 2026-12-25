@@ -406,7 +406,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（288 个文件）
+### 客户端 `app/lib`（291 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -516,6 +516,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/screens/scan_camera.dart` | 扫码页传入外部控制器时，mobile_scanner 不负责监听应用生命周期 |
 | `app/lib/screens/scan_screen.dart` | 扫出来的配对信息 |
 | `app/lib/screens/settings_screen.dart` | 设置页 |
+| `app/lib/screens/space_unavailable_screen.dart` | 「这个空间暂时进不去」的说明页：写清原因，给出修好它和回个人空间的办法 |
 | `app/lib/screens/state_recovery_screen.dart` | 「数据文件用不了」的说明页 |
 | `app/lib/server_connection.dart` | 换机只在目标 /api/state 认证和结构验证完成后切换，不提前覆盖旧连接 |
 | `app/lib/server_socket.dart` | 每次建立实时连接只使用当前服务的证书和凭据 |
@@ -532,6 +533,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/server/supervisor.dart` | 启动本机服务端，并让它独立于 App 运行 |
 | `app/lib/settings_writer.dart` | 设置请求只接收当前主机的应答，写入确认后直接更新相应字段 |
 | `app/lib/space_connection.dart` | 当前在哪个空间：切换、记住选择、连不上时的原因，以及别的空间的提醒点开去哪儿 |
+| `app/lib/space_fixes.dart` | 空间进不去时电脑上能做什么：启用、重试、用备份恢复 |
 | `app/lib/space_labels.dart` | 空间在界面上怎么称呼：名字、状态和连不上的原因，列表、说明页和通知共用 |
 | `app/lib/space_route.dart` | 通知点开去哪儿：`space:<编号>:<会话或扩展>` |
 | `app/lib/spaces_api.dart` | 空间接口：读清单谁都能用，其余只有运行 Orbis 的电脑能用 |
@@ -672,6 +674,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/skeleton.dart` | 骨架屏：加载时给形状，不要留白 |
 | `app/lib/widgets/skill_inspector.dart` | 技能的阅读、编辑和草稿预览共用一个面板，保持列表位置和编辑选区 |
 | `app/lib/widgets/skills_library.dart` | 技能库面板（设置在「技能」标签页里） |
+| `app/lib/widgets/space_switcher.dart` | 左上角的空间入口：写着现在在哪个空间，点开换到别的空间 |
 | `app/lib/widgets/streaming_markdown_view.dart` | 自适应流式追字渲染器： |
 | `app/lib/widgets/task_board.dart` | 房间顶栏的「任务」浮层 —— **只读 TaskRun，不再有旧的 TaskItem 双轨 |
 | `app/lib/widgets/task_kanban.dart` | 全局任务看板（W5b）：四列 + 顶部统计 + 「只看等我的」+ 成员过滤 |

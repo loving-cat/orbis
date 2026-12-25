@@ -12,5 +12,12 @@ String spaceTitle(SpaceInfo space, AppStrings s) {
   return name.toLowerCase().endsWith(word.trim().toLowerCase()) ? name : '$name$word';
 }
 
+/// 「运行中 · 3 条未读 · 2 条待批准」，没有的不写。
+String spaceSummary(SpaceInfo space, AppStrings s) => [
+  spaceStateText(space.state, s),
+  if (space.unread > 0) s.tf('spaces.unread', {'n': space.unread}),
+  if (space.pending > 0) s.tf('spaces.pending', {'n': space.pending}),
+].join(' · ');
+
 String spaceStateText(SpaceState state, AppStrings s) => s.t('spaces.state.${state.name}');
 String spaceTroubleText(SpaceTrouble trouble, AppStrings s) => s.t('spaces.trouble.${trouble.name}');

@@ -4,8 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:pi_bot/api.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/error_text.dart';
@@ -15,36 +13,12 @@ import 'package:pi_bot/request_outbox.dart';
 import 'package:pi_bot/spaces_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const host = 'http://pc.invalid', other = 'http://other.invalid';
-const ops = 's0123456789', dev = 'sabcdef0123';
+import 'support/space_host.dart';
 
-/// 长连接只记下要连哪儿。连不上时那段「先问状态」照真的走。
-class _App extends AppState {
-  final dials = <String>[];
-  int cuts = 0;
-  bool gone = false;
+class _App extends SpaceApp {
   final box = _Outbox();
   @override
   RequestOutbox get outbox => box;
-  @override
-  void dispose() {
-    if (gone) return;
-    gone = true;
-    super.dispose();
-  }
-
-  @override
-  void disconnect({bool keepConfig = false}) {
-    cuts++;
-    super.disconnect(keepConfig: keepConfig);
-  }
-
-  @override
-  void connect() {
-    if (spaceTrouble != null) return super.connect();
-    dials.add(api!.baseUrl);
-    link = LinkState.online;
-  }
 }
 
 /// 发送记录写到一半停住。
@@ -95,39 +69,13 @@ class _Slow extends Api {
   Future<Map<String, dynamic>> upload(List<int> bytes, String name) => _reply();
 }
 
-Map<String, dynamic> snapshot(String name) => {
-  'server': {'hostname': 'pc'},
-  'bots': [{'id': 'chief', 'name': name}],
-  'rooms': [
-    {'id': 'dm_chief', 'kind': 'dm', 'name': name, 'botIds': ['chief']},
-    {'id': 'team', 'kind': 'group', 'name': name, 'botIds': ['chief']},
-  ],
-  'pendingConfirmationIds': [], 'modelGroups': [],
-};
-Map<String, dynamic> row(String id, String name, {String state = 'running', int pending = 0}) =>
-    {'id': id, 'name': name, 'state': state, 'unread': 0, 'pending': pending};
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const zh = AppStrings(AppLanguage.zh);
-  late List<String> sent;
-  late Map<String, FutureOr<Object?> Function()> on;
+  late SpaceHost server;
   late _App state;
   late SharedPreferences prefs;
-
-  /// [path] 答一个错误。[code] 为空时和老服务端一样，只有状态码。
-  void refuse(String path, int status, [String? code]) => on[path] = () => http.Response.bytes(
-    utf8.encode(jsonEncode({'error': '原文', if (code != null) 'code': code})), status,
-  );
-
-  Future<T> online<T>(Future<T> Function() body) => http.runWithClient(body, () => MockClient((request) async {
-    final at = '${request.url.host == 'pc.invalid' ? '' : request.url.host}${request.url.path}';
-    sent.add(at);
-    final answer = on[at];
-    if (answer == null) return http.Response('{}', 404);
-    final result = await answer();
-    return result is http.Response ? result : http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
-  }));
+  Future<T> online<T>(Future<T> Function() body) => server.online(body);
 
   _App app() {
     final made = _App()..notificationStrings = () => zh;
@@ -142,26 +90,13 @@ void main() {
     }
   }
 
-  Future<void> hello(WidgetTester tester, {bool spaces = true}) async {
-    state.applyServerEvent({'t': 'hello', 'rooms': [], 'bots': [], 'summaries': [], 'capabilities': {'spaces': spaces}});
-    await tester.pump();
-  }
-
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'server_url': host, 'server_token': 'token'});
-    prefs = await SharedPreferences.getInstance();
-    sent = [];
-    on = {
-      '/api/state': () => snapshot('个人'),
-      '/s/$ops/api/state': () => snapshot('运营'),
-      '/s/$dev/api/state': () => snapshot('开发'),
-      'other.invalid/api/state': () => snapshot('另一台'),
-      '/api/spaces': () => {'spaces': [row('personal', '个人'), row(ops, '运营'), row(dev, '开发')], 'canManage': true},
-    };
+    server = SpaceHost();
     state = app();
-    await online(state.bootstrap);
+    await online(() => SpaceApp.open(server, app: state));
+    prefs = await SharedPreferences.getInstance();
     await online(pumpEventQueue);
-    sent.clear();
+    server.requests.clear();
     state.dials.clear();
     state.cuts = 0;
   });
@@ -171,13 +106,13 @@ void main() {
 
   for (final (status, code, text) in [
     (503, 'SPACE_STOPPED', '这个空间已停用'),
-    (404, 'SPACE_NOT_FOUND', '这台电脑上已经没有这个空间'),
+    (404, 'SPACE_NOT_FOUND', '已经没有这个空间了'),
     (401, null, '连接凭据无效'),
     (404, null, '无法验证目标服务，请检查连接'),
     (200, null, '无法验证目标服务，请检查连接和证书指纹'),
   ]) {
     test('那边不能用就留在原处，原因交给界面 $status $code', () => online(() async {
-      refuse('/s/$ops/api/state', status, code);
+      server.refuse('/s/$ops/api/state', status, code);
       final before = state.api;
       var dropped = 0;
       state.onSpaceSwitched = () => dropped++;
@@ -202,7 +137,7 @@ void main() {
       };
     final epoch = state.connectionEpoch;
     await state.switchSpace(ops);
-    expect(sent, ['/s/$ops/api/state']);
+    expect(server.sent, ['/s/$ops/api/state']);
     expect((here(), state.dials.join(), dropped), (atOps, '$host/s/$ops', 1));
     expect(state.connectionEpoch, greaterThan(epoch));
     expect((state.serverUrl, state.token, state.onboardingSkipped), (host, 'token', true));
@@ -215,7 +150,7 @@ void main() {
 
   test('连点几次只认最后一次，点回当前空间等于取消', () => online(() async {
     final slow = Completer<void>();
-    on['/s/$ops/api/state'] = () => slow.future.then((_) => snapshot('运营'));
+    server.on['/s/$ops/api/state'] = () => slow.future.then((_) => snapshot('运营'));
     final first = state.switchSpace(ops), second = state.switchSpace(dev);
     await second;
     slow.complete();
@@ -223,7 +158,7 @@ void main() {
     expect((here(), prefs.getString('current_space')), (atDev, dev));
 
     final late = Completer<void>();
-    on['/s/$ops/api/state'] = () => late.future.then((_) => throw StateError('断了'));
+    server.on['/s/$ops/api/state'] = () => late.future.then((_) => throw StateError('断了'));
     final going = state.switchSpace(ops);
     await state.switchSpace(dev);
     expect(state.switchingSpace, isNull);
@@ -236,17 +171,17 @@ void main() {
     for (final id in ['', '../x', 's0', '$ops/../$dev']) {
       await state.switchSpace(id);
     }
-    expect((sent.length, here()), (0, atHome));
+    expect((server.sent.length, here()), (0, atHome));
   }));
 
   test('下次打开还在上次的空间；坏掉的记录当作个人空间', () => online(() async {
     await state.switchSpace(ops);
-    sent.clear();
+    server.requests.clear();
     final again = app();
     await again.bootstrap();
     await pumpEventQueue();
     expect((again.currentSpaceId, again.api!.baseUrl, again.rooms.first.name), (ops, '$host/s/$ops', '运营'));
-    expect(sent.first, '/s/$ops/api/state');
+    expect(server.sent.first, '/s/$ops/api/state');
 
     await prefs.setString('current_space', '../../api');
     final broken = app();
@@ -308,7 +243,7 @@ void main() {
     state.box.gate!.complete();
     await failed;
     expect((here(), state.draftFor('dm_chief')), (atOps, ''));
-    expect(sent.where((p) => p.endsWith('/send')), isEmpty);
+    expect(server.sent.where((p) => p.endsWith('/send')), isEmpty);
     await state.switchSpace(personalSpaceId);
     expect(state.draftFor('dm_chief'), '给个人主控的话');
   }));
@@ -339,35 +274,35 @@ void main() {
         ..tasks = [TaskItem.fromJson({'id': 'keep', 'title': 'keep'})]
         ..automations = [Automation.fromJson({'id': 'keep'})]
         ..devices = [{'id': 'keep'}];
-      sent.clear();
+      server.requests.clear();
       fails ? slow.gate.completeError(ApiException('迟到的失败')) : slow.gate.complete();
       final results = await Future.wait(waiting);
       expect((here(), state.lastError), (atOps, null));
       expect((state.bots.single.name, state.rooms.length, state.messages.length), ('运营', 2, 0));
       expect((state.tasks.single.id, state.automations.single.id, state.devices.single['id']), ('keep', 'keep', 'keep'));
       expect(results.whereType<Attachment>(), isEmpty, reason: '附件属于原空间，不能挂到新空间的输入框');
-      expect(sent, isEmpty);
+      expect(server.sent, isEmpty);
     }));
   }
 
   testWidgets('空间正在启动：说得清原因，清单向主机本身要，好了自己进去', (tester) => online(() async {
     await state.switchSpace(ops);
-    refuse('/s/$ops/api/state', 503, 'SPACE_STARTING');
+    server.refuse('/s/$ops/api/state', 503, 'SPACE_STARTING');
     state.dials.clear();
-    sent.clear();
+    server.requests.clear();
     await state.refresh();
     await tester.pump();
     expect((state.spaceTrouble, state.currentSpaceId), (SpaceTrouble.starting, ops));
-    expect(sent, ['/s/$ops/api/state', '/api/spaces']);
+    expect(server.sent, ['/s/$ops/api/state', '/api/spaces']);
     expect(state.spaces.find(ops)?.name, '运营', reason: '说明页要写得出名字');
 
-    sent.clear();
+    server.requests.clear();
     state.connect();
     await wait(tester, 30);
     expect(state.dials, isEmpty, reason: '没开着就不拨长连接');
-    expect(sent.where((p) => p == '/s/$ops/api/state').length, inInclusiveRange(8, 14), reason: '正在变的状态最长隔 3 秒问一次');
+    expect(server.sent.where((p) => p == '/s/$ops/api/state').length, inInclusiveRange(8, 14), reason: '正在变的状态最长隔 3 秒问一次');
 
-    on['/s/$ops/api/state'] = () => snapshot('运营');
+    server.on['/s/$ops/api/state'] = () => snapshot('运营');
     await wait(tester, 4);
     expect((state.spaceTrouble, state.dials.join(), state.rooms.first.name), (null, '$host/s/$ops', '运营'));
     state.dispose();
@@ -375,12 +310,12 @@ void main() {
 
   testWidgets('停用这类不会自己变的，照旧越问越慢', (tester) => online(() async {
     await state.switchSpace(ops);
-    refuse('/s/$ops/api/state', 503, 'SPACE_STOPPED');
+    server.refuse('/s/$ops/api/state', 503, 'SPACE_STOPPED');
     await state.refresh();
-    sent.clear();
+    server.requests.clear();
     state.connect();
     await wait(tester, 60);
-    expect(sent.where((p) => p == '/s/$ops/api/state').length, inInclusiveRange(5, 9));
+    expect(server.sent.where((p) => p == '/s/$ops/api/state').length, inInclusiveRange(5, 9));
     expect(state.spaceTrouble, SpaceTrouble.stopped);
     state.dispose();
   }));
@@ -395,33 +330,34 @@ void main() {
     state.applyServerEvent({'t': 'error', 'error': '数据有问题', 'code': 'SPACE_PROBLEM'});
     expect(state.spaceTrouble, SpaceTrouble.problem);
 
-    on['/s/$ops/api/state'] = () => throw StateError('断网');
+    server.on['/s/$ops/api/state'] = () => throw StateError('断网');
     await state.refresh();
     expect((state.spaceTrouble, state.currentSpaceId), (null, ops));
   }));
 
   testWidgets('老服务端没有空间：不问空间接口；停在那边的空间上时说清楚要更新', (tester) => online(() async {
-    await hello(tester, spaces: false);
-    expect((sent.where((p) => p.endsWith('/api/spaces')).length, state.spaces.supported), (0, false));
+    state.hello(spaces: false);
+    await tester.pump();
+    expect((server.sent.where((p) => p.endsWith('/api/spaces')).length, state.spaces.supported), (0, false));
 
     await state.switchSpace(ops);
-    refuse('/s/$ops/api/state', 404);
+    server.refuse('/s/$ops/api/state', 404);
     await state.refresh();
     expect((state.spaceTrouble, state.currentSpaceId), (SpaceTrouble.unsupported, ops));
-    expect(sent.where((p) => p.endsWith('/api/spaces')), isEmpty);
+    expect(server.sent.where((p) => p.endsWith('/api/spaces')), isEmpty);
     state.dispose();
   }));
 
   group('别的空间的提醒', () {
     Future<void> push(WidgetTester tester, int pending, {String name = '运营'}) async {
-      final rows = [row('personal', '个人'), row(ops, name, pending: pending)];
-      on['/api/spaces'] = () => {'spaces': rows, 'canManage': true};
-      state.applyServerEvent({'t': 'spaces.changed', 'spaces': rows});
+      server.spaces = [row('personal', '个人'), row(ops, name, pending: pending)];
+      state.applyServerEvent({'t': 'spaces.changed', 'spaces': server.spaces});
       await wait(tester, 4);
     }
 
     testWidgets('写清哪个空间有几条，角标算上它，点开先切过去', (tester) => online(() async {
-      await hello(tester);
+      state.hello();
+      await tester.pump();
       await push(tester, 2);
       final alert = state.activeMobileAlert.value!;
       expect((alert.title, alert.body, alert.urgent), ('运营空间有 2 条待批准', '点开切过去处理', true));
@@ -435,7 +371,8 @@ void main() {
     }));
 
     testWidgets('名字本来就带「空间」的不重复写；没变多就不再提醒', (tester) => online(() async {
-      await hello(tester);
+      state.hello();
+      await tester.pump();
       await push(tester, 1, name: '运营空间');
       expect(state.activeMobileAlert.value!.title, '运营空间有 1 条待批准');
       state.activeMobileAlert.value = null;
@@ -458,7 +395,7 @@ void main() {
       await state.openNotification(route);
       expect((here(), state.takePendingRoom()), (atHome, null));
     }
-    refuse('/s/$ops/api/state', 503, 'SPACE_STOPPED');
+    server.refuse('/s/$ops/api/state', 503, 'SPACE_STOPPED');
     await state.openNotification('space:$ops:team');
     expect((here(), state.takePendingRoom(), state.lastError), (atHome, null, '这个空间已停用'));
   }));
@@ -466,7 +403,7 @@ void main() {
   test('扩展的通知要等那边的长连接报过能力才能打开', () => online(() async {
     final opened = <String>[];
     state.onOpenExtension = opened.add;
-    on['/s/$ops/api/extensions'] = () => {'canManage': true, 'extensions': []};
+    server.on['/s/$ops/api/extensions'] = () => {'canManage': true, 'extensions': []};
     // 通知里带着发出它的那条连接，先到那边取一条真的
     await state.switchSpace(ops);
     final route = 'space:$ops:${state.extensionNotificationRoute('asset-library', null)}';
