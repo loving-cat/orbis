@@ -406,7 +406,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（283 个文件）
+### 客户端 `app/lib`（284 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -641,6 +641,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/offline_html_view.dart` | 仅加载宿主生成的离线文档 |
 | `app/lib/widgets/pair_nearby.dart` | 附近的电脑：列表 + 搜索/重新搜索 |
 | `app/lib/widgets/pair_request_dialog.dart` | 弹在电脑上的"这台手机想连接，允许吗" |
+| `app/lib/widgets/pair_request_prompt.dart` | 有手机请求连接时，在电脑上弹窗让人点允许或拒绝 |
 | `app/lib/widgets/pairing_qr.dart` | 桌面配对二维码 |
 | `app/lib/widgets/pairing_refresh.dart` | 配对时效与刷新操作 |
 | `app/lib/widgets/permission_setup_gate.dart` | 首次授权页（规格 §13.2） |

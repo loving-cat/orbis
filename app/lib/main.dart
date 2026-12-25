@@ -33,7 +33,7 @@ import 'screens/host_connect_screen.dart';
 import 'theme.dart';
 import 'update_installer.dart';
 import 'update_poller.dart';
-import 'widgets/pair_request_dialog.dart';
+import 'widgets/pair_request_prompt.dart';
 import 'widgets/update_prompt.dart';
 import 'l10n/l10n.dart';
 import 'widgets/model_setup_gate.dart';
@@ -201,6 +201,7 @@ class _OrbisAppState extends State<OrbisApp>
   /// 语言在启动前就要定下来：默认中文，读到用户偏好再覆盖。
   final LocaleController _locale = LocaleController();
   late final UpdatePoller _updatePoller;
+  late final PairRequestPrompt _pairPrompt;
 
   @override
   void initState() {
@@ -227,7 +228,7 @@ class _OrbisAppState extends State<OrbisApp>
     Notifier.onTap = (id) { if (id != null && mounted) _state.requestRoom(id); };
     // 手机通过"附近的电脑"找上来时，电脑这边要当场弹窗问一句。
     // 监听放在 bootstrap 之前：请求可能在连上 WS 的第一帧就到了。
-    _state.addListener(_maybePromptPairRequest);
+    _pairPrompt = PairRequestPrompt(_state, () => _navKey.currentContext);
     // 系统托盘：关窗进后台、右键退出（只有桌面端有）。
     if (DesktopWindowFrame.isSupported) {
       windowManager.addListener(this);
@@ -473,54 +474,6 @@ class _OrbisAppState extends State<OrbisApp>
     }
   }
 
-  /// 已经弹过窗的请求 id —— 同一个请求不重复弹（状态会反复 notify）。
-  final Set<String> _promptedPairRequests = {};
-  bool _pairDialogOpen = false;
-
-  /// 有手机请求连接 → 弹窗让人点允许/拒绝。
-  ///
-  /// 只在宿主端弹：手机端也收得到这条事件（同一条 WS），但它没有"允许"的权力，
-  /// 弹出来只会让用户以为可以在手机上批准。
-  Future<void> _maybePromptPairRequest() async {
-    if (!mounted || !isHostPlatform || _pairDialogOpen) return;
-    final next = _state.pairRequests
-        .where((r) => !_promptedPairRequests.contains(r.id))
-        .toList();
-    if (next.isEmpty) return;
-    final request = next.first;
-    // ★ 必须用 Navigator 的 context，不能用 State 的 context：
-    //   本 widget 的 build 返回的就是 MaterialApp，State.context 在它**之上**，
-    //   `showDialog(context: context)` 找不到 Navigator，直接抛异常 ——
-    //   表现就是"电脑端完全没有弹窗"，而服务端日志里一切正常。
-    final dialogContext = _navKey.currentContext;
-    if (dialogContext == null) {
-      // 界面还没挂上（启动瞬间），下一个 notify 再来
-      _promptedPairRequests.remove(request.id);
-      return;
-    }
-    _promptedPairRequests.add(request.id);
-    _pairDialogOpen = true;
-    bool? allow;
-    try {
-      allow = await showDialog<bool>(
-        context: dialogContext,
-        barrierDismissible: false,
-        builder: (_) => PairRequestDialog(
-          request: request,
-          verificationCode: _state.serverTlsCode6,
-        ),
-      );
-    } finally {
-      _pairDialogOpen = false;
-    }
-    if (!mounted) return;
-    if (allow != null) {
-      await _state.answerPairRequest(request.id, approve: allow);
-    }
-    // 队列里还有别的请求（比如两台手机同时点）：接着弹下一个
-    if (mounted) unawaited(_maybePromptPairRequest());
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycle = state;
@@ -545,7 +498,7 @@ class _OrbisAppState extends State<OrbisApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _state.removeListener(_maybePromptPairRequest);
+    _pairPrompt.dispose();
     if (DesktopWindowFrame.isSupported) {
       windowManager.removeListener(this);
       _state.removeListener(_syncTrayLabels);
