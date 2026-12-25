@@ -210,6 +210,20 @@ void main() {
     expect(find.text('分配给 Bot'), findsOneWidget);
   });
 
+  for (final dangerous in ['ask', 'allow']) {
+    testWidgets('分配时写明谁用外部工具要批准（$dangerous）', (tester) async {
+      final controller = _Connections();
+      addTearDown(controller.dispose);
+      final state = AppState()..policy = {'dangerous': dangerous};
+      await _show(tester, state, ConnectionsSection(controller: controller));
+      await _tap(tester, find.text('Reports'));
+      expect(
+        find.text('成员和部门 Bot 每次调用外部工具都要你批准，助手可以直接用。'),
+        findsOneWidget,
+      );
+    });
+  }
+
   testWidgets('MCP 搜索不隐藏创建和导入入口，窄屏可直接编辑', (tester) async {
     final controller = _Connections();
     addTearDown(controller.dispose);

@@ -211,14 +211,14 @@ function alwaysConfirmItems() {
   return [
     {
       id: 'security-config',
-      title: '改动安全配置',
+      title: '成员和部门 Bot 改动安全配置',
       always: true,
       tools: [...SECURITY_CONFIG_TOOLS],
       note: '挂载/新加 MCP、改规矩、改 hook、改命令规则、写凭据 —— 这一批改的是防线本身，不随危险动作档位放宽',
     },
     {
       id: 'external-mcp',
-      title: '调用外部 MCP 工具',
+      title: '成员和部门 Bot 调用外部 MCP 工具',
       always: true,
       tools: null,
       note: '外部工具的行为在被调用方手里，随时可能在一次更新里变；没有"只读所以免批"这一档',
@@ -241,7 +241,7 @@ export function perCallConfirmItems({ policy = {}, mcpServerCount = 0 } = {}) {
   if (policy.dangerous === 'ask') {
     items.push({
       id: 'mutating',
-      title: '所有会动手的内置动作',
+      title: '成员和部门 Bot 会动手的内置动作',
       always: false,
       tools: [...MUTATING_TOOLS],
       note: '当前危险动作档位是"每次都要问"：写文件、跑命令这类动作每次都要点批准',
@@ -352,16 +352,16 @@ export function planFirstRun({
   // ---------------------------------------------------------------- 第 1 步
   const visibilityLines = [
     main
-      ? `主 Bot「${botLabel(main)}」在**你当前的登录身份**下工作，任务是全机的，不限于某个项目目录`
+      ? `主 Bot「${botLabel(main)}」在**你当前的登录身份**下工作，任务是全机的，不限于某个项目目录。它用已启用的 MCP 工具、把它们分给 Bot，都不会再问你；启用新的 MCP、改安全策略、删 Bot 仍要你确认`
       : '还没有主 Bot —— 先建一个主 Bot，它才是拿全机视野的那个角色',
     `屏幕观察：${DESKTOP_STATE_TEXT[String(desktop.observe ?? DESKTOP_STATE.unknown)] ?? '未知'}`,
     `桌面键鼠：${DESKTOP_STATE_TEXT[String(desktop.input ?? DESKTOP_STATE.unknown)] ?? '未知'}`,
     policy.dangerous === 'allow'
-      ? '危险动作档位是"照常放行"：写文件、跑命令不会每次问你（改安全配置和外部 MCP 除外）'
+      ? '危险动作档位是"照常放行"：写文件、跑命令不会每次问你（成员和部门 Bot 改安全配置、调用外部 MCP 工具除外）'
       : policy.dangerous === 'ask'
-        ? '危险动作档位是"每次都要问"：每次写文件/跑命令都要你点批准'
+        ? '危险动作档位是"每次都要问"：成员和部门 Bot 每次写文件、跑命令都要你点批准'
         : '危险动作档位是"只读"：只给看，不给动手',
-    '这条不会被这次选择取消：改安全配置、调用外部 MCP 工具，永远逐次确认',
+    '这条不会被这次选择取消：成员和部门 Bot 改安全配置、调用外部 MCP 工具，永远逐次确认',
   ];
 
   // ---------------------------------------------------------------- 第 2 步

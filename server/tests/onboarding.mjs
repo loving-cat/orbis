@@ -220,6 +220,15 @@ test('★ policy 调到最宽也拿不掉"改安全配置"和"外部 MCP"这两�
   }
 });
 
+test('主 Bot 用已启用的 MCP 不逐次问，这一页要照实说', () => {
+  for (const dangerous of ['allow', 'ask', 'deny']) {
+    const { lines } = baseRun({ policy: { dangerous } }).steps[0];
+    assert.match(lines[0], /^主 Bot「.*用已启用的 MCP 工具.*不会再问你/);
+    for (const line of lines.filter((text) => /外部 MCP/.test(text))) assert.match(line, /成员和部门 Bot/);
+  }
+  assert.match(perCallConfirmItems().find((item) => item.id === 'external-mcp').title, /^成员和部门 Bot/);
+});
+
 test('policy=ask 多出"所有会动手的动作"；policy=allow 没有这一条', () => {
   const ask = perCallConfirmItems({ policy: { dangerous: 'ask' } }).map((i) => i.id);
   const allow = perCallConfirmItems({ policy: { dangerous: 'allow' } }).map((i) => i.id);

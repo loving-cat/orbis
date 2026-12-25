@@ -66,6 +66,8 @@ test('提示词按类别分组，并给出触发词', () => {
   assert.ok(text.includes('rea'));
   assert.ok(text.includes('触发词'));
   assert.ok(!text.includes('disabled-one'), '未启用的不该出现在清单里');
+  assert.match(text, /每次调用\*\*这些工具都会弹审批卡/);
+  assert.doesNotMatch(text, /挂载.*(弹|批准)/, '助手挂服务没有卡片，不能让它等');
 });
 
 test('没有启用服务时提示词为空，不占上下文', () => {

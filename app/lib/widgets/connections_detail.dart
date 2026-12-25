@@ -101,11 +101,10 @@ class _ConnectionsDetailState extends State<ConnectionsDetail> {
         _ => strings.t('conn.toolsUnverified'),
       };
 
-  /// 分配区上方的执行规则说明，按当前危险操作策略选文案。
+  /// 分配区上方的执行规则说明。除了只读，外部工具该不该批准不随危险操作策略变。
   String _policyHint(AppStrings strings) => switch (widget.policy) {
     'deny' => strings.t('conn.policyDeny'),
-    'ask' => strings.t('conn.policyAsk'),
-    _ => strings.t('conn.policyDefault'),
+    _ => strings.t('conn.policyAsk'),
   };
 
   @override

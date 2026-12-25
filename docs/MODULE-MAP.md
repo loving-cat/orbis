@@ -161,7 +161,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-probe-protocol.js` | MCP 探测的消息校验、资源上限和面向用户的固定错误 |
 | `server/src/mcp-probe-stdio.js` | 使用跨平台命令启动器执行有界 MCP stdio 探测，并回收探测进程 |
 | `server/src/mcp-probe.js` | 完成一次 MCP 初始化和有界工具发现 |
-| `server/src/mcp-risk.js` | 外部 MCP 工具一律需要逐次审批 —— 没有"只读免审批"这一档 |
+| `server/src/mcp-risk.js` | 成员和部门 Bot 调用外部 MCP 工具一律逐次审批 —— 没有"只读免审批"这一档 |
 | `server/src/mcp-tool-registry.js` | MCP 工具名注册表：记住每个 server **最近一次 tools/list 的结果** |
 | `server/src/mcp-transport.js` | Bot 的会话怎么连外部 MCP 服务：本地命令怎么启动，远端地址怎么请求 |
 | `server/src/mcp.js` | (无文件头说明) |
