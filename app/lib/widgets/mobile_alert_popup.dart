@@ -2,7 +2,8 @@
 // 用一张从顶部滑出的卡片提醒，而不是只靠系统通知（前台时不弹系统通知）。
 //
 // 设计约束：
-//   · 只在移动端挂（桌面端有任务栏角标 + 托盘，不需要挡屏幕）；
+//   · 消息和审批只在移动端弹（桌面端有任务栏角标 + 托盘，不需要挡屏幕），
+//     扩展和别的空间的提醒两边都弹；
 //   · 只订阅 AppState.activeMobileAlert 这一个信号源（唯一入口）；
 //   · 自动收起用可取消 Timer，测试里 pump 完不留 pending timer。
 import 'dart:async';
@@ -16,6 +17,7 @@ import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../mobile_alert.dart';
 import '../scope.dart';
+import '../space_route.dart';
 import '../theme.dart';
 
 class MobileAlertBanner extends StatefulWidget {
@@ -98,12 +100,13 @@ class _MobileAlertBannerState extends State<MobileAlertBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_mobile && !(_alert?.id.startsWith('extension:') ?? false)) return widget.child;
-    final alert = _alert;
+    final alert = _alert, id = alert?.id ?? '';
+    final show = _mobile || id.startsWith('extension:') || isSpaceRoute(id);
+    // 有没有提醒都用同一层结构：提醒一出现就换结构的话，下面整个页面要重新挂一遍
     return Stack(
       children: [
         widget.child,
-        if (alert != null)
+        if (alert != null && show)
           Positioned(
             left: 12,
             right: 12,

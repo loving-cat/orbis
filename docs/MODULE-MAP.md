@@ -406,7 +406,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（284 个文件）
+### 客户端 `app/lib`（288 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -473,6 +473,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/l10n/strings/room.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/settings.dart` | (无文件头说明) |
 | `app/lib/l10n/strings/settings2.dart` | (无文件头说明) |
+| `app/lib/l10n/strings/spaces.dart` | 空间：名字、状态、连不上的原因和提醒 |
 | `app/lib/library_dedup.dart` | 资料库里的一条「逻辑文件」：一个最新版 + 它包含的所有历史 id |
 | `app/lib/main.dart` | 开发用：`--dart-define=ORBIS_URL=http://127.0.0.1:8787 --dart-define=ORBIS_TOKEN=test-token` |
 | `app/lib/markdown_inline.dart` | 行内内容的可见文字、类型，以及显式链接的目标 |
@@ -530,6 +531,9 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/server/state_problem.dart` | 恢复模式：数据目录里有东西，但 `state.json` 用不了（`/health` 的 `stateProblem`） |
 | `app/lib/server/supervisor.dart` | 启动本机服务端，并让它独立于 App 运行 |
 | `app/lib/settings_writer.dart` | 设置请求只接收当前主机的应答，写入确认后直接更新相应字段 |
+| `app/lib/space_connection.dart` | 当前在哪个空间：切换、记住选择、连不上时的原因，以及别的空间的提醒点开去哪儿 |
+| `app/lib/space_labels.dart` | 空间在界面上怎么称呼：名字、状态和连不上的原因，列表、说明页和通知共用 |
+| `app/lib/space_route.dart` | 通知点开去哪儿：`space:<编号>:<会话或扩展>` |
 | `app/lib/spaces_api.dart` | 空间接口：读清单谁都能用，其余只有运行 Orbis 的电脑能用 |
 | `app/lib/spaces_controller.dart` | 主机上有哪些空间：清单、管理动作，以及别的空间有新的待批准时提醒一声 |
 | `app/lib/spaces_models.dart` | 空间清单的数据：回包逐项核对，坏掉的条目丢掉，不认识的状态不当成能用 |

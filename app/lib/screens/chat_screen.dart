@@ -1295,6 +1295,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       for (final (name, read) in items) {
         final bytes = await read();
+        if (state.connectionEpoch != _connectionEpoch) return; // 中途切走了，剩下的不传到新地方
         final att = await state.uploadFile(bytes, name);
         if (att != null && mounted) setState(() => _pending.add(att));
       }
@@ -1304,8 +1305,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _toast(String message) {
-    if (!mounted) return;
-    toast(context, message);
+    if (mounted) toast(context, message);
   }
 
   /// 「更多」菜单：停止 / 开新会话 / 定时任务 / 重新拉取。

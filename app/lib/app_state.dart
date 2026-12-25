@@ -24,6 +24,7 @@ import 'models.dart';
 import 'ws_presence.dart';
 import 'reaction_palette.dart';
 import 'badge_summary.dart';
+import 'error_text.dart';
 import 'mobile_alert.dart';
 import 'task_kanban_model.dart';
 import 'taskbar_badge.dart';
@@ -40,6 +41,9 @@ import 'server/health.dart';
 import 'server/launcher.dart';
 import 'server/local_token.dart';
 import 'server/options.dart';
+import 'space_labels.dart';
+import 'space_route.dart';
+import 'spaces_controller.dart';
 import 'text_utils.dart';
 import 'update_info.dart';
 import 'typing_restore.dart';
@@ -48,6 +52,7 @@ part 'room_activity.dart';
 part 'pending_decisions.dart';
 part 'extension_activity.dart';
 part 'server_connection.dart';
+part 'space_connection.dart';
 part 'pairing_info.dart';
 part 'bot_roster.dart';
 part 'settings_writer.dart';
@@ -144,6 +149,7 @@ class AppState extends ChangeNotifier {
     _api = next;
     final was = extensions.epoch;
     extensions.bindApi(next, identity: _extensionIdentity(next));
+    _bindSpaces(next);
     if (!_disposed && was != extensions.epoch && activeMobileAlert.value?.id.startsWith('extension:') == true) {
       activeMobileAlert.value = null;
     }
@@ -170,7 +176,7 @@ class AppState extends ChangeNotifier {
 
   /// 当前服务身份（不含明文凭据；凭据变化也视为新一代服务）。
   String get _serviceIdentity =>
-      '${serverUrl ?? ''}|${(token ?? '').hashCode}';
+      '${_apiBase ?? ''}|${(token ?? '').hashCode}';
 
   /// 本连接认证设备 id（hello 下发）；终态事件按来源核对。
   String? _deviceId;
@@ -181,6 +187,14 @@ class AppState extends ChangeNotifier {
   void Function(String id)? onOpenExtension;
   late final extensions = ExtensionsController(onNotice: _onExtensionNotice)
     ..addListener(_onExtensionsChanged);
+
+  /// 主机上的空间（清单、管理、提醒）。下面几项是「现在在哪个空间」，逻辑在 space_connection.dart。
+  late final spaces = SpacesController(onNotice: _onSpaceNotice)..addListener(_onSpacesChanged);
+  String? _spaceId, _routeAfterHello;
+  SpaceTrouble? spaceTrouble;
+  (int, String)? _switching;
+  final _spaceRooms = <String?, String>{};
+  void Function()? onSpaceSwitched;
 
   /// 用户点过"以后再说"的版本号
   String skippedUpdateVersion = '';
@@ -276,7 +290,7 @@ class AppState extends ChangeNotifier {
   /// 当前角标汇总（单一真源：房间未读 + 审批 + 任务板 needs_you）。
   BadgeSummary get badgeSummary => computeBadgeSummary(
     rooms: rooms,
-    pendingApprovals: _pendingApprovalCount() + extensions.waiting.length,
+    pendingApprovals: _pendingApprovalCount() + extensions.waiting.length + spaces.pendingElsewhere,
     pendingAttentionTasks: buildKanbanCards(
       taskRuns.tasks,
       onlyNeedsYou: true,
@@ -333,7 +347,8 @@ class AppState extends ChangeNotifier {
   /// 没发出去的草稿（落盘、归属、只放内存的那些都在独立模块里）。
   final _drafts = RoomDrafts();
   DraftSlot _draftSlot(String id) => (
-    key: localMode ? id : draftAddress(serverUrl, token, id), identity: _serviceIdentity, roomId: id,
+    key: !localMode ? draftAddress(_apiBase, token, id) : inNewSpace ? 'space:$_spaceId:$id' : id,
+    identity: _serviceIdentity, roomId: id,
   );
 
   /// 启动时载入草稿。重复调用无副作用。
@@ -656,7 +671,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadOnboarding() async {
     final client = api;
-    if (client == null) return;
+    // 它讲的是整台电脑的桌面权限和命令，个人空间里选过就不再问
+    if (client == null || inNewSpace) return;
     try {
       final json = await client.get('/api/onboarding');
       if (_disposed || !identical(api, client)) return;
@@ -827,6 +843,8 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     serverUrl = prefs.getString(_kUrl);
     token = prefs.getString(_kToken);
+    final space = prefs.getString(_kSpace);
+    _spaceId = validSpaceId(space) ? space : null;
     serverFingerprint = prefs.getString(_kFingerprint) ?? '';
     // ★ 一定要在任何网络请求之前装好：手机连的是 https（自签），
     //   没装固定指纹的话第一条 /api/state 就会被证书校验拒掉。
@@ -843,7 +861,7 @@ class AppState extends ChangeNotifier {
     layoutRightWidth = prefs.getDouble(_kRightWidth) ?? 340;
     layoutBrowserWidth = prefs.getDouble(_kBrowserWidth) ?? 520;
     if (paired) {
-      api = Api(serverUrl!, token ?? '');
+      api = Api(_apiBase!, token ?? '');
       taskRuns.bindApi(api, identity: _serviceIdentity);
       unawaited(refresh());
       connect();
@@ -940,7 +958,7 @@ class AppState extends ChangeNotifier {
         }
         return;
       }
-      if (serverRetryPaused) return;
+      if (serverRetryPaused || spaceTrouble != null) return;
       // 服务端在跑，只是要 token 而用户还没填：等用户，不要反复重启
       if (localNeedsToken && localToken.isEmpty) return;
       // _lastSpawnAt 已经在 bootLocalServer 里刷新过，这里只判断退避
@@ -973,6 +991,7 @@ class AppState extends ChangeNotifier {
     activePort = null;
     serverNotice = null;
     try {
+      if (dataDir.trim() != serverDataDir) _leaveSpace();
       serverDataDir = dataDir.trim();
       serverPort = port;
       serverEntryPath = entryPath.trim();
@@ -1133,7 +1152,7 @@ class AppState extends ChangeNotifier {
       }
     }
     token = localToken;
-    api = Api(serverUrl!, token!);
+    api = Api(_apiBase!, token!);
     taskRuns.bindApi(api);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kUrl, serverUrl!);
@@ -1295,26 +1314,18 @@ class AppState extends ChangeNotifier {
   /// 未完成 + 未读的任务数（侧边栏小红点用）
   int get openTaskCount => tasks.where((t) => !t.isDone || t.isUnread).length;
 
-  Future<void> refreshTasks() async {
-    final client = api;
-    if (client == null) return;
-    try {
-      final res = await client.get('/api/tasks');
-      if (!_settingsCurrent(client)) return;
-      tasks = ((res['tasks'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(TaskItem.fromJson)
-          .toList();
-      automations = ((res['automations'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(Automation.fromJson)
-          .toList();
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> refreshTasks() => _commitCurrent((client) => client.get('/api/tasks'), (res) {
+    tasks = ((res['tasks'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(TaskItem.fromJson)
+        .toList();
+    _readAutomations(res);
+  });
+
+  void _readAutomations(Map<String, dynamic> res) => automations = ((res['automations'] as List?) ?? const [])
+      .whereType<Map<String, dynamic>>()
+      .map(Automation.fromJson)
+      .toList();
 
   Future<void> updateTask(String id, Map<String, dynamic> patch) => _commitCurrent(
     (client) => client.patch('/api/tasks/$id', patch), (res) {
@@ -1376,17 +1387,9 @@ class AppState extends ChangeNotifier {
   );
 
   /// 批准 / 拒绝一次危险动作（服务端会顺手让那个 bot 继续或记一条拒绝）
-  Future<void> decideApproval(
-    String approvalId, {
-    required bool approve,
-  }) async {
-    try {
-      await api?.post('/api/approvals/$approvalId', {'approve': approve});
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> decideApproval(String approvalId, {required bool approve}) => _commitCurrent(
+    (client) => client.post('/api/approvals/$approvalId', {'approve': approve}), (_) {},
+  );
 
   /// 对一条确认表态（不可撤销动作 / 高危动作 / 权限申请）。
   ///
@@ -1432,22 +1435,8 @@ class AppState extends ChangeNotifier {
   List<Automation> automationsFor(String roomId) =>
       automations.where((a) => a.roomId == roomId).toList();
 
-  Future<void> refreshAutomations() async {
-    try {
-      final client = api;
-      if (client == null) return;
-      final res = await client.get('/api/automations');
-      if (!_settingsCurrent(client)) return;
-      automations = ((res['automations'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(Automation.fromJson)
-          .toList();
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> refreshAutomations() =>
+      _commitCurrent((client) => client.get('/api/automations'), _readAutomations);
 
   Future<void> createAutomation({
     required String roomId,
@@ -1455,31 +1444,16 @@ class AppState extends ChangeNotifier {
     required String prompt,
     int? everyMinutes,
     String? dailyAt,
-  }) async {
-    try {
-      await api?.post('/api/automations', {
-        'roomId': roomId,
-        'title': title,
-        'prompt': prompt,
-        if (everyMinutes != null) 'everyMinutes': everyMinutes,
-        if (dailyAt != null) 'dailyAt': dailyAt,
-      });
-      await refreshAutomations();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  }) => _commitThen((client) => client.post('/api/automations', {
+    'roomId': roomId,
+    'title': title,
+    'prompt': prompt,
+    if (everyMinutes != null) 'everyMinutes': everyMinutes,
+    if (dailyAt != null) 'dailyAt': dailyAt,
+  }), refreshAutomations);
 
-  Future<void> updateAutomation(String id, Map<String, dynamic> patch) async {
-    try {
-      await api?.patch('/api/automations/$id', patch);
-      await refreshAutomations();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> updateAutomation(String id, Map<String, dynamic> patch) =>
+      _commitThen((client) => client.patch('/api/automations/$id', patch), refreshAutomations);
 
   Future<void> deleteAutomation(String id) => _commitCurrent(
     (client) => client.delete('/api/automations/$id'), (_) {
@@ -1487,14 +1461,8 @@ class AppState extends ChangeNotifier {
     },
   );
 
-  Future<void> runAutomationNow(String id) async {
-    try {
-      await api?.post('/api/automations/$id/run', const {});
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> runAutomationNow(String id) =>
+      _commitCurrent((client) => client.post('/api/automations/$id/run', const {}), (_) {});
 
   Future<void> signOut() async {
     _switchRequest++;
@@ -1506,6 +1474,7 @@ class AppState extends ChangeNotifier {
     await prefs.remove(_kUrl);
     await prefs.remove(_kToken);
     await prefs.remove(_kFingerprint);
+    await prefs.remove(_kSpace);
     serverUrl = null;
     token = null;
     serverFingerprint = '';
@@ -1516,6 +1485,7 @@ class AppState extends ChangeNotifier {
     localToken = '';
     _fileLocalToken = null;
     _clearServerData();
+    _drafts.forgetPrivate();
     api = null;
     taskRuns.bindApi(null);
     _notify();
@@ -2077,11 +2047,13 @@ class AppState extends ChangeNotifier {
   /// @param force 跳过服务端缓存（用户点"重新检查"时用）
   Future<UpdateInfo?> checkUpdate({bool force = false}) async {
     if (!paired || api == null) return null;
+    final host = serverUrl;
     try {
       final json = await api!.get(
         '/api/update',
         query: {'platform': UpdateInfo.platformParam, if (force) 'force': '1'},
       );
+      if (host != serverUrl) return null;
       final info = UpdateInfo.fromJson(json);
       updateInfo = info;
       _notify();
@@ -2170,6 +2142,7 @@ class AppState extends ChangeNotifier {
         }
       }
       lastError = null;
+      spaceTrouble = null;
       _lastRefreshStatus = 200;
       // 首次授权页（规格 §13.2）：只在本会话首次刷新时拉一次。
       // 不放进 /api/state 里：那个接口每次重连都打，而首启页要真探桌面
@@ -2177,6 +2150,7 @@ class AppState extends ChangeNotifier {
       if (!onboardingLoaded) unawaited(loadOnboarding());
     } catch (err) {
       if (_disposed || !identical(api, client)) return;
+      _judgeSpace(err);
       lastError = '$err';
       _lastRefreshStatus = err is ApiException ? err.status : null;
     }
@@ -2216,6 +2190,7 @@ class AppState extends ChangeNotifier {
       lastError = null;
       if (approve) unawaited(loadPairingInfo());
     } catch (err) {
+      if (!_settingsCurrent(client)) return;
       lastError = '$err';
     }
     _notify();
@@ -2230,6 +2205,7 @@ class AppState extends ChangeNotifier {
       await loadPairingInfo();
       return result['revoked'] == true;
     } catch (err) {
+      if (!_settingsCurrent(client)) return false;
       lastError = '$err';
       _notify();
       return false;
@@ -2292,6 +2268,7 @@ class AppState extends ChangeNotifier {
   /// 请求切到某个会话（会通知界面，由 HomeShell 决定怎么切）
   void requestRoom(String roomId) {
     if (roomId.startsWith('extension:')) return _openExtensionNotification(roomId);
+    if (isSpaceRoute(roomId)) return unawaited(openNotification(roomId));
     _pendingRoomId = roomId;
     _notify();
   }
@@ -2350,8 +2327,9 @@ class AppState extends ChangeNotifier {
       final json = bytes.length > 8 * 1024 * 1024
           ? await client.uploadChunked(bytes, name)
           : await client.upload(bytes, name);
-      return Attachment.fromJson(json);
+      return _settingsCurrent(client) ? Attachment.fromJson(json) : null;
     } catch (err) {
+      if (!_settingsCurrent(client)) return null;
       lastError = '上传失败：$err';
       _notify();
       return null;
@@ -2412,6 +2390,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       // 回滚：服务端没接受，界面不能停在假状态上
       msg.reactions = before;
+      if (!_settingsCurrent(client)) return;
       lastError = '表态失败，请重试';
       _notify();
     }
@@ -2474,7 +2453,7 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty && attachments.isEmpty) return;
     final ids = attachments.map((a) => a.id).toList();
     final effectiveRequestId = requestId ?? outbox.newRequestId();
-    final identityAtSend = _serviceIdentity;
+    final identityAtSend = _serviceIdentity, draft = _draftSlot(roomId);
     try {
       await outbox.remember(
         requestId: effectiveRequestId, roomId: roomId, text: trimmed, mode: mode,
@@ -2486,8 +2465,9 @@ class AppState extends ChangeNotifier {
       _notify();
       rethrow;
     }
-    // 写盘期间切了服务：原请求属于旧服务，不能把它的文字发给新目标
+    // 写盘期间切了服务：原请求属于旧服务，不能把它的文字发给新目标。放回原处的草稿，切回去还在
     if (_serviceIdentity != identityAtSend) {
+      if (_drafts.read(draft).isEmpty) _drafts.write(draft, trimmed, masking: desktopSettings['privacyMasking']);
       throw StateError('发送期间服务连接已变化，原请求未发送；切回原服务后可重试');
     }
     final body = {
@@ -2510,10 +2490,12 @@ class AppState extends ChangeNotifier {
     if (client == null) return;
     try {
       await client.post('/api/rooms/$roomId/send', body);
-      unawaited(_pollRequestResult(effectiveRequestId));
+      if (_settingsCurrent(client)) unawaited(_pollRequestResult(effectiveRequestId));
     } catch (err) {
-      lastError = '$err';
-      _notify();
+      if (_settingsCurrent(client)) {
+        lastError = '$err';
+        _notify();
+      }
       rethrow;
     }
   }
@@ -2553,23 +2535,13 @@ class AppState extends ChangeNotifier {
       }
     }
     _notify();
-    try {
+    final scoped = {if (cleanScope != 'all') 'scope': cleanScope};
+    await _commitCurrent((client) async {
       final channel = _channel;
-      if (channel != null && link == LinkState.online) {
-        channel.sink.add(jsonEncode({
-          't': 'abort',
-          'roomId': roomId,
-          if (cleanScope != 'all') 'scope': cleanScope,
-        }));
-      } else if (cleanScope == 'all') {
-        await api?.post('/api/rooms/$roomId/abort');
-      } else {
-        await api?.post('/api/rooms/$roomId/abort', {'scope': cleanScope});
-      }
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
+      if (channel == null || link != LinkState.online) return client.post('/api/rooms/$roomId/abort', scoped);
+      channel.sink.add(jsonEncode({'t': 'abort', 'roomId': roomId, ...scoped}));
+      return const {};
+    }, (_) {});
   }
 
   Future<void> resetSession(String roomId) => _commitCurrent(
@@ -2605,71 +2577,32 @@ class AppState extends ChangeNotifier {
 
   /// 改会话属性（置顶 / 隐藏 / 标为未读 / 改名）。
   /// 改完拉一次全量 —— 置顶会改变排序，只打补丁的话列表顺序会不对。
-  Future<void> updateRoom(String roomId, Map<String, dynamic> patch) async {
-    try {
-      await api?.patch('/api/rooms/$roomId', patch);
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> updateRoom(String roomId, Map<String, dynamic> patch) =>
+      _commitThen((client) => client.patch('/api/rooms/$roomId', patch), refresh);
+
+  List<String> _membersOf(String roomId) => rooms.where((r) => r.id == roomId).firstOrNull?.botIds ?? const [];
 
   /// 把一个 bot 移出群。
   ///
   /// 服务端的 updateRoom 收 botIds 时会顺手把老大改掉（如果被移走的正好是老大），
   /// 所以这里只要把"去掉他之后的名单"发过去就行。
-  Future<void> removeBotFromRoom(String roomId, String botId) async {
-    try {
-      final room = rooms.firstWhere(
-        (r) => r.id == roomId,
-        orElse: () => Room(id: '', name: '', kind: '', botIds: const []),
-      );
-      final next = room.botIds.where((id) => id != botId).toList();
-      await api?.patch('/api/rooms/$roomId', {'botIds': next});
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> removeBotFromRoom(String roomId, String botId) =>
+      updateRoom(roomId, {'botIds': _membersOf(roomId).where((id) => id != botId).toList()});
 
   /// 往群里加 bot —— 用户自己加成员（不用再跟主控说）。
   ///
   /// 服务端收 botIds 时本来就会：过滤掉不存在的 bot、名单里没有老大时顺手指定一个，
   /// 所以这里只负责"接在后面 + 去重"。
   Future<void> addBotsToRoom(String roomId, List<String> botIds) async {
-    if (botIds.isEmpty) return;
-    try {
-      final room = rooms.firstWhere(
-        (r) => r.id == roomId,
-        orElse: () => Room(id: '', name: '', kind: '', botIds: const []),
-      );
-      await api?.patch('/api/rooms/$roomId', {
-        'botIds': mergeMemberIds(room.botIds, botIds),
-      });
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
+    if (botIds.isNotEmpty) await updateRoom(roomId, {'botIds': mergeMemberIds(_membersOf(roomId), botIds)});
   }
 
   /// 改"我叫什么"。服务端会把它写进每个 bot 的系统提示（下一轮生效）。
   Future<bool> saveUserName(String name) => _saveUserName(name);
 
   /// 把一个部门存成模板（只存班子，不存聊天记录）。返回错误文案或 null。
-  Future<String?> saveTemplateFromRoom(String roomId, String name) async {
-    try {
-      await api?.post('/api/templates', {'roomId': roomId, 'name': name});
-      await refresh();
-      return null;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return '$err';
-    }
-  }
+  Future<String?> saveTemplateFromRoom(String roomId, String name) =>
+      _commitThen((client) => client.post('/api/templates', {'roomId': roomId, 'name': name}), refresh);
 
   /// 改部门规矩（危险动作 / 要不要附证据）
   // 改策略要一次性 nonce（D3）：服务端在用户点击时签发、用后作废
@@ -2689,20 +2622,13 @@ class AppState extends ChangeNotifier {
     String? apiKey,
     String? mode,
   }) async {
-    try {
-      final body = <String, dynamic>{};
-      if (mode != null && mode.isNotEmpty) body['mode'] = mode;
-      if (baseUrl != null && baseUrl.isNotEmpty) body['baseUrl'] = baseUrl;
-      if (apiKey != null && apiKey.isNotEmpty) body['apiKey'] = apiKey;
-      final client = api;
-      if (client == null) return null;
-      final res = await client.post('/api/decision/probe', body);
-      return (res['probe'] as Map?)?.cast<String, dynamic>();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
+    Map<String, dynamic>? probe;
+    await _commitCurrent((client) => client.post('/api/decision/probe', {
+      if (mode != null && mode.isNotEmpty) 'mode': mode,
+      if (baseUrl != null && baseUrl.isNotEmpty) 'baseUrl': baseUrl,
+      if (apiKey != null && apiKey.isNotEmpty) 'apiKey': apiKey,
+    }), (res) => probe = (res['probe'] as Map?)?.cast<String, dynamic>());
+    return probe;
   }
 
   // ---------------------------------------------------------------- 模型组
@@ -2731,17 +2657,10 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteModelGroup(String id) async {
-    try {
-      // ★ URL 必须用真正的 id：写成 '\$id'（转义）的话，实际发出去的是
-      //   字面量 "$id"，服务端找不到叫 "$id" 的组 —— 表现就是“删不掉”。
-      await api?.delete('/api/model-groups/$id');
-      await refresh();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  // ★ URL 必须用真正的 id：写成 '\$id'（转义）的话，实际发出去的是
+  //   字面量 "$id"，服务端找不到叫 "$id" 的组 —— 表现就是“删不掉”。
+  Future<void> deleteModelGroup(String id) =>
+      _commitThen((client) => client.delete('/api/model-groups/$id'), refresh);
 
   Future<void> deleteRoom(String roomId) => _commitCurrent(
     (client) => client.delete('/api/rooms/$roomId'), (_) {
@@ -2757,39 +2676,19 @@ class AppState extends ChangeNotifier {
     String? model,
     String? thinking,
   }) async {
-    try {
-      final client = api;
-      final res = await client?.post('/api/bots', {
-        'name': name,
-        'persona': persona,
-        if (emoji != null) 'emoji': emoji,
-        if (model != null) 'model': model,
-        if (thinking != null) 'thinking': thinking,
-      });
-      if (client == null || !_settingsCurrent(client)) return null;
-      final bot = Bot.fromJson((res?['bot'] as Map).cast<String, dynamic>());
-      applyBotUpdate(bot);
-      return bot;
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-      return null;
-    }
+    Bot? bot;
+    await _commitCurrent((client) => client.post('/api/bots', {
+      'name': name,
+      'persona': persona,
+      if (emoji != null) 'emoji': emoji,
+      if (model != null) 'model': model,
+      if (thinking != null) 'thinking': thinking,
+    }), (res) => applyBotUpdate(bot = Bot.fromJson((res['bot'] as Map).cast<String, dynamic>())));
+    return bot;
   }
 
-  Future<void> deleteBot(String botId) async {
-    try {
-      final client = api;
-      if (client == null) return;
-      await client.delete('/api/bots/$botId');
-      if (!_settingsCurrent(client)) return;
-      _removeBot(botId);
-      _notify();
-    } catch (err) {
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> deleteBot(String botId) =>
+      _commitCurrent((client) => client.delete('/api/bots/$botId'), (_) => _removeBot(botId));
 
   Future<void> updateBot(String botId, Map<String, dynamic> patch) async {
     await updateBotConfirmed(botId, patch);
@@ -2865,7 +2764,7 @@ class AppState extends ChangeNotifier {
     token = fromFile;
     // 服务端重启过 → 退避从头算，别让用户等 20 秒
     _attempt = 0;
-    final base = (serverUrl ?? '').trim();
+    final base = (_apiBase ?? '').trim();
     if (base.isNotEmpty) {
       api = Api(base, fromFile);
       taskRuns.bindApi(api);
@@ -2878,6 +2777,7 @@ class AppState extends ChangeNotifier {
     refreshLocalTokenFromDisk();
     final client = api;
     if (client == null || _disposed) return;
+    if (spaceTrouble != null) return unawaited(_probeSpace());
     disconnect(keepConfig: true);
     link = LinkState.connecting;
     _notify();
@@ -2984,6 +2884,7 @@ class AppState extends ChangeNotifier {
         if (helloDevice is Map && helloDevice['id'] is String) _deviceId = helloDevice['id'] as String;
         taskRuns.applyHello(ev);
         _extensionHello(ev);
+        _spacesHello(ev);
         unawaited(_reconcileOutbox());
         // 断线期间来的连接请求要补上，否则那台手机点完"允许"就石沉大海
         if (isHostPlatform) unawaited(loadPairRequests());
@@ -3068,6 +2969,10 @@ class AppState extends ChangeNotifier {
       case 'extension.changed':
         _onExtensionEvent(ev);
         break;
+
+      case 'spaces.changed':
+        spaces.applyEvent(ev['spaces']);
+        return;
 
       case 'attachments.deleted':
         _attachmentDeletions.bind(api);
@@ -3540,6 +3445,7 @@ class AppState extends ChangeNotifier {
 
       case 'error':
         lastError = ev['error'] as String?;
+        _onRefused(ev['code']);
         break;
 
       case 'bot.heartbeat':
@@ -3684,7 +3590,7 @@ class AppState extends ChangeNotifier {
           ? '${room!.name} · ${botById(msg.authorId)?.name ?? msg.authorName}'
           : (botById(msg.authorId)?.name ?? msg.authorName),
       body: preview(text, 120),
-      roomId: msg.roomId,
+      roomId: spaceRoute(_spaceId, msg.roomId),
       // 审批 / 询问卡片走高优通道（后台也要响铃振动）
       urgent: msg.isDecisionCard,
     );
@@ -3860,9 +3766,9 @@ class AppState extends ChangeNotifier {
   void _scheduleReconnect() {
     _reconnectTimer?.cancel();
     if (!paired || _disposed) return;
-    final delay = Duration(
-      seconds: [1, 2, 3, 5, 8, 13, 20][_attempt.clamp(0, 6)],
-    );
+    // 正看着说明页等空间启动时勤问几次，退到后台照旧拉长
+    final most = foreground && (spaceTrouble?.settling ?? false) ? 2 : 6;
+    final delay = Duration(seconds: [1, 2, 3, 5, 8, 13, 20][_attempt.clamp(0, most)]);
     _attempt++;
     _reconnectTimer = Timer(delay, () {
       if (_disposed) return;
@@ -3910,6 +3816,7 @@ class AppState extends ChangeNotifier {
     taskRuns.removeListener(_onTaskRunsChanged);
     taskRuns.dispose();
     extensions.dispose();
+    spaces.dispose();
     browser.dispose();
     streamTick.dispose();
     lastReactionEvent.dispose();

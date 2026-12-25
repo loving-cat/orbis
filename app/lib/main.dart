@@ -44,13 +44,9 @@ import 'window_state.dart';
 /// 再配合 `--dart-define=ORBIS_OPEN=main` 直接进某个群（截图 / 调 UI 用）。
 ///
 /// ★ 2.0 起只有 `ORBIS_*` 这一套名字（旧名已删）。
-const _devUrlOrbis = String.fromEnvironment('ORBIS_URL');
-const _devTokenOrbis = String.fromEnvironment('ORBIS_TOKEN');
-const _devOpenOrbis = String.fromEnvironment('ORBIS_OPEN');
-
-const _devUrl = _devUrlOrbis;
-const _devToken = _devTokenOrbis;
-const _devOpen = _devOpenOrbis;
+const _devUrl = String.fromEnvironment('ORBIS_URL');
+const _devToken = String.fromEnvironment('ORBIS_TOKEN');
+const _devOpen = String.fromEnvironment('ORBIS_OPEN');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -196,7 +192,7 @@ class OrbisApp extends StatefulWidget {
 class _OrbisAppState extends State<OrbisApp>
     with WidgetsBindingObserver, WindowListener {
   final AppState _state = AppState();
-  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
+  GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
 
   /// 语言在启动前就要定下来：默认中文，读到用户偏好再覆盖。
   final LocaleController _locale = LocaleController();
@@ -225,7 +221,12 @@ class _OrbisAppState extends State<OrbisApp>
     _state.onOpenExtension = (id) {
       _navKey.currentState?.push(MaterialPageRoute(builder: (_) => SettingsScreen(extensionId: id)));
     };
-    Notifier.onTap = (id) { if (id != null && mounted) _state.requestRoom(id); };
+    // 换空间：原来那边的页面、对话框和浮层一起收掉，等着回答的对话框按取消算
+    _state.onSpaceSwitched = () => setState(() {
+      _navKey.currentState?.popUntil((route) => route.isFirst);
+      _navKey = GlobalKey<NavigatorState>();
+    });
+    Notifier.onTap = (id) { if (id != null && mounted) unawaited(_state.openNotification(id)); };
     // 手机通过"附近的电脑"找上来时，电脑这边要当场弹窗问一句。
     // 监听放在 bootstrap 之前：请求可能在连上 WS 的第一帧就到了。
     _pairPrompt = PairRequestPrompt(_state, () => _navKey.currentContext);
@@ -489,10 +490,7 @@ class _OrbisAppState extends State<OrbisApp>
   /// 语言偏好异步读盘；读到就刷新，界面短暂保持中文不会闪。
   Future<void> _loadLocale() async {
     final loaded = await LocaleController.load();
-    if (!mounted) return;
-    if (loaded.language != _locale.language) {
-      await _locale.setLanguage(loaded.language);
-    }
+    if (mounted && loaded.language != _locale.language) await _locale.setLanguage(loaded.language);
   }
 
   @override

@@ -93,15 +93,16 @@ Future<_ServerSnapshot> _verifyRemote(Api target, String pin) async {
         final response = await client
             .send(request)
             .timeout(const Duration(seconds: 20));
+        final body = await decodeJsonBody(
+          await response.stream.toBytes().timeout(const Duration(seconds: 20)),
+        );
         if (response.statusCode != 200) {
           throw ApiException(
             response.statusCode == 401 ? '连接凭据无效' : '无法验证目标服务，请检查连接',
             status: response.statusCode,
+            code: body['code'] is String ? body['code'] as String : null,
           );
         }
-        final body = await decodeJsonBody(
-          await response.stream.toBytes().timeout(const Duration(seconds: 20)),
-        );
         return _ServerSnapshot(body, verify: true);
       } finally {
         client.close();
@@ -131,6 +132,26 @@ extension _ServerConnection on AppState {
       lastError = '$err';
     }
     _notify();
+  }
+
+  // 改完再拉一次最新的。中途换了连接就到此为止，那边的数据不归新连接管。
+  Future<String?> _commitThen(
+    Future<Object?> Function(Api client) send,
+    Future<void> Function() reload,
+  ) async {
+    final client = api;
+    if (client == null || _disposed) return null;
+    try {
+      await send(client);
+      if (_settingsCurrent(client)) await reload();
+      return null;
+    } catch (err) {
+      if (_settingsCurrent(client)) {
+        lastError = '$err';
+        _notify();
+      }
+      return '$err';
+    }
   }
 
   Future<Room?> _openServerRoom(
@@ -191,6 +212,8 @@ extension _ServerConnection on AppState {
         AppState._kToken: key,
         AppState._kFingerprint: pin,
         AppState._kDevice: label,
+        // 换了电脑先进它的个人空间
+        _kSpace: '',
         // 旧草稿只有房间 ID。替换主机身份之前先把它们归到原主机，避免重启串到新 dm_chief。
         if (_drafts.loaded && prefs.containsKey(RoomDrafts.storageKey))
           RoomDrafts.storageKey: _drafts.encoded,
@@ -215,6 +238,7 @@ extension _ServerConnection on AppState {
       }
       disconnect(keepConfig: true);
       _clearServerData();
+      _drafts.forgetPrivate();
       serverUrl = endpoint;
       token = key;
       deviceName = label;
@@ -239,13 +263,15 @@ extension _ServerConnection on AppState {
     _openRoomId = null;
     _pendingRoomId = null;
     _lastRefreshStatus = null;
+    _spaceId = null;
+    spaceTrouble = null;
+    _routeAfterHello = null;
     _lastBadge = null;
     _pendingApprovalIds = null;
     _pendingConfirmationIds = null;
     _countedUnreadMsgIds.clear();
     _attachmentDeletions.bind(null);
     _settingVersions.clear();
-    _drafts.forgetPrivate();
     _disposeIdleStreamTicks();
     _summariesLoaded = false;
     _summariesInFlight = null;

@@ -17,6 +17,7 @@ import 'privacy.dart';
 import 'room.dart';
 import 'settings.dart';
 import 'settings2.dart';
+import 'spaces.dart';
 
 export 'area.dart';
 
@@ -38,5 +39,6 @@ const allStringAreas = <StringArea>[
   areaRoom,
   areaSettings,
   areaSettings2,
+  areaSpaces,
   areaWindow,
 ];

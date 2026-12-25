@@ -1,0 +1,16 @@
+/// 空间在界面上怎么称呼：名字、状态和连不上的原因，列表、说明页和通知共用。
+library;
+
+import 'l10n/app_strings.dart';
+import 'spaces_models.dart';
+
+String spaceName(SpaceInfo space, AppStrings s) => space.isPersonal ? s.t('spaces.personal') : space.name;
+
+/// 「运营空间」。本来就叫「某某空间」的不再重复。
+String spaceTitle(SpaceInfo space, AppStrings s) {
+  final name = spaceName(space, s), word = s.t('spaces.word');
+  return name.toLowerCase().endsWith(word.trim().toLowerCase()) ? name : '$name$word';
+}
+
+String spaceStateText(SpaceState state, AppStrings s) => s.t('spaces.state.${state.name}');
+String spaceTroubleText(SpaceTrouble trouble, AppStrings s) => s.t('spaces.trouble.${trouble.name}');

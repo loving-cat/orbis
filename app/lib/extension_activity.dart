@@ -39,7 +39,7 @@ extension ExtensionActivity on AppState {
     final name = notice.name.isEmpty ? notice.extensionId : notice.name;
     final body = strings.tf('extensionEvent.${notice.kind}', {'count': notice.count});
     final room = notice.roomId;
-    final route = extensionNotificationRoute(notice.extensionId, room);
+    final route = spaceRoute(_spaceId, extensionNotificationRoute(notice.extensionId, room));
     if (foreground || isHostPlatform) {
       activeMobileAlert.value = MobileAlert(
         id: 'extension:${notice.extensionId}', roomId: route, title: name, body: body,

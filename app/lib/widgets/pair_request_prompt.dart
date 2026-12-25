@@ -45,6 +45,7 @@ class PairRequestPrompt {
     if (dialogContext == null) return; // 界面还没挂上（启动瞬间），下一个 notify 再来
     _prompted.add(request.id);
     _open = true;
+    final epoch = _state.connectionEpoch;
     bool? allow;
     try {
       allow = await showDialog<bool>(
@@ -61,6 +62,8 @@ class PairRequestPrompt {
     if (_disposed) return;
     if (allow != null) {
       await _state.answerPairRequest(request.id, approve: allow);
+    } else if (epoch != _state.connectionEpoch) {
+      _prompted.remove(request.id); // 换空间时弹窗被一起收掉了，请求还在就再问一次
     }
     // 队列里还有别的请求（比如两台手机同时点）：接着弹下一个
     if (!_disposed) unawaited(_check());

@@ -56,7 +56,7 @@ class RoomDrafts {
       if (decoded is! Map) return false;
       for (final entry in decoded.entries) {
         final stored = entry.key?.toString() ?? '';
-        final key = stored.startsWith('remote:') ? stored : claim(prefs, stored);
+        final key = stored.startsWith('remote:') || stored.startsWith('space:') ? stored : claim(prefs, stored);
         final value = entry.value?.toString() ?? '';
         if (key.isNotEmpty && value.isNotEmpty) _saved[key] = value;
       }
