@@ -278,6 +278,8 @@ const TESTS = [
   'opening-reply',
   // 私聊开场：弹完卡片就停，用户开口才动手（真服务 + 假模型）
   'opening-turn',
+  // 开新会话（清记忆）：重启之后清也要真的忘掉
+  'new-session-forgets',
   'pass-marker',
   'model-failure-hint',
   'runner-modular',

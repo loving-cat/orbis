@@ -750,12 +750,12 @@ export class PiRunner {
   }
 
   resetRoomSessions(roomId) {
-    const removed = disposeMatching(this.sessions, (key) => key.startsWith(`${roomId}:`));
-    for (const key of removed) {
-      this.store.clearSessionFile(roomId, key.slice(roomId.length + 1));
-    }
+    const mine = (key) => key.startsWith(`${roomId}:`);
+    // 没开着的会话只剩文件，要一起清，不然下一句话又读回来
+    const keys = new Set([...disposeMatching(this.sessions, mine), ...Object.keys(this.store.state.sessions).filter(mine)]);
+    for (const key of keys) this.store.clearSessionFile(roomId, key.slice(roomId.length + 1));
     this.store.clearMemorySummariesForRoom(roomId);
-    return removed.length;
+    return keys.size;
   }
 
   disposeAll() {
