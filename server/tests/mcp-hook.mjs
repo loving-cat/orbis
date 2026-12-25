@@ -128,6 +128,8 @@ test('服务报错带出凭据时，日志里和给模型看的都已经去掉�
     const text = 'bad key ' + req.headers.authorization;
     const message = JSON.parse((await Array.fromAsync(req)).join('') || '{}');
     if (!req.headers.authorization) return res.writeHead(401).end();
+    const reported = { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text }] } };
+    if (message.method === 'tools/call' && req.url === '/polite') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reported));
     if (message.method === 'tools/call') return res.writeHead(500).end(text);
     const reply = req.url === '/broken' ? { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: text } } : answer(message);
     return reply ? res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply)) : res.writeHead(202).end();
@@ -142,10 +144,16 @@ test('服务报错带出凭据时，日志里和给模型看的都已经去掉�
   const said = (name) => lines.calls.map((call) => call.arguments.join(' ')).find((line) => line.includes(name + ': failed'));
 
   const headers = { Authorization: 'Bearer sk-abc123' };
-  const [works] = await Promise.all([remote('works', headers), remote('broken', headers), remote('locked')]);
-  await Promise.all([works.ready(), until(() => said('broken') && said('locked'), '两条日志')]);
+  const plain = { 'X-Format': 'text', 'X-Verbose': 'true' }; // 很普通的词也可能是填好的值，换掉它们不能把结果弄坏
+  const [works, polite] = await Promise.all([
+    remote('works', headers), remote('polite', { ...headers, ...plain }), remote('broken', headers), remote('locked'),
+  ]);
+  await Promise.all([works.ready(), polite.ready(), until(() => said('broken') && said('locked'), '两条日志')]);
   assert.match(said('broken'), /bad key \[已隐藏\]/);
   assert.doesNotMatch(said('broken'), /\/mcp to fix/);
   assert.match(said('locked'), /有效凭据/);
   await assert.rejects(works.call({}), { message: /500: bad key \[已隐藏\]$/ });
+  const told = await polite.call({});
+  assert.deepEqual([told.isError, told.content], [true, [{ type: 'text', text: 'bad key [已隐藏]' }]]);
+  assert.doesNotMatch(JSON.stringify(told), /sk-abc123/);
 });

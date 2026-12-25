@@ -34,6 +34,10 @@ function apiFor(pi, { hide, warn, onTool }) {
     const text = hide(error.message);
     throw text === error.message ? error : new Error(text);
   };
+  // 有的服务不抛错，交回一份标了出错的结果。只换正文：凭据也可能是 true、text 这种词，整份替换会把结果弄坏
+  const returned = (out) => (out.isError ? {
+    ...out, structuredContent: undefined, content: out.content.map((part) => (part.type === 'text' ? { ...part, text: hide(part.text) } : part)),
+  } : out);
   return {
     ...pi,
     on: (event, handler) => pi.on(event, (data, ctx) => handler(data, Object.create(ctx, { ui: { value: { notify } } }))),
@@ -41,7 +45,7 @@ function apiFor(pi, { hide, warn, onTool }) {
     registerToolRenderer() {},
     registerTool(tool) {
       const before = new Set(pi.getActiveTools());
-      pi.registerTool({ ...tool, execute: (...args) => tool.execute(...args).catch(failed) });
+      pi.registerTool({ ...tool, execute: (...args) => tool.execute(...args).then(returned, failed) });
       onTool(tool);
       // pi 会顺手把会话放行的工具全部重新打开，这一轮特意摘掉的要继续摘着
       const after = pi.getActiveTools();
