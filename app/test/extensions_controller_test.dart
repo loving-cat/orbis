@@ -82,6 +82,13 @@ void main() {
     await server.close(force: true);
   });
 
+  /// 等到有提醒为止，机器忙时多等一会儿。
+  Future<void> untilNoticed() async {
+    for (var i = 0; i < 300 && notices.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
   test('hello 开关与服务身份边界，慢响应和待通知均不能进入新服务', () async {
     final gate = Completer<Map<String, dynamic>>();
     final started = Completer<void>();
@@ -231,7 +238,7 @@ void main() {
     expect(notices, isEmpty);
     item = broken;
     controller.applyEvent(changed);
-    await Future<void>.delayed(const Duration(milliseconds: 105));
+    await untilNoticed();
     controller.applyEvent(changed);
     await Future<void>.delayed(const Duration(milliseconds: 105));
     expect(notices.single.kind, 'error');
@@ -241,6 +248,29 @@ void main() {
     controller.applyEvent(changed);
     await Future<void>.delayed(const Duration(milliseconds: 105));
     expect(notices.length, 1);
+  });
+
+  test('复核还没回来又报一次异常，照样提醒一次', () async {
+    await controller.refresh();
+    final gate = Completer<void>(), checking = Completer<void>();
+    final broken = {...info, 'status': 'error'};
+    respond = (_) async {
+      if (!checking.isCompleted) checking.complete();
+      await gate.future;
+      return {
+        'extension': broken,
+        'extensions': [broken],
+        'canManage': true,
+      };
+    };
+    final changed = {'t': 'extension.changed', 'status': 'error', 'id': key};
+    controller.applyEvent(changed);
+    await checking.future;
+    controller.applyEvent(changed);
+    gate.complete();
+    await untilNoticed();
+    await Future<void>.delayed(const Duration(milliseconds: 105));
+    expect(notices.single.kind, 'error');
   });
 
   test('并发批准期间更晚的完成事件优先，旧详情不能恢复批准按钮', () async {

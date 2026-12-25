@@ -296,7 +296,7 @@ class ExtensionsController extends ChangeNotifier {
       _versions[id] = (_versions[id] ?? 0) + 1;
       _scheduleRefresh();
       if (event['status'] == 'error') {
-        _errors.putIfAbsent(id, () => Timer(delay, () => _checkError(id)));
+        if (_errors[id]?.isActive != true) _errors[id] = Timer(delay, () => _checkError(id));
       } else {
         _notifiedErrors.remove(id);
         _errors.remove(id)?.cancel();
