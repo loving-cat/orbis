@@ -14,8 +14,8 @@ import '../widgets/thinking_slider.dart';
 import '../widgets/blob_avatar.dart';
 import '../widgets/main_bot_mark.dart';
 import '../widgets/bot_appearance_section.dart';
+import 'bot_copy_screen.dart';
 import 'chat_screen.dart';
-
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 class BotsScreen extends StatelessWidget {
@@ -33,7 +33,7 @@ class BotsScreen extends StatelessWidget {
           toolbarHeight: 58,
           title: Text(L10n.s(context).t('bots.title')),
           actions: [
-            const BotAddButton(),
+            BotAddButton(onCopy: () => openBotCopy(context)),
             const SizedBox(width: 8),
           ],
         ),

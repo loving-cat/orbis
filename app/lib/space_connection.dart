@@ -18,6 +18,12 @@ extension SpaceConnection on AppState {
   String? get _apiBase => _spaceBase(_spaceId);
   String? _spaceBase(String? space) => space == null || serverUrl == null ? serverUrl : '$serverUrl/s/$space';
 
+  /// 某个空间的接口，用来看一眼别处，不切过去。
+  Api? spaceApi(String id) {
+    final base = _spaceBase(id == personalSpaceId ? null : id);
+    return base == null ? null : Api(base, token);
+  }
+
   /// 清单跟着主机走：令牌轮换、切换空间都还是同一台。
   void _bindSpaces(Api? client) {
     final host = serverUrl;

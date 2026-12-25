@@ -5,12 +5,17 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
-import 'package:pi_bot/l10n/app_strings.dart';
+import 'package:pi_bot/bot_copy.dart';
+import 'package:pi_bot/l10n/l10n.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/pair_request.dart';
+import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/screens/bots_screen.dart';
 import 'package:pi_bot/spaces_controller.dart';
+import 'package:pi_bot/widgets/toast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/live_host.dart';
@@ -34,7 +39,7 @@ void main() {
     addTearDown(state.dispose);
     await state.loadDrafts();
     await state.connectLocal(url: host.url);
-    await until(() => state.link == LinkState.online && state.spaces.items.length == 3, '电脑连上，读到三个空间');
+    await until(() => state.link == LinkState.online && state.spaces.items.length >= 3, '电脑连上，读到空间清单');
     return state;
   }
 
@@ -46,9 +51,10 @@ void main() {
 
   List<String> texts(AppState state) => [for (final message in state.messages['dm_chief'] ?? const <Msg>[]) message.text];
 
+  const missing = '没有 Node 或服务端依赖没装（cd server && npm install），跳过';
   void live(String name, Future<void> Function(LiveHost host) body) => test(name, () async {
     final running = host;
-    if (running == null) return markTestSkipped('没有 Node 或服务端依赖没装（cd server && npm install），跳过');
+    if (running == null) return markTestSkipped(missing);
     SharedPreferences.setMockInitialValues({});
     net = LateReplies();
     await net.run(() => body(running));
@@ -146,5 +152,67 @@ void main() {
     await until(() => spaces.find(made.id)!.state == SpaceState.stopped, '停好');
     await expectLater(state.switchSpace(made.id), throwsA(anything));
     expect((state.currentSpaceId, state.link), (personalSpaceId, LinkState.online), reason: '切不过去就留在原处');
+  });
+
+  testWidgets('在界面上把运营的 Bot 复制到开发：真的建出一份新的，运营那边没动', (tester) async {
+    final running = host;
+    if (running == null) return markTestSkipped(missing);
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(900, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    late final String original;
+    final state = (await tester.runAsync(() async {
+      final state = await onComputer(running);
+      await enter(state, running.ops);
+      original = (await state.createBot(name: '编辑', persona: '写短句。', emoji: '✍️', model: running.model))!.id;
+      await state.updateBot(original, {
+        'tagline': '写稿子的', 'skills': [{'title': '标题', 'howto': '短一点'}, {'title': '校对', 'howto': '念一遍'}],
+      });
+      await enter(state, running.dev);
+      return state;
+    }))!;
+    final locale = LocaleController(initial: AppLanguage.zh);
+    await tester.pumpWidget(AppScope(state: state, child: L10n(controller: locale, child: const MaterialApp(home: BotsScreen()))));
+
+    // 真的网络不走用例的假时钟：等一小会儿，再画一帧
+    Future<void> shown(Finder target) async {
+      final waited = Stopwatch()..start();
+      while (target.evaluate().isEmpty) {
+        if (waited.elapsed > const Duration(seconds: 60)) fail('等不到：$target');
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    Future<void> tap(Finder target) async {
+      await shown(target);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.ensureVisible(target);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await tap(find.byTooltip('新建 bot'));
+    await tap(find.text('从其他空间复制'));
+    await tap(find.text('编辑'));
+    await tester.enterText(find.widgetWithText(TextField, '名字'), '开发编辑');
+    await tap(find.text('校对'));
+    await tap(find.widgetWithText(FilledButton, '复制'));
+    await shown(find.text('「开发编辑」复制好了'));
+
+    final made = state.bots.singleWhere((bot) => bot.name == '开发编辑');
+    expect((made.id == original, made.role, made.emoji, made.tagline, made.persona, made.model),
+        (false, 'member', '✍️', '写稿子的', '写短句。', running.model));
+    expect([for (final skill in made.skills) (skill.title, skill.howto)], [('标题', '短一点')]);
+    final (there, here) = (await tester.runAsync(() async => (await botsInSpace(state, running.ops), await botsInSpace(state, running.dev))))!;
+    expect([for (final bot in there) if (!bot.isMain) (bot.id, bot.name, bot.skills.length)], [(original, '编辑', 2)]);
+    expect([for (final bot in here) if (!bot.isMain) (bot.id, bot.name)], [(made.id, '开发编辑')]);
+    expect(state.currentSpaceId, running.dev);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(kToastErrorDuration * 2);
+    locale.dispose();
   });
 }

@@ -25,6 +25,7 @@ class BotAppearanceControls extends StatefulWidget {
     this.isSaved = false,
     this.error,
     this.canRetry = false,
+    this.savesItself = true,
   });
 
   final String seed;
@@ -38,6 +39,9 @@ class BotAppearanceControls extends StatefulWidget {
   final bool isSaved;
   final String? error;
   final bool canRetry;
+
+  /// 放在要自己点提交的表单里时关掉，不说「选择后自动保存」。
+  final bool savesItself;
 
   @override
   State<BotAppearanceControls> createState() => _BotAppearanceControlsState();
@@ -104,7 +108,7 @@ class _BotAppearanceControlsState extends State<BotAppearanceControls> {
     if (_waiting) setState(() => _waiting = false);
   }
 
-  Widget _feedback() => BotAppearanceFeedback(
+  Widget _feedback() => !widget.savesItself ? const SizedBox.shrink() : BotAppearanceFeedback(
     waiting: _waiting,
     saving: widget.isSaving,
     saved: widget.isSaved,

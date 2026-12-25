@@ -1,6 +1,7 @@
 import 'package:flutter/painting.dart';
 
 import 'models.dart';
+import 'theme.dart';
 import 'widgets/avatar_character.dart';
 
 /// 仅接受完整的 #RRGGBB；非法值不参与头像与主题着色。
@@ -29,6 +30,15 @@ AvatarCharacterKind resolveAvatarShape(String seed, int? shape) {
   return index == null
       ? AvatarCharacter.fromSeed(seed).kind
       : AvatarCharacterKind.values[index];
+}
+
+/// Bot 实际画出来的样子。没设过的由编号算出，换个编号就变了，所以复制时要写明。
+({String color, int shape}) shownAppearance(Bot bot) {
+  final color = (resolveAvatarColor(bot) ?? PB.colorFor(bot.id)).toARGB32() & 0xffffff;
+  return (
+    color: '#${color.toRadixString(16).padLeft(6, '0').toUpperCase()}',
+    shape: resolveAvatarShape(bot.id, bot.avatarShape).index,
+  );
 }
 
 /// 外观保存字段；null 明确恢复默认值，形状 0 是有效选择。

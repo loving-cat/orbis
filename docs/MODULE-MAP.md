@@ -408,7 +408,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（297 个文件）
+### 客户端 `app/lib`（300 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -422,6 +422,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/avatar_appearance.dart` | 仅接受完整的 #RRGGBB |
 | `app/lib/badge_summary.dart` | 一次角标汇总：未读消息 + 待审批 + 待用户拍板的任务 |
 | `app/lib/bot_appearance_save.dart` | 外观保存绑定到原连接 |
+| `app/lib/bot_copy.dart` | 从其他空间复制 Bot：读那边有哪些，把改好的内容交给现在这个空间新建 |
 | `app/lib/bot_model_selection.dart` | 将模型写入队列绑定到原服务端和 Bot，成功响应只回写仍相同的连接 |
 | `app/lib/bot_roster.dart` | 花名册快照、推送与单次保存回执分开处理，既防止旧读取回滚，也避免误报保存失败 |
 | `app/lib/bot_thinking_levels.dart` | Bot 能选哪几档思考，由它用的模型决定 |
@@ -510,6 +511,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/room_drafts.dart` | 没发出去的草稿：按会话存取并落盘，带凭据的只放内存 |
 | `app/lib/save_file.dart` | 把附件存到用户选的位置 |
 | `app/lib/scope.dart` | 用 InheritedNotifier 把 AppState 发给整棵树，避免引 provider 依赖 |
+| `app/lib/screens/bot_copy_form.dart` | 从其他空间复制 Bot 的第二页：照源填好，看过、改好再新建 |
+| `app/lib/screens/bot_copy_screen.dart` | 从其他空间复制 Bot 的第一页：按空间列出别处的 Bot，挑一个去看和改 |
 | `app/lib/screens/bots_screen.dart` | (无文件头说明) |
 | `app/lib/screens/chat_screen.dart` | (无文件头说明) |
 | `app/lib/screens/home_shell.dart` | 外层容器：宽屏左右分栏（左边会话列表 + 右边对话），窄屏走原来的单页导航 |
@@ -583,7 +586,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/avatar_solid.dart` | 连续侧壁的数据：顶点色连接表面，同向实体覆盖消除内部共享边的抗锯齿接缝 |
 | `app/lib/widgets/avatar.dart` | 兼容头像入口，使用统一角色绘制并保留可访问名称 |
 | `app/lib/widgets/blob_avatar.dart` | 角色头像宿主，协调交互、动画及独立绘制模块 |
-| `app/lib/widgets/bot_add_button.dart` | 成员页右上角的「+」：新建一个 Bot |
+| `app/lib/widgets/bot_add_button.dart` | 成员页右上角的「+」：新建一个 Bot，或者从其他空间复制 |
 | `app/lib/widgets/bot_appearance_controls.dart` | 形象与颜色的即时选择入口 |
 | `app/lib/widgets/bot_appearance_feedback.dart` | 外观选择的保存进度、结果和重试入口 |
 | `app/lib/widgets/bot_appearance_section.dart` | 将外观选择绑定到当前服务和 Bot 的共享保存队列 |

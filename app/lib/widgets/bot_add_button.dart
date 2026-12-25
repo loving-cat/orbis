@@ -1,19 +1,42 @@
-/// 成员页右上角的「+」：新建一个 Bot。
+/// 成员页右上角的「+」：新建一个 Bot，或者从其他空间复制。
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../l10n/l10n.dart';
 import '../scope.dart';
+import 'anchored_menu.dart';
 
-class BotAddButton extends StatelessWidget {
-  const BotAddButton({super.key});
+class BotAddButton extends StatefulWidget {
+  const BotAddButton({super.key, required this.onCopy});
+
+  /// 打开复制页。建过别的空间才有这一项。
+  final VoidCallback onCopy;
+
+  @override
+  State<BotAddButton> createState() => _BotAddButtonState();
+}
+
+class _BotAddButtonState extends State<BotAddButton> {
+  final _anchor = GlobalKey();
+
+  void _open() {
+    final s = L10n.s(context);
+    if (!AppScope.read(context).spaces.hasMore) return unawaited(_createBot(context));
+    unawaited(showAnchoredMenu(context: context, anchorKey: _anchor, items: [
+      AnchoredMenuItem(icon: LucideIcons.plus, title: s.t('bots.newBot'), onTap: () => unawaited(_createBot(context))),
+      AnchoredMenuItem(icon: LucideIcons.copyPlus, title: s.t('spaces.copy'), subtitle: s.t('spaces.copy.hint'), onTap: widget.onCopy),
+    ]));
+  }
 
   @override
   Widget build(BuildContext context) => IconButton(
+    key: _anchor,
     tooltip: L10n.s(context).t('bots.newBot'),
-    onPressed: () => _createBot(context),
+    onPressed: _open,
     icon: const Icon(LucideIcons.plus, size: 20),
   );
 
