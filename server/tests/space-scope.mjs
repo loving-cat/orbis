@@ -94,42 +94,50 @@ test('关着时只碰得到自己的工作目录，另外能读上传区', async
   for (const file of planted) fs.writeFileSync(file, SECRET);
   fs.mkdirSync(uploads, { recursive: true });
   fs.writeFileSync(path.join(uploads, 'brief.txt'), '用户发来的资料');
-  // 工作目录里的链接：指到外面的、指到还不存在的位置的、名字里带弯引号的
+  // 工作目录里的链接：指到外面的、指到还不存在的位置的，还有名字特殊、照原样叫不到而 pi 会换个写法找到的
+  const odd = { "it's": 'it\u2019s', 'caf\u00E9': 'cafe\u0301', '1 AM.d': '1\u202FAM.d', 'a\u3000b': 'a b' };
   fs.symlinkSync(outside, path.join(here, 'link'), 'junction');
   fs.symlinkSync(path.join(outside, 'later'), path.join(here, 'broken'), 'junction');
-  fs.symlinkSync(outside, path.join(here, 'it\u2019s'), 'junction');
+  for (const name of Object.values(odd)) fs.symlinkSync(outside, path.join(here, name), 'junction');
   if (!WIN) fs.symlinkSync(path.join(outside, 'new.txt'), path.join(here, 'new.txt'));
 
   const drive = (prefix) => prefix + outside[0].toLowerCase() + outside.slice(2).replaceAll('\\', '/') + '/secret.txt';
-  const escapes = [...planted, '../data/secret.txt', '@../data/secret.txt', '~/out side/secret.txt', pathToFileURL(planted[0]).href,
-    planted[0].replace('out side', 'out\u00A0side'), 'link/secret.txt', "it's/secret.txt",
+  const escapes = [...planted, '../data/secret.txt', '~/out side/secret.txt', pathToFileURL(planted[0]).href,
+    planted[0].replace('out side', 'out\u00A0side'), 'link/secret.txt', ...Object.keys(odd).map((name) => name + '/secret.txt'),
     ...(WIN ? [drive('/'), drive('/mnt/'), drive('/cygdrive/'), '..\\data\\secret.txt', '\\\\?\\' + planted[0],
       `\\\\localhost\\${outside[0]}$${outside.slice(2)}\\secret.txt`] : [])];
-  const folders = ['..', '../data', '~', root, on.dir, 'link', "it\u2019s"];
+  const folders = ['..', '../data', '~', root, on.dir, 'link', "it\u2019s", ...Object.keys(odd)];
   const targets = ['../data/secret.txt', planted[0], planted[4], 'link/secret.txt', 'link/new.txt', 'broken/new.txt', path.join(uploads, 'brief.txt'),
     ...(WIN ? [] : ['new.txt'])];
   const from = modelCalls.length;
+  const edits = [{ oldText: 'secret', newText: '改了' }];
   const refused = await act(off, [
     ...escapes.map((file) => ['read', { path: file }]),
     ...folders.flatMap((dir) => [['ls', { path: dir }], ['find', { pattern: '*.txt', path: dir }], ['grep', { pattern: 'secret', path: dir }]]),
-    ...targets.flatMap((file) => [['write', { path: file, content: '改了' }], ['edit', { path: file, edits: [{ oldText: 'secret', newText: '改了' }] }]]),
+    ...targets.flatMap((file) => [['write', { path: file, content: '改了' }], ['edit', { path: file, edits }]]),
+    ...Object.keys(odd).map((name) => ['edit', { path: name + '/secret.txt', edits }]),
   ]);
   for (const text of refused) assert.match(text, /不在里面/);
-  // 点点后面带空格不是上一层，找不到就算了，不能真的跑到外面去
-  await act(off, [['read', { path: '..\u00A0/data/secret.txt' }], ['read', { path: '.. /data/secret.txt' }]]);
+  // 点点前后多了字就不是上一层，不能真的跑到外面去
+  const lost = await act(off, ['..\u00A0', '.. ', '@..'].map((dir) => ['read', { path: dir + '/data/secret.txt' }]));
+  for (const text of lost) assert.match(text, /^找不到|不在里面/);
 
   fs.rmSync(path.join(here, 'broken')); // 搜索程序遇到断掉的链接会报错
+  const plain = '@资料/周报\u3000终稿.txt'; // 名字照着写：不去掉 @，也不换掉全角空格
+  const note = path.join(here, 'notes', 'a b.txt');
   const done = await act(off, [
-    ['write', { path: 'notes/a b.txt', content: '工作笔记' }], ['write', { path: './@x.txt', content: '名字带 at' }],
-    ['read', { path: 'notes/a\u00A0b.txt' }], ['read', { path: '@notes/a b.txt' }], ['read', { path: path.join(here, 'notes', 'a b.txt') }],
-    ['read', { path: './@x.txt' }], ['read', { path: path.join(uploads, 'brief.txt') }],
+    ['write', { path: 'notes/a b.txt', content: '工作笔记' }], ['write', { path: plain, content: '名字照写' }],
+    ['read', { path: 'notes/a\u00A0b.txt' }], ['read', { path: pathToFileURL(note).href }], ['read', { path: note }],
+    ['read', { path: plain }], ['read', { path: path.join(uploads, 'brief.txt') }],
     ['edit', { path: 'notes/a b.txt', edits: [{ oldText: '笔记', newText: '日志' }] }], ['ls', {}],
     ...(hasRg ? [['grep', { pattern: '日志|secret' }]] : []), ...(hasFd ? [['find', { pattern: '*.txt' }]] : []),
   ]);
   for (const index of [2, 3, 4]) assert.equal(done[index], '工作笔记');
-  assert.equal(done[5], '名字带 at');
+  assert.equal(done[5], '名字照写');
+  await act(home, [['write', { path: plain, content: '名字照写' }]]);
+  for (const space of [off, home]) assert.equal(fs.existsSync(path.join(workspace(space), plain)), true);
   assert.equal(done[6], '用户发来的资料');
-  assert.equal(fs.readFileSync(path.join(here, 'notes', 'a b.txt'), 'utf8'), '工作日志');
+  assert.equal(fs.readFileSync(note, 'utf8'), '工作日志');
   assert.match(done[8], /notes\//);
   if (hasRg) assert.match(done[9], /^notes\/a b\.txt:1: 工作日志$/, '搜内容不跟着链接出去');
   if (hasFd) assert.match(done.at(-1), /notes\/a b\.txt/);

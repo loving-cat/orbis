@@ -67,25 +67,31 @@ export function scopePrompt() {
 
 /** 按 pi 的规矩把工具参数解成完整路径。 */
 function locate(text, cwd) {
-  let file = text.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ').replace(/^@/, '');
+  let file = text;
   if (process.platform === 'win32') file = file.replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?=\/|$)/i, '$1:/');
   if (/^~(?=[\\/]|$)/.test(file)) file = path.join(os.homedir(), file.slice(1));
   if (/^file:\/\//.test(file)) file = fileURLToPath(file);
   return path.resolve(cwd, file);
 }
 
-/** 读不到时 pi 会换几种写法再找，为的是 macOS 截图名里的特殊空格和弯引号。先替它找准，查过的才是它要读的。 */
-function spelled(file) {
+/** 断掉的链接也算有。看不了的按有算，让 pi 去报原因。 */
+function exists(file) {
+  try { fs.lstatSync(file); return true; } catch (err) { return err.code !== 'ENOENT'; }
+}
+
+/** 照原样找不到时，pi 会换几种写法再找，为的是文件名里的特殊空格、拆开的重音和弯引号。按它的顺序先替它找准。 */
+function seek(text, cwd) {
   const curly = (name) => name.replace(/'/g, '\u2019');
-  const apart = file.normalize('NFD');
-  return [file, file.replace(/ (AM|PM)\./gi, '\u202F$1.'), apart, curly(file), curly(apart)]
-    .find((name) => fs.existsSync(name)) ?? file;
+  return [text, text.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')].flatMap((name) => {
+    const apart = name.normalize('NFD');
+    return [name, name.replace(/ (AM|PM)\./gi, '\u202F$1.'), apart, curly(name), curly(apart)];
+  }).map((name) => locate(name, cwd)).find(exists) ?? locate(text, cwd);
 }
 
 /**
  * 这次调用为什么不行。可以就是空。
  *
- * 文件工具的路径查过以后写回参数，pi 拿到的就是查过的那个位置，不会再解成别的。
+ * 文件工具的路径查过以后写回参数，pi 拿到的就是查过的那个位置。除了新写的文件，没有的不交给 pi，免得它自己换个写法找到别处去。
  */
 function callBlocked(name, input, { cwd, config }) {
   const reason = toolBlocked(name);
@@ -93,13 +99,13 @@ function callBlocked(name, input, { cwd, config }) {
   const { workspace, dataDir } = config;
   const roots = WRITES.has(name) ? [workspace] : [workspace, path.join(dataDir, 'uploads')];
   let file = null;
-  try { file = locate(String(input.path), cwd); } catch { /* 写坏的 file:// 地址 */ }
-  if (name === 'read' && roots.some((root) => insideRoot(root, file))) file = spelled(file);
+  try { file = (name === 'write' ? locate : seek)(String(input.path), cwd); } catch { /* 写坏的 file:// 地址 */ }
   if (!file || !roots.some((root) => insideRealRoot(root, file).ok)) {
     return `只能${WRITES.has(name) ? '写' : '读'}这个空间工作目录里的文件，${input.path} 不在里面。请用相对路径，要用别处的文件请用户发到聊天里。`;
   }
+  if (name !== 'write' && !exists(file)) return `找不到 ${input.path}。`;
   const rel = path.relative(cwd, file).split(path.sep).join('/') || '.';
-  input.path = insideRoot(cwd, file) ? rel.replace(/^(?=[@~])/, './') : file;
+  input.path = insideRoot(cwd, file) ? rel.replace(/^(?=~)/, './') : file;
   return '';
 }
 
