@@ -3,7 +3,7 @@
  *
  *   node scripts/pack-android.mjs                # dist/orbis-android-v<版本>.apk
  *   node scripts/pack-android.mjs --no-build     # 复用已有构建，只重新打包
- *   node scripts/pack-android.mjs --abi arm64    # 只打 arm64（体积约减半）
+ *   node scripts/pack-android.mjs --abi x64      # 给电脑上的模拟器用
  *   node scripts/pack-android.mjs --out <文件>   # 指定输出
  *   node scripts/pack-android.mjs --help
  *
@@ -19,6 +19,7 @@
  *    一次 `flutter pub get` 就把 `pubspec.lock` 里 200 行 URL 改成镜像地址，
  *    CI 用官方源 `--enforce-lockfile` 直接红（踩过两次）。这里强制官方源。
  * 4. **产物先落盘再替换**：构建/校验任何一步失败，`dist/` 里上一版的包必须原样还在。
+ * 5. **每种处理器都是整套**：缺主程序的那种装得上，一打开就闪退。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,6 +55,18 @@ export const EXPECTED_SIGNER_SHA256 = '03cddcf5c4deea5f1abfe9327b6f552452d707532
 
 /** Gradle / AGP 要求的最低 JDK 大版本。 */
 export const MIN_JDK = 17;
+
+/** 处理器：Flutter 的叫法 → 安装包里的目录名。 */
+const ABI_DIRS = { arm64: 'arm64-v8a', arm: 'armeabi-v7a', x64: 'x86_64' };
+
+/** `--abi` 的每个取值带哪几种处理器。x64 只有模拟器在用，默认不带。 */
+export const TARGETS = {
+  phone: ['arm64', 'arm'],
+  universal: ['arm64', 'arm', 'x64'],
+  arm64: ['arm64'],
+  arm: ['arm'],
+  x64: ['x64'],
+};
 
 /**
  * 从 pubspec 的 `version: 1.4.1+19` 里取出应用版本与构建号。
@@ -103,7 +116,35 @@ export function apkFileName(version) {
   return `orbis-android-v${version}.apk`;
 }
 
-/** 校验 Gradle 的元数据：包名、版本名、构建号三样都要对得上。 */export function verifyMetadata(metadata, { version, build }) {
+/** 安装包里的文件名（只读 zip 的目录，不解压）。 */
+export function listEntries(data) {
+  const end = data.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+  if (end < 0) throw new Error('安装包不是完整的 zip 文件');
+  const names = [];
+  let at = data.readUInt32LE(end + 16);
+  for (let left = data.readUInt16LE(end + 10); left > 0; left--) {
+    const [name, extra, comment] = [28, 30, 32].map((offset) => data.readUInt16LE(at + offset));
+    names.push(data.toString('utf8', at + 46, at + 46 + name));
+    at += 46 + name + extra + comment;
+  }
+  return names;
+}
+
+/** 选中的处理器都要有主程序，没选中的一个库都不能留。 */
+export function verifyAbis(entries, abi) {
+  const wanted = TARGETS[abi].map((name) => ABI_DIRS[name]);
+  for (const dir of wanted) {
+    for (const lib of ['libflutter.so', 'libapp.so']) {
+      if (!entries.includes(`lib/${dir}/${lib}`)) throw new Error(`安装包里没有 lib/${dir}/${lib}，这类设备打不开。去掉 --no-build 重新构建`);
+    }
+  }
+  const extra = new Set(entries.map((name) => /^lib\/([^/]+)\//.exec(name)?.[1]).filter((dir) => dir && !wanted.includes(dir)));
+  if (extra.size) throw new Error(`安装包多带了 ${[...extra].join('、')} 的库，和 --abi ${abi} 对不上。去掉 --no-build 重新构建`);
+  return true;
+}
+
+/** 校验 Gradle 的元数据：包名、版本名、构建号三样都要对得上。 */
+export function verifyMetadata(metadata, { version, build }) {
   const element = metadata?.elements?.[0];
   if (!element) throw new Error('构建元数据里没有产物记录');
   if (metadata.applicationId !== APP_ID) {
@@ -258,7 +299,8 @@ const HELP = `打 Android 安装包（apk）。
   node scripts/pack-android.mjs [选项]
 
   --no-build          不跑 flutter build，复用已有产物（只重新校验 + 改名）
-  --abi <值>          universal（默认，三 ABI 合一）| arm64 | arm | x64
+  --abi <值>          phone（默认，64 位和 32 位手机都能装）| arm64 | arm
+                      x64（电脑上的模拟器）| universal（三种都带）
   --out <文件>        输出路径（默认 dist/orbis-android-v<版本>.apk）
   --help              这段文字
 
@@ -266,7 +308,7 @@ const HELP = `打 Android 安装包（apk）。
 产物名里的版本取自 server/package.json，必须与 app/pubspec.yaml 一致。`;
 
 function parseArgs(argv) {
-  const options = { build: true, abi: 'universal', out: null };
+  const options = { build: true, abi: 'phone', out: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') options.help = true;
@@ -275,8 +317,8 @@ function parseArgs(argv) {
     else if (arg === '--out') options.out = argv[++i] ?? '';
     else throw new Error(`未知参数 ${arg}（--help 看用法）`);
   }
-  if (!['universal', 'arm64', 'arm', 'x64'].includes(options.abi)) {
-    throw new Error(`--abi 只能是 universal / arm64 / arm / x64，收到 ${options.abi}`);
+  if (!Object.hasOwn(TARGETS, options.abi)) {
+    throw new Error(`--abi 只能是 ${Object.keys(TARGETS).join(' / ')}，收到 ${options.abi}`);
   }
   return options;
 }
@@ -322,14 +364,9 @@ export function main(argv = process.argv.slice(2)) {
     const flutter = requireFlutter();
     console.log('解析依赖（--enforce-lockfile，官方源）…');
     runShell(commandLine(flutter, ['pub', 'get', '--enforce-lockfile']), { cwd: appDir, env });
-    const targets = {
-      universal: [],
-      arm64: ['--target-platform', 'android-arm64'],
-      arm: ['--target-platform', 'android-arm'],
-      x64: ['--target-platform', 'android-x64'],
-    }[options.abi];
+    const targets = TARGETS[options.abi].map((name) => `android-${name}`).join(',');
     console.log(`构建 apk（${options.abi}）…`);
-    runShell(commandLine(flutter, ['build', 'apk', '--release', '--no-pub', ...targets]), { cwd: appDir, env });
+    runShell(commandLine(flutter, ['build', 'apk', '--release', '--no-pub', '--target-platform', targets]), { cwd: appDir, env });
   } else {
     console.log('跳过构建（--no-build）');
   }
@@ -339,6 +376,7 @@ export function main(argv = process.argv.slice(2)) {
     throw new Error(`找不到 ${APK_RELATIVE}，构建没成功或没跑（去掉 --no-build 试试）`);
   }
   verifyMetadata(readJson(path.join(appDir, METADATA_RELATIVE)), { version, build: pubspec.build });
+  verifyAbis(listEntries(fs.readFileSync(apkPath)), options.abi);
   const seeds = path.join(appDir, 'build', 'app', 'outputs', 'mapping', 'release', 'seeds.txt');
   if (!fs.existsSync(seeds)) throw new Error('缺少 Release 的 R8 保留清单，请重新构建 APK');
   verifyScannerSeeds(fs.readFileSync(seeds, 'utf8'));
@@ -355,7 +393,7 @@ export function main(argv = process.argv.slice(2)) {
     fs.copyFileSync(apkPath, temp);
     fs.renameSync(temp, out); // 同目录 rename：要么换成新包，要么上一版原样在
   } finally {
-    // 复制/改名中途挂了：把临时文件抹掉，不留一个 82MB 的半成品
+    // 复制/改名中途挂了：把临时文件抹掉，不留半成品
     if (fs.existsSync(temp)) fs.rmSync(temp, { force: true });
   }
 

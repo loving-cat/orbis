@@ -21,8 +21,8 @@
 ## 构建
 
 ```bash
-node scripts/pack-android.mjs                  # → dist/orbis-android-v<版本>.apk
-node scripts/pack-android.mjs --abi arm64      # 只打 arm64（体积约减半）
+node scripts/pack-android.mjs                  # → dist/orbis-android-v<版本>.apk，64 位和 32 位手机都能装
+node scripts/pack-android.mjs --abi x64        # 给电脑上的模拟器用（默认的包不带这种处理器）
 node scripts/pack-android.mjs --no-build       # 复用已有构建，只重新校验 + 改名
 ```
 
@@ -34,7 +34,7 @@ node scripts/pack-android.mjs --no-build       # 复用已有构建，只重新�
 | JDK | **17+** | 读 `java -version`，1.8 直接拒。本机（2026-11-19）可用的是 `%USERPROFILE%\.jdks\openjdk-21.0.2`：`JAVA_HOME="C:\Users\<you>\.jdks\openjdk-21.0.2" node scripts/pack-android.mjs` |
 | Android SDK | platform 36 + build-tools | `app/android/local.properties` 的 `sdk.dir` 或 `ANDROID_HOME`，用来找 `apksigner` |
 
-脚本不是 `flutter build apk` 的包装皮，它自己判四件事，判不过就不产出包：
+脚本不是 `flutter build apk` 的包装皮，它自己判五件事，判不过就不产出包：
 
 1. **版本号一致**（构建前 + 构建后各查一次）：`server/package.json` 是唯一真源，
    `app/pubspec.yaml` 的 `version:` 必须与它相同。只有一处 bump → 直接失败。
@@ -45,6 +45,8 @@ node scripts/pack-android.mjs --no-build       # 复用已有构建，只重新�
    脚本构建期间强制官方源，并在构建前检查锁文件。
 4. **签名证书跟已发布版本一致**：见下一节。这条最贵 —— 错了不是构建失败，
    是**所有人的手机都装不上新版本**。
+5. **每种处理器都是整套**：第三方库总是三种处理器全带，主程序只编选中的。
+   多出来的那种装得上，一打开就闪退。
 
 构建失败/校验失败时，`dist/` 里上一版的包原样保留（先写临时文件再 rename）。
 

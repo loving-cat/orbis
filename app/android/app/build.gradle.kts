@@ -4,6 +4,11 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// 主程序只编 --target-platform 选中的处理器，第三方库却总是三种全带。
+// 多出来的那种只有库、没有主程序：装得上，一打开就闪退，所以一起去掉。
+val abis = mapOf("android-arm64" to "arm64-v8a", "android-arm" to "armeabi-v7a", "android-x64" to "x86_64")
+val targets = (findProperty("target-platform") as String?)?.split(",") ?: abis.keys
+
 android {
     namespace = "com.pibot.pi_bot"
     // file_picker / image_picker 等插件要求 compileSdk >= 36
@@ -30,6 +35,14 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    packaging {
+        jniLibs {
+            // 原生库压缩着放，下载的包小一半；安装时系统会解开
+            useLegacyPackaging = true
+            excludes += (abis - targets).values.map { "lib/$it/**" }
+        }
     }
 
     buildTypes {

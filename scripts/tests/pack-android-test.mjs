@@ -1,7 +1,9 @@
 /** pack-android.mjs 的纯函数单测：不跑 flutter、不需要 Android SDK。 */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   APP_ID,
+  TARGETS,
   apkFileName,
   assertSigner,
   verifyScannerSeeds,
@@ -9,9 +11,11 @@ import {
   assertVersionsAgree,
   checkJdk,
   findMirrorHost,
+  listEntries,
   parseJavaMajor,
   parsePubspecVersion,
   parseSignerDigest,
+  verifyAbis,
   verifyMetadata,
 } from '../pack-android.mjs';
 
@@ -112,6 +116,47 @@ test('元数据是旧版本、构建号不对、包名不对，三种都要红',
     () => verifyMetadata({ ...base, applicationId: 'com.example.other' }, { version: '1.4.1', build: 19 }),
     /applicationId/,
   );
+});
+
+/** 最小的 zip：只有目录，没有内容。 */
+function zipOf(names) {
+  const rows = names.map((name) => {
+    const row = Buffer.alloc(46);
+    row.writeUInt32LE(0x02014b50, 0);
+    row.writeUInt16LE(Buffer.byteLength(name), 28);
+    row.writeUInt16LE(3, 30);
+    return Buffer.concat([row, Buffer.from(name), Buffer.alloc(3)]);
+  });
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(names.length, 10);
+  end.writeUInt32LE(4, 16);
+  return Buffer.concat([Buffer.from('head'), ...rows, end]);
+}
+const set = (...dirs) => dirs.flatMap((dir) => ['libflutter.so', 'libapp.so', 'libother.so'].map((lib) => `lib/${dir}/${lib}`));
+
+test('安装包里的文件名能从 zip 目录里读出来，坏文件要报错', () => {
+  const names = ['AndroidManifest.xml', 'lib/arm64-v8a/libapp.so', 'assets/中文.txt'];
+  assert.deepEqual(listEntries(zipOf(names)), names);
+  assert.throws(() => listEntries(Buffer.from('not a zip')), /不是完整的 zip/);
+});
+
+test('默认给两种手机处理器，都是整套才放行', () => {
+  assert.deepEqual(TARGETS.phone, ['arm64', 'arm']);
+  assert.equal(verifyAbis(set('arm64-v8a', 'armeabi-v7a'), 'phone'), true);
+  assert.equal(verifyAbis(set('x86_64'), 'x64'), true);
+});
+
+test('缺主程序、多带别的处理器，都不能发', () => {
+  assert.throws(() => verifyAbis(set('arm64-v8a'), 'phone'), /armeabi-v7a\/libflutter\.so/);
+  assert.throws(() => verifyAbis([...set('arm64-v8a', 'armeabi-v7a'), 'lib/x86_64/libother.so'], 'phone'), /x86_64/);
+  assert.throws(() => verifyAbis(set('arm64-v8a').filter((name) => !name.endsWith('libapp.so')), 'arm64'), /libapp\.so/);
+});
+
+test('构建配置照选中的处理器剔除第三方库', () => {
+  const gradle = fs.readFileSync(new URL('../../app/android/app/build.gradle.kts', import.meta.url), 'utf8');
+  assert.match(gradle, /findProperty\("target-platform"\)/);
+  assert.match(gradle, /excludes \+= \(abis - targets\)/);
 });
 
 test('扫码组件必须保留反射使用的无参构造器，仅有类名或带参构造器不算', () => {
