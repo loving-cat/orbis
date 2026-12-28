@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import * as XLSX from 'xlsx';
 import { extractText, parseFileInline } from '../src/extract.js';
 import { ExtractPool, disposeExtractPool } from '../src/extract-pool.js';
@@ -163,6 +164,52 @@ for (const [file, label] of cases) {
   ok += closed ? 1 : 0;
   cases.push('dispose');
   console.log(`  ${closed ? 'OK' : 'NG'} dispose 时在途任务被结算为 pool_closed（实际 ${out.code ?? 'ok'}）`);
+}
+
+// ---- 中文 PDF：用标准字符表、字体没嵌进文件；画布库缺席时也要能读 ----
+{
+  const draw = 'BT /F1 24 Tf 72 700 Td <B7A2C6B1BDF0B6EE> Tj ET'; // GBK 的「发票金额」
+  const objects = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    `<</Length ${draw.length}>>\nstream\n${draw}\nendstream`,
+    '<</Type/Font/Subtype/Type0/BaseFont/STSong-Light/Encoding/GBK-EUC-H/DescendantFonts[6 0 R]>>',
+    '<</Type/Font/Subtype/CIDFontType0/BaseFont/STSong-Light/DW 1000/FontDescriptor 7 0 R'
+      + '/CIDSystemInfo<</Registry(Adobe)/Ordering(GB1)/Supplement 2>>>>',
+    '<</Type/FontDescriptor/FontName/STSong-Light/Flags 6/FontBBox[-25 -254 1000 880]'
+      + '/ItalicAngle 0/Ascent 880/Descent -120/CapHeight 880/StemV 93>>',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const at = objects.map((body, i) => { const n = pdf.length; pdf += `${i + 1} 0 obj\n${body}\nendobj\n`; return n; });
+  const table = pdf.length;
+  pdf += `xref\n0 ${at.length + 1}\n0000000000 65535 f \n`
+    + at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')
+    + `trailer\n<</Size ${at.length + 1}/Root 1 0 R>>\nstartxref\n${table}\n%%EOF\n`;
+  const file = path.join(dir, 'sample.pdf');
+  fs.writeFileSync(file, pdf, 'latin1');
+
+  const read = await parseFileInline(file);
+  const readable = read.ok && read.text.includes('发票金额');
+  ok += readable ? 1 : 0;
+  cases.push('pdf');
+  console.log(`  ${readable ? 'OK' : 'NG'} 中文 PDF 的字取得出来（实际 ${JSON.stringify(read.text ?? read.error)}）`);
+
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { Module } from 'node:module';
+    const resolve = Module._resolveFilename;
+    Module._resolveFilename = function (name, ...rest) {
+      if (name === '@napi-rs/canvas') throw new Error('这台机器没有画布库');
+      return resolve.call(this, name, ...rest);
+    };
+    const { parseFileInline } = await import(${JSON.stringify(new URL('../src/extract.js', import.meta.url).href)});
+    const out = await parseFileInline(${JSON.stringify(file)});
+    process.stdout.write(out.text ?? out.error);
+  `], { encoding: 'utf8' });
+  const alone = child.stdout.includes('发票金额') && !child.stderr;
+  ok += alone ? 1 : 0;
+  cases.push('pdf-no-canvas');
+  console.log(`  ${alone ? 'OK' : 'NG'} 没有画布库也能读 PDF，也不往日志里写警告（实际 ${JSON.stringify(child.stdout + child.stderr.slice(-160))}）`);
 }
 
 await disposeExtractPool();

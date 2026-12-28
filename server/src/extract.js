@@ -7,10 +7,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import * as cheerio from 'cheerio';
-import { PDFParse } from 'pdf-parse';
 import { log } from './util.js';
 import { getExtractPool } from './extract-pool.js';
 
@@ -50,9 +50,23 @@ function clip(text, maxChars) {
   return { text: `${trimmed.slice(0, maxChars)}\n\n…（正文过长，只取了前 ${maxChars} 字）`, truncated: true };
 }
 
+let pdfLoading;
+/** 第一次遇到 PDF 才加载解析库。 */
+const openPdf = () => (pdfLoading ??= (async () => {
+  // pdfjs 载入时要有这几个画图用的类。这里只取文字，占个位就够，不依赖画布库
+  for (const name of ['DOMMatrix', 'ImageData', 'Path2D']) globalThis[name] ??= class {};
+  // 没有画布库它会打几行警告，和取文字无关，不进日志
+  const { warn } = console;
+  console.warn = () => {};
+  const { PDFParse } = await import('pdf-parse').finally(() => { console.warn = warn; });
+  // 不少中文 PDF 用的是标准字符表，没嵌在文件里；不给目录，这些字就取不出来
+  const pdfjs = createRequire(import.meta.resolve('pdf-parse')).resolve('pdfjs-dist/package.json');
+  const cMapUrl = `${path.join(path.dirname(pdfjs), 'cmaps')}/`;
+  return (data) => new PDFParse({ data, cMapUrl, cMapPacked: true });
+})());
+
 async function extractPdf(file) {
-  const buffer = fs.readFileSync(file);
-  const parser = new PDFParse({ data: buffer });
+  const parser = (await openPdf())(fs.readFileSync(file));
   try {
     const result = await parser.getText();
     return result?.text ?? '';
