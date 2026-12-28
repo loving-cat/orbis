@@ -1,9 +1,9 @@
 /**
- * 后台压缩：房间真正安静下来之后，在空闲时把超过预算的会话压回预算以内。
+ * 后台压缩：房间真正安静下来之后，在空闲时把快到压缩线、或超过预算的会话压小。
  *
  * 为什么不在回合前压：回合前的同步压缩挡在用户前面（64.9 万上下文要 30～60 s）。
  * 这里只在 `run.settled`（房间没有 bot 在跑、没有排队）之后再等一段空闲才出手；
- * 回合前那次检查仍按原阈值（窗口 × compactAtPercent）兜底，两者各管一段。
+ * 回合前那次检查仍会兜底；线在哪里见 context-budget.js 的 compactionLines。
  *
  * ★ 与下一轮零竞态，四步缺一不可：
  *   1. 先拿后台槽位（拿槽可能要等）；
@@ -17,15 +17,13 @@
  */
 import { log } from '../util.js';
 import { reserveSession } from '../session-refresh.js';
-import { latestPromptTokens } from '../context-budget.js';
+import { compactionLines, latestPromptTokens } from '../context-budget.js';
 import { compactIfNeeded } from './memory-compactor.js';
 import { emitContext, sessionKey } from './runner-utils.js';
 import { parseLaneKey } from './session-lanes.js';
 
 /** `run.settled` 之后再等这么久的空闲才尝试（用户常在回复后一小会儿接着发）。 */
 export const IDLE_COMPACT_DELAY_MS = 30_000;
-/** 真实用量到预算的这个比例就压（留出下一轮的增长空间）。 */
-export const IDLE_COMPACT_FRACTION = 0.85;
 
 const timersByRunner = new WeakMap();
 
@@ -36,18 +34,6 @@ function timersOf(runner) {
     timersByRunner.set(runner, map);
   }
   return map;
-}
-
-/**
- * 这个会话该不该后台压（纯判定，给单测用）。
- *
- * @param {{promptTokens:number|null, budget:number, fraction?:number}} p
- */
-export function idleCompactionDue({ promptTokens, budget, fraction = IDLE_COMPACT_FRACTION }) {
-  const b = Number(budget);
-  const t = Number(promptTokens);
-  if (!Number.isFinite(b) || b <= 0 || !Number.isFinite(t) || t <= 0) return false;
-  return t >= b * fraction;
 }
 
 /** 这个房间 / 会话此刻能不能让后台压缩占用（任何一条不满足就放弃）。 */
@@ -110,11 +96,10 @@ export function clearIdleCompactionTimers(runner) {
 export async function compactWhenIdle(runner, roomId, botId) {
   const key = sessionKey(roomId, botId);
   const entry = runner.sessions.get(key);
-  const budget = Number(runner.config?.contextBudget ?? 0);
   const early = idleCompactionBlocked(runner, roomId, key, entry);
   if (early) return { started: false, why: early };
-  const promptTokens = latestPromptTokens(entry.session);
-  if (!idleCompactionDue({ promptTokens, budget })) return { started: false, why: '未到预算线' };
+  const { idleLine } = compactionLines(entry.session, runner.config);
+  if (!(idleLine > 0) || !(latestPromptTokens(entry.session) >= idleLine)) return { started: false, why: '未到后台压缩线' };
   const bot = entry.bot ?? runner.store.getBot(botId);
   if (!bot) return { started: false, why: 'bot 不存在' };
 
@@ -146,10 +131,9 @@ export async function compactWhenIdle(runner, roomId, botId) {
       const res = await compactIfNeeded(runner, entry, bot, roomId, {
         signal: controller.signal,
         slotHeld: true,
-        thresholdTokens: budget * IDLE_COMPACT_FRACTION,
-        targetRecentTokens: budget * 0.4,
+        thresholdTokens: idleLine,
       });
-      if (res?.compacted) log(`【${bot.name}】后台压缩完成（预算 ${budget}）`);
+      if (res?.compacted) log(`【${bot.name}】后台压缩完成（线 ${Math.round(idleLine)}）`);
       return { started: true, ...res, yielded: Boolean(res?.yielded || controller.signal.aborted) };
     } finally {
       runner.bus?.off?.('event', onEvent);

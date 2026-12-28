@@ -27,7 +27,7 @@ import { preferencesPromptLines } from './preferences.js';
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { isDelegatingLead, isRoomLead, isReadonlyPolicy, readonlyToolAllowed, toolsForRole, customToolsForRole, roleConfigurationKey } from './role-tools.js';
 import { executionModeOf } from './exec-mode.js';
-import { applyCompactionBudget, withCapacity } from './context-budget.js';
+import { followContextLimit, withCapacity } from './context-budget.js';
 import { buildAppendSystemPrompt } from './system-prompt.js';
 import { buildSandboxedShellTools, setMcpCounter, setSandboxProbe } from './sandboxed-shell.js';
 import { probeSandbox } from './sandbox.js';
@@ -514,7 +514,7 @@ export function createSessionBuilder({
     await mcp?.start(session);
     if (modelFallbackMessage) log(`[${bot.name}] 模型回退：${modelFallbackMessage}`);
 
-    applyCompactionBudget(session, bot);
+    followContextLimit(session, bot, config);
 
     // ★ 内存会话（旁路/评审/分身/worktree/临时模型）绝不登记 sessionFile：
     //   一旦登记，下一轮就会拿它当"主会话文件"去读一个不存在的路径。

@@ -1,4 +1,5 @@
-/** 模型元数据合并与容量校验；仅处理传入的配置，不推断接口真实能力。 */
+/** 模型元数据合并与容量校验。没填窗口的新模型查模型目录，不去问接口。 */
+import { knownWindow } from './context-limit.js';
 import { normalizeThinking, thinkingLevelMapError } from './model-thinking.js';
 
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -18,7 +19,7 @@ export function capacityError(value, fallback = {}, { allowNull = false } = {}) 
   return null;
 }
 
-/** 优先级：本次模型覆盖 > 本次组级覆盖 > 同 id 已存元数据 > 新模型默认值。 */
+/** 优先级：本次模型覆盖 > 本次组级覆盖 > 同 id 已存元数据 > 模型目录 > 默认值。 */
 export function mergeGroupModels(rawModels, group = {}, previous = []) {
   const groupError = capacityError(group);
   if (groupError) return { error: groupError };
@@ -44,7 +45,7 @@ export function mergeGroupModels(rawModels, group = {}, previous = []) {
     const model = {
       id,
       name: own(src, 'name') ? String(src.name ?? '').trim().slice(0, 120) || id : old.name ?? id,
-      contextWindow: src.contextWindow ?? group.contextWindow ?? old.contextWindow ?? 128_000,
+      contextWindow: src.contextWindow ?? group.contextWindow ?? old.contextWindow ?? knownWindow(id) ?? 128_000,
       maxTokens: src.maxTokens ?? group.maxTokens ?? old.maxTokens ?? 8_192,
       input: own(src, 'input') ? (Array.isArray(src.input) && src.input.includes('image')
         ? ['text', 'image'] : ['text']) : old.input ?? ['text'],

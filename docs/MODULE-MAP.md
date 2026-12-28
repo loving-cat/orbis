@@ -41,9 +41,9 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/confirm.js` | 危险动作的确认（规格 P0-4） |
 | `server/src/connections-http.js` | 连接中心路由适配，调用方负责鉴权、请求体读取与响应编码 |
 | `server/src/connections.js` | 应用连接目录、短期验证结果和 Bot 分配 |
-| `server/src/context-budget.js` | 上下文预算：模型容量覆盖 + 压缩参数 + 占用读数 |
-| `server/src/context-calibration.js` | 上下文分词校准：计算真实 token 与字符粗估之间的偏差系数 r |
+| `server/src/context-budget.js` | 上下文预算：什么时候压缩、压完留多少、占用读数 |
 | `server/src/context-hygiene.js` | 上下文卫生：每次请求前，把发给模型的消息里「不必再带」的部分收起来（纯逻辑） |
+| `server/src/context-limit.js` | 模型实际能收多少 |
 | `server/src/context-report.js` | 上下文构成报告：会话里到底塞了什么（纯逻辑，不读盘、不碰 store / config） |
 | `server/src/coordination/department-policy.js` | 接单路由的**纯判定**（无 IO、无时钟、无随机） |
 | `server/src/coordination/department-service.js` | 部门服务：**唯一的「建组 + 交接」操作服务** |
@@ -245,7 +245,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/group-dispatch.js` | 群聊「派活接力」的公共编排逻辑（不含单轮执行本身） |
 | `server/src/runner/group-orchestrator.js` | 群组（部门）多智能体并发轮次编排子模块 |
 | `server/src/runner/group-retry.js` | 群聊上游故障的**分钟级延时续派**（T4.1） |
-| `server/src/runner/idle-compaction.js` | 后台压缩：房间真正安静下来之后，在空闲时把超过预算的会话压回预算以内 |
+| `server/src/runner/idle-compaction.js` | 后台压缩：房间真正安静下来之后，在空闲时把快到压缩线、或超过预算的会话压小 |
 | `server/src/runner/live-view.js` | 旁路看到的工作台：开口前才看，答完再核对一次 |
 | `server/src/runner/managed-once.js` | 受管任务在部门群里的「单次执行」：只跑受管上下文指定的那一个 Bot |
 | `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
@@ -389,7 +389,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/task-worktree-policy.js` | Worktree 隔离的纯策略：要不要开、开在哪、分支叫什么、什么时候才算「互不干扰」 |
 | `server/src/tasks/task-worktree.js` | Worktree 生命周期执行层：准备 / 合入 / 清理 / 扫尾 |
 | `server/src/team-delegation-route.js` | 团队成员派活路由与校验（从 `tools.js` 拆出：共享校验 + 主控汇总登记 + 团队群直达） |
-| `server/src/text-tokens.js` | 消息和扩展工具使用相同的中日韩文字、全角字符及其余文本估算规则 |
+| `server/src/text-tokens.js` | 一个 UTF-16 码元算多少 token：中日韩文字和全角字符按 1，其余 4 个算 1 |
 | `server/src/tls.js` | 自己签一张证书 —— 局域网里没有可信 CA，HTTPS 只能这么来 |
 | `server/src/tool-approval-summary.js` | 审批卡摘要 |
 | `server/src/tools.js` | bot 的工具集 |

@@ -62,10 +62,8 @@ const EXPECTED_SUBMODULES = {
   ],
   'memory-compactor.js': [
     'MEMORY_WINDOW',
-    'TARGET_RECENT_TOKENS',
     'COMPACT_PROMPT',
     'planCompaction',
-    'calibrateKeepRecent',
     'maybeAutoSummarize',
     'summarizeMemory',
     'compactIfNeeded',
@@ -135,7 +133,6 @@ await check('3. 7 个子模块动态导入无误且导出齐全', async () => {
 await check('4. PiRunner 静态常量/planCompaction 与无实例 isRoomBusy 兼容钩子保持不变', async () => {
   const { PiRunner } = await import('../src/pi-runner.js');
   assert.equal(typeof PiRunner.MEMORY_WINDOW, 'number');
-  assert.equal(typeof PiRunner.TARGET_RECENT_TOKENS, 'number');
   assert.equal(PiRunner.COMPACT_PROMPT, null);
   assert.equal(typeof PiRunner.planCompaction, 'function');
 

@@ -22,26 +22,32 @@ export function createBuildInput({ workspace, metaFor, inboxPath, attachmentBloc
    */
   return async function buildInput(clean, files = [], { roomId = '' } = {}) {
     const imageIds = [];
+    const photoRel = [];
     const docBlocks = [];
     const inboxRel = [];
+    const relative = (abs) => path.relative(workspace, abs).replace(/\\/g, '/');
 
     for (const id of files) {
       const meta = metaFor(id);
       if (!meta) continue;
-      // 图片直接喂给模型（视觉模型能看图），不走正文提取
+      const abs = inboxPath(id, roomId);
+      // 图片直接喂给模型（视觉模型能看图），不走正文提取；原图也放一份，旧图收起后还能重新打开
       if (meta.kind === 'image') {
         imageIds.push(id);
+        if (abs) photoRel.push(relative(abs));
         continue;
       }
-      const abs = inboxPath(id, roomId);
       if (!abs) continue;
-      inboxRel.push(path.relative(workspace, abs).replace(/\\/g, '/'));
+      inboxRel.push(relative(abs));
       docBlocks.push(await attachmentBlock(abs, meta.name));
     }
 
     const parts = [];
     if (clean) parts.push(clean);
-    if (imageIds.length) parts.push(`（用户发了 ${imageIds.length} 张图）`);
+    if (imageIds.length) {
+      const where = photoRel.length ? `，原图在工作目录：${photoRel.join('、')}` : '';
+      parts.push(`（用户发了 ${imageIds.length} 张图${where}）`);
+    }
     if (docBlocks.length) {
       if (!clean) parts.push('用户发了文件，正文如下：');
       parts.push('', ...docBlocks);

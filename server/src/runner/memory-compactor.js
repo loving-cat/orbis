@@ -3,7 +3,7 @@
  *
  * 收敛：
  *   1. 递归对话记忆自动/手动总结（`maybeAutoSummarize` / `summarizeMemory`）；
- *   2. 主动压缩水位判定（`planCompaction`）、真实 token 保留校准（`calibrateKeepRecent`）；
+ *   2. 主动压缩水位判定（`planCompaction`）；
  *   3. 后台配额排队、退避重试与冷却机制（`compactIfNeeded`）。
  */
 import { log } from '../util.js';
@@ -12,9 +12,8 @@ import { formatFailureDetail, modelFailure } from '../model-reply.js';
 import { recordFailure } from '../diagnostics-log.js';
 import { isRecoverableFailure, transientBackoffMs } from '../retry-policy.js';
 import {
-  capRecentTokens,
-  estimateTokenRatio,
-  fixedOverheadOf,
+  applyCompactionBudget,
+  compactionLines,
   estimateUsagePercent,
   latestPromptTokens,
   SMALL_CONTEXT_WINDOW,
@@ -32,7 +31,6 @@ import {
 } from './runner-utils.js';
 
 export { MEMORY_WINDOW };
-export const TARGET_RECENT_TOKENS = 200_000;
 export const COMPACT_PROMPT = null;
 
 /**
@@ -66,61 +64,6 @@ export function planCompaction({
     return { compact: false, why: `上次压缩失败，冷却中（还剩 ${left}s）` };
   }
   return { compact: true, why: `${percent.toFixed(0)}% ≥ ${threshold}%` };
-}
-
-/** 按实测偏差校准 keepRecentTokens，让保留原文按真实 token 估算并扣减固定开销。 */
-export function calibrateKeepRecent(runner, session, bot, { targetRecentTokens = null } = {}) {
-  try {
-    const sm = session?.settingsManager;
-    if (!sm || typeof sm.applyOverrides !== 'function') return;
-    if (bot?.keepRecentTokens != null) return;
-
-    const ratio = estimateTokenRatio(session);
-    if (ratio == null) return;
-
-    const baseTarget = runner?.constructor?.TARGET_RECENT_TOKENS ?? TARGET_RECENT_TOKENS;
-    const requestedTarget = Number(targetRecentTokens);
-    const target = Number.isFinite(requestedTarget) && requestedTarget > 0
-      ? Math.min(baseTarget, Math.floor(requestedTarget))
-      : baseTarget;
-    const rawKeep = Math.max(1, Math.round(target / ratio));
-
-    const cw = Number(session?.model?.contextWindow ?? 0);
-    let keep = rawKeep;
-    let maxReal = target;
-    if (cw > 0) {
-      const existing = (() => {
-        try { return sm.getCompactionSettings?.(session.model) ?? {}; } catch { return {}; }
-      })();
-      const maxEstInWindow = capRecentTokens({
-        contextWindow: cw,
-        keepRecentTokens: Number.MAX_SAFE_INTEGER,
-        reserveTokens: existing.reserveTokens ?? runner.config.reserveTokens ?? 16384,
-        threshold: runner.config.compactAtPercent ?? 0.6,
-        fixedOverheadTokens: fixedOverheadOf(session),
-      });
-      const triggerReal = Math.min(cw, Math.floor(cw * (runner.config.compactAtPercent ?? 0.6)));
-      maxReal = Math.min(target, Math.round(maxEstInWindow * ratio), triggerReal);
-      keep = Math.min(rawKeep, Math.max(1, Math.round(maxReal / ratio)));
-    }
-    const compaction = { keepRecentTokens: keep };
-    const model = session?.model;
-    if (model?.provider && model?.id) {
-      compaction.modelOverrides = {
-        [`${model.provider}/${model.id}`]: { keepRecentTokens: keep },
-      };
-    }
-    sm.applyOverrides({ compaction });
-    log(
-      `【${bot?.name ?? 'bot'}】上下文校准：r=${ratio.toFixed(2)} → ` +
-        `保留 ${keep} 估算 token（目标 ${target} 真实 token）` +
-        (keep < rawKeep
-          ? `，已按窗口上限从 ${rawKeep} 夹到 ${keep}`
-          : ''),
-    );
-  } catch (err) {
-    log('上下文校准失败（忽略，保持原行为）：', err?.message || err);
-  }
 }
 
 /** 按策略判断要不要自动总结一次记忆（异步后台执行，不阻塞主链路） */
@@ -258,11 +201,11 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
 
 /** 主动压缩：上下文到达阈值即收成摘要（成功后清理已注入技能缓存标记） */
 export async function compactIfNeeded(runner, entry, bot, roomId = null, {
-  signal = null, deadline = 0, force = false, slotHeld = false,
-  thresholdTokens = null, targetRecentTokens = null,
+  signal = null, deadline = 0, force = false, slotHeld = false, thresholdTokens = null,
 } = {}) {
   const session = entry?.session;
   if (!session) return { compacted: false, failed: false, attempts: 0, why: '没有会话' };
+  applyCompactionBudget(session, bot, runner.config);
 
   const planner = runner?.constructor?.planCompaction ?? planCompaction;
   const budgetThreshold = Number(thresholdTokens);
@@ -280,14 +223,14 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
     });
   } else {
     const usage = session.getContextUsage?.();
-    const threshold = Math.min(0.95, Math.max(0.2, runner.config.compactAtPercent || 0.6)) * 100;
     const cw = Number(session?.model?.contextWindow ?? 0);
+    const threshold = cw > 0 ? Math.round((compactionLines(session, runner.config).line / cw) * 100) : 60;
     const rawPercent = typeof usage?.percent === 'number' ? usage.percent : null;
     // ★ 高水位补盲（真机教训）：
     //   1) 刚压缩过时 `getContextUsage().percent` 是 null —— 以前直接放过；
     //   2) 小上下文模型（≤128k）里，技能全文 + 工具定义是一大块，只数消息正文
     //      的粗估会把 117k / 128k 报成 45%。
-    //   所以「拿不到真实占用」或「小窗口」时，用 fixedOverheadOf + 消息估算兜底。
+    //   所以「拿不到真实占用」或「小窗口」时，用自己的估算兜底。
     // ★ 补盲只**往上抬**：估算器可能比真实读数高（中文按 1 token/字、把工具定义算进去），
     //   取两者较大值；但绝不能拿一个更小的估算值盖掉可信的真实读数
     //   （那会让本该压缩的会话被放过 —— abort-placeholder 的回归就是这类）。
@@ -334,8 +277,6 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
       return { compacted: false, failed: false, attempts: 0, why: '后台槽位不可用' };
     }
   }
-
-  calibrateKeepRecent(runner, session, bot, { targetRecentTokens });
 
   entry.compactingOnly = true;
   const beat = setInterval(() => {
@@ -393,6 +334,10 @@ export async function compactIfNeeded(runner, entry, bot, roomId = null, {
         }
         lastError = err;
         const msg = String(err?.message || err);
+        // 该留的都留着、没有更旧的可压：不是失败，不进冷却
+        if (/Nothing to compact|Already compacted/.test(msg)) {
+          return { compacted: false, failed: false, attempts, why: '没有可压的旧内容' };
+        }
         if (/压缩超时/.test(msg)) break;
         if (!isRecoverableFailure({ error: msg })) break;
         if (i === COMPACT_MAX_ATTEMPTS - 1) break;

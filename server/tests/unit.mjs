@@ -310,9 +310,7 @@ await test('容量覆盖：非法值当没设', () => {
   assert.equal(m2.maxTokens, 161_000, '字符串数字要认');
 });
 
-await test('压缩预算：bot 上没设 → 用全局默认（保留原文 6 万）', () => {
-  // 全局默认现在是 keepRecentTokens=60000，而不是 pi 自带的 20000 ——
-  // 压缩时多留 4 万原文，因为摘要会丢掉工具结果的细节。
+await test('压缩预算：bot 上没设、窗口也不知道 → 用全局默认（保留原文 6 万）', () => {
   const calls = [];
   const session = { settingsManager: { applyOverrides: (o) => calls.push(o) } };
   const r = applyCompactionBudget(session, {});
@@ -388,19 +386,20 @@ await test('记忆摘要：存取按 room:bot 隔离', () => {
   assert.equal(store.memorySummaryFor('mem_room_a', 'mem_bot_a'), null);
 });
 
-await test('★ 压缩预算：reserve/keep ≥ 上下文窗口（1M/1M）会被丢弃，回退 pi 默认', () => {
+await test('★ 压缩预算：reserve/keep ≥ 上下文窗口（1M/1M）会被丢弃，改按窗口算', () => {
   const calls = [];
   const session = {
     model: { contextWindow: 1_000_000 },
     settingsManager: { applyOverrides: (o) => calls.push(o) },
   };
-  const r = applyCompactionBudget(session, {
+  applyCompactionBudget(session, {
     reserveTokens: 1_000_000,
     keepRecentTokens: 1_000_000,
   });
   // 这两个值等于"永不触发 / 什么都保留"，必须当没设
-  assert.equal(r, null);
-  assert.equal(calls.length, 0, '不能把非法值写进会话设置');
+  const { reserveTokens, keepRecentTokens } = calls[0].compaction;
+  assert.ok(reserveTokens > 0 && reserveTokens < 20_000, `reserve ${reserveTokens}`);
+  assert.ok(keepRecentTokens > 0 && keepRecentTokens < 100_000, `keep ${keepRecentTokens}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -1675,7 +1674,7 @@ await test('拼输入：图片走视觉，不抽正文', async () => {
   const r = await build('', ['f1']);
   assert.deepEqual(r.imageIds, ['f1']);
   assert.equal(called, 0, '图片不该走正文提取');
-  assert.match(r.promptText, /用户发了 1 张图/);
+  assert.equal(r.promptText, '（用户发了 1 张图，原图在工作目录：_inbox/a.png）');
 });
 
 await test('拼输入：文档抽出正文 + 告诉它原文件在哪', async () => {

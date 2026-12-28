@@ -2,20 +2,28 @@
  * 上下文卫生：每次请求前，把发给模型的消息里「不必再带」的部分收起来（纯逻辑）。
  *
  * 只改**这一次请求**看到的内容：不落盘、不改 JSONL，开关一关就完全回到原行为。
- * 三件事，按顺序：
+ * 四件事，按顺序：
  *
  *   a. 收起旧工具输出 —— 前 cutoff 次调用产生的大输出换成「头 … 尾」存根；
  *   b. 去重 Orbis 注入的数据 —— 花名册按历史去重，任务字段只对比上一份同目标简报，
  *      切换目标、范围或父任务时保留完整简报；
- *   c. 去掉已结束回合的思考（默认关）—— 最后一条 user 消息之前的 thinking 块。
+ *   c. 去掉已结束回合的思考（默认关）—— 最后一条 user 消息之前的 thinking 块；
+ *   d. 收起旧图片 —— 图片总量超过上限时从最旧的收起，一次收到一半，用户刚发的不动。
+ *
+ * 另外在压缩前把要总结的内容裁到模型读得下（fitForSummary）。
  *
  * ★ 缓存：a 的截止点按 EPOCH 取整，一条消息的呈现最多变一次；b 只依赖更早的消息，
- *   更早消息的呈现永远不变；c 只在新的 user 消息到来时改上一回合。三者都不会每次请求
- *   打断前缀缓存。
+ *   更早消息的呈现永远不变；c 只在新的 user 消息到来时改上一回合；d 收过一次之后要再攒
+ *   一半的量才会再收。都不会每次请求打断前缀缓存。
  * ★ 一一对应：消息条数与顺序不变，只换内容 —— 估算按下标对齐 usage 的地方不受影响。
  * ★ 不改动入参：变了的消息浅拷贝一份新对象，没变的原样复用（估算会拿会话里的活对象来算）。
  * ★ 不碰的东西：系统消息、规则行、「现在轮到你」之后的尾部、群聊记录、用户原文。
  */
+import { convertToLlm, serializeConversation } from '@earendil-works/pi-coding-agent';
+
+import { asOverflow, photoLimit } from './context-limit.js';
+import { estimateTextTokens as estimateTokens, unitCost } from './text-tokens.js';
+export { estimateTokens };
 
 /** 默认开关（环境变量覆盖见 config.js 的 contextHygiene）。c 默认关：每轮第一枪会断上一整轮缓存。 */
 export const HYGIENE_DEFAULTS = Object.freeze({
@@ -42,20 +50,6 @@ const BRIEF_FIELD = /^(任务目标：|范围：|交付物：|用户补充：|�
 const BRIEF_IDENTITY = /^(任务目标：|你被分配的子任务：|所属目标：|范围：)/;
 /** 简报里的规则行：字段块到这里结束，规则行本身永远不删。 */
 const BRIEF_RULE = /^(把这件事拆成|按上面这份分工推进|派活方式|需要给出精确验收|不要向用户确认|这件事是自主推进|上面是全组共用|先把分工写成计划|这件事由你亲手做完|做完用 task_report|做完把结果交回给负责人|核对已有产物|验收已通过|你的会话记录里有上一段)/;
-
-/** 与 context-budget 同口径：CJK / 全角按 1 token/字，其余 4 字符/token（按 UTF-16 码元判，不分配）。 */
-function unitCost(code) {
-  return (code >= 0x3400 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff)
-    || (code >= 0xff00 && code <= 0xffef) || (code >= 0x3000 && code <= 0x303f) ? 1 : 0.25;
-}
-
-/** 保守估算：单遍按码元累计，不建中间数组（每次请求都要跑，热路径）。 */
-export function estimateTokens(text) {
-  const s = String(text ?? '');
-  let used = 0;
-  for (let i = 0; i < s.length; i += 1) used += unitCost(s.charCodeAt(i));
-  return Math.ceil(used);
-}
 
 const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
@@ -115,6 +109,7 @@ export function resolveHygiene(settings = {}, model = null) {
     mask: minTokens > 0 ? { keep, epoch, minTokens } : null,
     dedupe: s.dedupe !== false,
     strip,
+    photoMb: photoLimit(model),
   };
 }
 
@@ -277,6 +272,55 @@ function stripCompletedReasoning(out, stats) {
   }
 }
 
+const imagesOf = (message) => textBlocks(message?.content).filter((b) => b?.type === 'image');
+/** 一张图按 base64 之后的 MB 数算，小图也算 1，这样张数同时有了上限。 */
+const weigh = (message) => imagesOf(message).reduce((sum, { data }) => sum + Math.max(1, (data?.length ?? 0) / 1e6), 0);
+export const photoWeight = (messages) => messages.reduce((sum, m) => sum + weigh(m), 0);
+
+/** d：图片总量超过上限就从最旧的收起，收到一半为止。最后一条 user 消息里的不收。 */
+function foldOldPhotos(out, max, stats) {
+  const lastUser = out.findLastIndex((m) => m?.role === 'user');
+  const shown = [];
+  let total = 0;
+  for (let i = 0; i < out.length; i += 1) {
+    const weight = weigh(out[i]);
+    total += weight;
+    if (total > max) {
+      while (shown.length && total > max / 2) {
+        const old = shown.shift();
+        const { content } = out[old.i];
+        const count = imagesOf(out[old.i]).length;
+        out[old.i] = { ...out[old.i], content: [
+          ...content.filter((b) => b?.type !== 'image'),
+          { type: 'text', text: `〔旧图片已收起 ${count} 张，要看就用 read 打开原图〕` },
+        ] };
+        total -= old.weight;
+        stats.photos += count;
+      }
+    }
+    if (weight && i !== lastUser) shown.push({ i, weight });
+  }
+}
+
+/**
+ * 压缩要把旧内容整段发给模型总结；放不下就只留最近的部分，直接改传入的数组。
+ * 装不下的那一条留开头，剩下更早的不要。
+ */
+export function fitForSummary(messages, limit) {
+  let left = limit;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const text = serializeConversation(convertToLlm([messages[i]]));
+    const cost = estimateTokens(text);
+    if (cost <= left) { left -= cost; continue; }
+    const { role, timestamp } = messages[i];
+    messages.splice(0, i + 1, {
+      role: role === 'assistant' ? role : 'user', timestamp,
+      content: [{ type: 'text', text: `${headByTokens(text, left)}\n〔后面太长，没有放进来〕` }],
+    });
+    return;
+  }
+}
+
 /**
  * 对一次请求的消息做卫生处理。
  *
@@ -285,7 +329,7 @@ function stripCompletedReasoning(out, stats) {
  * @returns {{messages: Array<object>, changed: boolean, stats: object}}
  */
 export function applyContextHygiene(messages, resolved) {
-  const stats = { masked: 0, maskedTokens: 0, dedupedUnits: 0, dedupedTokens: 0, strippedBlocks: 0 };
+  const stats = { masked: 0, maskedTokens: 0, dedupedUnits: 0, dedupedTokens: 0, strippedBlocks: 0, photos: 0 };
   if (!resolved || !Array.isArray(messages) || !messages.length) {
     return { messages, changed: false, stats };
   }
@@ -293,12 +337,13 @@ export function applyContextHygiene(messages, resolved) {
   if (resolved.mask) maskOldToolResults(out, resolved.mask, stats);
   if (resolved.dedupe) dedupeInjected(out, stats);
   if (resolved.strip) stripCompletedReasoning(out, stats);
+  if (resolved.photoMb) foldOldPhotos(out, resolved.photoMb, stats);
   const changed = out.some((m, i) => m !== messages[i]);
   return { messages: changed ? out : messages, changed, stats };
 }
 
 /**
- * pi 扩展：挂在 `context_with_system` 上。
+ * pi 扩展：每次请求前收拾消息（`context_with_system`）、压缩前裁到读得下、把国内接口的「太长」换成 pi 认识的说法。
  *
  * ★ 不用 `context`：那个钩子一旦返回新列表，pi 会把会话中途的系统补丁折到开头
  *   （restoreSystemMessages），白白打断缓存；`context_with_system` 拿完整列表、原样发送。
@@ -316,6 +361,15 @@ export function createContextHygieneExtension(getSettings = () => ({})) {
         const resolved = resolveHygiene(getSettings?.() ?? {}, ctx?.model ?? null);
         const { messages, changed } = applyContextHygiene(event?.messages, resolved);
         return changed ? { messages } : undefined;
+      });
+      pi.on('session_before_compact', ({ preparation }, ctx) => {
+        const limit = (ctx?.model?.contextWindow || Infinity) * 0.6;
+        fitForSummary(preparation.messagesToSummarize, limit);
+        fitForSummary(preparation.turnPrefixMessages, limit);
+      });
+      pi.on('message_end', ({ message }) => {
+        const overflow = asOverflow(message);
+        return overflow && { message: overflow };
       });
     },
   });

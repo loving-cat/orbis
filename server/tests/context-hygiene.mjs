@@ -6,6 +6,8 @@
  *   a. 只收起「前 cutoff 次调用」的大输出；cutoff 按 EPOCH 取整；豁免工具与小输出不动；截图也收；
  *   b. 只删与更早 user 消息完全相同的花名册行 / 简报字段块；规则行、尾部、群聊记录、用户原文一个字不动；
  *   c. 只在开关打开时去掉「最后一条 user 之前」的思考；auto 只认 openai-completions 上的 deepseek；
+ *   d. 图片超过上限才从最旧的收起，一次收到一半，用户刚发的不动；
+ *   · 要总结的内容放不下时留最近的部分；pi 不认识的「太长」换成它认识的说法；
  *   · 系统消息原样保留；消息条数与顺序不变；不改动入参；
  *   · 前缀稳定：n → n+1 条时前 n 条的呈现不变（跨 EPOCH 与新 user 消息除外）；
  *   · 真 DefaultResourceLoader 能加载这个具名扩展；1000 条消息的处理耗时。
@@ -21,7 +23,7 @@ fs.rmSync(process.env.ORBIS_HOME, { recursive: true, force: true });
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
-  HYGIENE_DEFAULTS, resolveHygiene, applyContextHygiene, createContextHygieneExtension, estimateTokens,
+  HYGIENE_DEFAULTS, resolveHygiene, applyContextHygiene, createContextHygieneExtension, estimateTokens, fitForSummary,
 } = await import(src('context-hygiene.js'));
 const { composeGroupPrompt } = await import(src('group-prompt.js'));
 const { buildLeadPrompt, buildMemberPrompt, LEAD_PHASE } = await import(src('tasks/task-prompts.js'));
@@ -183,6 +185,53 @@ await test('c：只在开关打开时去掉最后一条 user 之前的思考；a
   assert.equal(resolveHygiene({ stripReasoning: 'auto' }, { api: 'openai-completions', id: 'glm-5' }).strip, false);
 });
 
+const photo = (name, mb = 0.1) => ({ role: 'user', content: [
+  { type: 'text', text: `（用户发了 1 张图，原图在工作目录：_inbox/${name}）` },
+  { type: 'image', mimeType: 'image/jpeg', data: 'A'.repeat(mb * 1e6) },
+] });
+const shown = (messages) => messages.flatMap((m) => m.content).filter((b) => b.type === 'image').length;
+const PHOTOS = resolveHygiene({ minTokens: 0, dedupe: false });
+
+await test('d：图片到上限才收，收到一半，之后要再攒一半才会再收', () => {
+  const talk = Array.from({ length: 40 }, (_, i) => [photo(`${i}.jpg`), assistant()]).flat();
+  let changes = 0;
+  let previous = [];
+  for (let n = 1; n <= 40; n += 1) {
+    const { messages } = applyContextHygiene(talk.slice(0, n * 2), PHOTOS);
+    assert.ok(shown(messages) >= Math.min(n, 8) && shown(messages) <= 16, `第 ${n} 张时带着 ${shown(messages)} 张`);
+    assert.equal(shown(messages.slice(-2)), 1, '最新一张一定在');
+    if (JSON.stringify(messages.slice(0, previous.length)) !== JSON.stringify(previous)) changes += 1;
+    previous = messages;
+  }
+  assert.equal(changes, 3, '40 张图里前缀只断 3 次');
+  assert.match(textOf(previous[0]), /_inbox\/0\.jpg[^]*旧图片已收起 1 张/, '原图路径要留着');
+  assert.equal(shown([talk[0]]), 1, '不改动入参');
+});
+
+await test('d：大图按大小算，截图也算；用户刚发的那条再大也不动', () => {
+  const heavy = [photo('a', 6), assistant(), photo('b', 6), assistant(), photo('c', 6)];
+  assert.equal(shown(applyContextHygiene(heavy, PHOTOS).messages), 1);
+  const screen = { role: 'toolResult', toolName: 'screenshot', toolCallId: 't', content: photo('s', 9).content };
+  const latest = { role: 'user', content: [...photo('x', 9).content, ...photo('y', 9).content] };
+  const { messages, stats } = applyContextHygiene([user('开始'), assistant(), screen, assistant(), latest], PHOTOS);
+  assert.equal(messages.at(-1), latest);
+  assert.equal(shown(messages), 2);
+  assert.equal(stats.photos, 1);
+});
+
+await test('压缩前裁剪：放得下就不动，放不下留最近的，跨界那条留开头', () => {
+  const talk = [user('最早'.repeat(500)), user('中间'.repeat(500)), user('最近'.repeat(100))];
+  const all = [...talk];
+  fitForSummary(all, 5000);
+  assert.deepEqual(all, talk);
+  const some = [...talk];
+  fitForSummary(some, 700);
+  assert.equal(some.length, 2);
+  assert.match(textOf(some[0]), /中间[^]*后面太长，没有放进来/);
+  assert.equal(some[1], talk[2]);
+  assert.ok(estimateTokens(some.map(textOf).join('')) <= 720);
+});
+
 await test('系统消息原样保留在原位', () => {
   const sys0 = { role: 'system', content: '开头' };
   const sysMid = { role: 'system', content: '中途补丁' };
@@ -205,6 +254,13 @@ await test('具名扩展：真 DefaultResourceLoader 能加载，钩子挂在 co
   assert.ok(res?.messages && res.messages !== msgs);
   const unchanged = handlers.get('context_with_system')({ messages: [user('一句话')] }, { model: null });
   assert.equal(unchanged, undefined, '没变就不返回（pi 原样发送）');
+
+  const preparation = { messagesToSummarize: [user('旧'.repeat(9000))], turnPrefixMessages: [user('前'.repeat(9000))] };
+  handlers.get('session_before_compact')({ preparation }, { model: { contextWindow: 10_000 } });
+  for (const [message] of Object.values(preparation)) assert.ok(estimateTokens(textOf(message)) < 6100, '最多占窗口六成');
+  const failed = (errorMessage) => ({ message: { role: 'assistant', content: [], stopReason: 'error', errorMessage } });
+  assert.match(handlers.get('message_end')(failed('Prompt tokens too long')).message.errorMessage, /^context_length_exceeded: Prompt/);
+  assert.equal(handlers.get('message_end')(failed('502 bad gateway')), undefined);
 
   const { DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent');
   const os = await import('node:os');
@@ -253,25 +309,6 @@ await test('双口径估算：estimateUsagePercent 随卫生收起显著下降',
   const cleanPct = estimateUsagePercent(session, { hygiene: { enabled: true, keepCalls: 8, epochCalls: 16, minTokens: 400 } });
   assert.ok(rawPct > 0 && cleanPct > 0);
   assert.ok(cleanPct < rawPct * 0.65, `卫生收起后占用应明显下降：raw=${rawPct.toFixed(1)}% clean=${cleanPct.toFixed(1)}%`);
-});
-
-await test('双口径估算：estimateTokenRatio 经卫生变换后不腰斩、不误返 null', async () => {
-  const { estimateTokenRatio } = await import(src('context-calibration.js'));
-  const oldCalls = calls(16).map((m) => (m.role === 'toolResult' ? tool('中文输出'.repeat(600)) : m));
-  const recentCalls = calls(8, { first: 16 });
-  const msgs = [user('开始'), ...oldCalls, ...recentCalls];
-  const hygiene = { enabled: true, keepCalls: 8, epochCalls: 16, minTokens: 400, dedupe: false, stripReasoning: 'off' };
-  const transformed = applyContextHygiene(msgs, resolveHygiene(hygiene)).messages;
-  // 按中文真实约 4 × (chars/4) 造最后一条 assistant 的 usage
-  const { estimateTokens: piEst } = await import('@earendil-works/pi-coding-agent');
-  const realSent = Math.round(transformed.reduce((acc, m) => acc + piEst(m), 0) * 3);
-  const lastAsstIdx = msgs.map((m) => m.role).lastIndexOf('assistant');
-  msgs[lastAsstIdx] = { ...msgs[lastAsstIdx], usage: { input: realSent, cacheRead: 0 } };
-  const session = { model: { contextWindow: 1_000_000 }, messages: msgs };
-  const ratio = estimateTokenRatio(session, { hygiene });
-  const unhygienicRatio = estimateTokenRatio(session, { hygiene: { enabled: false } });
-  assert.ok(ratio !== null && ratio > 2.5 && ratio < 3.5, `卫生对齐后 r 应接近 3.0，实际 ${ratio}`);
-  assert.ok(unhygienicRatio === null || unhygienicRatio < ratio * 0.7, `不对齐时 r 会腰斩或变 null：${unhygienicRatio}`);
 });
 
 await test('会话态技能去重：重启后不重发，压缩后自动重发', async () => {

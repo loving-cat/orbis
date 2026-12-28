@@ -9,7 +9,7 @@
  *   - runner/group-orchestrator.js  部门群轮次编排（runRound / dispatchGroupRound）
  *   - runner/duplex-lane.js         全双工旁路 Talk、连发合并与发信分流（send）
  *   - runner/task-bridge.js         请求信封、受管任务报告 gate、看门狗与失败升级
- *   - runner/memory-compactor.js    主动压缩阈值校准与后台记忆摘要
+ *   - runner/memory-compactor.js    主动压缩与后台记忆摘要
  *   - runner/runner-utils.js        无状态基础常量与节流/文本助手
  */
 import path from 'node:path';
@@ -54,7 +54,7 @@ import { sessionKey } from './runner/runner-utils.js';
 import { sessionLaneKey } from './runner/session-lanes.js';
 import { abortByUser } from './runner/stop-work.js';
 import {
-  MEMORY_WINDOW, TARGET_RECENT_TOKENS, COMPACT_PROMPT,
+  MEMORY_WINDOW, COMPACT_PROMPT,
   planCompaction, maybeAutoSummarize, summarizeMemory, compactIfNeeded,
 } from './runner/memory-compactor.js';
 import {
@@ -75,7 +75,6 @@ import { cancelPrivateLogin, resumePrivateLogin } from './private-login.js';
 
 export class PiRunner {
   static MEMORY_WINDOW = MEMORY_WINDOW;
-  static TARGET_RECENT_TOKENS = TARGET_RECENT_TOKENS;
   static COMPACT_PROMPT = COMPACT_PROMPT;
   /** @see planCompaction */
   static planCompaction(args) { return planCompaction(args); }

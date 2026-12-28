@@ -49,7 +49,7 @@ const textOf = (m) => (typeof m?.content === 'string' ? m.content : (m?.content 
 export const calls = [];
 const gates = new Set();
 let reply = null;
-/** 自定义回话：返回文字、`{tool, args}`、`{text, tools: [...]}`、`{status: 503}`，或 null 走默认。 */
+/** 自定义回话：返回文字、`{tool, args}`、`{text, tools: [...], usage}`、`{status: 503, error}`，或 null 走默认。 */
 export const setReply = (fn) => { reply = fn; };
 
 /**
@@ -83,13 +83,14 @@ const model = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ object: 'list', data: [{ id: 'fixture', object: 'model' }] }));
     return;
   }
-  const { messages, tools = [], model: name } = JSON.parse(raw);
+  const body = JSON.parse(raw);
+  const { messages, tools = [], model: name } = body;
   const sys = messages.filter((m) => ['system', 'developer'].includes(m.role)).map(textOf).join('\n');
   const last = messages.findLastIndex((m) => m.role === 'user');
   const call = {
     kind: sys.includes('独立评审（Critic）通道规则') ? '评审' : sys.includes('全双工快速旁路通道规则') ? '旁路' : '工作',
     ask: textOf(messages[last]), said: messages.filter((m) => m.role === 'user').map(textOf), sys, messages,
-    tools: tools.map((t) => t.function?.name ?? t.name), aborted: false,
+    tools: tools.map((t) => t.function?.name ?? t.name), aborted: false, model: name, body, bytes: raw.length,
     used: messages.slice(last).flatMap((m) => m.tool_calls ?? []).map((c) => c.function.name),
   };
   calls.push(call);
@@ -106,7 +107,7 @@ const model = http.createServer(async (req, res) => {
   const out = (await reply?.(call)) ?? defaultReply(call);
   if (out.status) {
     res.writeHead(out.status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: { message: '测试用的上游故障' } }));
+    res.end(JSON.stringify({ error: { message: out.error ?? '测试用的上游故障' } }));
     return;
   }
   const wanted = typeof out === 'string' ? { text: out } : { text: out.text, tools: out.tools ?? (out.tool ? [out] : []) };
@@ -123,6 +124,7 @@ const model = http.createServer(async (req, res) => {
     })) } : {}),
   });
   chunk({}, wanted.tools?.length ? 'tool_calls' : 'stop');
+  if (out.usage) res.write('data: ' + JSON.stringify({ id, model: name, created: 1, object: 'chat.completion.chunk', choices: [], usage: out.usage }) + '\n\n');
   res.end('data: [DONE]\n\n');
 });
 await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
@@ -267,11 +269,18 @@ export async function quiet(roomId, ms = 12000) {
 }
 
 /** 传一个附件，返回编号。 */
-export const upload = (name, text) => saveBuffer(Buffer.from(text), { name, mime: 'text/plain' }).id;
+export const upload = (name, data, mime = 'text/plain') => saveBuffer(Buffer.from(data), { name, mime }).id;
+
+/** 再加一个模型（都连到本机假模型），返回它的 slug；填法和 App 里加模型一样。 */
+export function addModel(model) {
+  const added = modelGroups.upsert({ name: model.id, baseUrl: origin + '/v1', api: 'openai-completions', models: [model], apiKey: 'local-test' }).group;
+  runner.syncModelGroups();
+  return added.slugFor(model.id);
+}
 
 /** 建一个私聊（带一个 Bot），返回房间号。 */
-export function dm(name) {
-  const bot = store.createBot({ name, persona: name + '人设' });
+export function dm(name, patch = {}) {
+  const bot = store.createBot({ name, persona: name + '人设', ...patch });
   return { bot, roomId: store.ensureDm(bot.id).id };
 }
 

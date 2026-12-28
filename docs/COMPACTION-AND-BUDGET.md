@@ -67,23 +67,20 @@
   连同持仓类状态的唯一写入者规则、结构化共享事实层（facts.js / ADD-UPDATE-DELETE-NOOP）
   都还没定，不要当成已落地。
 
-**上下文压缩：校准路径补上固定开销** —— 已落地
-- 背景：`applyCompactionBudget` 调 `capRecentTokens` 时传了
-  `fixedOverheadTokens: fixedOverheadOf(session)`（system prompt + 工具定义，
-  「每轮都在、压缩动不了」的那部分）；但 `pi-runner.js` 的 `#calibrateKeepRecent`
-  里那次「只取窗口上限」的调用**没传**，注释却写着要扣 ——
-  于是它以为窗口里全是可用余量，算出的保留量贴到触发线，小窗口压完立刻又触线。
-- 改动：
-  - `context-budget.js` 把 `fixedOverheadOf` 导出，口径与 `applyCompactionBudget` 完全一致
-    （拿不到就返回 0，不猜数字）。
-  - `#calibrateKeepRecent` 的那次 `capRecentTokens` 调用补上
-    `fixedOverheadTokens: fixedOverheadOf(session)` —— **同一个函数**，两条路径的触发时机才对得上。
-  - 用户/主控显式设了 `bot.keepRecentTokens` 仍直接 return，不覆盖；
-    算不出 r 或 r 越界时仍不改 keep；`COMPACT_PROMPT` 仍为 `null`。
-- 未改：`compactAtPercent`（仍 0.6 触发）、`TARGET_RECENT_TOKENS`（仍 200000 真实 token）、
-  `keepRecentTokens` 默认值、精简档（仍不接入自动分类）。
-- 测试：`server/tests/context-overhead.mjs` —— 有开销时保留量更小、开销越大越小、
-  吃掉余量仍留 1 token、小窗口场景数值、两条路径用同一函数、用户显式设置不被覆盖。
+**上下文压缩：线和保留量按窗口算** —— 已落地
+- **窗口**：填过的用填的；新模型没填时查 pi 自带的模型目录，查不到按 128,000。
+  接口报「太长」时记下它的上限（没写数字就按这次发出去的八成），压缩后自动重试。
+  只记在内存里，重启后最多再撞一次；用户改了窗口就重新来。
+- **线**：系统提示和工具每轮都发、压不掉，比例只按剩下的地方算。开口前到六成就压；
+  空闲时提前一点压，大窗口再受 `contextBudget` 管；压完留三成原文。
+- **保留量**：每次模型回完都重算，从最新一条往回数真实 token，再换算成 pi 的计数
+  （pi 按「字符数 / 4」数，中文直接给它会多留好几倍）。用户或主控设过的
+  `reserveTokens` / `keepRecentTokens` 照用，只有接口刚拒收的那一次让路。
+- **图片**：一次请求最多带 16 MB，超过就从最旧的收起，收到一半，原图路径留在消息里。
+  接口报请求体太大时，再按它收得下的量降。
+- **要总结的内容**超过窗口六成时，只取最近的部分。
+- 代码在 `context-budget.js`、`context-limit.js`、`context-hygiene.js`；
+  测试是 `context-overhead.mjs`、`context-hygiene.mjs` 和整条链路的 `long-chat.mjs`。
 
 **不建议做**：检索式记忆（要额外向量库与 embedding 推理）、LLMLingua（本地常驻服务再加一路推理，与省延迟目标相悖）。
 

@@ -1,9 +1,9 @@
 /**
- * 房间安静后按绝对预算后台压缩（runner/idle-compaction.js）的回归。
+ * 房间安静后的后台压缩（runner/idle-compaction.js）的回归。
  *   node tests/idle-compaction.mjs
  *
  * 守这些不变量：
- *   1. idleCompactionDue 按 0.85 × budget 判定；budget <= 0 或无读数不压；
+ *   1. 到后台压缩线才压；没有读数不压；
  *   2. 拿槽期间新一轮先开跑 → 直接放弃，绝不调用 session.abort / abortCompaction / compact；
  *   3. 有排队请求 / 排队群轮 / 合并窗 → 放弃；
  *   4. 压缩期间来了私聊（deliverDirectInput）→ 触发让路、不 followUp 进压缩中会话、释放后正常开跑；
@@ -28,7 +28,7 @@ const { deliverDirectInput } = await import('../src/direct-message-delivery.js')
 const { sendUserMessage } = await import('../src/runner/duplex-lane.js');
 const { compactIfNeeded } = await import('../src/runner/memory-compactor.js');
 const {
-  idleCompactionDue, compactWhenIdle, clearIdleCompactionTimers, yieldDmCompactionIfActive,
+  compactWhenIdle, clearIdleCompactionTimers, yieldDmCompactionIfActive,
 } = await import('../src/runner/idle-compaction.js');
 
 const results = [];
@@ -93,11 +93,18 @@ function makeRunner({ room, bot, session, acquireBackgroundSlot } = {}) {
   };
 }
 
-await test('idleCompactionDue 按 0.85 × budget 判定', () => {
-  assert.equal(idleCompactionDue({ promptTokens: 169_999, budget: 200_000 }), false);
-  assert.equal(idleCompactionDue({ promptTokens: 170_000, budget: 200_000 }), true);
-  assert.equal(idleCompactionDue({ promptTokens: 500_000, budget: 0 }), false);
-  assert.equal(idleCompactionDue({ promptTokens: null, budget: 200_000 }), false);
+await test('到后台压缩线才压：大窗口看预算，默认窗口提前于开口前那条线', async () => {
+  const bot = store.createBot({ name: '看线', persona: 'x' });
+  const room = store.ensureDm(bot.id);
+  for (const [contextWindow, promptTokens, due] of [
+    [1_000_000, 169_999, false], [1_000_000, 170_000, true],
+    [128_000, 65_000, false], [128_000, 66_000, true], [128_000, 0, false],
+  ]) {
+    const session = makeSession({ contextWindow, promptTokens, onCompact: async () => ({}) });
+    const runner = makeRunner({ room, bot, session });
+    assert.equal((await compactWhenIdle(runner, room.id, bot.id)).started, due, `${promptTokens} / ${contextWindow}`);
+    assert.equal(session.compacts, due ? 1 : 0);
+  }
 });
 
 await test('拿槽期间新一轮先开跑 → 放弃，且绝不调 abort / abortCompaction / compact', async () => {

@@ -1,68 +1,28 @@
 /**
- * 上下文预算：模型容量覆盖 + 压缩参数 + 占用读数。
+ * 上下文预算：什么时候压缩、压完留多少、占用读数。
  *
- * 本模块只跟 pi 的会话对象打交道，不碰房间、不碰调度：
- *   · withCapacity        把 bot 上设的 contextWindow / maxTokens 盖到模型上
- *   · applyCompactionBudget  把"什么时候压缩、压缩时保留多少"套到会话上
- *   · readContext         读回占用（给界面显示用了多少）
+ *   · withCapacity           把 bot 上设的 contextWindow / maxTokens 盖到模型上
+ *   · compactionLines        按窗口算出压缩线和保留量
+ *   · applyCompactionBudget  把算好的数交给会话
+ *   · followContextLimit     每次回复后重算；接口报太长时改按它的上限算
+ *   · readContext            读回占用（给界面显示用了多少）
  *
  * 四个数（contextWindow / maxTokens / reserveTokens / keepRecentTokens）
- * 都能被用户或主控单独覆盖，所以每一层都是"设了才覆盖，没设交给下一层"。
+ * 都能被用户或主控单独覆盖，设了就用设的，没设才按窗口算。
  */
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 
 import { estimateTextTokens } from './text-tokens.js';
 import { config } from './config.js';
 import { log } from './util.js';
-import { applyContextHygiene, resolveHygiene } from './context-hygiene.js';
-export { estimateTokenRatio } from './context-calibration.js';
+import { applyContextHygiene, photoWeight, resolveHygiene } from './context-hygiene.js';
+import { isTooLong, learnLimit, photoLimit, realWindow } from './context-limit.js';
 
 /** 正数才要，其他一律 null（和 store 里那个同名助手一个意思） */
 export function positiveOrNull(v) {
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return null;
   return Math.floor(n);
-}
-
-/**
- * 保留原文必须低于最早触发线，并为摘要和**固定开销**留出空间。
- *
- * ★ 为什么要扣固定开销（fixedOverheadTokens）
- *
- *   上下文里有一块是每轮都在、且压缩动不了的：system prompt + 工具定义。
- *   原来算"压缩后能留多少原文"时只看触发线和摘要预算，没把这块算进去 ——
- *   于是账面上留 6 万，实际留给原文的只剩 6 万减掉固定开销。
- *
- *   实测症状（128k 窗口 / 0.6 触发 / 保留 60k）：
- *     触发线 76.8k，摘要预算 16k，名义保留上限 60.8k
- *     但 system + tools 通常有三四十 k，压完实际腾出的空间只有约 1 万 ——
- *     等于刚压完很快就又到线了，用户感觉"一直在压缩"。
- *
- *   扣掉之后，保留上限是"真正能留给原文的部分"。
- *   不额外设用户可感知的新下限：算出来太小就照实小，回退逻辑交给调用方。
- *
- * @param {object} p
- * @param {number} [p.fixedOverheadTokens] system + tools 占用的 token；不知道就传 0
- */
-export function capRecentTokens({
-  contextWindow, keepRecentTokens, reserveTokens = 16384, threshold = 0.6,
-  fixedOverheadTokens = 0,
-}) {
-  const cw = positiveOrNull(contextWindow);
-  const keep = positiveOrNull(keepRecentTokens);
-  if (!cw || !keep) return keep;
-  const configuredReserve = positiveOrNull(reserveTokens) ?? 16384;
-  const reserve = configuredReserve < cw ? configuredReserve : Math.max(1, Math.floor(cw / 2));
-  const ratio = Number.isFinite(Number(threshold))
-    ? Math.min(0.95, Math.max(0.2, Number(threshold))) : 0.6;
-  const trigger = Math.max(1, Math.floor(Math.min(cw * ratio, cw - reserve)));
-  const summaryBudget = Math.min(reserve, Math.floor(trigger / 2));
-
-  // 固定开销不能吃掉全部余量：至少给原文留 1 token，
-  // 否则这个函数会返回一个没有意义的负数被上层当成"极小的保留量"。
-  const overhead = Math.max(0, Math.floor(Number(fixedOverheadTokens) || 0));
-  const roomForRecent = trigger - summaryBudget - overhead;
-  return Math.min(keep, Math.max(1, roomForRecent));
 }
 
 /**
@@ -83,132 +43,131 @@ export function withCapacity(model, bot = {}) {
   };
 }
 
-/**
- * 把某个 bot 的上下文预算套到会话上。
- *
- * 触发线 = contextWindow - reserveTokens 用满就自动压缩；
- * 压缩时保留最近 keepRecentTokens 不总结。
- *
- * 三层回退：bot 上单独设的 → 全局 config（环境变量）→ pi 自带默认（16384 / 20000）。
- * 任何一层是 null 就不覆盖，交给下一层。
- */
-/**
- * 估算工具定义占的 token（name + description + 参数 schema）。
- *
- * 抽出来是因为两处要用：固定开销（capRecentTokens）和校准分母
- * （estimateTokenRatio）—— 两处用同一套口径，结果才可比。
- */
-export function estimateToolTokens(session) {
-  try {
-    // ★ 依赖公开的接口是 getAllTools()，没有 tools getter 也没有 getTools()。
-    //   写成后者会永远拿到 undefined → 返回 0 → 工具开销实际一分没扣，
-    //   而且不报错（评审组抓到的）。
-    //   这里用公开接口；拿不到就当 0（不猜），不影响其它逻辑。
-    const tools = typeof session?.getAllTools === 'function'
-      ? session.getAllTools()
-      : null;
-    if (!Array.isArray(tools)) return 0;
-    let sum = 0;
-    for (const t of tools) {
-      const json = JSON.stringify({
-        name: t?.name ?? '',
-        description: t?.description ?? '',
-        parameters: t?.parameters ?? t?.inputSchema ?? null,
-      });
-      // 与 estimateTokens 同量纲（chars / 4）
-      sum += Math.ceil(json.length / 4);
-    }
-    return sum;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * 估算「每轮都在、压缩动不了」的固定开销：system prompt + 工具定义。
- *
- * 拿不到就返回 0（当作没有固定开销），不猜一个数字糊弄调用方 ——
- * 猜大了会让保留量被无谓压小，猜小了等于没扣。
- *
- * 用 estimateTokens 的同一套口径（chars / 4）估，
- * 这样它和 capRecentTokens 里的其它数字在同一量纲上。
- */
+/** 系统提示 + 启用的工具定义：每轮都发、压缩动不了的那部分。拿不到就当 0，不猜。 */
 export function fixedOverheadOf(session) {
   try {
-    if (typeof estimateTokens !== 'function') return 0;
-    let sum = 0;
-    // system prompt（含 sections / toolsAdded）
-    const sys = session?.systemPrompt;
-    if (sys) {
-      const msg = typeof sys === 'string'
-        ? { role: 'system', content: sys }
-        : { role: 'system', content: sys.content ?? '', sections: sys.sections };
-      sum += estimateTokens(msg);
-    }
-    // 工具定义：参数 schema 也是每轮都发出去的
-    sum += estimateToolTokens(session);
-    return sum;
+    const system = session?.systemPrompt ?? '';
+    const active = session?.getActiveToolNames?.();
+    return (session?.getAllTools?.() ?? [])
+      .filter((tool) => !active || active.includes(tool.name))
+      .reduce((sum, { name, description, parameters, inputSchema }) => sum
+        + estimateTextTokens(JSON.stringify({ name, description, parameters: parameters ?? inputSchema })),
+      estimateTextTokens(typeof system === 'string' ? system : JSON.stringify(system)));
   } catch {
     return 0;
   }
 }
 
-export function applyCompactionBudget(session, bot = {}) {
-  const sm = session?.settingsManager;
-  if (!sm || typeof sm.applyOverrides !== 'function') return null;
+/**
+ * 这个会话的压缩线（token）。
+ *
+ * 系统提示和工具压不掉，所以比例只按剩下的地方算，窗口再小压完也能腾出空：
+ *   line      开口前到这里就压
+ *   idleLine  空闲时提前一点压，下次开口就不用等；最高不超过后台预算
+ *   keep      压完留多少最近的原文
+ *   reserve   pi 自己兜底的线离窗口上限多远，总在 line 之后
+ */
+export function compactionLines(session, settings = config) {
+  const window = Number(session?.model?.contextWindow) || 0;
+  const fixed = Math.min(fixedOverheadOf(session), window * 0.9);
+  const room = (window - fixed) * Math.min(0.95, Math.max(0.2, Number(settings?.compactAtPercent) || 0.6));
+  const budget = Number(settings?.contextBudget) || 200_000;
+  return {
+    line: fixed + room,
+    idleLine: Math.min(budget * 0.85, fixed + room * 0.85),
+    keep: Math.min(budget * 0.4, room / 2),
+    reserve: Math.floor(Math.min(16_384, (window - fixed - room) / 2)),
+  };
+}
 
-  let reserve = positiveOrNull(bot.reserveTokens) ?? config.reserveTokens ?? null;
-  let keep = positiveOrNull(bot.keepRecentTokens) ?? config.keepRecentTokens ?? null;
-  // ★ 防御：reserve / keep ≥ 上下文窗口 = 没有意义的值。
-  //   reserve 用来算"什么时候压缩"，等于窗口时触发线变成 0；
-  //   keep 等于窗口时等于"什么都保留"，压缩压不动，会话会一路顶到 100% 再炸。
-  //   这种配置直接丢弃，回退到 pi 的默认值。
-  const cw = Number(session?.model?.contextWindow ?? 0);
-  if (cw > 0) {
-    if (reserve != null && reserve >= cw) reserve = null;
-    if (keep != null && keep >= cw) keep = null;
+/**
+ * 从最新一条往回数，攒到 target 为止，换算成 pi 的计数。
+ * pi 按「字符数 / 4」数，中文只有实际的四分之一，直接给它 token 数会多留好几倍。
+ *
+ *   · 最新两条可以放宽到两倍：只剩用户刚说的那句时，pi 会把它也写进摘要，图片就没了；
+ *   · 尽量从用户的一句话开始留：从回合中间切，pi 要多发一次总结请求，等的时间翻倍。
+ */
+function recentUnits(session, target, hygiene) {
+  const sent = sentMessages(session, hygiene);
+  let [tokens, units, kept, turn] = [0, 0, 0, 0];
+  for (let i = sent.length - 1; i >= 0; i -= 1) {
+    const size = sent[i]?.role === 'system' ? 0 : messageTokens(sent[i]);
+    tokens += size;
+    if (tokens > (kept < 2 ? target * 2 : target)) return Math.max(1, turn * 2 >= units ? turn : units);
+    units += estimateTokens(session.messages[i]);
+    if (size) kept += 1;
+    if (kept > 1 && sent[i].role === 'user') turn = units;
   }
-  const overrides = {};
-  if (reserve != null) overrides.reserveTokens = reserve;
-  if (keep != null) overrides.keepRecentTokens = keep;
-  if (cw > 0) {
-    let existing = {};
-    try { existing = sm.getCompactionSettings?.(session.model) ?? {}; } catch {}
-    let effectiveReserve = reserve ?? positiveOrNull(existing.reserveTokens) ?? 16384;
-    if (effectiveReserve >= cw) {
-      effectiveReserve = Math.max(1, Math.floor(cw / 2));
-      overrides.reserveTokens = effectiveReserve;
-    }
-    const requestedKeep = keep ?? positiveOrNull(existing.keepRecentTokens) ?? 20000;
-    const boundedKeep = capRecentTokens({
-      contextWindow: cw, keepRecentTokens: requestedKeep,
-      reserveTokens: effectiveReserve, threshold: config.compactAtPercent,
-      // system prompt + 工具定义是压缩动不了的固定开销，必须从"能留给原文的空间"里扣掉
-      fixedOverheadTokens: fixedOverheadOf(session),
-    });
-    if (boundedKeep < requestedKeep) {
-      overrides.keepRecentTokens = boundedKeep;
-    }
-    const model = session.model;
-    if (model?.provider && model?.id
-        && (overrides.keepRecentTokens != null || overrides.reserveTokens != null)) {
-      overrides.modelOverrides = {
-        [`${model.provider}/${model.id}`]: {
-          ...(overrides.keepRecentTokens != null ? { keepRecentTokens: overrides.keepRecentTokens } : {}),
-          ...(overrides.reserveTokens != null ? { reserveTokens: overrides.reserveTokens } : {}),
-        },
-      };
-    }
-  }
-  if (!config.autoCompact) overrides.enabled = false;
-  if (Object.keys(overrides).length === 0) return null;
+  return Math.max(units, Math.floor(target / 4));
+}
+
+/**
+ * 把压缩用的数交给会话：窗口（接口报过更小的就用更小的）、兜底线、保留量。
+ * 用户给 bot 设过的 reserveTokens / keepRecentTokens 照用，大到没有意义（≥ 窗口）才忽略。
+ *
+ * @param {number} [atMost] 保留量再封一次顶
+ */
+export function applyCompactionBudget(session, bot = {}, settings = config, atMost = Infinity) {
+  const sm = session?.settingsManager;
+  if (typeof sm?.applyOverrides !== 'function') return null;
   try {
-    sm.applyOverrides({ compaction: overrides });
-    return overrides;
+    const window = realWindow(session.model);
+    if (session.agent?.state?.model && window < session.model.contextWindow) {
+      session.agent.state.model = { ...session.model, contextWindow: window };
+    }
+    const usable = (value) => (window && value >= window ? null : positiveOrNull(value));
+    const { model } = session;
+    let reserveTokens = usable(bot.reserveTokens) ?? usable(settings.reserveTokens);
+    let keepRecentTokens = usable(bot.keepRecentTokens);
+    if (window) {
+      const { reserve, keep } = compactionLines(session, settings);
+      reserveTokens ??= Math.max(1, Math.min(sm.getCompactionSettings?.(model)?.reserveTokens ?? reserve, reserve));
+      keepRecentTokens ??= recentUnits(session, Math.min(keep, atMost), settings.contextHygiene);
+    } else {
+      keepRecentTokens ??= positiveOrNull(settings.keepRecentTokens);
+    }
+    const numbers = {
+      ...(reserveTokens ? { reserveTokens } : {}),
+      ...(keepRecentTokens ? { keepRecentTokens } : {}),
+    };
+    const compaction = {
+      ...numbers,
+      // 用户自己的 pi 设置里可能按模型写过，那一层优先级更高
+      ...(numbers.keepRecentTokens && model?.provider && model.id
+        ? { modelOverrides: { [`${model.provider}/${model.id}`]: numbers } } : {}),
+      ...(settings.autoCompact ? {} : { enabled: false }),
+    };
+    if (!Object.keys(compaction).length) return null;
+    sm.applyOverrides({ compaction });
+    return compaction;
   } catch (err) {
     log('⚠️  设置上下文预算失败：', err?.message || err);
     return null;
   }
+}
+
+/**
+ * 每次模型回完都按最新内容重算保留量。
+ *
+ * 接口说太长或太大时：先记下它的上限，再把保留量压到这次的一半以内。
+ * pi 接着就会压缩重试，这样重试一定比刚才少发；用户设的保留量这时也让路。
+ */
+export function followContextLimit(session, bot = {}, settings = config) {
+  applyCompactionBudget(session, bot, settings);
+  session?.subscribe?.((event) => {
+    if (event.type !== 'turn_end') return;
+    if (event.message?.stopReason === 'error' && isTooLong(event.message.errorMessage)) {
+      const { contextHygiene } = settings;
+      const tokens = estimateSentTokens(session, contextHygiene);
+      const photoMb = photoWeight(sentMessages(session, contextHygiene));
+      if (learnLimit(event.message, session.model, { tokens, photoMb })) {
+        log(`模型 ${session.model.id} 收不下这么多，之后按 ${realWindow(session.model)} token、图片 ${Math.round(photoLimit(session.model))} MB 算`);
+      }
+      applyCompactionBudget(session, { ...bot, keepRecentTokens: null }, settings, (tokens - fixedOverheadOf(session)) / 2);
+    } else if (bot.keepRecentTokens == null) {
+      applyCompactionBudget(session, bot, settings);
+    }
+  });
 }
 
 /**
@@ -233,17 +192,10 @@ export function readContext(session) {
 }
 
 // ---------------------------------------------------------------------------
-// 小上下文窗口（≤ 128k）的补盲：占用估计 + 截断判定
+// 占用估计 + 截断判定
 //
-// ★ 真机复现（`nemotron-3.5-super-vl`，128k 窗口）：上一轮压缩过一次之后
-//   `getContextUsage().percent` 是 **null**（还没有新的 assistant usage），
-//   于是 `compactIfNeeded` 直接放过；界面按 `chars/4` 粗估只显示 45%，
-//   而老会话残留的 5 篇技能全文 + 工具定义 + 历史摘要其实已占 ~117k。
-//   轮内连调 3 次工具后第 4 次请求就到了 124,339 / 128,000（97.1%），
-//   模型返回 `output: 1, stopReason: 'length'`、正文为空 —— 静默中断。
-//
-//   所以这里补两件事：一个**保守**的占用估计（把固定开销算进去），
-//   和一个纯的"这一轮是不是被长度上限截断了"的判定。
+// 刚压缩完时 `getContextUsage().percent` 是 null，小窗口又经不起漏算，
+// 所以自己估一遍：系统提示 + 工具定义 + 每条消息，中文按 1 字 1 token。
 // ---------------------------------------------------------------------------
 
 /** ≤ 这个值就算「小上下文窗口」：压缩与技能注入都要收紧。 */
@@ -253,79 +205,51 @@ export const SMALL_CONTEXT_WINDOW = 128_000;
 export const LENGTH_NOTICE =
   '\n\n_（本轮输出因达到模型上下文/长度上限被中断，建议重置当前会话或切换更大上下文模型后重试）_';
 
-/** 最近一条 assistant 消息的提示 token（input + cacheRead）。拿不到返回 null。 */
+/** 最近一次请求的提示 token（input + cacheRead）。压缩之后还没有新请求时返回 null。 */
 export function latestPromptTokens(session) {
-  try {
-    const messages = Array.isArray(session?.messages) ? session.messages : [];
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m?.role !== 'assistant' || !m.usage) continue;
-      if (m.stopReason === 'aborted' || m.stopReason === 'error') continue;
-      const u = m.usage;
-      const input = Number(u.input ?? u.inputTokens ?? u.input_tokens ?? 0) || 0;
-      const cacheRead = Number(u.cacheRead ?? u.cache_read_input_tokens ?? 0) || 0;
-      const total = input + cacheRead;
-      if (Number.isFinite(total) && total > 0) return total;
-    }
-    return null;
-  } catch {
-    return null;
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const compactedAt = messages.findLast((m) => m?.role === 'compactionSummary')?.timestamp ?? 0;
+  for (const m of messages.toReversed()) {
+    if (m?.role !== 'assistant' || m.stopReason === 'aborted' || m.stopReason === 'error') continue;
+    if (m.timestamp <= compactedAt) return null;
+    const { usage: u } = m;
+    const total = (Number(u?.input ?? u?.inputTokens ?? u?.input_tokens) || 0)
+      + (Number(u?.cacheRead ?? u?.cache_read_input_tokens) || 0);
+    if (total > 0) return total;
   }
+  return null;
 }
 
-/**
- * 保守的上下文占用（0..100）。拿不到窗口时返回 null。
- *
- * 口径：`fixedOverheadOf`（system prompt + 工具定义，每轮都发）+ 逐条非 system
- * 消息的 `estimateTokens`（pi 的 chars/4）。**故意偏保守**：
- *   · 工具定义与技能注入占的是一大块，界面那个只数消息正文的估算法会漏掉它
- *     （117k 被显示成 45% 就是漏了这块）；
- *   · 真 window 未知时不做猜测（返回 null），不拿 0 假装"很空"。
- */
-/**
- * 单条消息的**保守** token 估计。
- *
- * ★ 为什么不用现成的 `estimateTokens`（chars/4）：
- *   中文一个字约等于 1 token，而 chars/4 会把它算成 0.25 —— 中文会话的占用
- *   会被**低估到四分之一**，正是真机上「实际 117k、界面显示 45%」的来源。
- *   这里按「CJK/全角按 1 token/字 + 其余按 4 字符/token」，再与框架估计取较大值，
- *   宁可高估（提前压缩）也不要低估（撑爆后被截断）。
- */
-function conservativeMessageTokens(message) {
-  const base = estimateTokens(message);
-  try {
-    const parts = Array.isArray(message?.content) ? message.content : [message?.content];
-    const text = parts
-      .map((p) => (typeof p === 'string' ? p : (typeof p?.text === 'string' ? p.text : '')))
-      .join('\n');
-    if (!text) return base;
-    return Math.max(base, estimateTextTokens(text));
-  } catch {
-    return base;
-  }
+/** 这次请求真正会发出去的消息（旧输出、旧图片已经收起）。 */
+function sentMessages(session, hygiene) {
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  return applyContextHygiene(messages, resolveHygiene(hygiene, session?.model ?? null)).messages;
 }
 
+/** 一条消息多少 token：文字、思考、工具参数按中文口径算，图片沿用 pi 的数；取较大值，宁可早压。 */
+function messageTokens(message) {
+  const parts = Array.isArray(message?.content) ? message.content : [message?.content ?? message?.summary];
+  const images = parts.filter((p) => p?.type === 'image');
+  const text = parts.map((p) => (typeof p === 'string' ? p
+    : p?.text ?? p?.thinking ?? (p?.arguments ? JSON.stringify(p.arguments) : ''))).join('\n');
+  return Math.max(estimateTokens(message),
+    estimateTextTokens(text) + (images.length ? estimateTokens({ role: 'user', content: images }) : 0));
+}
+
+/** 下一次请求大约多少 token。 */
+function estimateSentTokens(session, hygiene) {
+  // system 已经算在 fixedOverheadOf 里，不重复计
+  return sentMessages(session, hygiene).reduce((sum, m) => sum + (m?.role === 'system' ? 0 : messageTokens(m)),
+    fixedOverheadOf(session));
+}
+
+/** 保守的上下文占用（0..100）。拿不到窗口、或一条数据都没有时返回 null，不拿 0 冒充「很空」。 */
 export function estimateUsagePercent(session, { hygiene = config.contextHygiene } = {}) {
   try {
-    const cw = Number(session?.model?.contextWindow ?? 0);
-    if (!Number.isFinite(cw) || cw <= 0) return null;
-    const overhead = fixedOverheadOf(session);
-    const rawMessages = Array.isArray(session?.messages) ? session.messages : [];
-    const messages = applyContextHygiene(
-      rawMessages,
-      resolveHygiene(hygiene, session?.model ?? null),
-    ).messages;
-    let tokens = overhead;
-    for (const m of messages) {
-      // system 已经在 fixedOverheadOf 里算过，不重复计
-      if (m?.role === 'system') continue;
-      tokens += conservativeMessageTokens(m);
-    }
-    // ★ 一条数据都没有（没有消息、也没有 system/工具开销）时返回 null：
-    //   拿 0% 冒充"很空"会把真实读数（例如 usage.percent = 90）覆盖掉，
-    //   压缩反而被跳过 —— 这正是 abort-placeholder 那条回归抓到的坑。
-    if (!messages.length && !overhead) return null;
-    return Math.min(100, Math.max(0, (tokens / cw) * 100));
+    const window = Number(session?.model?.contextWindow ?? 0);
+    if (!Number.isFinite(window) || window <= 0) return null;
+    const tokens = estimateSentTokens(session, hygiene);
+    return tokens ? Math.min(100, (tokens / window) * 100) : null;
   } catch {
     return null;
   }

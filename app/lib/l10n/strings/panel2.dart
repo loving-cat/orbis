@@ -31,7 +31,7 @@ const areaPanel2 = StringArea(
     // ---- 模型卡片与容量 ----
     'model.cardsTitle': '模型',
     'model.addModel': '添加模型',
-    'model.cardsHint': '容量以 tokens 为单位。留空保留原值，新模型使用默认值。',
+    'model.cardsHint': '容量以 tokens 为单位。留空保留原值，新模型会自动查，查不到用默认值。',
     'model.cardNumber': '模型 {n}',
     'model.nameOptional': '显示名（可选）',
     'model.nameHint': '留空使用模型 ID',
@@ -521,7 +521,7 @@ const areaPanel2 = StringArea(
     // ---- model cards & capacity ----
     'model.cardsTitle': 'Models',
     'model.addModel': 'Add model',
-    'model.cardsHint': 'Leave capacity blank to keep the current value or use the default for a new model.',
+    'model.cardsHint': 'Leave capacity blank to keep the current value. For a new model it is looked up, or set to the default.',
     'model.cardNumber': 'Model {n}',
     'model.nameOptional': 'Display name (optional)',
     'model.nameHint': 'Blank uses the model ID',

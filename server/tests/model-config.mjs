@@ -64,6 +64,14 @@ await test('显式模型覆盖优先于显式组级覆盖，其次已保存值',
   assert.equal(result.models[0].contextWindow, 300_000);
   assert.equal(result.models[0].maxTokens, 32_000);
 });
+await test('没填窗口的新模型查模型目录：填过、存过的不改，查不到才用 128,000', () => {
+  const add = (raw, saved = []) => mergeGroupModels([raw], {}, saved).models[0];
+  assert.equal(add('gpt-4.1').contextWindow, 1_047_576);
+  assert.equal(add({ id: 'gpt-4.1', contextWindow: 200_000 }).contextWindow, 200_000);
+  assert.equal(add('gpt-4.1', [{ id: 'gpt-4.1', contextWindow: 128_000, maxTokens: 8192 }]).contextWindow, 128_000);
+  assert.equal(add('没有这个模型').contextWindow, 128_000);
+  assert.equal(add('Qwen/Qwen2.5-72B-Instruct').contextWindow, 32_768);
+});
 await test('显式 false 与 text 输入覆盖旧声明', () => {
   const result = mergeGroupModels([{ id: 'model-a', reasoning: false, input: ['text'] }], {}, [original]);
   assert.equal(result.models[0].reasoning, false);

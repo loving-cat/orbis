@@ -5,6 +5,8 @@
  *   诊断面板与 `server.log` 都靠这两项才能说出「到底是 400 参数不支持、还是
  *   中转站 502」。只分类不给细节，用户就永远卡在「接口详情已隐藏」上。
  */
+import { isTooLarge, isTooLong } from './context-limit.js';
+
 export function modelFailure(error) {
   const classified = classifyFailure(error);
   return {
@@ -81,8 +83,11 @@ function classifyFailure(error) {
       error: '模型不存在或已下线（HTTP 404），请检查模型 ID 或切换其它模型。',
     };
   }
-  if (/context.?length|context.?window|maximum.?context|too many tokens/i.test(raw)) {
-    return { status, auth: false, error: '模型接口报告上下文超限，请核实容量配置或压缩会话。' };
+  if (isTooLarge(raw) || Number(error?.status) === 413) {
+    return { status, auth: false, error: '这次要发的内容太大，接口不收，多半是图片太多。请少发几张再试，或开新会话。' };
+  }
+  if (isTooLong(raw) || /context.?length|context.?window|maximum.?context/i.test(raw)) {
+    return { status, auth: false, error: '内容超过了这个模型能读的长度。请把这条消息改短或分几次发；还不行就换一个上下文更大的模型，或开新会话。' };
   }
   if (/timeout|timed out|超时|超过.*未完成/i.test(raw) || status === 408 || status === 504) {
     // ★ timedOut 是运行失败事实，不是用户取消 —— 上层据此区分停止原因
