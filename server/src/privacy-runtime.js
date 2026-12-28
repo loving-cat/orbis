@@ -8,6 +8,11 @@ import { isPhoneField, maskPrivacyText, privacyFieldKind } from './privacy-text.
 
 const contactCode = /\[(?:EMAIL|PHONE)_[0-9a-f]{8}_[1-9]\d*\]/g;
 const fieldCode = /^\[(?:EMAIL|PHONE|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY)_[0-9a-f]{8}_[1-9]\d*\]$/;
+// SDK 也用 thinkingSignature 记「思考放在哪个字段」。那只是字段名，改正文不会让它失效。
+const thoughtField = /^reasoning(?:_content|_text)?$/;
+const sealed = (p) => p.textSignature || p.thoughtSignature ||
+  (p.thinkingSignature && !thoughtField.test(p.thinkingSignature));
+const word = /^[a-z_]+$/i;
 const unsafeReply = /(?:https?:|www\.|mailto:|tel:|!\[|\]\s*\(|\]\[|[<>\x60]|DSML)/i;
 
 function requestView(context, personal, contacts, activeLogin) {
@@ -15,6 +20,8 @@ function requestView(context, personal, contacts, activeLogin) {
   const codes = new Map();
   const restore = new Map();
   const sensitive = new Map();
+  // 工具定义里本来就有的单词。和它们相同的「凭据」只遮写明的那一处，不做全文替换。
+  const common = new Set();
   let repeatPattern;
   let current = false;
 
@@ -60,12 +67,14 @@ function requestView(context, personal, contacts, activeLogin) {
     return protocol && !sensitive.has(masked) ? masked : repeats(masked);
   };
 
-  function mapValues(value, visit, { json = false, signed = false } = {}) {
+  // fixed：名字属于固定约定，不能改。其余的键在历史里只供模型阅读，脱敏后照发。
+  function mapValues(value, visit, { json = false, signed = false, fixed = false } = {}) {
     if (Array.isArray(value)) return value.map((v) => visit(v, ''));
     if (!value || typeof value !== 'object') throw new TypeError('invalid record');
     return Object.fromEntries(Object.entries(value).map(([k, v]) => {
+      if (fixed && word.test(k)) common.add(k);
       const name = mask(k, { signed, protocol: !json });
-      if (!json && name !== k) throw new Error('sensitive property name');
+      if (fixed && name !== k) throw new Error('sensitive property name');
       return [name, visit(v, k)];
     }));
   }
@@ -91,10 +100,13 @@ function requestView(context, personal, contacts, activeLogin) {
   // 参数类型、枚举和工具名属于 SDK 协议；仅处理 schema 中的说明文字。
   function schema(value, depth = 0, field = '') {
     const protocol = field === 'required' || field === 'type';
-    if (typeof value === 'string' && mask(value, { protocol }) !== value) throw new Error('sensitive schema');
+    if (typeof value === 'string') {
+      if (word.test(value)) common.add(value);
+      if (mask(value, { protocol }) !== value) throw new Error('sensitive schema');
+    }
     if (!value || typeof value !== 'object') return value;
     if (depth > 64) throw new TypeError('schema too deep');
-    return mapValues(value, (v, k) => k === 'description' && typeof v === 'string' ? mask(v) : schema(v, depth + 1, k || field));
+    return mapValues(value, (v, k) => k === 'description' && typeof v === 'string' ? mask(v) : schema(v, depth + 1, k || field), { fixed: true });
   }
   const tools = (list) => list.map((tool) => ({
     ...tool,
@@ -102,45 +114,51 @@ function requestView(context, personal, contacts, activeLogin) {
     ...(tool.parameters ? { parameters: schema(tool.parameters) } : {}),
   }));
 
-  function textBlocks(group, history) {
+  // 带签名的内容改一个字就作废，要改时返回 null，由 contentView 的调用方整条去签名。
+  function textBlocks(group) {
     const first = group[0];
     const key = first.type;
     if (group.some(p => typeof p[key] !== 'string')) throw new TypeError('invalid text');
     const joined = group.map(p => p[key]).join('');
-    const signed = group.some(p => p.textSignature || p.thinkingSignature || p.thoughtSignature);
+    const signed = group.some(sealed);
     const masked = mask(joined, { parseJson: true, signed });
     if (masked === joined) return group;
-    if (signed) {
-      // 已结束轮次的普通文本可用脱敏副本重放，不把原签名挪到新内容上。
-      // 工具及推理签名、尚未结束的轮次继续拒发，不能借失效引用放过真实凭据。
-      if (!history || key !== 'text' || group.some(p => p.thinkingSignature || p.thoughtSignature)) {
-        throw new Error('signed content');
-      }
-      return [{ type: 'text', text: masked }];
-    }
-    return [{ ...first, [key]: masked }];
+    return signed ? null : [{ ...first, [key]: masked }];
   }
 
   function blockView(block) {
-    if (block.type === 'image') return block;
+    if (block.type === 'image') return [block];
     if (block.type === 'toolCall') {
       const args = argumentsView(block.arguments, '', 0, { signed: !!block.thoughtSignature });
-      if (block.thoughtSignature && JSON.stringify(args) !== JSON.stringify(block.arguments)) {
-        throw new Error('signed arguments');
-      }
-      return {
+      if (block.thoughtSignature && JSON.stringify(args) !== JSON.stringify(block.arguments)) return null;
+      return [{
         ...block, arguments: args,
         ...(block.argumentsError ? { argumentsError: mask(block.argumentsError) } : {}),
-      };
+      }];
     }
     throw new Error('unknown content');
+  }
+
+  function contentView(content) {
+    // 合并相邻文本后再识别跨块的值，保留未命中的块及图片顺序。
+    const blocks = [];
+    for (let i = 0; i < content.length; i++) {
+      const start = i;
+      const key = content[i].type;
+      const text = key === 'text' || key === 'thinking';
+      while (text && content[i + 1]?.type === key) i++;
+      const view = text ? textBlocks(content.slice(start, i + 1)) : blockView(content[i]);
+      if (!view) return null;
+      blocks.push(...view);
+    }
+    return blocks;
   }
 
   const latest = context.messages.findLastIndex((m) => m.role === 'user');
   const project = () => {
     const messages = context.messages.map((message, index) => {
       const out = { ...message };
-      if (message.sections) out.sections = mapValues(message.sections, (v) => v === null ? null : mask(v));
+      if (message.sections) out.sections = mapValues(message.sections, (v) => v === null ? null : mask(v), { fixed: true });
       if (message.toolsAdded) out.toolsAdded = tools(message.toolsAdded);
       if (message.details) out.details = argumentsView(message.details);
       if (message.nestedCalls) out.nestedCalls = argumentsView(message.nestedCalls);
@@ -150,21 +168,13 @@ function requestView(context, personal, contacts, activeLogin) {
       if (typeof content === 'string') out.content = mask(content, { parseJson: true });
       else {
         if (!Array.isArray(content)) throw new TypeError('unsupported message');
-        // 合并相邻文本后再识别跨块的值，保留未命中的块及图片顺序。
-        const blocks = [];
-        for (let i = 0; i < content.length; i++) {
-          const part = content[i];
-          const key = part.type;
-          if (key !== 'text' && key !== 'thinking') {
-            blocks.push(blockView(part));
-            continue;
-          }
-          const start = i;
-          while (content[i + 1]?.type === key) i++;
-          const group = content.slice(start, i + 1);
-          blocks.push(...textBlocks(group, message.role === 'assistant' && index < latest));
+        out.content = contentView(content);
+        if (!out.content) {
+          // 去掉这一条的思考和签名，换掉模型名，SDK 就按别的模型的回复重放，不再要求签名配对。
+          out.content = contentView(content.filter((p) => p.type !== 'thinking' || !sealed(p))
+            .map(({ textSignature, thoughtSignature, ...p }) => p));
+          out.model = '';
         }
-        out.content = blocks;
       }
       current = false;
       return out;
@@ -178,7 +188,7 @@ function requestView(context, personal, contacts, activeLogin) {
   // 先收集凭据，再从原文投影一次，处理早先无标签引用。同一请求用同一个代号。
   // 对过短的普通数字或单词不做全文替换，避免把每一个字都打码。
   let clean = project();
-  const known = [...sensitive.keys()].filter((v) => v.length >= 6);
+  const known = [...sensitive.keys()].filter((v) => v.length >= 6 && !common.has(v));
   if (known.length) {
     if (known.length > 512 || known.reduce((n, v) => n + v.length, 0) > 64000) {
       throw new Error('too many matches');
@@ -287,7 +297,7 @@ export function withRequestPrivacy(runtime, store, { directRoom, sessionManager,
         }
       } catch {
         // 错误信息不能回显未成功脱敏的原文。
-        throw new Error('隐私脱敏失败，未发送本次请求。请检查输入和模型的签名要求。');
+        throw new Error('隐私脱敏失败，未发送本次请求。请压缩会话历史或新开会话后再试。');
       }
       if (!view) return runtime[method](model, context, options);
       const response = runtime[method](model, view.clean, { ...options, disableContinuation: true });

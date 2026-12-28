@@ -33,6 +33,8 @@ function classifyFailure(error) {
       error: raw,
     };
   }
+  // 没有发出去的请求：原因在本机，原样告诉用户，不说成接口故障。
+  if (raw.startsWith('隐私脱敏失败')) return { status: null, auth: false, error: raw };
   const status = Number(error?.status ?? error?.statusCode) || Number(raw.match(/\b(400|401|402|403|404|408|429|500|502|503|504)\b/)?.[1]) || null;
   // ★ 超时**必须排在 aborted 之前**。
   //

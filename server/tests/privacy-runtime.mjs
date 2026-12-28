@@ -184,10 +184,50 @@ await test('已失效的登录引用保留在原签名块，普通历史仍清�
   assert.deepEqual(seen[0].context.messages[1].content,history);
   assert.equal(seen[0].context.messages[0].content,'[LOGIN_EXPIRED]');
   assert.deepEqual(input,original);
-  await assert.rejects(async()=>api.completeSimple({}, {messages:[
-    {role:'assistant',content:[{...history[0],arguments:{loginRef:ref,pwd:secret}}]},...ctx('继续').messages,
-  ]}), /脱敏/);
-  assert.equal(seen.length,1);
+});
+
+await test('思考带的只是字段名时照常脱敏，本轮和过往都能继续发', async () => {
+  const {api,seen}=setup();
+  for(const mark of ['reasoning','reasoning_content','reasoning_text']) {
+    for(const tail of [[],ctx('继续').messages]) {
+      const thought={type:'thinking',thinking:'写给 '+addr+'，密码='+secret,thinkingSignature:mark};
+      const input={messages:[...ctx('开始').messages,{role:'assistant',model:'m',content:[thought]},...tail]};
+      const original=structuredClone(input);
+      await api.completeSimple({},input);
+      const sent=seen.at(-1).context.messages[1];
+      assert.equal(sent.model,'m');
+      assert.equal(sent.content[0].thinkingSignature,mark);
+      assert.match(sent.content[0].thinking,email);
+      assert.match(sent.content[0].thinking,token);
+      assert.deepEqual(input,original);
+    }
+  }
+});
+
+await test('带签名的内容要脱敏时，去掉思考和签名后照常发送，不带出原文', async () => {
+  const {api,seen}=setup();
+  const call={type:'toolCall',name:'send',id:'x',arguments:{to:'you'}};
+  const say={type:'text',text:'好的'};
+  for(const [content,left] of [
+    [[{type:'thinking',thinking:addr,thinkingSignature:'sealed'},{...say,textSignature:'t'},call],['text','toolCall']],
+    [[{type:'thinking',thinking:'ok',thinkingSignature:'sealed'},{...call,thoughtSignature:'s',arguments:{pwd:secret}}],['toolCall']],
+    [[{type:'thinking',thinking:addr,thinkingSignature:'reasoning'},{...say,text:addr,textSignature:'t'}],['thinking','text']],
+    [[{type:'thinking',thinking:addr,thinkingSignature:'sealed'}],[]],
+  ]) for(const tail of [[],ctx('继续').messages]) {
+    const input={messages:[...ctx('开始').messages,{role:'assistant',provider:'p',model:'m',content},...tail]};
+    const original=structuredClone(input);
+    await api.completeSimple({},input);
+    const sent=seen.at(-1).context.messages[1];
+    assert.deepEqual(sent.content.map((p)=>p.type),left);
+    assert.ok(!/sealed|textSignature|thoughtSignature/.test(JSON.stringify(sent)));
+    assert.equal(sent.provider,'p');
+    assert.notEqual(sent.model,'m','SDK 要按别的模型的回复重放');
+    for(const raw of [addr,secret]) assert.ok(!JSON.stringify(sent).includes(raw));
+    assert.deepEqual(input,original);
+  }
+  const clean={role:'assistant',model:'m',content:[{type:'thinking',thinking:'ok',thinkingSignature:'sealed'},{...call,thoughtSignature:'s'}]};
+  await api.completeSimple({}, {messages:[clean,...ctx('继续 '+addr).messages]});
+  assert.deepEqual(seen.at(-1).context.messages[0],clean,'没有要遮的内容时，签名原样保留');
 });
 
 await test('过往带 textSignature 的普通模型文本脱敏后去掉旧签名，只改本轮投影',async()=>{
@@ -252,11 +292,10 @@ await test('凭据只是协议属性名的子串时保留属性名，其他位�
   assert.match(out.messages[0].content,token);
 });
 
-await test('不可安全改写签名或异常结构时阻止发送，错误不包含原文', async () => {
+await test('结构异常时阻止发送，错误不包含原文', async () => {
   const {api,seen}=setup();
   const bad={};bad.loop=bad;
-  for (const content of [[{type:'thinking',thinking:addr,thinkingSignature:'signed'}],
-    [{type:'text',text:{unexpected:addr}}], [{type:'thinking',thinking:undefined}],
+  for (const content of [[{type:'text',text:{unexpected:addr}}], [{type:'thinking',thinking:undefined}],
     [{type:'toolCall',name:'send',arguments:bad}], [{type:'unknown',text:addr}]]) {
     await assert.rejects(async()=>api.streamSimple({},{messages:[{role:'assistant',content}]}).result(),e=>!e.message.includes(addr)&&/脱敏/.test(e.message));
   }
@@ -284,15 +323,35 @@ await test('跨消息与工具字段重复出现已识别的凭据，连未标�
   await arrayOnly.api.completeSimple({},ctx(JSON.stringify({pwd:[secret]})));
   assert.ok(!JSON.stringify(arrayOnly.seen).includes(secret));
 });
-await test('相邻文本分块统一识别，敏感动态键与 schema 枚举无法安全改写则拒发', async () => {
+await test('相邻文本分块统一识别，工具定义含敏感值则拒发，历史参数的键脱敏后照发', async () => {
   const {api,seen}=setup();
   await api.streamSimple({}, {messages:[{role:'user',content:[
     {type:'text',text:'recipient@'},{type:'text',text:'example.invalid'}]}]}).result();
   assert.match(seen[0].context.messages[0].content[0].text,email);
   await assert.rejects(async()=>api.completeSimple({}, {messages:[],tools:[{name:'t',parameters:{enum:[addr]}}]}),/脱敏/);
-  await assert.rejects(async()=>api.completeSimple({}, {messages:[{role:'assistant', content:[
-    {type:'toolCall',id:'call1',name:'demo',arguments:{[addr]:true}}]}]}),/脱敏/);
   assert.equal(seen.length,1);
+  await api.completeSimple({}, {messages:[{role:'assistant', content:[
+    {type:'toolCall',id:'call1',name:'demo',arguments:{[addr]:true}}]}]});
+  const [key]=Object.keys(seen[1].context.messages[0].content[0].arguments);
+  assert.match(key,email);
+  assert.ok(!key.includes(addr));
+});
+await test('历史里被当成凭据的普通单词，正好是工具参数名时照常发送', async () => {
+  const {api,seen}=setup();
+  const parameters={type:'object',properties:{endpoints:{type:'string',enum:['running']}},required:['endpoints']};
+  await api.completeSimple({}, {messages:[
+    ...ctx('apiKey: endpoints\npwd: running\npwd='+secret).messages,
+    {role:'assistant',content:[{type:'toolCall',id:'a',name:'open',arguments:{endpoints:'a',note:secret}}]},
+    ...ctx('endpoints 用哪个').messages,
+  ],tools:[{name:'open',parameters}]});
+  const out=seen[0].context;
+  assert.deepEqual(out.tools[0].parameters,parameters);
+  assert.ok(!/apiKey: endpoints|pwd: running/.test(out.messages[0].content),'写明是凭据的那一处照样遮');
+  assert.equal(out.messages[1].content[0].arguments.endpoints,'a');
+  assert.match(out.messages[1].content[0].arguments.note,token);
+  assert.equal(out.messages[2].content,'endpoints 用哪个');
+  await assert.rejects(async()=>api.completeSimple({}, {messages:ctx('pwd='+secret).messages,
+    tools:[{name:'open',parameters:{properties:{mode:{enum:[secret]}}}}]}),/脱敏/);
 });
 await test('合成用户上下文不具备回填权限，私聊也只还原本轮真实输入里的联系方式', async () => {
   const store={desktopSettings:()=>({privacyMasking:true}),listMessages:()=>[{authorType:'user',text:'回复给 '+addr}]};

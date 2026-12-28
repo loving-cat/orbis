@@ -107,6 +107,11 @@ const server = http.createServer(async (req, res) => {
       send({ tool_calls: [{ index: 0, type: 'function', id: 'call_read', function: { name: 'read', arguments: '{"path":"' } }] });
       send({ tool_calls: [{ index: 0, function: { arguments: 'deliverable.md"}' } }] });
       send({}, 'tool_calls');
+    } else if (reply === 'privacy-1') {
+      send({ role: 'assistant', reasoning_content: '对方留的地址是 earlier@example.com，' });
+      send({ reasoning_content: '日期（2026-12-24）' });
+      send({ content: reply });
+      send({}, 'stop');
     } else if (reply === 'privacy-2') {
       const text = JSON.stringify(body.messages.findLast((m) => m.role === 'user')?.content ?? '');
       const markers = text.match(/\[(?:EMAIL|PASSWORD)_[a-f0-9]{8}_[1-9]\d*\]/g) ?? [];
@@ -472,6 +477,7 @@ await test('RS-13 同一会话即时切换脱敏，历史重发也受保护，�
     assert.ok(second.tools.some(t => t.function?.name === 'browser_login'), '常规私聊必须注册专用登录工具');
     const raw = JSON.stringify(second);
     for (const text of [old, email, secret]) assert.ok(!raw.includes(text), '开启后请求泄露了原文');
+    assert.match(second.messages.find((m) => m.role === 'assistant').reasoning_content, /^对方留的地址是 \[EMAIL_/, '开启前的思考要脱敏后重发');
     const users = second.messages.filter((m) => m.role === 'user');
     for (const prefix of ['上轮联系地址', '本轮联系地址']) {
       const text = users.map((m) => JSON.stringify(m.content)).find((s) => s.includes(prefix));
