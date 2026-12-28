@@ -35,13 +35,9 @@ export function normalizeUsage(source = {}) {
   return { input, output, cacheRead, cacheWrite, inputTotal };
 }
 
-/** 已知总输入中缓存读取的占比；缺失缓存字段时不将未知显示为零命中。 */
-export function cacheHitRate(usage = {}) {
-  if (nonnegativeInt(usage?.missingCacheUsage) || nonnegativeInt(usage?.unknownCacheRecords)) return null;
-  const normalized = normalizeUsage(usage);
-  if (normalized.inputTotal == null || normalized.cacheRead == null || normalized.inputTotal <= 0) return null;
-  return Math.min(1, normalized.cacheRead / normalized.inputTotal);
-}
+/** 命中率只算缓存数字齐全的记录，缺几条看 unknownCacheRecords；一条都没有时是 null，不显示成零命中。 */
+const cacheHitRate = ({ knownCacheRead, knownInputTotal }) =>
+  knownInputTotal > 0 ? Math.min(1, knownCacheRead / knownInputTotal) : null;
 
 /** 累加一次 run 内所有 assistant 响应；模型多步调用不算重试。 */
 export class RunUsage {
@@ -281,7 +277,7 @@ export function summarize(records = []) {
     runs: 0, succeeded: 0, failed: 0,
     ...Object.fromEntries(USAGE_FIELDS.map((field) => [field, null])),
     totalMs: 0, attempts: 0, retries: 0, retried: 0,
-    unknownUsageRecords: 0, unknownCacheRecords: 0,
+    unknownUsageRecords: 0, unknownCacheRecords: 0, knownCacheRead: 0, knownInputTotal: 0,
     // 长任务埋点：只统计**有这些字段**的记录（旧记录不算 0，也不算未知）
     endedBy: {}, sdkRetryWaitMs: null, failKinds: {},
     ttftMsP50: null, ttftMsMax: null, timingRecords: 0,
@@ -300,6 +296,9 @@ export function summarize(records = []) {
     }
     if (nonnegativeInt(record.missingCacheUsage) || usage.inputTotal == null || usage.cacheRead == null) {
       out.unknownCacheRecords++;
+    } else {
+      out.knownCacheRead += usage.cacheRead;
+      out.knownInputTotal += usage.inputTotal;
     }
     const attempts = positiveInt(record.attempts);
     const retries = record.retries == null ? attempts - 1 : nonnegativeInt(record.retries);
@@ -326,7 +325,7 @@ export function summarize(records = []) {
     }
   }
   out.usageComplete = out.runs > 0 && out.unknownUsageRecords === 0;
-  out.cacheHitRate = out.unknownCacheRecords ? null : cacheHitRate(out);
+  out.cacheHitRate = cacheHitRate(out);
   out.avgMs = out.runs ? Math.round(out.totalMs / out.runs) : 0;
   durations.sort((a, b) => a - b);
   const percentile = (q) => durations.length
@@ -361,14 +360,14 @@ export function aggregateByDay(records = []) {
 function mergeStats(a, b) {
   const merged = {};
   for (const field of ['runs', 'succeeded', 'failed', 'totalMs', 'attempts', 'retries', 'retried',
-    'unknownUsageRecords', 'unknownCacheRecords']) {
+    'unknownUsageRecords', 'unknownCacheRecords', 'knownCacheRead', 'knownInputTotal']) {
     merged[field] = (count(a[field]) ?? 0) + (count(b[field]) ?? 0);
   }
   for (const field of USAGE_FIELDS) merged[field] = sumKnown(count(a[field]), count(b[field]));
   if (a.unknownUsageRecords == null) merged.unknownUsageRecords += count(a.runs) ?? 0;
   if (a.unknownCacheRecords == null) merged.unknownCacheRecords += count(a.runs) ?? 0;
   merged.usageComplete = merged.runs > 0 && merged.unknownUsageRecords === 0;
-  merged.cacheHitRate = merged.unknownCacheRecords ? null : cacheHitRate(merged);
+  merged.cacheHitRate = cacheHitRate(merged);
   merged.avgMs = merged.runs ? Math.round(merged.totalMs / merged.runs) : 0;
   merged.p50Ms = null;
   merged.p90Ms = null;

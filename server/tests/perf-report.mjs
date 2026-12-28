@@ -176,6 +176,22 @@ await test('summarize：聚合 endedBy / failKinds / TTFT / SDK 等待', () => {
   assert.equal(s.runs, 3);
 });
 
+await test('缓存命中率只算有数字的记录，缺几条单列；归档后合并仍然准', () => {
+  const at = Date.UTC(2026, 0, 1);
+  const used = (cacheRead, input) => ({ at, ok: true, usage: { input, cacheRead, cacheWrite: 0, output: 1 } });
+  const failed = { at, ok: false, kind: 'error' };
+  const mixed = summarize([used(900, 100), failed, used(100, 900)].map(makeRecord));
+  assert.equal(mixed.cacheHitRate, 0.5);
+  assert.equal(mixed.unknownCacheRecords, 1);
+  assert.equal(summarize([makeRecord(failed)]).cacheHitRate, null, '一条数字都没有时不显示成 0');
+
+  const stats = new RunStats({ maxEvents: 1 });
+  for (const entry of [used(900, 100), failed, used(100, 900)]) stats.record(entry);
+  assert.equal(stats.records.length, 1);
+  assert.equal(stats.day('2026-01-01').cacheHitRate, 0.5);
+  assert.equal(stats.day('2026-01-01').unknownCacheRecords, 1);
+});
+
 await test('旧记录兼容：没有新字段也能聚合（不报错、不当成 0）', () => {
   const legacy = [
     { at: 1, ms: 1000, ok: true, attempts: 1, retries: 0 },
@@ -232,7 +248,7 @@ await test('perf-report：fixture 上跑得通，聚合正确且不泄露正文'
   timing.beginWait(0);
   timing.markProgress(1500);
   const stats = new RunStats({ file: path.join(dir, 'run-stats.json') });
-  stats.record({ ok: true, kind: '', ms: 20_000, timing });
+  stats.record({ ok: true, kind: '', ms: 20_000, timing, usage: { input: 100, cacheRead: 900, cacheWrite: 0, output: 1 } });
   stats.record({ ok: false, kind: 'retrying', ms: 600_000, timing, failKinds: { transient: 2 } });
   stats.save();
 
@@ -261,6 +277,9 @@ await test('perf-report：fixture 上跑得通，聚合正确且不泄露正文'
   assert.equal(report.sessions.toolCalls, 1);
   assert.equal(report.sessions.skippedLines, 1, '坏行只计数，不炸');
   assert.ok(report.runs.failTimeShare > 0.9, `失败吃掉时长占比应很高，实际 ${report.runs.failTimeShare}`);
+  assert.equal(report.cache.hitRate, 0.9);
+  assert.equal(report.cache.unknownRecords, 1);
+  assert.deepEqual(report.cache.recentDays, [{ day: new Date(now).toISOString().slice(0, 10), hitRate: 0.9, inputTotal: 1000 }]);
 
   // 隐私：不出现正文、绝对路径、供应商信息
   assert.equal(stdout.includes('机密正文'), false);

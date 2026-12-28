@@ -28,7 +28,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { summarize } from '../src/run-stats.js';
+import { aggregateByDay, summarize } from '../src/run-stats.js';
 import { analyzeSession, summarizeContext } from '../src/context-report.js';
 
 const args = process.argv.slice(2);
@@ -182,6 +182,9 @@ function buildReport(dir) {
       hitRate: summary.cacheHitRate,
       inputTotal: summary.inputTotal,
       unknownRecords: summary.unknownCacheRecords,
+      // 总数会盖住最近的下跌，另列最近几天
+      recentDays: Object.entries(aggregateByDay(records)).sort(([a], [b]) => (a < b ? -1 : 1)).slice(-7)
+        .map(([day, s]) => ({ day, hitRate: s.cacheHitRate, inputTotal: s.inputTotal })),
     },
     sessions: {
       files: sessions.files,
@@ -206,6 +209,7 @@ if (flag('json')) {
 } else {
   const r = report;
   const line = (label, value) => console.log(`  ${label.padEnd(22)} ${value ?? '—'}`);
+  const pctOf = (v) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
   console.log('\nOrbis 性能报告（只读聚合，不含正文/路径/供应商）\n');
   console.log('运行');
   line('总运行 / 成功 / 失败', `${r.runs.total} / ${r.runs.succeeded} / ${r.runs.failed}`);
@@ -225,7 +229,8 @@ if (flag('json')) {
   line('SDK 重试等待合计', `${r.timing.sdkRetryWaitMs ?? '—'} ms`);
   line('带埋点的运行数', `${r.timing.recordsWithTiming}/${r.runs.total}`);
   console.log('\n缓存命中');
-  line('命中率', r.cache.hitRate == null ? '—' : `${(r.cache.hitRate * 100).toFixed(1)}%`);
+  line('命中率', pctOf(r.cache.hitRate) + (r.cache.unknownRecords ? `（另有 ${r.cache.unknownRecords} 条没有数字，未计入）` : ''));
+  line('最近几天', r.cache.recentDays.map((d) => `${d.day.slice(5)} ${pctOf(d.hitRate)}`).join(' · ') || null);
   console.log('\n会话（时间花在哪）');
   line('会话文件 / assistant 轮', `${r.sessions.files} / ${r.sessions.assistantRounds}`);
   line('等模型 p50 / p90', `${r.sessions.modelMs.p50 ?? '—'} ms / ${r.sessions.modelMs.p90 ?? '—'} ms`);
@@ -233,7 +238,6 @@ if (flag('json')) {
   line('跑工具 p50 / p90', `${r.sessions.toolMs.p50 ?? '—'} ms / ${r.sessions.toolMs.p90 ?? '—'} ms`);
   line('等模型占比', r.sessions.modelShare == null ? '—' : `${(r.sessions.modelShare * 100).toFixed(1)}%`);
   const c = r.context;
-  const pctOf = (v) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
   const num = (v) => (v == null ? '—' : Number(v).toLocaleString('en-US'));
   console.log(`\n上下文（每次调用的提示与当前构成${c.since ? `；调用类统计自 ${c.since} 起` : ''}）`);
   line('调用次数 / 缓存命中', `${num(c.calls.n)} / ${pctOf(c.calls.cacheShare)}`);

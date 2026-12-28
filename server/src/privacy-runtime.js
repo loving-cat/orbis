@@ -1,10 +1,11 @@
 /**
- * 模型调用边界。每次请求重新读取本机策略，代号只存在于本次请求的闭包内。
+ * 模型调用边界。每次请求重新读取本机策略。
  * 投影发给模型的副本，保留 Bot 共享的本地消息、工具参数和会话文件。
+ * 代号由本机密钥、会话和原值算出：同一会话里不变，模型才能复用缓存；不同会话对不上，也不能反推原值。
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { bindPrivateLogin } from './private-login.js';
-import { isPhoneField, maskPrivacyText, privacyFieldKind } from './privacy-text.js';
+import { findPrivacyText, isPhoneField, maskPrivacyText, privacyFieldKind } from './privacy-text.js';
 
 const contactCode = /\[(?:EMAIL|PHONE)_[0-9a-f]{8}_[1-9]\d*\]/g;
 const fieldCode = /^\[(?:EMAIL|PHONE|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY)_[0-9a-f]{8}_[1-9]\d*\]$/;
@@ -15,9 +16,25 @@ const sealed = (p) => p.textSignature || p.thoughtSignature ||
 const word = /^[a-z_]+$/i;
 const unsafeReply = /(?:https?:|www\.|mailto:|tel:|!\[|\]\s*\(|\]\[|[<>\x60]|DSML)/i;
 
-function requestView(context, personal, contacts, activeLogin) {
-  const suffix = randomBytes(4).toString('hex');
+/** 历史每次都原样重发，识别结果留给下一次请求。只留本次用到的，占用以当前历史为限。 */
+function rememberScans() {
+  let last = new Map();
+  let mode;
+  return (personal) => {
+    const before = mode === personal ? last : new Map();
+    const now = last = new Map();
+    mode = personal;
+    return (text) => {
+      let spans = now.get(text);
+      if (!spans) now.set(text, spans = before.get(text) ?? findPrivacyText(text, personal));
+      return spans;
+    };
+  };
+}
+
+function requestView(context, { personal, contacts, activeLogin, codeKey, find }) {
   const codes = new Map();
+  const taken = new Set();
   const restore = new Map();
   const sensitive = new Map();
   // 工具定义里本来就有的单词。和它们相同的「凭据」只遮写明的那一处，不做全文替换。
@@ -29,7 +46,10 @@ function requestView(context, personal, contacts, activeLogin) {
     const key = kind + '\0' + raw;
     let code = codes.get(key);
     if (!code) {
-      code = '[' + kind + '_' + suffix + '_' + (codes.size + 1) + ']';
+      const suffix = createHmac('sha256', codeKey).update(key).digest('hex').slice(0, 8);
+      // 不同的值碰巧算出同一段时，用末尾的序号区分。
+      for (let n = 1; !code || taken.has(code); n++) code = '[' + kind + '_' + suffix + '_' + n + ']';
+      taken.add(code);
       codes.set(key, code);
     }
     // 只给本轮用户消息中的联系方式做反向索引，历史、工具输出与凭据不回填。
@@ -62,7 +82,7 @@ function requestView(context, personal, contacts, activeLogin) {
     // 凭据已失效或进入摘要、同事、旁路时，随机引用本身也不必再交给模型。
     // 随机引用本身不能兑换凭据。签名块保留原字节，实际取用仍需会话绑定和有效授权。
     const clean = signed ? text : text.replace(/login_[a-f0-9]{32}/g, ref => ref === activeLogin ? ref : '[LOGIN_EXPIRED]');
-    const masked = maskPrivacyText(clean, { personal, replace });
+    const masked = maskPrivacyText(clean, { personal, replace, find });
     // 固定字段名里偶然含一个短口令不是它的另一次引用，完整命中仍须拦截。
     return protocol && !sensitive.has(masked) ? masked : repeats(masked);
   };
@@ -89,7 +109,7 @@ function requestView(context, personal, contacts, activeLogin) {
     const phone = personal && isPhoneField(key);
     if (phone && (typeof value === 'string' || typeof value === 'number')) {
       const label = 'Tel: ';
-      const clean = maskPrivacyText(label + value, { personal, replace }).slice(label.length);
+      const clean = maskPrivacyText(label + value, { personal, replace, find }).slice(label.length);
       if (clean !== String(value)) return repeats(clean);
     }
     if (typeof value === 'string') return mask(value, options);
@@ -271,6 +291,13 @@ function localReplyStream(stream, restore) {
 export function withRequestPrivacy(runtime, store, { directRoom, sessionManager, botId } = {}) {
   if (!runtime || typeof store?.desktopSettings !== 'function') return runtime;
   const wrapped = Object.create(runtime);
+  const scans = rememberScans();
+  const spareKey = randomBytes(32);
+  // 没有会话的请求只发一次，每次换一把密钥。没有本机密钥时，代号只在本次运行期间不变。
+  const codeKey = () => {
+    const id = sessionManager?.getSessionId?.();
+    return id ? hkdfSync('sha256', store.secretsKey ?? spareKey, id, 'orbis-privacy-code', 32) : randomBytes(32);
+  };
   for (const method of ['streamSimple', 'completeSimple', 'stream', 'complete']) {
     if (typeof runtime[method] !== 'function') continue;
     wrapped[method] = (model, context, options) => {
@@ -293,7 +320,8 @@ export function withRequestPrivacy(runtime, store, { directRoom, sessionManager,
               return '';
             } });
           }
-          view = requestView(context, policy.privacyPersonal !== false, contacts, activeLogin);
+          const personal = policy.privacyPersonal !== false;
+          view = requestView(context, { personal, contacts, activeLogin, codeKey: codeKey(), find: scans(personal) });
         }
       } catch {
         // 错误信息不能回显未成功脱敏的原文。

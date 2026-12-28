@@ -285,10 +285,8 @@ function phones(source, add) {
 
 const USERINFO = /\b[a-z][\w+.-]{1,15}:\/\/[^:@\s/?#]*:([^@\s/?#]+)@/gi;
 
-/** 保留上下文，只把敏感值传给 replace(kind, original)。personal 仅控制普通邮箱和手机号。 */
-export function maskPrivacyText(text, { personal = true, replace } = {}) {
-  const source = String(text ?? '');
-  if (!source) return source;
+/** 找出要遮的片段，按位置排好，互不重叠。personal 仅控制普通邮箱和手机号。 */
+export function findPrivacyText(source, personal = true) {
   const spans = [];
   const add = (kind, start, end) => spans.push({ kind, start, end });
   privateKeys(source, add);
@@ -316,10 +314,21 @@ export function maskPrivacyText(text, { personal = true, replace } = {}) {
 
   // 优先匹配完整块和完整赋值，避免私钥或密码内的邮箱等被重复替换。
   spans.sort((a, b) => a.start - b.start || Number(b.kind === 'PASSWORD') - Number(a.kind === 'PASSWORD') || b.end - a.end);
+  let covered = 0;
+  return spans.filter(({ start, end }) => {
+    if (start < covered) return false;
+    covered = end;
+    return true;
+  });
+}
+
+/** 保留上下文，只把敏感值传给 replace(kind, original)。调用方可以用 find 复用识别结果。 */
+export function maskPrivacyText(text, { personal = true, replace, find = findPrivacyText } = {}) {
+  const source = String(text ?? '');
+  if (!source) return source;
   const out = [];
   let cursor = 0;
-  for (const { kind, start, end } of spans) {
-    if (start < cursor) continue;
+  for (const { kind, start, end } of find(source, personal)) {
     out.push(source.slice(cursor, start), replace(kind, source.slice(start, end)));
     cursor = end;
   }

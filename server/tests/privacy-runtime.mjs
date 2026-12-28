@@ -27,10 +27,10 @@ async function test(name, fn) {
   try { await fn(); pass++; console.log('✓ ' + name); }
   catch (e) { fail++; console.log('✗ ' + name + ' ' + e.message); }
 }
-function setup(respond = () => output('ok'), contacts = true) {
+function setup(respond = () => output('ok'), contacts = true, session = 'test') {
   const seen = [];
   const settings = { privacyMasking: true, privacyPersonal: true };
-  const store = { desktopSettings: () => settings, listMessages: () => [{ authorType: 'user', text: addr + ' ' + phone }] };
+  const store = { secretsKey: Buffer.alloc(32, 7), desktopSettings: () => settings, listMessages: () => [{ authorType: 'user', text: addr + ' ' + phone }] };
   const runtime = {
     streamSimple(model, context, options) {
       seen.push({ context, model, options });
@@ -41,10 +41,10 @@ function setup(respond = () => output('ok'), contacts = true) {
       return respond(context);
     },
   };
-  const api = withRequestPrivacy(runtime, store, { directRoom: contacts ? 'dm' : null, sessionManager: {getSessionId: () => 'test'} });
+  const api = withRequestPrivacy(runtime, store, { directRoom: contacts ? 'dm' : null, sessionManager: {getSessionId: () => session} });
   const raw = api.streamSimple;
-  api.streamSimple = (m,c,o={sessionId:'test'}) => raw(m,c,o);
-  return { seen, settings, runtime, api };
+  api.streamSimple = (m,c,o={sessionId:session}) => raw(m,c,o);
+  return { seen, settings, runtime, api, store };
 }
 await test('默认关闭时直通，打开与关闭立即作用在同一个缓存会话', async () => {
   const { seen, settings, api } = setup();
@@ -128,16 +128,17 @@ await test('只在同一请求普通回答里还原当前联系方式，分片�
   assert.match(text,token);
   assert.match(seen[0].context.messages[1].content,email);
 });
-await test('独立请求不能恢复对方的占位符，工具入参和签名回复保持原样', async () => {
+await test('不同会话的代号必须不同，不能恢复对方的占位符，工具入参和签名回复保持原样', async () => {
   let previous;
-  const {api,seen}=setup(c=>{
+  const respond=c=>{
     const mark=c.messages[0].content;
     if(!previous){ previous=mark;return output(mark); }
     return output(previous+' '+mark);
-  });
-  const first=api.streamSimple({},ctx(addr));
-  const second=api.streamSimple({},ctx(addr));
-  assert.notEqual(seen[0].context.messages[0].content,seen[1].context.messages[0].content);
+  };
+  const one=setup(respond), two=setup(respond,true,'other');
+  const first=one.api.streamSimple({},ctx(addr));
+  const second=two.api.streamSimple({},ctx(addr));
+  assert.notEqual(one.seen[0].context.messages[0].content,two.seen[0].context.messages[0].content);
   assert.equal((await second.result()).content[0].text,previous+' '+addr);
   assert.equal((await first.result()).content[0].text,addr);
   for(const stop of ['toolUse','signed','link']) {
@@ -154,6 +155,46 @@ await test('独立请求不能恢复对方的占位符，工具入参和签名�
     const result=await sample.api.streamSimple({},ctx(addr)).result();
     assert.ok(!JSON.stringify(result).includes(addr));
   }
+});
+await test('同一会话再发一次，开头和上一次逐字相同，重启后也不变', async () => {
+  const history=[
+    ...ctx('邮箱 '+addr+'，密码：'+secret).messages,
+    {role:'assistant',model:'m',content:[{type:'thinking',thinking:'发给 '+addr,thinkingSignature:'sealed'},
+      {type:'toolCall',id:'a',name:'send',arguments:{to:addr,pwd:secret}}]},
+    {role:'toolResult',toolCallId:'a',toolName:'send',content:[{type:'text',text:JSON.stringify({mobile:phone,log:'memo '+secret})}]},
+  ];
+  const before={systemPrompt:'管理员 '+old,messages:history,
+    tools:[{name:'send',description:'默认发给 '+old,parameters:{type:'object',properties:{to:{type:'string'}}}}]};
+  const after={...before,messages:[...history,{role:'assistant',content:[{type:'text',text:'已发给 '+addr}]},
+    ...ctx('再发给 new@example.invalid 和 '+addr+'，密码：another-'+secret).messages]};
+  const live=setup(), restarted=setup();
+  await live.api.streamSimple({},before).result();
+  await live.api.streamSimple({},after).result();
+  const [first,second]=live.seen.map((s)=>s.context);
+  assert.deepEqual({...second,messages:second.messages.slice(0,history.length)},first);
+  for(const raw of [addr,old,phone,secret,'new@']) assert.ok(!JSON.stringify(second).includes(raw));
+  await restarted.api.streamSimple({},after).result();
+  assert.deepEqual(restarted.seen[0].context,second);
+});
+await test('没有会话的请求每次换代号；读不到本机密钥时，代号在运行期间不变', async () => {
+  const {api,runtime,store,seen}=setup();
+  const mark=async(target)=>{ await target.completeSimple({},ctx(addr)); return seen.at(-1).context.messages[0].content; };
+  const once=withRequestPrivacy(runtime,store);
+  assert.notEqual(await mark(once),await mark(once));
+  const normal=await mark(api);
+  store.secretsKey=null;
+  assert.notEqual(await mark(api),normal);
+  assert.equal(await mark(api),await mark(api));
+});
+await test('两个值碰巧算出同一段代号时靠序号分清，各自还原', async () => {
+  // 按 setup 的密钥和会话挑出来的一对
+  const pair=['n34028@example.invalid','n47314@example.invalid'];
+  const {api,store,seen}=setup((c)=>output(c.messages[0].content));
+  store.listMessages=()=>[{authorType:'user',text:pair.join(' ')}];
+  const reply=await api.streamSimple({},ctx(pair.join(' '))).result();
+  const [a,b]=seen[0].context.messages[0].content.split(' ');
+  assert.deepEqual([a.slice(0,-3),a.slice(-3),b.slice(-3)],[b.slice(0,-3),'_1]','_2]']);
+  assert.equal(reply.content[0].text,pair.join(' '));
 });
 await test('记忆与复盘不还原；关闭联系方式后保留邮箱，仍保护密码', async () => {
   const {api,settings,seen}=setup(c=>output(c.messages[0].content),false);
