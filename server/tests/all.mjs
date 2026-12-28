@@ -5,6 +5,7 @@
  * 集成测试（smoke/org/steer/attach）需要先起服务端，单独跑：见 README。
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -395,6 +396,10 @@ const LANES = Math.max(2, Math.floor(os.availableParallelism() / 2));
 /** 一个文件最多跑这么久，卡住的按红算，别的照样跑完。 */
 const LIMIT_MS = 5 * 60_000;
 
+/** 这一轮用自己的临时目录，跑完整个删掉，用例没删的也不会留下。 */
+const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-tests-'));
+process.env.TEMP = process.env.TMP = process.env.TMPDIR = TEMP;
+
 const run = (name) => new Promise((resolve) => {
   const child = spawn(process.execPath, [path.join(process.cwd(), 'tests', `${name}.mjs`)], { timeout: LIMIT_MS, killSignal: 'SIGKILL' });
   const out = { stdout: '', stderr: '' };
@@ -433,5 +438,10 @@ await Promise.all(Array.from({ length: LANES }, async () => {
     report(name, result, Math.round((performance.now() - started) / 1000));
   }
 }));
+try {
+  fs.rmSync(TEMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+} catch (err) {
+  console.log(`临时目录没删干净：${TEMP}（${err.code}）`);
+}
 console.log(`\n${TESTS.length - failed.length}/${TESTS.length} 个测试文件通过${failed.length ? `，没过的：${failed.join('、')}` : ''}`);
 process.exitCode = failed.length ? 1 : 0;
