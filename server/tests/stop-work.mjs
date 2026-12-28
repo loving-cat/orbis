@@ -155,8 +155,11 @@ await test('★ 刚说「停」马上说「继续」：旧的那步还在退出�
 
 await test('★ 只停正在跑的那件，同房间另一件照常做完', async () => {
   const { roomId, id } = await busyTask('两件活');
+  const gate = lab.hold('任务目标：另一件');   // 等说完「已停下」再让它做完，不然那句话里就没有它了
   const second = await lab.createTask(roomId, '另一件');
   await send('http', roomId, '停');
+  await lab.until(() => notices(roomId).length, '说已停下');
+  gate.release();
   await quiet(roomId);
   assert.equal(load(id).state, 'paused_user');
   assert.equal(load(second).state, 'completed', '没点它的名，不能跟着停，更不能记成受阻');
