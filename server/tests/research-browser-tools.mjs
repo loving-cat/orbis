@@ -8,7 +8,7 @@ import { createBus } from '../src/bus.js';
 import { createStore } from '../src/store.js';
 import { createPolicyExtension } from '../src/policy-hook.js';
 import { OPAQUE_SCRIPT_TOOLS } from '../src/capabilities.js';
-import { __registerHeadlessSessionForTest, closeHeadless } from '../src/headless-browser.js';
+import { __registerHeadlessSessionForTest, closeHeadless, listHeadless } from '../src/headless-browser.js';
 import { buildResearchBrowserTools } from '../src/research-browser-tools.js';
 
 const external = 'https://192.0.2.33/';
@@ -62,6 +62,16 @@ test('直接打开只允许公网 HTTP(S)，非法目标在接触浏览器前拒
     assert.ok(!JSON.stringify(out).includes(url));
   }
   assert.equal(f.calls.length,0);
+});
+
+test('浏览器没开着时，执行脚本和截图说清要先打开，不去起一个空白的', async () => {
+  const [tool] = buildResearchBrowserTools({botId:'nobody'});
+  for (const action of ['eval','shot']) {
+    const out = await tool.execute('call', {action, js:'1'});
+    assert.equal(out.isError, true);
+    assert.match(out.content[0].text, /先用 open/);
+  }
+  assert.ok(!listHeadless().some(s => s.key === 'nobody'));
 });
 
 test('脚本限制只管调研工具的 eval，普通导航、截图、关闭不被误杀', () => {

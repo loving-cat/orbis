@@ -38,7 +38,7 @@ if (!win.isSupported()) {
   process.exit(0);
 }
 const probeMod = await import(src('desktop-input-win.js'));
-const env = probeMod.probeEnvironment();
+const env = await probeMod.probeEnvironment();
 if (!env.ok || env.session !== true) {
   console.log(`- 跳过：没有可操作的交互桌面（${env.ok ? 'session=false' : env.code}）`);
   console.log('0/0 通过（已跳过）');
@@ -101,45 +101,43 @@ try {
     assert.equal(defaultIslandName({ roomId: 'a/b:c d' }), 'island-dept-a_b_c_d');
   });
 
+  // 字符映射表是每个 Windows 都有的老式程序。Windows 11 的记事本会开到用户自己的桌面上，不能用来测。
+  let pid = 0;
+  let title = '';
   await test('启动一个真实应用 → 岛上有窗口', async () => {
-    const r = await call('desktop_island_launch', { app: 'notepad.exe' });
+    const r = await call('desktop_island_launch', { app: 'charmap.exe' });
     assert.notEqual(r.isError, true, textOf(r));
+    pid = r.details.pid;
     assert.match(textOf(r), /已在岛上启动/);
     assert.ok(r.details.pid > 0);
     assert.equal(r.details.island, island, '默认岛名要一致');
     const obs = await call('desktop_island_observe', {});
     assert.notEqual(obs.isError, true, textOf(obs));
-    assert.match(textOf(obs), /Notepad|记事本/i);
+    title = /#32770 · (.+?) —/.exec(textOf(obs))?.[1] ?? '';
+    assert.ok(title, textOf(obs));
   });
 
   await test('给 window 就列控件（而不是只列窗口）', async () => {
-    const r = await call('desktop_island_observe', { window: 'Notepad' });
-    if (r.isError) {
-      // 现代记事本的控件类名不一定是 Win32 的；这时工具应如实说"控件 0 个"
-      assert.match(textOf(r), /没找到窗口|控件/);
-      return;
-    }
-    assert.match(textOf(r), /控件 \d+ 个/);
+    const r = await call('desktop_island_observe', { window: title });
+    assert.notEqual(r.isError, true, textOf(r));
+    assert.match(textOf(r), /控件 [1-9]\d* 个/);
   });
 
   await test('★ 点一下之后建议再截一张（消息发出去 ≠ 界面变了）', async () => {
-    const r = await call('desktop_island_input', { action: 'click', window: 'Notepad', x: 40, y: 40 });
-    if (r.isError) {
-      assert.match(textOf(r), /没找到目标窗口|没点/);
-      return;
-    }
+    const r = await call('desktop_island_input', { action: 'click', window: title, x: 40, y: 40 });
+    assert.notEqual(r.isError, true, textOf(r));
     assert.match(textOf(r), /点了一下/);
     assert.match(textOf(r), /确认/, '要提醒"发了不等于成了"');
   });
 
-  await test('★ 收尾：桌面关掉，起过的进程也杀掉（不留孤儿）', async () => {
+  await test('★ 收尾：桌面关掉，起过的程序也跟着退（不留孤儿）', async () => {
     const before = await call('desktop_island_observe', {});
     assert.notEqual(before.isError, true);
     const r = await call('desktop_island_input', { action: 'close' });
     assert.notEqual(r.isError, true, textOf(r));
     assert.equal(win.islandExists({ name: island }).exists, false, '桌面应该没了');
-    assert.ok(r.details.killed >= 1, '至少该杀掉刚才那个记事本');
     await sleep(300);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, '刚才那个程序应该已经退了');
     // 再观察应该是"岛上什么都没有"
     const after = await call('desktop_island_observe', {});
     assert.equal(after.isError, true);

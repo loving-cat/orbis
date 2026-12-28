@@ -41,7 +41,7 @@ import {
   sanitizeSessionKey,
   inspectAndCleanBrowserLocks,
 } from './island-login.js';
-import { isSupported as islandSupported, launchOnIsland, closeIsland } from './desktop-island-win.js';
+import { isSupported as islandSupported, launchOnIsland, closeIsland, touchIsland } from './desktop-island-win.js';
 
 /** 认得出"这个可执行体能当浏览器用"。 */
 const BROWSER_APPS = Object.freeze({
@@ -309,10 +309,10 @@ function uniqueProfileDir(dataDir, browser, id) {
  *   1. 要共享登录态且能算出快照 → 用快照目录；
  *   2. 快照目录被**活着**的浏览器占着（inspectAndCleanBrowserLocks = in_use），
  *      或者 forceFresh → 换成唯一子目录（ephemeralProfile = true）；
- *   3. 拿不到快照 → os.tmpdir() 下的临时目录（ephemeralProfile = true）。
+ *   3. 拿不到快照 → 一份空目录，也放在 island-login 下（ephemeralProfile = true）。
  *
  * ★ ephemeralProfile 决定关闭时删不删目录：临时目录要删干净，
- *   登录态快照要留着复用（由保留期策略负责）。
+ *   登录态快照要留着复用。没来得及删的，和快照一起按保留期清。
  */
 export function prepareProfileDir({
   id,
@@ -323,7 +323,6 @@ export function prepareProfileDir({
   forceFresh = false,
   mode = 'headless',
 } = {}) {
-  const safeId = sanitizeSessionKey(id) || 's';
   let profileDir = null;
   let login = null;
   let ephemeralProfile = true;
@@ -354,11 +353,7 @@ export function prepareProfileDir({
     }
   }
   if (!profileDir) {
-    const prefix = mode === 'island' ? 'pi-island-browser' : 'pi-headless';
-    profileDir = path.join(
-      os.tmpdir(),
-      `${prefix}-${safeId}-${Date.now().toString(36)}`,
-    );
+    profileDir = uniqueProfileDir(dataDir ?? os.tmpdir(), mode === 'island' ? 'pi-island-browser' : 'pi-headless', id);
     fs.mkdirSync(profileDir, { recursive: true });
     ephemeralProfile = true;
   }
@@ -396,6 +391,19 @@ export function __registerHeadlessSessionForTest(session) {
   return String(session.key);
 }
 
+/** 已经开着的接着用。shareLogin 只有明确给了、又和现在的不一样，才关掉重开；没给就沿用。 */
+async function reuseSession(id, shareLogin) {
+  const existing = sessions.get(id);
+  if (!existing || existing.closed) return null;
+  if (typeof shareLogin === 'boolean' && Boolean(existing.shareLogin) !== shareLogin) {
+    await closeHeadless({ key: id });
+    return null;
+  }
+  existing.lastUsed = Date.now();
+  touchIsland(existing.island);
+  return { ok: true, session: existing, reused: true };
+}
+
 async function fetchJson(url, { timeout = 1000 } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
@@ -430,21 +438,8 @@ export async function openHeadless({
 } = {}) {
   const id = String(key ?? '').trim();
   if (!id) return { ok: false, code: 'no_key', text: '需要一个会话键（按 bot 分）' };
-  const existing = sessions.get(id);
-  if (existing && !existing.closed) {
-    // ★ 同一个 key 但 shareLogin 变了（干净登录核验 → 带登录态）：
-    //   必须重建 —— 否则拿到的还是上一种模式的 profile。
-    // ★ 只有**显式**给了布尔值且与当前会话不一致才重建；undefined = 沿用。
-    // 以前默认 true：先开 shareLogin:false 的干净会话，再调 openHeadless({key})
-    // 会被误判成「要带登录态」而把好会话杀掉重建。
-    if (typeof shareLogin === 'boolean' &&
-        Boolean(existing.shareLogin) !== shareLogin) {
-      await closeHeadless({ key: id });
-    } else {
-      existing.lastUsed = Date.now();
-      return { ok: true, session: existing, reused: true };
-    }
-  }
+  const open = await reuseSession(id, shareLogin);
+  if (open) return open;
 
   const found = locateBrowser({ app, platform });
   if (!found.ok) return { ok: false, code: 'no_browser', text: found.error };
@@ -604,19 +599,8 @@ export async function openBrowser({ key, mode = 'island', app = 'chrome.exe', sh
 async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
   const id = String(key ?? '').trim();
   if (!id) return { ok: false, code: 'no_key', text: '需要一个会话键（按 bot 分）' };
-  const existing = sessions.get(id);
-  if (existing && !existing.closed) {
-    // ★ 只有**显式**给了布尔值且与当前会话不一致才重建；undefined = 沿用。
-    // 以前默认 true：先开 shareLogin:false 的干净会话，再调 openHeadless({key})
-    // 会被误判成「要带登录态」而把好会话杀掉重建。
-    if (typeof shareLogin === 'boolean' &&
-        Boolean(existing.shareLogin) !== shareLogin) {
-      await closeHeadless({ key: id });
-    } else {
-      existing.lastUsed = Date.now();
-      return { ok: true, session: existing, reused: true };
-    }
-  }
+  const open = await reuseSession(id, shareLogin);
+  if (open) return open;
 
   const found = locateBrowser({ app, platform });
   if (!found.ok) return { ok: false, code: 'no_browser', text: found.error };
@@ -676,7 +660,7 @@ async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
   if (!version) {
     session.closed = true;
     sessions.delete(id);
-    await closeIsland({ name: islandName, pids: launched.pid ? [launched.pid] : [] }).catch(() => {});
+    await closeIsland({ name: islandName }).catch(() => {});
     if (prepared.ephemeralProfile) {
       try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
     }
@@ -691,7 +675,7 @@ async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
   if (!target?.webSocketDebuggerUrl) {
     session.closed = true;
     sessions.delete(id);
-    await closeIsland({ name: islandName, pids: launched.pid ? [launched.pid] : [] }).catch(() => {});
+    await closeIsland({ name: islandName }).catch(() => {});
     if (prepared.ephemeralProfile) {
       try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
     }
@@ -715,8 +699,8 @@ export async function closeHeadless({ key } = {}) {
   try { session.page?.close(); } catch { /* 已经断了 */ }
   const platform = session.platform ?? process.platform;
   if (session.mode === 'island') {
-    // 岛上的浏览器：连桌面一起收（进程 + 岛）
-    await closeIsland({ name: session.island, pids: session.pid ? [session.pid] : [] }).catch(() => {});
+    // 岛上的浏览器随岛一起结束
+    await closeIsland({ name: session.island }).catch(() => {});
     await new Promise((r) => setTimeout(r, 200));
   } else if (session.proc?.pid) {
     // ★ Windows：taskkill /T /F 杀整棵树（渲染进程是孤儿时 profile 删不掉）。
@@ -750,8 +734,7 @@ export async function closeHeadless({ key } = {}) {
   if (profileDir) {
     if (session.ephemeralProfile || session.login == null) {
       // ★ 删不掉 ≠ 删掉了：进程刚退、内核还占着句柄时 rmSync 会失败（Windows 上
-      //   渲染进程是孤儿时更常见）。以前这里把异常一吞就走人，临时 profile 就留在
-      //   os.tmpdir() 里越堆越多，CI 上还表现为「关掉了但目录还在」的偶发红。
+      //   渲染进程是孤儿时更常见），所以要重试，还不行就如实报。
       const cleared = await removeDirWithRetry(profileDir, platform === 'win32' ? { attempts: 60 } : {});
       if (!cleared) return { ok: false, text: '调研会话已关闭，但临时目录仍被占用' };
     } else {
@@ -761,11 +744,9 @@ export async function closeHeadless({ key } = {}) {
   return { ok: true };
 }
 
-/** 收掉所有会话（进程退出/测试清理用）。 */
+/** 收掉所有会话（服务端退出时用）。 */
 export async function closeAllHeadless() {
-  for (const key of [...sessions.keys()]) {
-    await closeHeadless({ key });
-  }
+  await Promise.all([...sessions.keys()].map((key) => closeHeadless({ key })));
 }
 
 /** 空闲回收（`server-main` 的 housekeeping 调）。 */

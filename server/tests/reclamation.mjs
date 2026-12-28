@@ -222,6 +222,16 @@ await test('删一个不存在的 bot 是安全的（不抛）', async () => {
   assert.doesNotThrow(() => store.deleteBot('b_does_not_exist'));
 });
 
+// ---------------------------------------------------------------- 有没有接上
+await test('★ 回收函数不能只有定义没人调', () => {
+  const dir = path.join(import.meta.dirname, '..', 'src');
+  const all = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js'))
+    .map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  const names = [...all.matchAll(/^export (?:async )?function ((?:sweep|closeAll)\w*)/gm)].map((m) => m[1]);
+  assert.ok(names.includes('sweepIdleIslands'), '没找到回收函数，检查上面的写法');
+  assert.deepEqual(names.filter((name) => all.match(new RegExp(`\\b${name}\\(`, 'g')).length < 2), []);
+});
+
 clearTimeout(store.saveTimer);
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {

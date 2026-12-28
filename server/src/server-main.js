@@ -32,6 +32,7 @@ import {
 } from './storage-housekeeping.js';
 import { sweepIdleIslands, isSupported as islandSupported } from './desktop-island-win.js';
 import { pruneLoginSnapshots } from './island-login.js';
+import { sweepHeadless, closeAllHeadless } from './headless-browser.js';
 import { applyReconcile } from './grant-reconcile.js';
 import { applyRestamp } from './grant-generation.js';
 import { createTaskCommands } from './tasks/task-commands.js';
@@ -312,6 +313,10 @@ async function main() {
     } catch (err) {
       log('清理登录态快照失败：' + (err?.message || err));
     }
+    // 后台浏览器：Bot 没关的，空闲一会儿就替它关。
+    sweepHeadless()
+      .then(({ closed }) => { if (closed.length) log(`回收空闲的后台浏览器 ${closed.length} 个`); })
+      .catch((err) => log('回收后台浏览器失败：' + (err?.message || err)));
     // 独立桌面（规格 §5.6 T1）：没有操作就自己收摊。
     //
     // 岛上的应用是**用户身份下的真实进程**，空转一晚上等于在用户机器上
@@ -421,7 +426,7 @@ async function main() {
     //   以前是同步"发个 taskkill 就走"：服务端自己退了，taskkill 还没枚举完，
     //   孙进程（dev server / watch）就留在机器上。真收尾是异步的，这里必须等。
     await Promise.race([
-      shells.stopAll(),
+      Promise.allSettled([shells.stopAll(), closeAllHeadless()]),
       new Promise((resolve) => setTimeout(resolve, 3000)),
     ]);
     // 附件解析 worker 也要收干净：活着的 worker 会拖住进程退出

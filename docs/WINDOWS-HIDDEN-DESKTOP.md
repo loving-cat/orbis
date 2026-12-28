@@ -89,6 +89,8 @@ dark_ratio = 0.025   （正常，6 次：用户桌面跨桌面取帧 ×3、岛�
   永不在岛上尝试系统输入 —— 反正也被拒，而且那条路径会误导上层以为能用。
 - 空闲 10 分钟的岛由 `server-main` 的 housekeeping 自动收
   （岛上的应用是用户身份下的真实进程，空转一晚上等于在用户机器上挂一堆窗口）。
+- 岛上的程序都放在 island server 的作业对象里（`KILL_ON_JOB_CLOSE`）：它一退出，
+  系统就把它们一起结束。收岛、服务端正常退出、服务端被强杀都走这一条，不用另记 pid。
 
 ### 三个工具
 
@@ -96,7 +98,7 @@ dark_ratio = 0.025   （正常，6 次：用户桌面跨桌面取帧 ×3、岛�
 |---|---|---|
 | `desktop_island_launch` | `cmd.exec` | 在岛上起应用。只允许 `ISLAND_APPS` 里的可执行体；参数不许含 shell 元字符（不接命令串） |
 | `desktop_island_observe` | `desktop.observe` | 列窗口 / 列控件 / 截图（黑帧一律报失败） |
-| `desktop_island_input` | `desktop.input` | 点（可点控件中心）/ 打字（回读确认）/ `setText` / `close`（连 pid 一起杀） |
+| `desktop_island_input` | `desktop.input` | 点（可点控件中心）/ 打字（回读确认）/ `setText` / `close`（岛和上面的程序一起关） |
 
 **都不需要 `desktop_lease`** —— 租约存在的理由是"一张桌面只有一个光标，两个人抢"；
 岛上没有第二个人，OS 也拒绝我们发系统输入。同岛串行由 island server 的管道保证。

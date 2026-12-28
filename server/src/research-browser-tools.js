@@ -147,6 +147,9 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
         }
 
         if (!['open', 'eval', 'shot'].includes(action)) return fail('未知调研操作。');
+        if (action !== 'open' && !listHeadless().some((s) => s.key === sessionKey)) {
+          return fail('后台浏览器没开着，久不操作会自动关掉。先用 open 打开要看的地址。');
+        }
         const target = action === 'open' ? await publicPage(url) : null;
         if (action === 'open' && !target) return fail('调研只允许访问可验证的公网 HTTP/HTTPS 地址。');
 

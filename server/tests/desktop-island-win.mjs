@@ -17,8 +17,11 @@
  * 既会真的挪动用户的鼠标，也会被"用户正好在动"污染成噪声。
  *
  * 平台不对就跳过（macOS/Linux 没有等价 API），跳过时打一行说明，不假装通过。
+ * 回收那两项不看画面、不发消息，没有能操作的桌面也照跑。
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +37,15 @@ async function test(name, fn) {
   }
 }
 
+function finish() {
+  const failed = results.filter((r) => !r.ok);
+  for (const r of results) {
+    console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
+  }
+  console.log(`${results.length - failed.length}/${results.length} 通过`);
+  process.exit(failed.length ? 1 : 0);
+}
+
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const m = await import(src('desktop-island-win.js'));
 const { planIslandLaunch, planIslandMessages } = await import(src('desktop-island.js'));
@@ -44,22 +56,8 @@ if (!m.isSupported()) {
   process.exit(0);
 }
 
-// CI/服务账户没有交互会话：桌面能建，但窗口画不出来、消息也没人处理。
-// 那种环境下跑这个测试只会给出噪声，所以**明确跳过**并说清原因，不假装通过。
-const probeMod = await import(src('desktop-input-win.js'));
-const env = probeMod.probeEnvironment();
-if (!env.ok || env.session !== true) {
-  console.log(`- 跳过：没有可操作的交互桌面（${env.ok ? 'session=false' : env.code}）—— 这一步只能在有人登录的桌面上跑`);
-  console.log('0/0 通过（已跳过）');
-  process.exit(0);
-}
-
-const FIXTURES = path.join(import.meta.dirname, 'fixtures', 'island');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-island-'));
 const island = `orbis_test_${Math.random().toString(36).slice(2, 8)}`;
-const marker = path.join(tmp, 'clicked.txt');
-const shot = path.join(tmp, 'island.png');
-const state = { pids: [], hwnd: 0 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 轮询直到条件成立（别用固定 sleep：首帧多久全看机器心情）。 */
@@ -72,6 +70,77 @@ async function until(fn, { timeout = 15_000, every = 250 } = {}) {
   }
   return null;
 }
+
+function alive(pid) {
+  try {
+    return process.kill(pid, 0);
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+/** 一个会再起子进程的程序，把两个进程号写进文件。 */
+function familyCommand(file) {
+  return 'powershell -NoProfile -Command "'
+    + "$i = New-Object Diagnostics.ProcessStartInfo 'ping', '-n 90 127.0.0.1'; $i.UseShellExecute = $false; $i.CreateNoWindow = $true;"
+    + ` $c = [Diagnostics.Process]::Start($i); Set-Content -LiteralPath '${file}' ($PID, $c.Id -join ','); Start-Sleep 90"`;
+}
+
+async function readFamily(file) {
+  const text = await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').trim(), { timeout: 30_000 });
+  const pids = String(text).split(',').map(Number);
+  assert.equal(pids.length, 2, '程序和它的子进程都该起来');
+  assert.ok(pids.every(alive));
+  return pids;
+}
+
+async function assertGone(pids) {
+  assert.ok(await until(() => !pids.some(alive), { timeout: 5000, every: 50 }), `还在跑：${pids.filter(alive)}`);
+}
+
+// ---------------------------------------------------------------- 回收
+await test('★ 空闲回收之后岛没了，岛上的程序和它起的子进程也退了', async () => {
+  const file = path.join(tmp, 'family.txt');
+  const name = `${island}_idle`;
+  assert.equal((await m.launchOnIsland({ name, commandLine: familyCommand(file) })).ok, true);
+  const pids = await readFamily(file);
+  assert.deepEqual((await m.sweepIdleIslands({ idleMs: 60_000 })).closed, [], '刚用过的不收');
+  assert.deepEqual((await m.sweepIdleIslands({ idleMs: 0 })).closed.map((c) => c.name), [name]);
+  assert.equal(m.islandExists({ name }).exists, false);
+  await assertGone(pids);
+});
+
+await test('★ 服务端进程被直接结束，岛上的程序也跟着退', async () => {
+  const file = path.join(tmp, 'family-of-killed.txt');
+  const code = `const m = await import(process.argv[1]);
+    await m.launchOnIsland({ name: process.argv[2], commandLine: process.argv[3] });
+    setInterval(() => {}, 1000);`;
+  const host = spawn(process.execPath, ['--input-type=module', '-e', code,
+    src('desktop-island-win.js').href, `${island}_killed`, familyCommand(file)], { stdio: 'ignore', windowsHide: true });
+  try {
+    const pids = await readFamily(file);
+    host.kill();
+    await once(host, 'exit');
+    await assertGone(pids);
+  } finally {
+    host.kill();
+  }
+});
+
+// CI/服务账户没有交互会话：桌面能建，但窗口画不出来、消息也没人处理。
+// 那种环境下跑这个测试只会给出噪声，所以**明确跳过**并说清原因，不假装通过。
+const probeMod = await import(src('desktop-input-win.js'));
+const env = await probeMod.probeEnvironment();
+if (!env.ok || env.session !== true) {
+  console.log(`- 跳过：没有可操作的交互桌面（${env.ok ? 'session=false' : env.code}）—— 这一步只能在有人登录的桌面上跑`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  finish();
+}
+
+const FIXTURES = path.join(import.meta.dirname, 'fixtures', 'island');
+const marker = path.join(tmp, 'clicked.txt');
+const shot = path.join(tmp, 'island.png');
+const state = { pids: [], hwnd: 0 };
 
 async function findControl(re) {
   const kids = await m.listIslandChildren({ name: island, hwnd: state.hwnd });
@@ -192,20 +261,13 @@ try {
   });
 
   await test('收摊之后岛就没了（不留孤儿进程/句柄）', async () => {
-    await m.closeIsland({ name: island, pids: state.pids });
+    await m.closeIsland({ name: island });
     assert.equal(m.islandExists({ name: island }).exists, false);
+    await assertGone(state.pids);
   });
 } finally {
-  for (const pid of state.pids) {
-    await m.killProcess({ name: island, pid }).catch(() => {});
-  }
   await m.closeIsland({ name: island }).catch(() => {});
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-const failed = results.filter((r) => !r.ok);
-for (const r of results) {
-  console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);
-}
-console.log(`${results.length - failed.length}/${results.length} 通过`);
-process.exit(failed.length ? 1 : 0);
+finish();

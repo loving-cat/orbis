@@ -85,6 +85,10 @@ public class Island {
   [StructLayout(LayoutKind.Sequential)] public struct PI { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct LIMIT {   // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    public long t1, t2; public uint flags; public UIntPtr w1, w2; public uint n; public UIntPtr a; public uint p1, p2;
+    public ulong i1, i2, i3, i4, i5, i6; public UIntPtr m1, m2, m3, m4;
+  }
   public delegate bool EP(IntPtr h, IntPtr l);
 
   [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "CreateDesktopW")]
@@ -111,8 +115,11 @@ public class Island {
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
   static extern bool CreateProcess(string app, string cmd, IntPtr pa, IntPtr ta, bool inh,
     uint flags, IntPtr env, string cwd, ref SI si, out PI pi);
-  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool TerminateProcess(IntPtr h, uint code);
+  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
+  [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr h);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr sec, IntPtr name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref LIMIT limit, int size);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
   [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
 
   public static string C(IntPtr h) { var sb = new StringBuilder(200); GetClassName(h, sb, 200); return sb.ToString(); }
@@ -122,19 +129,22 @@ public class Island {
     SendMessageGet(h, 0x000D, (IntPtr)16000, sb);   // WM_GETTEXT
     return sb.ToString();
   }
+  // 岛上的程序都放进这个作业。只有本进程握着它，本进程一退出（被强杀也算），系统就把它们一起结束。
+  static readonly IntPtr Job = OpenJob();
+  static IntPtr OpenJob() {
+    var limit = new LIMIT(); limit.flags = 0x2800;   // KILL_ON_JOB_CLOSE | BREAKAWAY_OK
+    IntPtr job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
+    return SetInformationJobObject(job, 9, ref limit, Marshal.SizeOf(limit)) ? job : IntPtr.Zero;
+  }
   public static int StartOn(string desk, string cmdline, out int pid) {
     var si = new SI(); si.cb = Marshal.SizeOf(si); si.lpDesktop = desk; si.dwFlags = 1; si.wShowWindow = 1;
-    PI pi; bool ok = CreateProcess(null, cmdline, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi);
-    pid = ok ? pi.dwProcessId : 0;
-    if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    return ok ? 0 : Marshal.GetLastWin32Error();
-  }
-  public static bool Kill(int pid) {
-    IntPtr h = OpenProcess(0x0001, false, pid);   // PROCESS_TERMINATE
-    if (h == IntPtr.Zero) return false;
-    bool ok = TerminateProcess(h, 0);
-    CloseHandle(h);
-    return ok;
+    PI pi; pid = 0; int err = 0;
+    // 先挂起（4 = CREATE_SUSPENDED），进了作业再放行，它起的子进程才都在里面
+    if (!CreateProcess(null, cmdline, IntPtr.Zero, IntPtr.Zero, false, 4, IntPtr.Zero, null, ref si, out pi)) return Marshal.GetLastWin32Error();
+    if (AssignProcessToJobObject(Job, pi.hProcess)) { pid = pi.dwProcessId; ResumeThread(pi.hThread); }
+    else { err = Marshal.GetLastWin32Error(); TerminateProcess(pi.hProcess, 1); }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return err;
   }
 }
 '@
@@ -188,9 +198,6 @@ while ($true) {
       $err = [Island]::StartOn($req.name, $r.commandLine, [ref]$pid2)
       if ($err -ne 0) { Reply @{ ok = $false; code = 'launch_failed'; text = '启动失败 err=' + $err } }
       else { Reply @{ ok = $true; pid = $pid2 } }
-    }
-    'kill' {
-      Reply @{ ok = ([Island]::Kill([int]$r.pid)) }
     }
     'list' {
       $script:list = New-Object 'System.Collections.Generic.List[object]'
@@ -482,7 +489,7 @@ export function islandExists({ name } = {}) {
 /**
  * 在岛上启动一个应用（命令行必须由 `planIslandLaunch` 生成）。
  *
- * 返回 pid —— 记着它，收尾时要用（岛上没人管的话，那些进程会一直挂着）。
+ * 程序跟着岛走：岛一收，它和它起的子进程都会被结束。
  */
 export async function launchOnIsland({ name, commandLine } = {}) {
   const line = String(commandLine ?? '').trim();
@@ -490,13 +497,10 @@ export async function launchOnIsland({ name, commandLine } = {}) {
   return call(name, 'launch', { commandLine: line });
 }
 
-/** 杀掉一个进程（岛上的应用收尾用）。 */
-export async function killProcess({ name, pid } = {}) {
-  const target = Number(pid) || 0;
-  if (!target) return { ok: false, code: ISLAND_FAIL.badPoint, text: '缺 pid' };
-  const r = await call(name, 'kill', { pid: target });
-  if (r.ok === true) return { ok: true };
-  return { ok: false, code: 'call_failed', text: '杀不掉那个进程（可能已经退了）' };
+/** 岛上的程序还在用，只是操作不经过这里（走 CDP 的浏览器）：空闲时间重新算。 */
+export function touchIsland(name) {
+  const entry = islands.get(name);
+  if (entry) entry.lastUsed = Date.now();
 }
 
 /** 列出岛上的窗口。 */
@@ -562,17 +566,13 @@ export async function cursorPosition({ name } = {}) {
 }
 
 /**
- * 收摊：关掉岛上的进程、关 desktop 句柄、退出 island server。
+ * 收摊：关 desktop 句柄、退出 island server，岛上的程序随它一起结束。
  *
- * 不调用也不会泄漏太久（`IDLE_CLOSE_MS` 之后自己收），但任务结束时应该显式收 ——
- * 岛上的应用是**用户身份下的真实进程**。
+ * 任务结束时应该显式收。没人收的，空闲 `IDLE_CLOSE_MS` 之后由 `sweepIdleIslands` 收。
  */
-export async function closeIsland({ name, pids = [] } = {}) {
+export async function closeIsland({ name } = {}) {
   const deskName = String(name ?? '').trim();
   const entry = islands.get(deskName);
-  for (const pid of Array.isArray(pids) ? pids : []) {
-    if (Number(pid) > 0) await killProcess({ name: deskName, pid });
-  }
   if (!entry) return { ok: true, alreadyClosed: true };
   await serial(entry, async () => {
     const r = await request(entry, 'bye', {}, { timeout: 5_000 });

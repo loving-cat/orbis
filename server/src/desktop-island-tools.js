@@ -60,20 +60,6 @@ const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], detai
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * 这个进程在这张岛上启动过哪些 pid。
- *
- * ★ 为什么要记：岛上的应用是**当前用户身份下的真实进程**。收尾只关桌面
- *   而不杀进程的话，任务跑完会在用户机器上留下一串孤儿窗口（它们没有桌面
- *   可画，进程还活着）。所以 close 必须把这一轮起过的都杀掉。
- */
-const launchedPids = new Map();
-function rememberPid(island, pid) {
-  const list = launchedPids.get(island) ?? [];
-  if (!list.includes(pid)) list.push(pid);
-  launchedPids.set(island, list);
-}
-
 function islandName(raw, botId, roomId) {
   return String(raw ?? '').trim() || defaultIslandName({ botId, roomId });
 }
@@ -227,7 +213,6 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
         }
         const r = await launchOnIsland({ name, commandLine: plan.commandLine });
         if (!r.ok) return fail(`${head(TIER.island)}启动失败：${r.text}`, { code: r.code });
-        if (r.pid) rememberPid(name, r.pid);
         const windows = await waitForWindows(name);
         const visible = windows.filter((w) => w.visible && w.width > 40 && w.height > 40);
         return ok(
@@ -235,7 +220,7 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
           + `岛现在的窗口（${visible.length} 个）：\n${describeWindows(windows) || '（还没出来，稍等再看）'}\n`
           + loginNote
           + '\n下一步：desktop_island_observe 看清楚画面，再用 desktop_island_input 点/打字。\n'
-          + `收尾记得 desktop_island_input 传 action=close（岛上的进程是真实进程）。`,
+          + '收尾记得 desktop_island_input 传 action=close。久不操作，岛和上面的程序会自动关掉，没保存的内容就没了。',
           { island: name, pid: r.pid, windows: windows.length, loginSnapshot },
         );
       },
@@ -351,13 +336,8 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
         const name = islandName(island, botId, roomId);
 
         if (action === 'close') {
-          const pids = launchedPids.get(name) ?? [];
-          const r = await closeIsland({ name, pids });
-          launchedPids.delete(name);
-          return ok(
-            `已收尾：岛「${name}」的桌面已关${pids.length ? `，并杀掉这一轮起的 ${pids.length} 个进程` : ''}。`,
-            { closed: r.ok === true, killed: pids.length },
-          );
+          const r = await closeIsland({ name });
+          return ok(r.alreadyClosed ? `岛「${name}」本来就没开着。` : `已收尾：岛「${name}」和上面的程序都关了。`, { closed: true });
         }
 
         if (!islandExists({ name }).exists) {

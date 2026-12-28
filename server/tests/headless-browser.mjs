@@ -22,9 +22,11 @@ const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f))
 const {
   locateBrowser, headlessArgs, openHeadless, closeHeadless, listHeadless, BROWSER_APPS,
   prepareProfileDir, killBrowserProc, isProcExited,
-  isProcessGroupAlive, removeDirWithRetry, __registerHeadlessSessionForTest,
+  isProcessGroupAlive, removeDirWithRetry, sweepHeadless, __registerHeadlessSessionForTest,
   openBrowser,
 } = await import(src('headless-browser.js'));
+
+const { sweepIdleIslands } = await import(src('desktop-island-win.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -112,7 +114,8 @@ await test('★ prepareProfileDir：不共享登录态 → 临时目录 + epheme
     assert.equal(r.ephemeralProfile, true);
     assert.match(path.basename(r.profileDir), /^pi-headless-bot_one-/);
     assert.equal(fs.existsSync(r.profileDir), true);
-    fs.rmSync(r.profileDir, { recursive: true, force: true });
+    // 没来得及删的由登录快照的保留期清掉，所以要放在它管的目录里
+    assert.equal(path.dirname(r.profileDir), path.join(dir, 'island-login'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -299,6 +302,19 @@ await test('Windows 会话关闭时等待较慢的文件锁释放，永久失败
   }
 });
 
+await test('★ 空闲回收只收闲着的，刚用过的留着', async () => {
+  const now = Date.now();
+  for (const [key, idle] of [['sweep-idle', 6 * 60_000], ['sweep-used', 60_000]]) {
+    __registerHeadlessSessionForTest({ key, mode: 'headless', lastUsed: now - idle });
+  }
+  try {
+    assert.deepEqual((await sweepHeadless({ now })).closed, ['sweep-idle']);
+    assert.deepEqual(listHeadless().map((s) => s.key), ['sweep-used']);
+  } finally {
+    await closeHeadless({ key: 'sweep-used' });
+  }
+});
+
 // ---------------------------------------------------------------- 真机
 const probe = locateBrowser({ app: 'chrome.exe' });
 if (!probe.ok) {
@@ -400,7 +416,17 @@ try {
     assert.equal(await r.session.evaluate('document.title'), 'island-probe');
     const png = await r.session.screenshot({ fullPage: true });
     assert.ok(png.length > 1000);
-    await closeHeadless({ key: `${KEY}-island` });
+
+    // 操作走 CDP，岛自己不知道：再用一次就要重新算空闲，不能把正在用的浏览器收掉
+    await new Promise((res) => setTimeout(res, 1200));
+    const again = await openBrowser({ key: `${KEY}-island`, mode: 'island', dataDir: root });
+    assert.equal(again.reused, true);
+    assert.deepEqual((await sweepIdleIslands({ idleMs: 1000 })).closed, []);
+    assert.equal(await r.session.evaluate('1 + 1'), 2);
+
+    assert.deepEqual((await sweepHeadless({ idleMs: 0 })).closed.filter((key) => key.endsWith('-island')), [`${KEY}-island`]);
+    assert.throws(() => process.kill(r.session.pid, 0), { code: 'ESRCH' }, '浏览器要真的退掉');
+    assert.equal(fs.existsSync(r.session.profileDir), false, '临时 profile 要删掉');
   });
   await test('★ ephemeralProfile / shareLogin 写进会话记录', async () => {
     const r = await openHeadless({ key: `${KEY}-meta`, shareLogin: false, dataDir: root });
