@@ -205,39 +205,6 @@ try {
     assert.equal(verifyProductionDependencies(server), 1);
     assert.equal(prepareWindowsBundle(dir, { home: otherHome, verifyDependencies: true }).dependencies, 1);
   });
-  // ★ ESM-only 的包（exports 只有 import 条件）在 CJS 解析下会报 not exported，
-  //   但它明明是装好的；不能把它当成缺失。
-  test('★ ESM-only 依赖不会被误报为缺失', () => {
-    const dir = bundle('esm-only');
-    const server = path.join(dir, 'server');
-    const pkgDir = path.join(server, 'node_modules/esm-only-pkg');
-    fs.mkdirSync(path.join(pkgDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(server, 'package.json'),
-      '{"type":"module","dependencies":{"esm-only-pkg":"1.0.0"}}\n');
-    fs.writeFileSync(path.join(pkgDir, 'package.json'),
-      '{"name":"esm-only-pkg","main":"./dist/index.js","exports":{".":{"import":"./dist/index.js"}}}\n');
-    fs.writeFileSync(path.join(pkgDir, 'dist/index.js'), 'export const x = 1;\n');
-    assert.equal(verifyProductionDependencies(server), 1);
-  });
-  test('★ ESM 回退不能放水：包真不在时仍报缺失', () => {
-    const dir = bundle('esm-only-missing');
-    const server = path.join(dir, 'server');
-    fs.mkdirSync(server, { recursive: true });
-    fs.writeFileSync(path.join(server, 'package.json'),
-      '{"type":"module","dependencies":{"not-installed-pkg":"1.0.0"}}\n');
-    assert.throws(() => verifyProductionDependencies(server), /未安装完整（1）/);
-  });
-  test('★ ESM 回退不能放水：exports 指向的入口文件不存在仍报缺失', () => {
-    const dir = bundle('esm-only-broken');
-    const server = path.join(dir, 'server');
-    const pkgDir = path.join(server, 'node_modules/broken-esm-pkg');
-    fs.mkdirSync(pkgDir, { recursive: true });
-    fs.writeFileSync(path.join(server, 'package.json'),
-      '{"type":"module","dependencies":{"broken-esm-pkg":"1.0.0"}}\n');
-    fs.writeFileSync(path.join(pkgDir, 'package.json'),
-      '{"name":"broken-esm-pkg","exports":{".":{"import":"./dist/index.js"}}}\n');
-    assert.throws(() => verifyProductionDependencies(server), /未安装完整（1）/);
-  });
   function cleanPackage(name) {
     const dir = bundle(name);
     fs.mkdirSync(path.join(dir, 'data/flutter_assets'), { recursive: true });

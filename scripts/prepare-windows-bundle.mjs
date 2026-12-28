@@ -2,8 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   fileContainsMarkers, findLocalState, isWithin, listTreeFiles, localStateSummary, markerVariants,
 } from './scan-release-tree.mjs';
@@ -314,14 +313,7 @@ export function scanWindowsBundle(bundlePath, {
   return { files: files.length, nativeAssets };
 }
 
-/**
- * 服务端依赖是否装齐。
- *
- * 注意：不能只靠 createRequire().resolve —— 服务端是 ESM（package.json 里 type=module），
- * 而纯 ESM 的包（exports 只有 import 条件）在 CJS 解析下会报 ERR_PACKAGE_PATH_NOT_EXPORTED，
- * 明明能 import 却被判成缺失。所以按包自身的 type 选解析方式：
- * ESM 先把 import.meta.resolve 走过的 exports 条件走一遍，CJS 维持原样。
- */
+/** 声明的依赖是否都装上了。用到的文件全不全，由 slim-server.mjs 追踪时检查。 */
 export function verifyProductionDependencies(serverDir) {
   const pkgPath = path.join(serverDir, 'package.json');
   if (!fs.statSync(pkgPath, { throwIfNoEntry: false })?.isFile()) throw new Error('发行包缺少服务端 package.json');
@@ -330,40 +322,10 @@ export function verifyProductionDependencies(serverDir) {
   catch { throw new Error('发行包服务端 package.json 无法解析'); }
   const dependencies = pkg.dependencies ?? {};
   if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies)) throw new Error('服务端依赖声明无效');
-  const resolveCjs = createRequire(pathToFileURL(pkgPath)).resolve;
-  const isEsm = pkg.type === 'module';
-  let missing = 0;
-  for (const name of Object.keys(dependencies)) {
-    try {
-      resolveCjs(name);
-    } catch (error) {
-      // CJS 解析失败时，ESM 包再看一眼 exports 的 import 条件；仍不行才算缺
-      if (!(isEsm && isEsmOnlyResolutionError(error) && resolvesAsEsm(serverDir, name))) missing++;
-    }
-  }
-  if (missing) throw new Error(`服务端依赖未安装完整（${missing}）`);
-  return Object.keys(dependencies).length;
-}
-
-/** 只有「包在、但 exports 没有给 CJS 用的入口」这种错才允许回退到 ESM 判定。 */
-function isEsmOnlyResolutionError(error) {
-  return error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' || error?.code === 'ERR_REQUIRE_ESM';
-}
-
-/** 在服务端目录下按 ESM 规则找一下这个包能不能 import。 */
-function resolvesAsEsm(serverDir, name) {
-  const entry = path.join(serverDir, 'node_modules', ...name.split('/'), 'package.json');
-  if (!fs.statSync(entry, { throwIfNoEntry: false })?.isFile()) return false;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(entry, 'utf8'));
-    const exportsField = pkg.exports;
-    const main = exportsField && typeof exportsField === 'object' ? exportsField['.'] : null;
-    const target = typeof main === 'string' ? main
-      : main && typeof main === 'object' ? (main.import ?? main.default ?? main.node ?? null)
-      : null;
-    if (!target || typeof target !== 'string') return false;
-    return fs.statSync(path.join(path.dirname(entry), target), { throwIfNoEntry: false })?.isFile() === true;
-  } catch { return false; }
+  const names = Object.keys(dependencies);
+  const missing = names.filter((name) => !fs.existsSync(path.join(serverDir, 'node_modules', name, 'package.json')));
+  if (missing.length) throw new Error(`服务端依赖未安装完整（${missing.length}）：${missing.join('、')}`);
+  return names.length;
 }
 
 /**

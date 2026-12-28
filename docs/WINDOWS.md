@@ -84,7 +84,7 @@ orbis-windows/
   node.exe          （仅 -WithNode）
   server/
     src/ tools/ package.json [package-lock.json] .env.example
-    node_modules/   （由打包脚本装入，不是从开发目录复制）
+    node_modules/   （由打包脚本装入，只留运行时会读到的文件，见 scripts/slim-server.mjs）
 ```
 
 **打包是「先暂存再换成品」**：内容先铺在 `dist/.pack-windows-<rand>/`，装完依赖并做完下面的
@@ -100,7 +100,7 @@ orbis-windows/
 
 报错只说明哪一类问题、有几个文件，不打印本机路径或清单里的原始路径。
 
-`server/.env.example` 会保留。声明的生产依赖必须能从发行目录里解析；`-SkipDeps` 跳过安装和这项检查，
+`server/.env.example` 会保留。声明的生产依赖必须都装上，服务端代码引用的包也必须找得到；`-SkipDeps` 跳过安装和这项检查，
 但路径和符号扫描照旧。
 
 目标机器：

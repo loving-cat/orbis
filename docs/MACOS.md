@@ -35,7 +35,8 @@ App 复制回下述构建路径，并将调试信息保存到 `app/build/debug-i
 - DMG：`dist/orbis-macos-v<服务端版本>.dmg`，版本取自 `server/package.json`。
   App 名用品牌名（`Orbis`），产物前缀用小写 slug（`orbis`）—— 与
   `orbis-windows-*` / `orbis-android-*` 一致。
-- 服务端目录内执行 `npm install --omit=dev` 并检查声明依赖可解析；包内不附带 Node。
+- 服务端目录内执行 `npm install --omit=dev`，再由 `scripts/slim-server.mjs` 删掉运行时
+  读不到的依赖文件；服务端代码引用了没装上的包就停止打包。包内不附带 Node。
 - 签名前整理前端原生文件的调试符号，仅移除已有系统及应用内回退的本机工具链搜索路径，
   再检查原生资产文件及架构。本机目录仍残留时停止打包，不静默发布。
 - 上述原生处理使用命令行工具中的 `strip`、`otool`、`install_name_tool` 和 `lipo`；

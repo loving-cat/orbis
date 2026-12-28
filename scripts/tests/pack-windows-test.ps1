@@ -76,7 +76,7 @@ if ($env:OS -ne "Windows_NT") { $shell = "pwsh" }
 try {
   New-Item -ItemType Directory -Path $stubs -Force | Out-Null
   New-Item -ItemType Directory -Path (Join-Path $fixture "scripts") -Force | Out-Null
-  foreach ($name in @("pack-windows.ps1", "stage-app-build.mjs", "prepare-windows-bundle.mjs", "scan-release-tree.mjs")) {
+  foreach ($name in @("pack-windows.ps1", "stage-app-build.mjs", "prepare-windows-bundle.mjs", "scan-release-tree.mjs", "slim-server.mjs")) {
     Copy-Item -LiteralPath (Join-Path $repo (Join-Path "scripts" $name)) -Destination (Join-Path $fixture "scripts") -Force
   }
   $script = Join-Path $fixture "scripts\pack-windows.ps1"
@@ -425,7 +425,7 @@ if (process.env.PACK_PLANT === "dotenv") fs.writeFileSync(".env", "TOKEN=fixture
   Write-Host "PASS: server native files are not rewritten and still fail the scan"
 
   Set-Content -LiteralPath (Join-Path $server "package.json") -Value '{"name":"fixture","version":"0.1.0","dependencies":{"fixture-missing-package":"1.0.0"}}' -Encoding Ascii
-  Assert-ErrorText (Invoke-Pack -ArgList @("-NoBuild")) "release scan failed" "missing dependency"
+  Assert-ErrorText (Invoke-Pack -ArgList @("-NoBuild")) "slimming the server failed" "missing dependency"
   Assert-True ((Read-Norm (Join-Path $dist "server\src\index.js")) -eq "fixture server version two") "dependency failure destroyed the package"
   Assert-Clean
   Set-Content -LiteralPath (Join-Path $server "package.json") -Value $packageBefore.Trim() -Encoding Ascii

@@ -405,6 +405,9 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $stageServer "node_modules"))) {
       throw "npm install reported success but node_modules is missing"
     }
+    Write-Host "== drop dependency files the server never reads =="
+    & node (Join-Path $root "scripts\slim-server.mjs") $stageServer
+    if ($LASTEXITCODE -ne 0) { throw "slimming the server failed ($LASTEXITCODE)" }
   } else {
     Write-Host "note: -SkipDeps / no node_modules in package (first start will run npm install)"
   }

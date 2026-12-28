@@ -18,6 +18,7 @@ const tests = [
   'prepare-macos-bundle-test.mjs',
   'stage-app-build-test.mjs',
   'prepare-windows-bundle-test.mjs',
+  'slim-server-test.mjs',
   'pack-android-test.mjs',
 ];
 

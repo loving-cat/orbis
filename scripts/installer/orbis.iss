@@ -98,6 +98,11 @@ en.StopServerHint=The local server must be stopped before installing.
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+; Upgrades only overwrite files, so anything a newer version dropped would stay forever.
+Type: filesandordirs; Name: "{app}\server\node_modules"
+Type: filesandordirs; Name: "{app}\server\src"
+
 [Files]
 ; Whole staged package: orbis.exe, Flutter runtime, plugin DLLs, bundled
 ; node.exe and server/ (with node_modules already installed).

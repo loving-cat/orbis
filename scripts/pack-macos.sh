@@ -271,11 +271,8 @@ fi
 
 echo "== 安装服务端依赖 =="
 (cd "$SERVER_DST" && npm install --omit=dev --no-audit --no-fund)
-(cd "$SERVER_DST" && node --input-type=module -e '
-  import { readFileSync } from "node:fs";
-  const { dependencies = {} } = JSON.parse(readFileSync("package.json", "utf8"));
-  for (const name of Object.keys(dependencies)) import.meta.resolve(name);
-')
+echo "== 删掉运行时用不到的依赖文件 =="
+node "$ROOT/scripts/slim-server.mjs" "$SERVER_DST"
 
 echo "== 签名并校验 App =="
 node "$ROOT/scripts/prepare-macos-bundle.mjs" "$STAGED_APP"
@@ -285,7 +282,9 @@ if [[ $CLEAR_QUARANTINE -eq 1 ]]; then
   xattr -dr com.apple.quarantine "$STAGED_APP"
 fi
 ln -s /Applications "$PAYLOAD/Applications"
-hdiutil create -volname "$APP_NAME" -srcfolder "$PAYLOAD" -format UDZO "$STAGED_DMG" >/dev/null
+# 分两步：直接生成压缩映像时，hdiutil 会把没压缩的旧数据留在文件里，白占三分之一多。
+hdiutil create -volname "$APP_NAME" -srcfolder "$PAYLOAD" -format UDRO "$STAGE/raw.dmg" >/dev/null
+hdiutil convert "$STAGE/raw.dmg" -format ULMO -o "$STAGED_DMG" >/dev/null
 hdiutil verify "$STAGED_DMG" >/dev/null
 if [[ $CLEAR_QUARANTINE -eq 1 ]]; then
   xattr -dr com.apple.quarantine "$STAGED_DMG"
@@ -301,5 +300,5 @@ mv "$STAGED_DMG" "$DMG"
 PUBLISHED=1
 
 echo "完成：$APP"
-echo "      $DMG"
+echo "      $DMG（$(du -m "$DMG" | cut -f1) MB）"
 echo "签名：ad-hoc（未公证）；运行环境：目标机器需要 Node 22+"

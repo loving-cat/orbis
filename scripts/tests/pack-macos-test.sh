@@ -20,6 +20,7 @@ cp "$ROOT/scripts/prepare-macos-bundle.mjs" "$FIXTURE/scripts/prepare-macos-bund
 cp "$ROOT/scripts/stage-macos-build.mjs" "$FIXTURE/scripts/stage-macos-build.mjs"
 cp "$ROOT/scripts/stage-app-build.mjs" "$FIXTURE/scripts/stage-app-build.mjs"
 cp "$ROOT/scripts/scan-release-tree.mjs" "$FIXTURE/scripts/scan-release-tree.mjs"
+cp "$ROOT/scripts/slim-server.mjs" "$FIXTURE/scripts/slim-server.mjs"
 mkdir -p "$FIXTURE/app/macos/Runner"
 printf '<plist><dict/></plist>\n' > "$FIXTURE/app/macos/Runner/Release.entitlements"
 mkdir -p "$FIXTURE/app/lib" "$FIXTURE/app/macos/Runner.xcodeproj"
@@ -72,6 +73,7 @@ printf '\n' >> "$TRACE"
 case "$tool" in
   uname) printf '%s\n' "${PACK_PLATFORM:-Darwin}" ;;
   node)
+    if [[ "${PACK_FAIL:-}" == slim && "${1:-}" == */slim-server.mjs ]]; then exit 46; fi
     if [[ "${PACK_FAIL:-}" == prepare && "${1:-}" == */prepare-macos-bundle.mjs ]]; then exit 43; fi
     if [[ "${PACK_FAIL:-}" == stage && "${1:-}" == */stage-macos-build.mjs ]]; then
       printf '%s\n' "$3" >> "$BUILD_TRACE"
@@ -128,6 +130,10 @@ case "$tool" in
       done
       printf 'STUB DMG: not a disk image\n' > "$target"
       cat "$server/src/index.js" >> "$target"
+    elif [[ "$1" == convert ]]; then
+      [[ "${PACK_FAIL:-}" != dmg-convert ]] || exit 47
+      [[ "$2" != "${@: -1}" && "$*" == *' -format ULMO -o '* ]]
+      cp "$2" "${@: -1}"
     else
       [[ "$1" == verify ]]
       [[ "${PACK_FAIL:-}" != dmg-verify ]] || exit 36
@@ -301,7 +307,7 @@ run_ok --clear-quarantine --no-build
 ok '参数可交换顺序，清隔离属性仅在显式开启时执行'
 
 printf 'fixture server version two\n' > "$FIXTURE/server/src/index.js"
-for failure in copy npm prepare sign signature-verify dmg-create dmg-verify backup-dmg publish-app publish-dmg; do
+for failure in copy npm slim prepare sign signature-verify dmg-create dmg-convert dmg-verify backup-dmg publish-app publish-dmg; do
   PACK_FAIL="$failure" run_fail --no-build
   preserved
   ok "$failure 失败保留旧 App、旧 DMG 与其他 dist 文件"
