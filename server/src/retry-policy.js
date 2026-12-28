@@ -18,6 +18,7 @@ export const MAX_RETRIES = 2;
 /** 非临时故障（如空回复 / 超时）的固定重试等待（毫秒）。 */
 export const RETRY_DELAY_MS = 3000;
 
+const AUTH_PATTERNS = /\b(401|403)\b|unauthorized|forbidden|invalid api key|鉴权|未授权/i;
 const QUOTA_PATTERNS = /insufficient_quota|quota exceeded|billing hard limit|arrears|余额不足|额度不足|欠费/i;
 
 /**
@@ -95,7 +96,7 @@ export function decideRetry({
   if (
     authCode === 401 ||
     authCode === 403 ||
-    /401|403|unauthorized|forbidden|invalid api key|鉴权|未授权/i.test(text)
+    AUTH_PATTERNS.test(text)
   ) {
     return { retry: false, why: '鉴权或配置有问题，重试也没用', kind: 'auth', delayMs: 0 };
   }
@@ -246,7 +247,7 @@ export function isRecoverableFailure({ error = '', status = null } = {}) {
   if (
     code === 401 ||
     code === 403 ||
-    /401|403|unauthorized|forbidden|invalid api key|鉴权|未授权/i.test(text)
+    AUTH_PATTERNS.test(text)
   ) {
     return false;
   }

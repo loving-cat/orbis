@@ -52,6 +52,14 @@ test('「忙」不是失败，重试只会继续撞墙', () => {
   assert.equal(d.kind, 'busy');
 });
 
+test('报错里的编号碰巧带 401 / 403 时，临时故障照样重试', () => {
+  for (const id of ['mg_532c64032f52bbd2', 'mg_1e647b98f401e04f']) {
+    const error = `模型请求失败（HTTP 503），请检查接口配置或稍后重试。（当前模型：${id}/fixture）`;
+    assert.equal(decideRetry({ error, status: 503, attempt: 1 }).kind, 'transient', id);
+    assert.equal(isRecoverableFailure({ error, status: 503 }), true, id);
+  }
+});
+
 test('鉴权问题重试没用', () => {
   for (const err of ['401', 'invalid api key', '未授权', 'forbidden']) {
     assert.equal(decideRetry({ error: err, attempt: 1 }).retry, false, err);
