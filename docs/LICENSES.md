@@ -374,7 +374,7 @@
 | wmf | 1.0.2 | Apache-2.0 | ✅ 宽松 | node_modules |
 | word | 0.3.0 | Apache-2.0 | ✅ 宽松 | node_modules |
 | wrap-ansi | 6.2.0 | MIT | ✅ 宽松 | node_modules |
-| ws | 8.22.0 | MIT | ✅ 宽松 | node_modules |
+| ws | 8.23.4 | MIT | ✅ 宽松 | node_modules |
 | xdg_directories | 1.1.0 | MIT | ✅ 宽松 | pubspec |
 | xlsx | 0.18.5 | Apache-2.0 | ✅ 宽松 | node_modules |
 | xml | 7.1.0 | MIT | ✅ 宽松 | pubspec |
