@@ -3,7 +3,7 @@
  * 代号由调用方分配。密码只做遮盖，不还原；本模块不保存任何映射。
  */
 
-import { Metadata, getCountries, isPossiblePhoneNumber, parseDigits } from 'libphonenumber-js/core';
+import { Metadata, getCountries, isPossiblePhoneNumber } from 'libphonenumber-js/core';
 import metadata from 'libphonenumber-js/metadata.max.json';
 
 const FIELDS = new Map();
@@ -190,96 +190,104 @@ function mobilePatterns() {
   return new RegExp('^(?:' + [...patterns].join('|') + ')$');
 }
 const NATIONAL_MOBILE = mobilePatterns();
-const PHONE = /(?<![\w+])(?:[+＋][\p{Zs}\t]*)?[（(]?\p{Nd}[\p{Nd}\p{Zs}().（）\-‐‑–]{2,48}\p{Nd}(?!\w)/gu;
+// 大陆手机号按自己的写法认：11 位连写，或 3-4-4、3-8、7-4 分组，前面可以带 86。
+// 不看旁边挨着什么数字，序号、年龄、时间都不影响。小数不算；跟在别国区号后面的，留给下面的通用规则。
+const GAP = '(?: ?- ?|[ .])?';
+const MAINLAND = new RegExp(String.raw`(?<![\w+]|[^\n\d]\d+\.|\b0\.|\+\d{1,3}[ .-]?)` +
+  String.raw`(?:(?:(?:\+ ?|00)?86|\((?:\+|00)?86\))${GAP})?` +
+  String.raw`(?:1[3-9]\d|\(1[3-9]\d\))${GAP}\d{4}${GAP}\d{4}(?!\w|\.\d)`, 'g');
+// 括号只认成对的区号；「时:分:秒」里的两位数和「1. 」这样的序号不当作号码的开头。
+const PHONE = /(?<![\w+])(?!(?<=\d:)\d\d(?!\d))(?:\(\+\d{1,3}\) ?|\+[ \t]*)?(?:\d|\(\d[\d-]{0,5}\))(?:[\d -]|\.(?! )|\(\d[\d-]{0,5}\)){2,48}\d(?!\w|[.-]\d)/g;
+// 用横线连着、或带括号区号的本地写法，旁边有别的数字时单独认。
+const JOINED = /(?<![\w.-])(?:\(\d{2,4}\) ?|\d{2,5}-)\d{2,8}(?:-\d{2,4}){0,3}(?![\w-]|\.\d)/g;
 const CONTACT_LABEL = /(?:电话|手機|電話|手机|联系(?:方式)?|移动|号码|號碼|手机号码|联系电话|联系我|短信|致电|拨打|連絡先|携帯|連絡|전화|전화번호|휴대폰|هاتف|جوال|मोबाइल|телефон|мобильный|phone|mobile|cell(?:phone)?|call(?: me)?|tel(?:ephone)?|tél(?:éphone)?|handy|telefon[o]?|teléfono|celular|portable|móvil|whatsapp|sms|contact)(?:[ _-]*(?:no\.?|number))?["'’\s:=：#\-]*$/iu;
 const NUMBER_LABEL = /(?:订单(?:号|编号)?|编号|版本|单号|时间戳|流水号|运单号|邮编|序列号|订单ID|金额|数量|预算|工单号|timestamp|createdAt|updatedAt|order|ticket|tracking|invoice|build|version|amount|tokens?|budget|bytes|\bid|[_-]id|zip|postal)(?:[ _-]*(?:id|no\.?|number))?["'\s:=：#\-]*$/i;
 const DATE_OR_IP = /^(?:(?:19|20)\d{2}[-. ]\d{1,2}[-. ]\d{1,2}(?: \d{1,2})?|\d{1,2}[-. ]\d{1,2}[-. ](?:19|20)\d{2}|(?:\d{1,3}\.){3}\d{1,3})$/;
+const COMPACT_DATE = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
+const isDate = (value) => DATE_OR_IP.test(value) || COMPACT_DATE.test(value);
+const international = (value) => /^(?:\(?\+|00)/.test(value);
 
 /** 结构化参数保留电话字段的语境，短号也能按当地格式识别。 */
 export const isPhoneField = (key) => typeof key === 'string' && CONTACT_LABEL.test(key);
 
-const PHONE_GAP = /\p{Zs}+/gu;
-const DECIMAL = /\p{Nd}/u;
-function phoneDigits(value) {
-  const normalized = value.normalize('NFKC');
-  if (!/[^\x00-\x7F]/.test(normalized)) return parseDigits(normalized);
-  // Unicode 十进制数字按 0..9 连续编码。只转换检测用的副本，原始字符和位置不动。
-  return normalized.replace(/[^\p{Nd}]/gu, '').replace(/\p{Nd}/gu, (digit) => {
-    if (digit <= '9') return digit;
-    const code = digit.codePointAt(0);
-    let first = code;
-    while (DECIMAL.test(String.fromCodePoint(first - 1))) first--;
-    return String((code - first) % 10);
-  });
-}
-const COMPACT_DATE = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
-// 各国号段的并集过宽，单靠位数会把文件大小、编号和端口范围也判作手机。
-// 仅对有拨号分组的候选使用号段库。连续数字只认明确电话标签和高置信号段。
+const DIGIT = /\p{Nd}/u;
+// 各种文字的数字、全角括号和加号、特殊的空格和横线，都换成键盘上的那一个；JSON 里写成 \n 的当作换行。长度不变，位置就不变。
+const plainText = (source) => source.replace(/\\[nrt]|(?![\d -])[\p{Nd}\p{Zs}\p{Pd}−（）＋]/gu, (char) => {
+  if (char.length > 1) return char[0] === '\\' ? '\n\n' : char;
+  if ('（）＋'.includes(char)) return '()+'['（）＋'.indexOf(char)];
+  if (!DIGIT.test(char)) return /\p{Zs}/u.test(char) ? ' ' : '-';
+  // Unicode 十进制数字按 0..9 连续编码。
+  let first = char.charCodeAt(0);
+  while (DIGIT.test(String.fromCharCode(first - 1))) first--;
+  return String((char.charCodeAt(0) - first) % 10);
+});
+
+// 没写「电话」时，本地写法只认以 0 或括号区号开头的，和北美的 3-3-4。日期、版本号、表格里的数字不是这样写的。
 function groupedPhone(value) {
-  const parts = value.split(/[^\p{Nd}]+/u).filter(Boolean);
-  if (parts.length >= 3) return parts.every(p => p.length <= 6);
-  if (parts.length !== 2) return false;
-  const [prefix, subscriber] = parts;
-  return /^\(\d{2,4}\)/.test(value) ||
-    (/^0\d{1,4}$/.test(prefix) && subscriber.length >= 6 && subscriber.length <= 8) ||
-    (prefix.length === 3 && subscriber.length === 4);
+  if (value.includes('.') && !/^\d+(?:\.\d+){2,}$/.test(value)) return false;
+  if (/^[2-9]\d\d[ .-]\d{3}[ .-]\d{4}$/.test(value)) return true;
+  const area = /^\(\d{2,4}\)/.test(value);
+  if (!area && !value.startsWith('0')) return false;
+  const parts = value.split(/\D+/).filter(Boolean);
+  if (parts.length > 2) return parts.every((part) => part.length <= 6);
+  return parts.length === 2 && (area || (/^\d{2,5}$/.test(parts[0]) && /^\d{6,8}$/.test(parts[1])));
 }
 
 function isPhone(value, local) {
-  const normalized = value.normalize('NFKC');
-  const digits = phoneDigits(normalized);
-  if (!local && COMPACT_DATE.test(normalized)) return false;
-  const plus = normalized.startsWith('+');
-  const dialOut = !plus && digits.startsWith('00');
-  if (plus || dialOut) {
-    const dial = dialOut ? digits.slice(2) : digits;
+  const digits = value.replace(/\D/g, '');
+  if (international(value)) {
+    const dial = value.startsWith('00') ? digits.slice(2) : digits;
     // 可拨长度即可，不要求已分配的具体号段，避免遗漏新发放和示例号码。
     return dial.length >= 5 && dial.length <= 15 && (isPossiblePhoneNumber('+' + dial, metadata) ||
-      (plus && dial.length >= 7));
+      (/^\(?\+\d/.test(value) && dial.length >= 7));
   }
   return (local && digits.length >= 4 && digits.length <= 15) ||
-    /^(?:86)?1[3-9]\d{9}$/.test(digits) ||
-    (digits.length >= 7 && digits.length <= 12 && groupedPhone(normalized) && NATIONAL_MOBILE.test(digits)) ||
+    // 大陆手机号的其他分组，如 4-3-4、3-3-5。只有两段的和表格里的两列数字分不开，不算。
+    (/^(?:86)?1[3-9]\d{9}$/.test(digits) && /^(?:86[ -]?)?1[3-9]\d{1,3}([ -])\d{2,5}(?:\1\d{2,5})+$/.test(value)) ||
+    (digits.length >= 7 && digits.length <= 12 && groupedPhone(value) && NATIONAL_MOBILE.test(digits)) ||
     // 部分本地格式会额外插入运营商接入码，按分组形状识别。
-    (digits.length >= 7 && digits.length <= 15 && /^(?:0\d{2,4} 15-|8 0\d{2} )/.test(normalized));
+    (digits.length >= 7 && digits.length <= 15 && /^(?:0\d{2,4} 15-|8 0\d{2} )/.test(value));
 }
 
 function phones(source, add) {
-  // 单个候选最多 51 字符。优先分离明确的日期、IP 或相邻的长号码，
-  // 避免把两段合成一个超长数字而漏遮两侧；不拆分连续的 ID。
+  let text = plainText(source);
+  const label = (at) => {
+    const before = text.slice(Math.max(0, at - 45), at);
+    return CONTACT_LABEL.test(before) ? 'contact' : NUMBER_LABEL.test(before) ? 'number' : '';
+  };
+  // 认出来的换成竖线，不再和旁边的数字拼在一起。写明是订单号、数量的不算。
+  text = text.replace(MAINLAND, (value, at) => {
+    if (label(at) === 'number') return value;
+    add('PHONE', at, at + value.length);
+    return '|'.repeat(value.length);
+  });
+
+  // 单个候选的长度有限。先分离日期和 IP，再看整段；不拆分连续的 ID。
   function scan(value, start, local) {
-    const date = (v) => DATE_OR_IP.test(v) || COMPACT_DATE.test(v);
-    if (date(value) && !local) return;
-    const digits = phoneDigits(value);
-    if (digits.length >= 11) {
-      const gaps = [...value.matchAll(PHONE_GAP)];
-      for (const gap of gaps) {
-        const a = value.slice(0, gap.index);
-        const b = value.slice(gap.index + gap[0].length);
-        if (date(a)) return scan(b, start + value.length - b.length, false);
-        if (date(b)) return scan(a, start, local);
-      }
-      const international = /^[+＋]/.test(value) || digits.startsWith('00');
-      if (digits.length >= 14 && !(international && isPhone(value, false))) {
-        for (const gap of gaps) {
-          const a = value.slice(0, gap.index);
-          const b = value.slice(gap.index + gap[0].length);
-          if (a.length < 7 || b.length < 7 || !isPhone(a, false)) continue;
-          if (isPhone(b, false) || phoneDigits(b).length >= 14) {
-            add('PHONE', start, start + a.length);
-            return scan(b, start + value.length - b.length, false);
-          }
-        }
-      }
+    if (isDate(value) && !local) return;
+    const gaps = [...value.matchAll(/ +/g)].map((gap) => [value.slice(0, gap.index), value.slice(gap.index + gap[0].length)]);
+    const dated = gaps.find(([a]) => isDate(a));
+    if (dated) return scan(dated[1], start + value.length - dated[1].length, false);
+    // 后面是日期的从日期前切开；整段不是号码时，看是不是号码后面跟着别的数字。
+    const [number, rest] = gaps.find(([a, b]) => isDate(b) && isPhone(a, local)) ??
+      (isPhone(value, local) ? [value] : gaps.findLast(([a]) => isPhone(a, false))) ?? [];
+    if (number) {
+      add('PHONE', start, start + number.length);
+      if (rest) scan(rest, start + value.length - rest.length, false);
+      return;
     }
-    if (isPhone(value, local)) add('PHONE', start, start + value.length);
+    for (const { 0: part, index } of value.matchAll(JOINED)) {
+      if (!isDate(part) && isPhone(part, false)) add('PHONE', start + index, start + index + part.length);
+    }
   }
 
-  for (const m of source.matchAll(PHONE)) {
-    const before = source.slice(Math.max(0, m.index - 45), m.index);
-    const local = CONTACT_LABEL.test(before);
-    if (!local && NUMBER_LABEL.test(before) && !/^(?:[+＋]|00)/.test(m[0])) continue;
-    scan(m[0], m.index, local);
+  for (const { 0: value, index } of text.matchAll(PHONE)) {
+    const kind = label(index);
+    if (kind === 'contact' || value.startsWith('+')) scan(value, index, kind === 'contact');
+    // 隔着两个以上空格的是表格的列，一列一列看。
+    else if (kind !== 'number' || international(value)) {
+      for (const column of value.matchAll(/\S+(?: \S+)*/g)) scan(column[0], index + column.index, false);
+    }
   }
 }
 

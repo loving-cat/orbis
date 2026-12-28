@@ -273,6 +273,45 @@ check('日期、订单号、版本、时间戳及 ID 内嵌数字不当作电话
   ].join('\n'), []);
 });
 
+check('文件大小、日期、表格、版本、微秒、占比、小数和编号不当作电话', () => {
+  for (const line of [
+    '-rw-r--r-- 1 me 197609  12345 Dec 24 12:30 a.txt', '-rw-r--r-- 1 me 197609 12345 Dec 24 12:30 a.txt',
+    '（2026-12-24）', '(2026-12-24)', '1866-07-27', '（1866-07-27）', '2019—2024 年', '06-06-2026', '6 06-09-2026 206',
+    '12345 0.0    1.2', '8.00 12.00 100', '0.69 0.27 0.48', '0 4135980 89', '0   75   395367',
+    'grok-4.20-0309', '15:04:05.123456', '12:34:05 1234567 ok', '12345（56.78%）',
+    '0-1234567', '0 - 1048575', '100..20000', '10000—65535',
+    'PI = 3.14159265359', '0.' + phone, '合计 ' + phone + '.25',
+    '订单号：' + phone, 'Order ID: ' + ['202', '555', '0173'].join('-'),
+    '批号 100908-177936 5 件', '货号 0112-346-12741 5 件', '编码 0358-707-590-9ab',
+  ]) verify(line, []);
+});
+
+const split = (...sizes) => {
+  let at = 0;
+  return sizes.map((size) => phone.slice(at, at += size));
+};
+
+check('号码挨着序号、日期、时间、年龄或楼层，仍然正好认出号码', () => {
+  const near = [['1. ', ''], ['2026-12-24 ', ''], ['12:30:05 ', ''], ['', ' 2025'], ['', '（2 楼）']];
+  const mainland = [phone, split(3, 4, 4).join(' '), split(3, 4, 4).join('-')];
+  const joined = [['010', '60000000'].join('-'), ['(021)', '50000000'].join(' ')];
+  for (const number of [...mainland, ...joined, '+86 ' + phone, ...dialOut, ['06', '12', '34', '56', '78'].join(' ')]) {
+    for (const [before, after] of near) verify(before + number + after, [['PHONE', number]]);
+  }
+  for (const number of [...mainland, ...joined]) verify('3 ' + number + ' 25岁', [['PHONE', number]]);
+  verify([phone, ...dialOut].join(' '), [phone, ...dialOut].map((number) => ['PHONE', number]));
+  for (const day of ['2026-12-24', '20261224']) verify('电话：88888888 ' + day, [['PHONE', '88888888']]);
+});
+
+check('大陆号码的其他分组、各种横线、JSON 里紧跟换行的号码', () => {
+  const samples = [[4, 3, 4], [3, 3, 5], [3, 2, 2, 2, 2]].flatMap((sizes) => [' ', '-'].map((gap) => split(...sizes).join(gap)));
+  samples.push(...[...'－—−'].map((dash) => split(3, 4, 4).join(dash)), ['+1', ...split(3, 4, 4)].join(' '));
+  for (const number of samples) verify(number, [['PHONE', number]]);
+  verify(JSON.stringify('张三\n' + phone + '\t备注'), [['PHONE', phone]]);
+  // 写明订单号的，只有带国际区号才算号码。
+  for (const number of ['+86 ' + phone, dialOut[0]]) verify('订单号：' + number, [['PHONE', number]]);
+});
+
 check('普通网址、参数说明、代码占位和已遮盖内容原样保留', () => {
   for (const text of [
     '接口 https://example.invalid/v1/chat/completions?model=test&sort=desc#token 说明',
