@@ -260,42 +260,6 @@ export function collectTrustedEvidence(taskRun, { taskRuns = null, attemptId = n
   }
   return { refs: selectedRefs, entries: selected, candidatePool, ledger, scope: selectedRefs.size ? (primary.length ? 'default_delivery' : 'fallback_delivery') : 'empty', requiredCount: need };
 }
-export function checkEvidenceProvenance(evidence, { taskRun, attemptId = null, revision, allowedRefs }) {
-  if (!evidence || typeof evidence !== 'object') {
-    return { ok: false, why: '证据条目不是对象' };
-  }
-  if (evidence.source !== 'attempt') {
-    return { ok: false, why: `证据来源是「${evidence.source ?? '(未知)'}」，不是运行层登记的实际产物` };
-  }
-  if (!isId(evidence.attemptId)) {
-    return { ok: false, why: '证据没有绑定执行尝试' };
-  }
-  if (attemptId && evidence.attemptId !== attemptId) {
-    return { ok: false, why: `证据来自执行 ${evidence.attemptId}，不是指定的 ${attemptId}` };
-  }
-
-  // ★ 必须能在账本里找到这条尝试
-  if (taskRun) {
-    const found = (taskRun.attempts ?? []).find((a) => a.attemptId === evidence.attemptId);
-    if (!found) {
-      return { ok: false, why: `账本里没有尝试 ${evidence.attemptId}` };
-    }
-    if (found.taskRunId !== taskRun.id) {
-      return { ok: false, why: `尝试 ${evidence.attemptId} 属于别的任务` };
-    }
-    if (found.state !== 'settled') {
-      return { ok: false, why: `尝试 ${evidence.attemptId} 未结算` };
-    }
-    if (Number.isInteger(revision) && found.revision !== revision) {
-      return { ok: false, why: `尝试属于第 ${found.revision} 版，当前第 ${revision} 版` };
-    }
-  }
-
-  if (allowedRefs && !allowedRefs.has(evidence.ref)) {
-    return { ok: false, why: `引用 ${evidence.ref} 不在账本登记的产物里` };
-  }
-  return { ok: true };
-}
 
 // ---------------------------------------------------------------------------
 // 机械验收
@@ -741,29 +705,6 @@ export async function verifyTaskRun(taskRun, { access, attemptId = null, taskRun
 // ---------------------------------------------------------------------------
 // 用户接受部分成果
 // ---------------------------------------------------------------------------
-
-export function recordPartialAcceptance(taskRun, { acceptedBy, at, note = '' } = {}) {
-  if (!taskRun) return reject('no_task', '没有任务');
-  if (!isId(acceptedBy)) return reject('bad_acceptor', '接受人必须是合法身份');
-
-  const unmet = taskRun?.progress?.unmet ?? [];
-
-  return {
-    ok: true,
-    patch: {
-      progress: {
-        ...(taskRun.progress ?? {}),
-        unmet: [...unmet],
-        partialAcceptance: {
-          acceptedBy,
-          at,
-          note: String(note ?? '').slice(0, 300),
-          unmetAtAcceptance: [...unmet],
-        },
-      },
-    },
-  };
-}
 
 // ---------------------------------------------------------------------------
 // 证据在目标变更后的重判

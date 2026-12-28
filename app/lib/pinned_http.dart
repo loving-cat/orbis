@@ -33,10 +33,6 @@ class FingerprintPin extends HttpOverrides {
   }
 }
 
-/// sha256 字节 → 十六进制
-String hexOf(List<int> bytes) =>
-    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
 /// 证书 DER 的 sha256（与服务端 `crypto.createHash('sha256')` 同一个值）
 String sha256Of(List<int> der) => crypto.sha256.convert(der).toString();
 

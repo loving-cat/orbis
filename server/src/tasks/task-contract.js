@@ -35,8 +35,6 @@ export const STATE = Object.freeze({
   cancelled: 'cancelled',
 });
 
-export const ALL_STATES = Object.freeze(Object.values(STATE));
-
 export const TERMINAL_STATES = Object.freeze([STATE.completed, STATE.cancelled]);
 
 export function isTerminal(state) {
@@ -82,25 +80,6 @@ export const WAIT_KIND_OF_STATE = Object.freeze({
   [STATE.waiting_dependency]: WAIT_KIND.dependency,
 });
 
-/**
- * 每种状态的**恢复条件**。null 表示终态，无恢复。
- *
- * 推进器只认这张表：不该出现"这个状态该等什么"散落在几个 if 分支里。
- */
-export const RECOVERY = Object.freeze({
-  [STATE.queued]: 'supervisor_dispatch',
-  [STATE.running]: 'attempt_finished',
-  [STATE.verifying]: 'verification_finished',
-  [STATE.waiting_approval]: 'approval_decided',
-  [STATE.waiting_input]: 'input_provided',
-  [STATE.waiting_dependency]: 'dependency_settled',
-  [STATE.paused_user]: 'user_resumed',
-  [STATE.paused_budget]: 'budget_extended',
-  [STATE.blocked]: 'blocker_cleared',
-  [STATE.completed]: null,
-  [STATE.cancelled]: null,
-});
-
 export const STATE_TEXT = Object.freeze({
   [STATE.queued]: '排队中',
   [STATE.running]: '执行中',
@@ -116,147 +95,8 @@ export const STATE_TEXT = Object.freeze({
 });
 
 // ---------------------------------------------------------------------------
-// 状态迁移边（只表示"状态之间能不能走"，不代表任何事件都能走）
+// 接单意图
 // ---------------------------------------------------------------------------
-
-/**
- * 状态可达性表。
- *
- * ★ 这张表**只**回答"A 状态能不能变成 B 状态"。
- *   它不回答"这个事件能不能触发这次变化" —— 那由 task-reduce.js 的
- *   EVENT_SOURCES 单独约束。两者都通过才允许。
- *
- * 当初只留这一张表的后果（审查 R01 实测）：
- *   `waiting_approval → dispatch → running` 能走通，
- *   因为"waiting_approval 能到 running"本来是给 approval_granted 留的边。
- *   存在一条边 ≠ 任何事件都能走。
- *
- * 几条特意写死的边界：
- *   · `cancelled` / `completed` 没有出边 —— 取消不可复活，完成只能新开任务；
- *   · `paused_budget` 不到 `running` —— 额度没追加就直接跑等于绕过上限；
- *   · `paused_*` 不到 `running` —— 恢复必须先回到 `queued` 走统一调度入口，
- *     这样预算、并发、取消检查一个都不会漏。
- */
-/**
- * 状态可达性表。
- *
- * ★ 第四轮起，它**不再是约束**，只是文档：状态由 `deriveState()` 从
- *   `openGates` / `flags` / `attempts` 派生，没有任何路径能手工指定状态。
- *   保留它是因为：
- *
- *   · 阅读时能一眼看出哪些状态能互相到达；
- *   · 测试可以断言"派生结果落在合法集合内"；
- *   · 将来若引入手工状态（如人工归档），有现成的表可查。
- *
- * 派生方式见 task-reduce.js 的 `deriveState`。
- */
-export const TRANSITIONS = Object.freeze({
-  [STATE.queued]: [
-    STATE.running,
-    STATE.verifying,
-    STATE.paused_user,
-    STATE.paused_budget,
-    STATE.blocked,
-    STATE.waiting_approval,
-    STATE.waiting_input,
-    STATE.waiting_dependency,
-    STATE.cancelled,
-  ],
-  [STATE.running]: [
-    STATE.queued,
-    STATE.verifying,
-    STATE.waiting_approval,
-    STATE.waiting_input,
-    STATE.waiting_dependency,
-    STATE.paused_user,
-    STATE.paused_budget,
-    STATE.blocked,
-    STATE.cancelled,
-  ],
-  [STATE.verifying]: [
-    STATE.queued,
-    STATE.running,
-    STATE.completed,
-    STATE.waiting_approval,
-    STATE.waiting_input,
-    STATE.paused_user,
-    STATE.paused_budget,
-    STATE.blocked,
-    STATE.cancelled,
-  ],
-  [STATE.waiting_approval]: [
-    STATE.queued,
-    STATE.running,
-    STATE.paused_user,
-    STATE.paused_budget,
-    STATE.blocked,
-    STATE.cancelled,
-  ],
-  [STATE.waiting_input]: [
-    STATE.queued,
-    STATE.running,
-    STATE.paused_user,
-    STATE.paused_budget,
-    STATE.blocked,
-    STATE.cancelled,
-  ],
-  [STATE.waiting_dependency]: [
-    STATE.queued,
-    STATE.running,
-    STATE.paused_user,
-    STATE.paused_budget,
-    STATE.blocked,
-    STATE.cancelled,
-  ],
-  [STATE.paused_user]: [
-    STATE.queued,
-    STATE.blocked,
-    STATE.waiting_approval,
-    STATE.waiting_input,
-    STATE.waiting_dependency,
-    STATE.cancelled,
-  ],
-  [STATE.paused_budget]: [
-    STATE.queued,
-    STATE.blocked,
-    STATE.waiting_approval,
-    STATE.waiting_input,
-    STATE.waiting_dependency,
-    STATE.cancelled,
-  ],
-  [STATE.blocked]: [
-    STATE.queued,
-    STATE.waiting_approval,
-    STATE.waiting_input,
-    STATE.waiting_dependency,
-    STATE.paused_user,
-    // ★ 受阻的任务可能因为额度用尽而转成预算暂停。
-    //
-    //   归约器允许这条路径（blocked --budget_exhausted--> paused_budget），
-    //   但可达性表里漏了 —— 表与实现不一致，任何按表判可达的调用方
-    //   都会认为这条合法路径不合法。以实现为准补上。
-    STATE.paused_budget,
-    STATE.cancelled,
-  ],
-  [STATE.completed]: [],
-  [STATE.cancelled]: [],
-});
-
-export function canTransition(from, to) {
-  if (!ALL_STATES.includes(from) || !ALL_STATES.includes(to)) return false;
-  return (TRANSITIONS[from] ?? []).includes(to);
-}
-
-// ---------------------------------------------------------------------------
-// 角色与接单意图
-// ---------------------------------------------------------------------------
-
-export const ROLE = Object.freeze({
-  chief: 'chief',
-  lead: 'lead',
-  member: 'member',
-  verifier: 'verifier',
-});
 
 export const INTAKE = Object.freeze({
   answer: 'answer',
@@ -372,11 +212,8 @@ export const ALL_EVENTS = Object.freeze(Object.values(EVENT));
 /**
  * **每个事件允许从哪些状态触发。**
  *
- * ★ 这是 R01 的修复点：光有 TRANSITIONS（状态可达性）不够。
- *   可达性表里 `waiting_approval → running` 那条边是给 `approval_granted`
- *   留的，但 `dispatch` 也能顺着它走过去 —— 等于"等批准"形同虚设。
- *
- *   所以再加一层：事件先查自己能从哪来，再查状态边。两层都过才放行。
+ * ★ 两个状态之间能走通，不等于任何事件都能触发：`waiting_approval → running`
+ *   只留给 `approval_granted`，`dispatch` 不能顺着走，否则「等批准」形同虚设。
  */
 export const EVENT_SOURCES = Object.freeze({
   // 派发只在排队状态发生 —— 统一调度入口，所有门槛检查都在这一道

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
@@ -78,45 +76,6 @@ Offset screenDelta({
   required Rect startBounds,
   required Rect lastBounds,
 }) => viewDelta + (lastBounds.topLeft - startBounds.topLeft);
-
-/// 把窗口矩形夹进显示器的**可用区域**（逻辑坐标，排除任务栏）。
-///
-/// 为什么要夹：窗口一旦跨到"缩放比不同的另一块屏"，Windows 会改这个窗口的 DPI，
-/// 引擎收到新的 devicePixelRatio 就会**整体重缩放** —— 用户看到的是"整个界面
-/// 被放大了"。
-/// 夹在当前屏内就不会跨屏，也就不会触发那套重缩放。
-///
-/// 代价：没法靠拖边框把窗口拖到另一块屏上（要挪窗口请拖标题条）。
-/// 抽成纯函数是为了能单测 —— 这种"手感/边界"逻辑只有测试看得住。
-Rect clampToWorkArea({
-  required Rect rect,
-  required Rect workArea,
-  required Size minSize,
-}) {
-  // 可用区本身可能就比最小尺寸小（小屏 / 任务栏占太多），先取个折中
-  final minW = math.min(minSize.width, workArea.width);
-  final minH = math.min(minSize.height, workArea.height);
-
-  var l = rect.left;
-  var t = rect.top;
-  var r = rect.right;
-  var b = rect.bottom;
-
-  // ① 四条边先夹进可用区
-  if (r > workArea.right) r = workArea.right;
-  if (b > workArea.bottom) b = workArea.bottom;
-  if (l < workArea.left) l = workArea.left;
-  if (t < workArea.top) t = workArea.top;
-
-  // ② 再保证不小于最小尺寸：优先往右下要空间
-  if (r - l < minW) r = math.min(workArea.right, l + minW);
-  if (b - t < minH) b = math.min(workArea.bottom, t + minH);
-  // 右边/下边已经顶到屏幕了 → 那就把左边/上边往回让
-  if (r - l < minW) l = r - minW;
-  if (b - t < minH) t = b - minH;
-
-  return Rect.fromLTRB(l, t, r, b);
-}
 
 /// Windows/Linux 无边框窗口的八向缩放热区。
 /// macOS 保留 NSWindow 原生边缘命中，不用 Flutter 热区覆盖。

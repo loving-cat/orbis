@@ -413,10 +413,6 @@ export async function admitFirstTask({
   return { ...out, duplicate: false, receiptPersisted };
 }
 
-export const ADMISSION = Object.freeze({
-  status: Object.freeze({ pending: 'pending_handoff', done: 'done', failed: 'handoff_failed' }),
-});
-
 function describeDepartment(store, id) {
   const room = id ? store.getRoom(id) : null;
   if (!room || room.kind !== 'group') return null;

@@ -117,17 +117,6 @@ export function closeRequest({ receipts, taskRuns = null, scope, error = null, e
   });
 }
 
-/** 已受理结果：不重复起理解轮，直接返回原任务。 */
-export function acceptedSummary(receipt) {
-  return {
-    accepted: receipt?.stage === 'accepted' || receipt?.accepted === true,
-    taskRunId: receipt?.taskRunId ?? null,
-    kind: receipt?.kind ?? null,
-    stage: receipt?.stage ?? null,
-  };
-}
-
-
 // 群消息 ID 在预约之后才生成，不能改变原始请求内容的指纹。
 const amendFingerprint = ({ roomId, text, attachments, mode }) => admissionFingerprint({ roomId, text, attachments, mode });
 // 原指纹仍用于去重。待重放的脱敏正文与原指纹绑定，防止把另一条回执的正文搬过来。

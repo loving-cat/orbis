@@ -1,5 +1,3 @@
-import 'package:flutter/widgets.dart';
-
 import 'api.dart';
 import 'l10n/l10n.dart';
 
@@ -21,7 +19,3 @@ String describeError(Object error, AppStrings strings) {
   }
   return '$error';
 }
-
-/// 组件树里用：自动取当前语言。
-String describeErrorOf(Object error, BuildContext context) =>
-    describeError(error, L10n.s(context));

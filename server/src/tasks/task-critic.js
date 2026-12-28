@@ -27,7 +27,6 @@
 import { readBrandEnv } from '../brand.js';
 import { isLocalEndpoint, providerOfSlug } from '../runner/model-fallback.js';
 import { renderTaskBlackboard } from './task-blackboard.js';
-import { artifactRefs } from './task-dag.js';
 import { CRITIC_REPLY_SHAPE } from './task-critic-reply.js';
 import { clampCriticText as clamp, normalizeDefects } from './task-critic-verdict.js';
 
@@ -443,9 +442,4 @@ export function selectCriticModel({
   }
 
   return sameModel('没有其它可用模型，用执行者同款在干净会话里审', rejected);
-}
-
-/** 产物清单（给提示词与黑板用，去重限量）。 */
-export function criticDeliverables(taskRun, limit = 10) {
-  return artifactRefs(taskRun, limit);
 }

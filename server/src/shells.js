@@ -22,7 +22,7 @@ import {
 } from './child-env-typed.js';
 import { config } from './config.js';
 import { store } from './store.js';
-import { probeSandbox, wrapCommand } from './sandbox.js';
+import { wrapCommand } from './sandbox.js';
 import { windowsSandboxMessage } from './sandbox-win.js';
 
 

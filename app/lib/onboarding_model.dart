@@ -122,10 +122,6 @@ class OnboardingStep {
   final String? recommendedGitScope;
   final String? recommendedMode;
 
-  /// 这一步要不要画控件。
-  bool get hasChoices =>
-      kind == OnboardingStepKind.choose && (projects.isNotEmpty || gitScopes.isNotEmpty || modes.isNotEmpty);
-
   factory OnboardingStep.fromJson(Map<String, dynamic> json) {
     List<OnboardingChoice> choices(Object? raw) {
       if (raw is! List) return const [];
@@ -207,13 +203,6 @@ class OnboardingPlan {
 
   /// 需要用户动手的步骤（一到两步，看服务端有几处选择）
   List<OnboardingStep> get choiceSteps => stepsOf(OnboardingStepKind.choose);
-
-  OnboardingStep? stepOrNull(int id) {
-    for (final s in steps) {
-      if (s.id == id) return s;
-    }
-    return null;
-  }
 
   /// 第 2 步（项目 + Git 范围）
   OnboardingStep? get projectStep {

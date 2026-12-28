@@ -21,7 +21,6 @@
  * 纯函数部分（`shouldSwitchEarly` / `pickAlternateModel`）不碰 IO，单测直接打；
  * IO 部分只有 `withFallbackModel` 一个入口。
  */
-import { sessionKey } from './runner-utils.js';
 import { readBrandEnv } from '../brand.js';
 
 /** 同一模型连续第几次临时故障才切（`model-idle` 与熔断另有更早的门槛）。 */
@@ -122,53 +121,6 @@ export function pickAlternateModel({
 }
 
 /**
- * 一次性回退会话：在本轮里用**另一个模型**跑，跑完就扔掉。
- *
- * ★ 三条不许破：
- *   1. 不写 `bot.model`，也不"粘"到新模型：下一轮仍从用户配置开始；
- *   2. 不复用原会话文件（跨 provider 会把 A 家的 tool-call 历史喂给 B 家）：
- *      `persist: false` 走 `SessionManager.inMemory`；
- *   3. 用户点「终止」要能打到它：键是 `${sessionKey}#fb`，`${roomId}:` 前缀仍在，
- *      `runner.abort(roomId)` 照旧能中止。
- */
-/**
- * 释放一次性回退会话（`#fb`）。
- *
- * 三条都要做：从 `runner.sessions` 摘掉、退订、`dispose()` 掉 SDK 会话。
- * 少做一条就是泄漏：内存会话不落盘，但订阅与工具回调会一直挂着。
- * 只有「这一轮是临时模型」时才调用（`modelOverride` 非空），原持久化 JSONL 一律不碰。
- */
-export function disposeFallbackSession(runner, roomId, botId, entry = null) {
-  const key = `${sessionKey(roomId, botId)}#fb`;
-  try {
-    const found = entry ?? runner?.sessions?.get?.(key) ?? null;
-    runner?.sessions?.delete?.(key);
-    try { found?.unsubscribe?.(); } catch {}
-    return Promise.resolve(found?.session?.dispose?.()).catch(() => {});
-  } catch {
-    return Promise.resolve();
-  }
-}
-
-/**
- * 熔断与统计的归属：按**这次真的在跑的那个模型**记，而不是 `bot.model`。
- *
- * 踩过的坑：主模型在组 A（坏着），临时切到组 B 跑通了 —— 如果照旧按 `bot.model`
- * 记 `markGroupHealthy(botId)`，就会把坏着的组 A 标成健康，下一次立刻又撞墙。
- */
-export function attributeModel({ botId, overrideModel = null, bot = null } = {}) {
-  const slug = overrideModel || String(bot?.model ?? '');
-  if (!slug) return null;
-  const idx = slug.includes('/') ? slug.indexOf('/') : -1;
-  return {
-    botId,
-    model: slug,
-    groupId: idx > 0 ? slug.slice(0, idx) : '',
-    switched: Boolean(overrideModel),
-  };
-}
-
-/**
  * 给编排层用的一步到位版本：读 bot 当前模型、候选清单与熔断状态，回答「这一轮要不要切、切到谁」。
  *
  * 只读：不改 `bot.model`、不建会话。真正的切换由 `turn-executor` 用一次性会话做。
@@ -225,7 +177,6 @@ export function planFallbackForBot({
   });
   return go ? alt : null;
 }
-
 
 // ---------------------------------------------------------------- 策略：隐私 / 费用边界
 

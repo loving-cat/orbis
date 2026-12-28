@@ -37,8 +37,6 @@ export const TIER = Object.freeze({
   shared: 'T2',
 });
 
-export const ALL_TIERS = Object.freeze(Object.values(TIER));
-
 /** 失败原因码。调用方据此决定是重试、换档还是交还用户。 */
 export const ISLAND_FAIL = Object.freeze({
   /** 这个平台没有等价 API（macOS） */

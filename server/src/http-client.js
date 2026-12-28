@@ -300,11 +300,6 @@ export async function currentProxy() {
   return overrideProxy || (await detectProxy());
 }
 
-/** 清掉探测缓存（用户切了代理开关时调） */
-export function resetProxyCache() {
-  cache = { at: 0, proxy: null };
-}
-
 /** undici 的 ProxyAgent 要按 URL 缓存，别每个请求造一个 */
 const agentCache = new Map();
 

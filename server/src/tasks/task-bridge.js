@@ -34,23 +34,6 @@ export function resolveApprovalRoute({ approval, taskRuns }) {
 }
 
 /**
- * 找房间里正在推进的受管任务（升级用）。
- *
- * @returns {null|{taskRunId:string, revision:number}}
- */
-export function findManagedTaskInRoom({ taskRuns, roomId, botId = null }) {
-  const scan = taskRuns.listAll?.();
-  const all = scan?.taskRuns ?? scan ?? [];
-  const live = all.filter((run) => run.state !== 'completed'
-    && run.state !== 'cancelled'
-    && (run.owner?.departmentId === roomId || run.origin?.roomId === roomId)
-    && (!botId || run.owner?.leadBotId === botId));
-  if (!live.length) return null;
-  live.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  return { taskRunId: live[0].id, revision: live[0].revision };
-}
-
-/**
  * 建一组可装配的桥。
  *
  * @param {object} p

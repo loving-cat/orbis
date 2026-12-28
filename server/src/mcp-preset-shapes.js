@@ -23,14 +23,6 @@
  * "不匹配任何预设"，即按需要审批处理 —— 安全侧永远是对的。
  */
 
-/** 预设输出目录的目录名（已无预设使用；保留常量避免引用处炸掉）。 */
-export const PRESET_OUTPUT_DIR = 'mcp-data';
-
-/** 某个输出目录（绝对路径）。仅工具函数，不参与判定。 */
-export function presetOutputDir(dataDir, presetId) {
-  return dataDir ? `${dataDir}/${PRESET_OUTPUT_DIR}/${presetId}` : '';
-}
-
 /**
  * 这组配置是否**逐项等于**某个启用的预设形状。
  *
@@ -39,13 +31,6 @@ export function presetOutputDir(dataDir, presetId) {
  */
 export function matchPresetShape() {
   return null;
-}
-
-/** 旧字段：曾经用来判断"env 是否为空"。现已无判定用途，保留占位。 */
-export function hasAnyEnv(server) {
-  const env = server?.env;
-  if (!env || typeof env !== 'object') return false;
-  return Object.keys(env).length > 0;
 }
 
 /**

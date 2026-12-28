@@ -32,7 +32,6 @@ class TaskRunController extends ChangeNotifier {
   int _incompleteEvents = 0;
   String? _error;
   int _commandSeq = 0;
-  bool _lastReplay = false;
   int _activeCount = 0;
   bool _activeComplete = true;
   List<String> _unreadable = const [];
@@ -44,7 +43,6 @@ class TaskRunController extends ChangeNotifier {
   int get epoch => _epoch;
   bool get loading => _loading;
   String? get error => _error;
-  bool get lastReplay => _lastReplay;
   int get activeCount => _activeCount;
   bool get activeComplete => _activeComplete;
 
@@ -258,7 +256,6 @@ class TaskRunController extends ChangeNotifier {
           code: body['code'] as String?,
         );
       }
-      _lastReplay = body['replayed'] == true;
       // 保留最近一次命令信封：未知结果/重复回包都可按原操作重试
       final updated = body['taskRun'];
       // 命令回包本身是轻量快照：它不含 waterfall / telemetry。

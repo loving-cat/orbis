@@ -141,9 +141,6 @@ class PB {
   static const fsXl = 16.0;
   static const fsXxl = 21.0;
 
-  /// 中文正文和标题的字号增量，标签字号保持不变。
-  static const cjkScale = 1.0;
-
   /// 工具说明等中英混排小字的可读字号。
   static const fsTinyCjk = 12.0;
 

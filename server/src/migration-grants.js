@@ -23,9 +23,7 @@
  * 规矩变更后、网关判前兜底），必须已经存在就不重复建。
  */
 import { createHash } from 'node:crypto';
-import {
-  ACTION, MODE, RISK, SOURCE, normalizeGrant,
-} from './grants.js';
+import { MODE, RISK, SOURCE, normalizeGrant } from './grants.js';
 import {
   CHIEF_ONLY_ACTIONS, MIGRATION_WITHHELD, deriveMigrationActions,
 } from './capabilities.js';

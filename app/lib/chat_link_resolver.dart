@@ -768,7 +768,3 @@ String _safeDecodePath(String path) {
     return path;
   }
 }
-
-/// 这个文件名能不能站内预览（供 UI / 地址栏判断用）。
-bool canPreviewLocalFile(String name) =>
-    !isExecutableFile(name) && isPreviewableFile(name);

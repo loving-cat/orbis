@@ -79,15 +79,3 @@ export function isListedTool(serverName, toolName, revision = '') {
 export function clearToolRegistry() {
   registry.clear();
 }
-
-/** 当前缓存的 server 数（诊断用）。 */
-export function toolRegistrySize() {
-  return registry.size;
-}
-
-/** 某个 server 缓存的清单大小（诊断用）；没有清单时返回 -1。 */
-export function toolCountOf(serverName) {
-  const key = String(serverName ?? '').trim().toLowerCase();
-  const entry = registry.get(key);
-  return entry ? entry.tools.size : -1;
-}

@@ -34,9 +34,7 @@ import path from 'node:path';
 /** Flutter `Icons.*` 存量基线（只降不升）。新增一律改用 `LucideIcons.*`。 */
 export const ICONS_BASELINE = {
   'app/lib/screens/migration_gate.dart': 4,
-  'app/lib/widgets/model_capacity_fields.dart': 2,
   'app/lib/screens/chat_screen.dart': 1,
-  'app/lib/screens/settings_screen.dart': 1,
   'app/lib/widgets/create_group_dialog.dart': 1,
   'app/lib/widgets/task_run_sheet.dart': 1,
   'app/lib/widgets/update_prompt.dart': 1,

@@ -64,7 +64,6 @@
     "server/src/storage-housekeeping.js": 575,
     "server/src/store.js": 4130,
     "server/src/tasks/attempt-ledger.js": 525,
-    "server/src/tasks/task-contract.js": 600,
     "server/src/tasks/task-controls.js": 525,
     "server/src/tasks/task-dag.js": 600,
     "server/src/tasks/task-progress.js": 675,

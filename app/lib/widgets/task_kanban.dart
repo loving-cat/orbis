@@ -20,7 +20,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../task_kanban_model.dart';
-import '../task_run_models.dart';
 import '../theme.dart';
 import '../window_chrome.dart';
 import 'kanban_lessons_strip.dart';
@@ -536,6 +535,3 @@ Color _columnColor(BuildContext context, KanbanColumn column) =>
       KanbanColumn.done => PB.success,
       KanbanColumn.needsYou => PB.warn,
     };
-
-/// 任务运行对象的最小只读集合（给测试和外部调用用的窄接口）。
-List<TaskRun> kanbanRunsOf(AppState state) => state.taskRuns.tasks;

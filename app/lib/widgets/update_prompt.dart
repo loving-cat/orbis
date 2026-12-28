@@ -24,15 +24,6 @@ export '../update_installer.dart' show defaultUpdateFetcher, revealInFileManager
 ///
 /// 纯逻辑判断（要不要提示、版本比较）在 `update_info.dart`，能单测。
 
-/// 该不该弹窗的判定结果
-enum UpdateDecision {
-  /// 不提示（没更新 / 检查失败 / 这个版本已被忽略）
-  silent,
-
-  /// 提示用户
-  prompt,
-}
-
 /// 用户对提示的选择
 enum UpdateChoice {
   /// 现在下载

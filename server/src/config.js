@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { BRAND_NAME, noticeBrandDeprecation, readBrandEnv } from './brand.js';
+import { BRAND_NAME, readBrandEnv } from './brand.js';
 import {
   NEEDS_MIGRATION_MARKER, migrateLegacyData, migratedWorkspace, repairSessionRefs, SERVER_BOOT,
 } from './data-migration.js';

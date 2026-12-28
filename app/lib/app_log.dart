@@ -109,12 +109,3 @@ Future<void> openLogFolder() async {
   _flush();
   await openFolder(appLogDir);
 }
-
-/// 测试用：立刻把缓冲写下去
-void flushAppLogNow() {
-  if (_flushTimer != null) {
-    _flushTimer!.cancel();
-    _flushTimer = null;
-  }
-  _flush();
-}

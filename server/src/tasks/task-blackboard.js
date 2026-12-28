@@ -50,11 +50,6 @@ const KIND_LABEL = Object.freeze({
   fact: '事实',
 });
 
-/** 空黑板。 */
-export function emptyBlackboard(at = 0) {
-  return { entries: [], updatedAt: Number(at) || 0 };
-}
-
 /**
  * 把任意来路的数据洗成合法黑板（旧记录 / 手工改过的 / 缺字段的都要能用）。
  *

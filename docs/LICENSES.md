@@ -4,7 +4,7 @@
 > 来源是"真的装在机器上的东西"（`server/node_modules`、`app/.dart_tool`、`native/*/Cargo.lock`），
 > 不是手写的依赖列表 —— 规格 §14.2 要求核对的是锁文件与打包清单，不是记忆。
 
-生成时间：2026-12-28　｜　共 362 个组件：✅ 宽松 361　⚠️ 需复核 1
+生成时间：2026-12-28　｜　共 361 个组件：✅ 宽松 360　⚠️ 需复核 1
 
 ## 判定规则
 
@@ -119,7 +119,6 @@
 | css-select | 5.2.2 | BSD-2-Clause | ✅ 宽松 | node_modules |
 | css-what | 6.2.2 | BSD-2-Clause | ✅ 宽松 | node_modules |
 | csslib | 1.0.2 | MIT | ✅ 宽松 | pubspec |
-| cupertino_icons | 1.0.9 | MIT | ✅ 宽松 | pubspec |
 | data-uri-to-buffer | 4.0.1 | MIT | ✅ 宽松 | node_modules |
 | dbus | 0.7.15 | MIT | ✅ 宽松 | pubspec |
 | debug | 4.4.3 | MIT | ✅ 宽松 | node_modules |

@@ -237,16 +237,6 @@ function markerValue(names) {
 }
 
 /**
- * 给类型化白名单模块用：造一个"这些键都保留"的标记。
- *
- * @param {string[]} names
- * @returns {string}
- */
-export function childEnvMarker(names) {
-  return markerValue(Array.isArray(names) ? names : []);
-}
-
-/**
  * 严格标记：只允许清单里的键，**不**把本进程白名单并进来。
  *
  * @param {string[]} names

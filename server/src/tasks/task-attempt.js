@@ -14,7 +14,7 @@
  *
  * 结构合法（是 AttemptResult）不等于"属于这个任务的这一次尝试"。
  * 并发场景下两个任务的结果交错回来，只验结构会把 A 的结果记到 B 上。
- * 所以分两步：`validateAttemptResult`（结构）、`matchAttempt`（关联）。
+ * 所以分两步：`validateAttemptResult`（结构）、`attempt-ledger.js`（关联）。
  */
 import {
   ALL_STOPS,
@@ -26,7 +26,6 @@ import {
 
 const isId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
 const isTime = (v) => Number.isFinite(v) && v > 0;
-const nonNegInt = (v) => Number.isInteger(v) && v >= 0;
 
 /**
  * 用量规范化。
@@ -275,56 +274,6 @@ export function validateAttemptResult(attempt) {
     reason: attempt.reason,
     at: attempt.at,
   });
-}
-
-/**
- * 这次尝试是不是**当前任务的活动尝试**。
- *
- * 结构合法远远不够 —— 并发下 A 任务的结果可能落到 B 上。
- * 必须同时核对四件事：
- *   1. taskRunId 是当前任务；
- *   2. revision 是当前目标版本；
- *   3. attemptId 是 dispatch 时登记的那个活动尝试；
- *   4. botId 是那次 dispatch 分配的执行者。
- *
- * @param {object} run
- * @param {object} attempt 已通过结构校验的 AttemptResult
- * @returns {{ok:true}|{ok:false, code:string, field:string, text:string}}
- */
-export function matchAttempt(run, attempt) {
-  const active = run?.activeAttempt;
-  if (!active || !isId(active.attemptId)) {
-    return reject(REJECT.noActiveAttempt, 'activeAttempt', '当前没有在途尝试，不能接收尝试结果');
-  }
-  if (attempt.taskRunId !== run.id) {
-    return reject(
-      REJECT.attemptMismatch,
-      'attempt.taskRunId',
-      `这次结果属于任务 ${attempt.taskRunId}，不是当前任务 ${run.id}`,
-    );
-  }
-  if (attempt.revision !== run.revision) {
-    return reject(
-      REJECT.attemptMismatch,
-      'attempt.revision',
-      `这次结果是针对第 ${attempt.revision} 版目标，当前是第 ${run.revision} 版`,
-    );
-  }
-  if (attempt.attemptId !== active.attemptId) {
-    return reject(
-      REJECT.attemptMismatch,
-      'attempt.attemptId',
-      `活动尝试是 ${active.attemptId}，收到的是 ${attempt.attemptId}（旧尝试或别的尝试）`,
-    );
-  }
-  if (attempt.botId !== active.botId) {
-    return reject(
-      REJECT.attemptMismatch,
-      'attempt.botId',
-      `这次尝试分配给了 ${active.botId}，结果是 ${attempt.botId} 报的`,
-    );
-  }
-  return { ok: true };
 }
 
 /**

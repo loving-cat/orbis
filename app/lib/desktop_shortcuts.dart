@@ -27,10 +27,6 @@ bool get isMacLike =>
     defaultTargetPlatform == TargetPlatform.macOS ||
     defaultTargetPlatform == TargetPlatform.iOS;
 
-/// 当前平台的主修饰键：Mac 是 ⌘（meta），其余是 Ctrl。
-LogicalKeyboardKey get shortcutModifier =>
-    isMacLike ? LogicalKeyboardKey.meta : LogicalKeyboardKey.control;
-
 /// 带主修饰键的单键快捷方式（如 ⌘C / Ctrl+C）。
 SingleActivator withModifier(LogicalKeyboardKey key, {bool shift = false}) =>
     SingleActivator(key, meta: isMacLike, control: !isMacLike, shift: shift);
@@ -135,8 +131,3 @@ Map<Type, Action<Intent>> desktopEditingActions(TextEditingController controller
     ),
   };
 }
-
-/// 给用户看的快捷键提示（按当前平台生成）。
-///
-/// 界面上写"Ctrl+Enter"在 Mac 上是错的，应该写"⌘+Enter"。
-String shortcutLabel(String key) => isMacLike ? '⌘+$key' : 'Ctrl+$key';

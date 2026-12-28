@@ -25,14 +25,7 @@
  * 所以受管判定必须要求一份**经过校验的执行上下文**：任务、版本、尝试、Bot
  * 都合法且互相自洽。缺一项就当作旧路径。
  */
-import {
-  STOP,
-  ALL_STOPS,
-  PHASE,
-  EVENT,
-  isCompletionEligibleStop,
-  COMPLETION_ELIGIBLE_STOPS,
-} from './task-contract.js';
+import { STOP, ALL_STOPS, PHASE, EVENT, isCompletionEligibleStop } from './task-contract.js';
 import { createAttemptResult } from './task-attempt.js';
 // ★ 占位/执行授权的阶段（reserved/started/settled/refunded）与
 //   阶段报告种类（progress/apply_completion/...）是**两套不同的枚举**，
@@ -41,35 +34,6 @@ import { PHASE as GRANT_PHASE } from './task-attempt-lifecycle.js';
 
 const isId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
 const isTime = (v) => Number.isFinite(v) && v > 0;
-
-/**
- * 一轮执行的结束原因。
- *
- * 与 `run()` 返回形状的对应关系（这是**唯一**映射，别处不许再判断）：
- *
- * | 运行器事实 | STOP |
- * |---|---|
- * | 正常说完正文 | `returned` |
- * | 步数 / 轮数到上限被收住 | `yielded` |
- * | 在等审批 / 等输入 / 等子任务 | `waiting` |
- * | 出错、放弃重试 | `failed` |
- * | 用户终止 / 插话 | `cancelled` |
- * | 模型空回复且没恢复 | `failed` |
- * | 被跳过（比如没有任何可执行内容） | `skipped` |
- */
-export function classifyStop({ ok, error, aborted, stepCapHit, roundCapHit, cancelled, empty } = {}) {
-  // 终止优先：用户明确喊停，不管有没有正文
-  if (cancelled || aborted) return STOP.cancelled;
-
-  // 让出：达到上限被收住。**这不是完成**。
-  if (stepCapHit || roundCapHit) return STOP.yielded;
-
-  if (empty) return STOP.failed;
-
-  if (!ok) return STOP.failed;
-
-  return STOP.returned;
-}
 
 /**
  * 这次结束有没有资格成为「完成候选」。
@@ -621,20 +585,6 @@ export function planAttemptEvent({
     // 等待引用随计划带出：调用方据此建立等待门槛
     ...(waiting ? { waiting } : {}),
   };
-}
-
-/**
- * 旧路径兼容判定：这一轮该不该走 `finishTask(res.ok)`。
- *
- * ★ 审查要求「两处 finishTask(res.ok) 区分受管与旧路径」。
- *
- *   · 受管 TaskRun → **不**用 ok 判完成，交给归约器 + 验收；
- *   · 旧路径（部门任务 / 手工任务板 / 无任务）→ 保持原样。
- */
-export function shouldUseLegacyFinishTask({ managed, hasLegacyTask }) {
-  if (managed) return { legacy: false, reason: '受管 TaskRun 不走 finishTask(res.ok)' };
-  if (!hasLegacyTask) return { legacy: false, reason: '没有旧任务，无需收尾' };
-  return { legacy: true, reason: '旧路径保持 finishTask 语义' };
 }
 
 export { STOP, PHASE };

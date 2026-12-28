@@ -28,23 +28,13 @@
  * 本模块不再自己判断「这个阶段能不能 start / refund」，
  * 一律调用 `planReserve` / `planStart` / `planRefund` / `planSettle`。
  */
-import {
-  BUDGET_REJECT,
-  checkCanRun,
-  chargeRun,
-  refundRun,
-  extendBudget,
-  describeBudget,
-  remainingRuns,
-  validateBudget,
-} from './task-budget.js';
+import { BUDGET_REJECT, checkCanRun, chargeRun, refundRun, extendBudget, validateBudget } from './task-budget.js';
 import {
   PHASE,
   planReserve,
   planStart,
   planRefund,
   planSettle,
-  classify,
   occupiesQuota,
   checkIdentity,
 } from './task-attempt-lifecycle.js';
@@ -330,66 +320,5 @@ export async function extendRootBudget({ store, rootTaskId, extraRuns = null, ex
 // ---------------------------------------------------------------------------
 // 查询助手（不改状态）
 // ---------------------------------------------------------------------------
-
-/** 一个 TaskRun 应该向哪个任务申请额度。 */
-export function budgetOwnerOf(taskRun) {
-  if (!taskRun) return null;
-  return taskRun.rootTaskId ?? taskRun.id;
-}
-
-/**
- * 根任务下当前有多少执行在跑。
- *
- * ★ 审查第三轮 B05：用**同一执行身份**去重。
- *
- *   根预留记为 `${taskRunId}::${attemptId}`，子账本 / 子占位也用同一 key，
- *   于是同一次执行在三处出现也只算一个。
- */
-export function runningCountUnderRoot(allTaskRuns, rootTaskId) {
-  const seen = new Set();
-
-  for (const taskRun of allTaskRuns ?? []) {
-    if ((taskRun.rootTaskId ?? taskRun.id) !== rootTaskId) continue;
-
-    // 持久占位（根上的授权记录）
-    for (const slot of Object.values(taskRun.attemptSlots ?? {})) {
-      if (!slot || !occupiesQuota(slot.phase)) continue;
-      // 只有真正在跑的算；reserved 也算「占用中」但不等于 running
-      if (slot.phase === PHASE.started) {
-        seen.add(reservationKey(slot.taskRunId ?? taskRun.id, slot.attemptId));
-      }
-    }
-
-    // 批次 01 账本里的在途执行
-    for (const attempt of taskRun.attempts ?? []) {
-      if (attempt.state === 'registered') {
-        seen.add(reservationKey(taskRun.id, attempt.attemptId));
-      }
-    }
-  }
-  return seen.size;
-}
-
-/**
- * 把根预算投影成「这个任务现在还能跑几次」。
- */
-export function budgetViewFor(taskRun, root) {
-  const owner = budgetOwnerOf(taskRun);
-  const budget = owner === taskRun?.id ? taskRun?.budget : root?.budget ?? taskRun?.budget;
-  const view = describeBudget(budget);
-  return {
-    ...view,
-    ownerTaskId: owner,
-    isRoot: owner === taskRun?.id,
-    remaining: remainingRuns(budget),
-  };
-}
-
-/**
- * 重启时对根预留分类（转发生命周期模块的统一规则）。
- */
-export function classifyReservations(root) {
-  return classify(root?.attemptSlots);
-}
 
 export { BUDGET_REJECT, PHASE };

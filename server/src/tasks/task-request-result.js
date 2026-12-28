@@ -1,15 +1,10 @@
+
 /**
  * 请求终态权威读取与发布：query、lifecycle close、publisher 共用。
  *
  * 业务不变量：认证 requesterId + requestId 对应的 TaskRun 已持久存在，
  * 即宿主已接管该请求；回执缺失/滞后/写失败不能把它降级为 pending/failed。
  */
-export const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{6,128}$/;
-
-export function validRequestId(id) {
-  return typeof id === 'string' && REQUEST_ID_PATTERN.test(id);
-}
-
 export function requestIdentityKey(requesterId, requestId) {
   return String(requesterId ?? '') + '\u0000' + String(requestId ?? '');
 }

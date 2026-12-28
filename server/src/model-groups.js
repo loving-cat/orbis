@@ -21,7 +21,6 @@
  * 落盘在 `<dataDir>/model-groups.json`，和房间/bot 的状态分开 ——
  * 这份东西坏了大不了重新填，不该连累聊天记录。
  */
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { config } from './config.js';

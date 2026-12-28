@@ -1318,8 +1318,3 @@ class _BlockLru {
 
   void clear() => _entries.clear();
 }
-
-/// 单测用：当前缓存条目数 / 清空（验证跨挂载复用，不污染其它用例）。
-int debugMdTextCacheSize() => _MdTextState._staticBlocks.length;
-
-void debugClearMdTextCache() => _MdTextState._staticBlocks.clear();

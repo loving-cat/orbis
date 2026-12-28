@@ -230,53 +230,6 @@ export function departmentUsable(department) {
 }
 
 /**
- * 从候选里挑一个可复用部门。
- *
- * ★ 只做**保守匹配**：名称/话题有词重叠才算。宁可不复用去新建，
- *   也不要把活塞进不相关的部门 —— 后者会让用户看到一堆莫名其妙的产出。
- */
-export function pickReusableDepartment(candidates, words = []) {
-  const usable = (candidates ?? []).filter(departmentUsable);
-  if (!usable.length) return null;
-  if (!words.length) return null;
-
-  let best = null;
-  let bestScore = 0;
-  for (const d of usable) {
-    const hay = `${d.name ?? ''} ${d.topic ?? ''}`.toLowerCase();
-    const score = words.filter((w) => hay.includes(w.toLowerCase())).length;
-    if (score > bestScore) {
-      best = d;
-      bestScore = score;
-    }
-  }
-  return bestScore > 0 ? best : null;
-}
-
-/**
- * 从目标里抽几个可比较的词。
- *
- * 中文没有空格，整段切分会得到一个长串，匹配不上部门名/话题。
- * 这里额外产出二字片段（bigram），让「整理对照报告」能命中
- * 话题里的「对照报告」。只做保守的包含匹配，不引入分词库。
- */
-function topicWords(goal) {
-  const text = `${goal?.requirement ?? ''} ${(goal?.deliverables ?? []).join(' ')}`.toLowerCase();
-  const chunks = text.split(/[^a-z0-9\u4e00-\u9fa5]+/).filter(Boolean);
-  const words = new Set();
-  for (const chunk of chunks) {
-    if (chunk.length >= 2) words.add(chunk);
-    // 中文二字片段：只在含中文时切，避免纯英文被拆碎
-    if (/[\u4e00-\u9fa5]/.test(chunk)) {
-      for (let i = 0; i + 2 <= chunk.length; i += 1) {
-        words.add(chunk.slice(i, i + 2));
-      }
-    }
-  }
-  return [...words].filter((w) => w.length >= 2).slice(0, 40);
-}
-
-/**
  * 规整部门规格。
  *
  * 只去掉不合法输入，不补默认值、不裁剪已选能力：

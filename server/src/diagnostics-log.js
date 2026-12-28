@@ -101,11 +101,6 @@ export function diagnosticsLog() {
   return shared;
 }
 
-/** 测试用：换掉共享实例（传 null 复位）。 */
-export function _setDiagnosticsLogForTest(next) {
-  shared = next;
-}
-
 /**
  * 记一条失败；任何异常都吞掉 —— 诊断记录绝不该让正常的失败处理再抛一次。
  *

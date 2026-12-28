@@ -98,15 +98,6 @@ void toast(
   };
 }
 
-/// 一次性清掉当前屏幕上的所有 toast（切换页面时用得上）
-void dismissToasts(BuildContext context) {
-  final overlay = Overlay.maybeOf(context, rootOverlay: true);
-  if (overlay == null) return;
-  for (final h in List<_ToastHandle>.from(_live[overlay] ?? const [])) {
-    h.dismiss();
-  }
-}
-
 /// 一条 toast 的生命周期：入场 → 停留 → 出场 → 移除
 class _ToastHandle {
   _ToastHandle({
@@ -141,15 +132,6 @@ class _ToastHandle {
   void cancelTimer() {
     _timer?.cancel();
     _timer = null;
-  }
-
-  /// 立即摘掉并取消计时器（切页/主动清理时用）。
-  void disposeNow() {
-    cancelTimer();
-    _entry?.remove();
-    _entry = null;
-    alive = false;
-    onGone?.call();
   }
 
   /// 请求消失：先让 widget 播完出场动画，再由它回调 [_finish]。

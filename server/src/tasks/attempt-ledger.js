@@ -115,20 +115,6 @@ export function pendingAttemptsOf(run) {
   );
 }
 
-/**
- * 已登记的总执行次数 —— 这就是"占用了几次额度"。
- *
- * ★ H02：账本不裁剪，所以长度就是累计事实，不存在第二个计数器。
- */
-export function registeredCount(run) {
-  return (run?.attempts ?? []).length;
-}
-
-/** 已结算的尝试数。 */
-export function settledCount(run) {
-  return (run?.attempts ?? []).filter((a) => a.state === ATTEMPT_STATE.settled).length;
-}
-
 /** 按 attemptId 找记录。 */
 export function findAttempt(run, attemptId) {
   return (run?.attempts ?? []).find((a) => a.attemptId === attemptId) ?? null;

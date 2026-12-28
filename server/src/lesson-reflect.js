@@ -40,7 +40,6 @@ import { MODEL_IDENTITY_EXTENSION, sessionSettings } from './session-loader.js';
 import { withRequestPrivacy } from './privacy-runtime.js';
 import {
   REFLECT_SYSTEM,
-  REFLECT_MAX_CHARS,
   buildReflectInput,
   parseReflectOutput,
   parsePreferenceOutput,

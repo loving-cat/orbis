@@ -45,7 +45,6 @@ import {
   WAIT_STATE_OF,
   allowedFrom,
   isTerminal,
-  isWaiting,
   ok,
   reject,
 } from './task-contract.js';
@@ -53,7 +52,6 @@ import { validateAttemptResult, isCompletionCandidate } from './task-attempt.js'
 import { checkCanRun } from './task-budget.js';
 import { validateGoal, goalChanged } from './task-goal.js';
 import {
-  ATTEMPT_STATE,
   activeAttemptOf,
   abandonPending,
   closeAttempt,
@@ -1241,11 +1239,4 @@ function hasNewArtifacts(run, artifacts) {
   if (!artifacts?.length) return false;
   const known = new Set((run.progress?.evidence ?? []).map((e) => e.ref));
   return artifacts.some((ref) => !known.has(ref));
-}
-
-export function makePendingWait(kind, ref = null, note = '') {
-  const state = WAIT_STATE_OF[kind];
-  if (!state) return reject(REJECT.badField, 'kind', `未知等待种类：${kind}`);
-  if (!isId(ref)) return reject(REJECT.missingField, 'ref', '等待必须有可核对的引用');
-  return ok({ gate: { kind, ref, describe: String(note ?? '').slice(0, 300) } });
 }

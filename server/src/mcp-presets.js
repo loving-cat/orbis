@@ -48,8 +48,3 @@ export function markRetiredPresets(store) {
   }
   return { retired };
 }
-
-/** 已下线预设的展示名（UI 用）。 */
-export function retiredPresetLabel(presetId) {
-  return RETIRED_PRESET_IDS.includes(String(presetId ?? '')) ? '已下线的预设' : '';
-}

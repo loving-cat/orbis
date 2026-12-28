@@ -219,19 +219,6 @@ export function pathFor(id) {
   return fs.existsSync(file) ? file : null;
 }
 
-/** 按附件登记名解析唯一 ID；同名多笔视为不明确。 */
-export function idForName(name) {
-  const raw = String(name ?? '').trim();
-  if (!raw) return null;
-  const base = path.basename(raw);
-  const hits = [];
-  for (const [id, meta] of Object.entries(index)) {
-    if (!meta || meta.deletedAt) continue;
-    if (meta.name === raw || meta.name === base) hits.push(id);
-  }
-  return hits.length === 1 ? hits[0] : null;
-}
-
 /** 返回有效附件 ID；单次请求内去重。 */
 function validIds(ids = []) {
   return [...new Set(ids.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))];
@@ -443,24 +430,4 @@ export function readForModel(id) {
   const meta = index[id];
   if (!meta || !meta.mime.startsWith('image/')) return null;
   return { type: 'image', data: fs.readFileSync(file).toString('base64'), mimeType: meta.mime };
-}
-
-/**
- * 按年龄删附件。
- *
- * ⚠ 故意没有任何定时器调它：附件以元信息的形式存在消息里，老聊天记录还在引用它们。
- *   按年龄自动删，老消息里的图片和文件就全打不开了 —— 那是在删用户看得见的数据。
- *   真要做清理，应该只删「没有任何消息引用」的附件（需要扫 rooms/），而不是按年龄。
- */
-export function pruneOld(maxAgeMs = 30 * 24 * 3600 * 1000) {
-  let n = 0;
-  for (const [id, meta] of Object.entries(index)) {
-    if (meta.deletedAt) continue;
-    if (Date.now() - meta.createdAt < maxAgeMs) continue;
-    if (deleteAttachment(id)) n++;
-  }
-  if (n) {
-    persist();
-    log(`清理了 ${n} 个过期附件`);
-  }
 }

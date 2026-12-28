@@ -40,9 +40,3 @@ AvatarCharacterKind resolveAvatarShape(String seed, int? shape) {
     shape: resolveAvatarShape(bot.id, bot.avatarShape).index,
   );
 }
-
-/// 外观保存字段；null 明确恢复默认值，形状 0 是有效选择。
-Map<String, dynamic> avatarAppearancePatch({String? color, int? shape}) => {
-  'avatarColor': normalizeAvatarColor(color),
-  'avatarShape': normalizeAvatarShape(shape),
-};

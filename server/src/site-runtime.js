@@ -14,9 +14,6 @@ import { loginSite, assertSafeUrl } from './site-probe.js';
 import { publicFetch } from './net-guard.js';
 import { isTokenExpired } from './sites.js';
 
-/** token 缓存多久（毫秒）。JWT 自带 exp 时以 exp 为准 */
-const TOKEN_TTL_MS = 30 * 60 * 1000;
-
 /** 单次查询超时 */
 const REQUEST_TIMEOUT_MS = 15_000;
 

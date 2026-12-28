@@ -33,15 +33,7 @@
 
 import { mkdirSync } from 'node:fs';
 import { CHILD_ENV_MARKER, childEnvMarkerStrict } from './child-env.js';
-import os from 'node:os';
 import path from 'node:path';
-
-/** 子进程类型。 */
-export const CHILD_KIND = {
-  MCP: 'mcp',
-  BASH: 'bash',
-  PROBE: 'probe',
-};
 
 /**
  * 固定的安全 PATH —— **不继承宿主 PATH**。
@@ -105,15 +97,6 @@ export const NEVER_PASS = new Set([
   'ORBIS_WORKSPACE',
 ]);
 
-/** 一律不传的前缀。 */
-const NEVER_PASS_PREFIXES = [
-  'UV_',
-  'PIP_',
-  'DYLD_',
-  'LD_',
-  'LC_', // 下面单独按白名单放行常见 locale
-];
-
 /** 允许透传的 locale 变量（只这几个，不放开整个 LC_*）。 */
 const LOCALE_KEYS = new Set(['LANG', 'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES']);
 
@@ -135,18 +118,6 @@ const PROXY_KEYS = new Set([
   'all_proxy',
   'no_proxy',
 ]);
-
-/** 看起来像凭据的名字。 */
-function looksSensitive(name) {
-  const upper = String(name ?? '').toUpperCase();
-  if (NEVER_PASS.has(upper)) return true;
-  if (upper.endsWith('_TOKEN') || upper.endsWith('_KEY') || upper.endsWith('_SECRET')) return true;
-  if (upper.endsWith('_API_KEY') || upper.endsWith('_PASSWORD')) return true;
-  for (const prefix of NEVER_PASS_PREFIXES) {
-    if (upper.startsWith(prefix)) return true;
-  }
-  return false;
-}
 
 /**
  * 造一份子进程环境。
@@ -243,11 +214,6 @@ export function buildChildEnv({ kind, homeDir = '', tmpDir = '', extra = null, l
   //   不能再被 spawn 补丁用 `pickWhitelist(process.env)` 灌回一堆宿主变量。
   env[CHILD_ENV_MARKER] = childEnvMarkerStrict(Object.keys(env));
   return env;
-}
-
-/** PATH 是否就是那个固定安全值（测试与诊断用）。 */
-export function isSafePath(value) {
-  return String(value ?? '') === SAFE_PATH;
 }
 
 /** 固定安全 PATH 的值（测试用）。 */

@@ -313,28 +313,3 @@ export function setMcpCounter(fn) {
 function storeMcpCount(botId) {
   return _storeMcpCount(botId);
 }
-
-/**
- * 造沙箱版的 bash 工具（同名覆盖 pi 内置的）。
- *
- * @returns {object|null} 工具定义；平台不支持时返回一个"永远拒绝"的工具
- */
-export function createSandboxedBashTool({ pi, workDir, instanceDir, dataDir }) {
-  const operations = createSandboxedOperations({ workDir, instanceDir, dataDir });
-  try {
-    return pi.createBashTool(workDir, { operations });
-  } catch {
-    return null;
-  }
-}
-
-/** 造沙箱版的 powershell 工具（仅 Windows 有意义）。 */
-export function createSandboxedPowerShellTool({ pi, workDir, instanceDir, dataDir }) {
-  if (typeof pi.createPowerShellTool !== 'function') return null;
-  const operations = createSandboxedOperations({ workDir, instanceDir, dataDir });
-  try {
-    return pi.createPowerShellTool(workDir, { operations });
-  } catch {
-    return null;
-  }
-}

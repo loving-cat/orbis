@@ -82,8 +82,6 @@ class AppearanceSaveController extends ChangeNotifier {
 
   String? get color => _color;
   int? get shape => _shape;
-  String? get persistedColor => _savedColor;
-  int? get persistedShape => _savedShape;
   bool get isSaving => _saving;
   bool get isSaved => _hasSaved && !_saving && !_failed && !hasPendingChanges;
   String? get error => _failed ? '保存失败，请重试。' : null;

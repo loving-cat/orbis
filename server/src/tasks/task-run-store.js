@@ -47,15 +47,7 @@ import { writeJsonAtomic, now } from '../util.js';
 import { scanTaskRuns, taskSnapshot, TaskRunQuery } from './task-run-query.js';
 import { RequestOwners } from './task-request-owner.js';
 import { validateTaskRun } from './task-reduce.js';
-import {
-  PHASE as ATTEMPT_PHASE,
-  planReserve,
-  planStart,
-  planSettle,
-  planRefund,
-  classify,
-  occupiesQuota,
-} from './task-attempt-lifecycle.js';
+import { PHASE as ATTEMPT_PHASE, occupiesQuota } from './task-attempt-lifecycle.js';
 
 /** 记录格式版本。 */
 export const TASKRUN_STORE_VERSION = 2;
@@ -90,24 +82,6 @@ export const LOAD_RESULT = Object.freeze({
 const TASK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 
 /**
- * 存储并发版本字段名。
- *
- * ★ B03（第二轮）：`sequence` 是**事件序号**，不是存储并发版本。
- *   预算扣减和占位登记**都不改变 sequence**，所以「序号没变小」证明不了「这不是旧快照」。
- *   实测：reserveRootBudget 之后 sequence 仍是 0，用预留前那个 sequence=0 的快照 save
- *   依然成功，把 usedRuns=1 和占位一起抹掉。
- *
- *   三者的区别必须分清：
- *
- *     revision   目标版本（用户改了目标才 +1）
- *     sequence   事件序号（每接受一个事件 +1）
- *     storeVersion 存储并发版本（**任何**持久变更都 +1，包括仅改预算/占位）
- *
- *   `storeVersion` 由存储层自己维护，业务代码不碰。
- */
-export const STORE_VERSION_FIELD = 'storeVersion';
-
-/**
  * 占位表的键：任务 + 尝试。
  *
  * ★ 审查第三轮 B05：同一份预留必须能被**同一身份**找到。
@@ -124,21 +98,6 @@ function isTaskId(v) {
 
 function isAnyId(v) {
   return typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
-}
-
-/**
- * 事务冲突：调用方拿的是旧快照。
- *
- * ★ 这是**正常的乐观并发控制**，不是错误 —— 调用方应重新读取后再试。
- */
-export class StaleWriteError extends Error {
-  constructor(message, { expected, actual } = {}) {
-    super(message);
-    this.name = 'StaleWriteError';
-    this.code = 'stale_write';
-    this.expected = expected;
-    this.actual = actual;
-  }
 }
 
 /** TaskRun 存储。 */
@@ -917,18 +876,6 @@ export class TaskRunStore {
       changed: true,
     };
   }
-}
-
-/**
- * 请求内容指纹。
- *
- * 只用来判「同一个 requestId 的两次请求内容是否一致」，
- * **不**用来去重（去重靠 requesterId + requestId）。
- *
- * 字段顺序不影响结果。
- */
-export function requestFingerprint(payload) {
-  return stableStringify(payload);
 }
 
 function stableStringify(value) {

@@ -14,7 +14,6 @@ dependencies:
   #   英文 "Back" —— 即使我们自己的界面全是中文。
   flutter_localizations:
     sdk: flutter
-  cupertino_icons: ^1.0.8
   http: ^1.2.2
   web_socket_channel: ^3.0.1
   shared_preferences: ^2.3.3
@@ -27,7 +26,7 @@ dependencies:
   flutter_local_notifications: ^18.0.1
   lucide_icons_flutter: ^3.1.25
   window_manager: ^0.5.2
-  # 拿显示器可用区域（拖动时把窗口夹在当前屏内，避免跨屏触发 DPI 重缩放）
+  # 拿显示器可用区域（打开时把上次的窗口位置夹回屏幕内）
   screen_retriever: ^0.2.2
   # 桌面端：把附件（pdf/word/图片…）直接拖进聊天框
   desktop_drop: ^0.5.0

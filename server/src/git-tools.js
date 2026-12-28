@@ -27,10 +27,10 @@ import { config as defaultConfig } from './config.js';
 import { log } from './util.js';
 import {
   runGit, parseStatus, verifyCommitLanded, currentHead, listActiveHooks,
-  GIT_OPERATIONS, REFUSED_OPERATIONS, locateGit,
+  GIT_OPERATIONS, REFUSED_OPERATIONS,
   describePushTarget, verifyPushLanded,
 } from './git-ops.js';
-import { buildConfirmation, checkConfirmation, confirmChannelNotice, describeConfirmation } from './confirm.js';
+import { buildConfirmation, checkConfirmation, confirmChannelNotice } from './confirm.js';
 import { isLeadOfRoom } from './role-tools.js';
 
 const ok = (text, details = {}) => ({ content: [{ type: 'text', text }], details });
@@ -638,15 +638,6 @@ export function buildGitTools({ runner, store, roomId, botId, config: scopedConf
  */
 function channelNotice(store) {
   return confirmChannelNotice({ allowLocal: store.desktopSettings().allowLocalApproval === true });
-}
-
-export function gitCapabilityNote() {
-  const git = locateGit();
-  if (!git.ok) {
-    return '这台机器上没找到 Git：' + git.error;
-  }
-  return `Git ${git.version}（${git.source}）。可用：${Object.keys(GIT_OPERATIONS).join('、')}。`
-    + 'push 需要在确认卡片上批准（桌面端或手机端均可，除非用户开了「仅限手机确认」）；merge/reset/clean 不提供。';
 }
 
 export { REFUSED_OPERATIONS };

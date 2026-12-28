@@ -197,7 +197,6 @@ class LocalServerLauncher {
   String? get nodePath => _nodePath;
   String get logPath => log.path;
   List<String> get logLines => log.lines;
-  bool get diedDuringStart => _diedDuringStart;
 
   /// 每次 App 启动清一次日志（上一轮留到 .prev）
   void resetLogForNewRun() => log.resetForNewRun();

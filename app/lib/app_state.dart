@@ -139,8 +139,6 @@ class AppState extends ChangeNotifier {
   /// 这台机器自己公告的证书指纹：桌面端弹窗显示校验码用（手机端为空）
   String get serverTlsCode6 => fingerprintCode(serverInfo?.tlsFingerprint ?? '');
 
-  /// 服务端是否开了加密监听
-  bool get serverTlsEnabled => (serverInfo?.tlsPort ?? 0) > 0;
   String deviceName = '我的手机';
   Api? _api;
   Api? get api => _api;
@@ -538,15 +536,6 @@ class AppState extends ChangeNotifier {
     _notify();
   }
 
-  /// 在附件 URL 的**路径尾部**加后缀，保留 query（token 在那儿）。
-  String? fileUrlWithSuffix(String id, String suffix) {
-    final base = fileUrl(id);
-    if (base == null) return null;
-    final uri = Uri.tryParse(base);
-    if (uri == null) return null;
-    return uri.replace(path: '${uri.path}$suffix').toString();
-  }
-
   void togglePanel() {
     panelOpen = !panelOpen;
     _notify();
@@ -713,12 +702,6 @@ class AppState extends ChangeNotifier {
     } catch (err) {
       return '$err';
     }
-  }
-
-  /// 让引导页重新出现（配置好后由 UI 调用，或用户手动重开引导）。
-  void resetModelSetup() {
-    modelSetupSkipped = false;
-    notifyListeners();
   }
 
   ServerSocketConnection? _channel;
@@ -1299,20 +1282,6 @@ class AppState extends ChangeNotifier {
   Future<void> useToken(String url, String rawToken, {
     String? device, String? fingerprint, bool Function()? stillCurrent,
   }) => _switchRemote(url, rawToken, device: device, fingerprint: fingerprint, stillCurrent: stillCurrent);
-
-  /// 某个房间的任务（未完成在前、置顶优先）
-  List<TaskItem> tasksFor(String roomId) {
-    final list = tasks.where((t) => t.roomId == roomId).toList()
-      ..sort((a, b) {
-        if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
-        if (a.isDone != b.isDone) return a.isDone ? 1 : -1;
-        return b.updatedAt.compareTo(a.updatedAt);
-      });
-    return list;
-  }
-
-  /// 未完成 + 未读的任务数（侧边栏小红点用）
-  int get openTaskCount => tasks.where((t) => !t.isDone || t.isUnread).length;
 
   Future<void> refreshTasks() => _commitCurrent((client) => client.get('/api/tasks'), (res) {
     tasks = ((res['tasks'] as List?) ?? const [])
@@ -2395,15 +2364,6 @@ class AppState extends ChangeNotifier {
       _notify();
     }
   }
-
-  /// 发消息。busy 时用 steer（插话引导）或 followUp（排队），不报错。
-  /// 发一条消息。
-  ///
-  /// [flushMerge] = true 表示"这一条是用户明确按发送发的"，
-  /// 服务端会立刻把之前攒着的连发消息连同这条一起投递，不等静默窗口。
-  /// 用户连打三条然后按回车时，体感就应该是"咔一下全部生效"，
-  /// 而不是再多等 700ms。
-  Map<String, dynamic> get outboxSnapshot => outbox.snapshot;
 
   /// 原操作传输重试：复用同一 requestId，不创建新用户意图。
   Future<void> retrySend(String requestId) async {

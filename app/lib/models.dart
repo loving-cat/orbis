@@ -174,7 +174,6 @@ class TaskItem {
   final int updatedAt;
 
   bool get isDone => status == 'done';
-  bool get isDoing => status == 'doing';
   bool get isPinned => pinnedAt > 0;
   bool get isUnread => unreadAt > 0;
 
@@ -309,9 +308,6 @@ class Msg {
   /// 它的**交付物**已经被搬到派活房间了（`delegated-delivery.js`），
   /// 原来那一份留着可查（磁盘/接口都在），但界面上不再重复一遍。
   bool get isInternal => meta?['internal'] == true;
-
-  /// 派活交付：作者是干活的 bot，但这条落在**派活房间**里。
-  bool get isDelegated => kind == 'delegated' || meta?['delegated'] == true;
 
   /// 上下文压缩的提示条（服务端在压缩成功后写一条 kind='compact'）
   bool get isCompact => kind == 'compact';
@@ -934,10 +930,6 @@ class ModelSpec {
   /// 仅由 `/api/models` 回包填充，模型组里保存的那份不带这个字段。
   List<String> thinkingLevels;
 
-  /// 这个模型是否可用某档位（模型组配置里没声明时不做限制，交给后端判断）
-  bool supportsThinkingLevel(String level) =>
-      thinkingLevels.isEmpty ? false : thinkingLevels.contains(level);
-
   factory ModelSpec.fromJson(Map<String, dynamic> json) => ModelSpec(
     id: json['id'] as String? ?? '',
     name: json['name'] as String? ?? '',
@@ -1280,8 +1272,6 @@ class LibraryLesson {
     'no_effect': '没差别',
     'confounded': '说不清',
   };
-
-  String get verdictLabel => verdictLabels[verdict] ?? verdict;
 
   factory LibraryLesson.fromJson(Map<String, dynamic> json) => LibraryLesson(
     id: json['id'] as String? ?? '',

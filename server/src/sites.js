@@ -113,19 +113,6 @@ export function hostOf(url) {
 }
 
 /**
- * 构造登录请求体。
- * @param {object} site
- * @returns {Record<string, string>}
- */
-export function loginBody(site) {
-  const auth = site?.auth ?? {};
-  return {
-    [auth.accountField ?? 'account']: String(site?.account ?? ''),
-    [auth.passwordField ?? 'password']: String(site?.password ?? ''),
-  };
-}
-
-/**
  * 从登录响应里按点号路径取 token。
  * @param {any} json
  * @param {string} path 如 `accessToken` / `data.token`

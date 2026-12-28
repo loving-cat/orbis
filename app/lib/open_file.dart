@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'chat_link_resolver.dart' show isSafeSystemOpenLocalFile;
@@ -125,7 +124,3 @@ String attachmentTempDir({String? base}) {
   final root = base ?? Directory.systemTemp.path;
   return '$root${Platform.pathSeparator}Orbis-attachments';
 }
-
-/// 把字节复制到剪贴板（文本附件用）。
-Future<void> copyTextSilently(String text) =>
-    Clipboard.setData(ClipboardData(text: text));

@@ -30,8 +30,6 @@ class DesktopPaneLayout {
   final double overlayPanelWidth;
   final double overlayBrowserWidth;
 
-  bool get panelVisible => panelWidth > 0 || overlayPanelWidth > 0;
-  bool get browserVisible => browserWidth > 0 || overlayBrowserWidth > 0;
   bool get hasOverlay => overlayPanelWidth > 0 || overlayBrowserWidth > 0;
   bool get pairedOverlay => overlayPanelWidth > 0 && overlayBrowserWidth > 0;
   double get overlayWidth =>

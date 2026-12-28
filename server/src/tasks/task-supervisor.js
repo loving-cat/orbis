@@ -28,7 +28,7 @@ import {
 } from './task-controls.js';
 import { childrenOf } from './task-subtasks.js';
 import {
-  DEP_STATUS, dependencyStatus, isWaitingOnlyOnCheckpoints, pendingCheckpointKids,
+  DEP_STATUS, dependencyStatus, isWaitingOnlyOnCheckpoints,
   readyDownstreamOf, upstreamFailedIds,
 } from './task-dag.js';
 import { appendEntry, artifactEntryOf } from './task-blackboard.js';
@@ -46,7 +46,7 @@ import {
 import { readBrandEnv } from '../brand.js';
 import { effectivePerBotLimit, planWorkerSlot } from './task-worker-pool.js';
 import { DEFAULT_WORKTREE_MODE, resolveWorktreeMode } from './task-worktree-policy.js';
-import { reserveRootBudget, refundRootBudget, settleRootBudget, extendRootBudget } from './task-budget-coordinator.js';
+import { refundRootBudget, settleRootBudget, extendRootBudget } from './task-budget-coordinator.js';
 
 const PAUSED = new Set([STATE.paused_user, STATE.paused_budget]);
 /** 与既有 retry-policy 的瞬时故障上限一致。 */

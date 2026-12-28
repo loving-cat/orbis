@@ -5,10 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../models.dart';
-import '../attachment_preview_request.dart';
 import 'attachment_actions.dart';
 import 'attachment_preview_router.dart';
-import 'attachment_preview_surface.dart';
 
 export 'attachment_actions.dart'
     show downloadAttachment, openAttachmentExternally;
@@ -457,19 +455,6 @@ void openAttachmentByBestRoute(
 ) {
   if (url == null) return;
   openAttachmentPreview(context, file, url);
-}
-
-/// 在独立二级页面中预览文件，关闭后回到原聊天布局。
-Future<void> showFilePreview(
-  BuildContext context, {
-  required Attachment file,
-  required String? url,
-}) {
-  if (url == null) return Future<void>.value();
-  return showAttachmentSecondary(
-    context,
-    AttachmentPreviewRequest(file: file, sourceUrl: url),
-  );
 }
 
 /// 全屏看图（可双指缩放）

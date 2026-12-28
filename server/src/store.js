@@ -32,7 +32,7 @@ import { roomActivity, roomsByActivity, trimRoomMessages } from './room-activity
 import { normalizeGroupChatMode } from './group-mode.js';
 import { redactChatSecrets } from './chat-redact.js';
 import { TaskRunStore } from './tasks/task-run-store.js';
-import { channelSuffices, channelSufficesFor } from './confirm.js';
+import { channelSufficesFor } from './confirm.js';
 import { normalizeOverride, checkOverrideBounds, resolve as resolveOverride } from './overrides.js';
 import { defaultWindowsInstanceDir, teardownWindowsInstance } from './sandbox-win.js';
 import { defaultInstanceDir } from './child-env-typed.js';
@@ -69,7 +69,6 @@ import {
   advanceSummary as advanceSummaryState,
   markSummarySendFailed,
   markSummarySent,
-  isTerminalState as isTerminalSummary,
   isPendingState as isPendingSummary,
   isQueuedState as isQueuedSummary,
   selectSummaryRetention,

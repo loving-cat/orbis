@@ -25,20 +25,6 @@ bool connectionMatches(
       );
 }
 
-bool catalogMatches(
-  ConnectionCatalogItem item,
-  String query,
-  ConnectionFilter filter,
-) {
-  if (filter == ConnectionFilter.configured) return false;
-  final isRemote = item.type == 'http' || item.id == 'remote_mcp';
-  if (filter == ConnectionFilter.remote && !isRemote) return false;
-  if (filter == ConnectionFilter.local && isRemote) return false;
-  final needle = query.trim().toLowerCase();
-  return needle.isEmpty ||
-      '${item.name} ${item.description}'.toLowerCase().contains(needle);
-}
-
 /// 非空凭据只提交新增值；空白留给服务端保留，删除必须显式指定。
 Map<String, String> connectionCredentialPatch(Iterable<(String, String)> rows) {
   final values = <String, String>{};
@@ -57,11 +43,4 @@ Map<String, String> connectionCredentialPatch(Iterable<(String, String)> rows) {
     values[key] = value;
   }
   return values;
-}
-
-String connectionCheckedAt(int? value) {
-  if (value == null || value <= 0) return '还没有验证记录';
-  final dt = DateTime.fromMillisecondsSinceEpoch(value);
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${dt.month}/${dt.day} ${two(dt.hour)}:${two(dt.minute)} 验证';
 }

@@ -430,7 +430,5 @@ export async function webFetch(url, { maxChars = MAX_TEXT_CHARS, fetchImpl, look
   return { url: pageUrl, title, text, truncated, contentType: type };
 }
 
-export const webLimits = { MAX_TEXT_CHARS, FETCH_TIMEOUT_MS };
-
 /** 给界面/日志看的代理状态 */
 export { proxyStatus };

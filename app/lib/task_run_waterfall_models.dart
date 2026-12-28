@@ -167,8 +167,6 @@ class TaskRunWaterfallItem {
   /// 估算费用：服务端没有单价时为 null —— 界面就不显示，绝不瞎编。
   final double? costUsd;
 
-  bool get hasTokens => totalTokens > 0;
-
   /// 要不要给「展开」按钮：有缺陷或有冲突文件才值得展开。
   bool get hasDetails =>
       (critic?.defects.isNotEmpty ?? false) || (worktree?.conflictFiles.isNotEmpty ?? false);

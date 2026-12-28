@@ -82,7 +82,6 @@ const bool = (v) => tlv(0x01, Buffer.from([v ? 0xff : 0x00]));
 const bitString = (buf, unused = 0) => tlv(0x03, Buffer.concat([Buffer.from([unused]), buf]));
 const octetString = (buf) => tlv(0x04, buf);
 const utf8 = (text) => tlv(0x0c, Buffer.from(text, 'utf8'));
-const ia5 = (text) => tlv(0x16, Buffer.from(text, 'ascii'));
 const utcTime = (date) => tlv(0x17, Buffer.from(stamp(date), 'ascii'));
 const asn1Time = (date) => (
   date.getUTCFullYear() < 2050

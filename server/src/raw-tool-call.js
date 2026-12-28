@@ -41,8 +41,6 @@
 
 /** 竖线：全角（U+FF5C）或半角。 */
 const BAR = '[|｜]';
-/** `<｜DSML｜` / `<||DSML||` / `< | DSML | ` 之类的前缀（不含标签名）。 */
-const PREFIX_SOURCE = `<${BAR}{1,2}[ \\t]*DSML[ \\t]*${BAR}{1,2}`;
 const PREFIX_RE = new RegExp(`<(/)?[ \t]*${BAR}{1,2}[ \t]*DSML[ \t]*${BAR}{1,2}`, 'g');
 /** 容器类标签（里面还能装 invoke / parameter）。 */
 const CONTAINERS = new Set(['function_calls', 'tool_calls', 'calls', 'invoke', 'parameter']);

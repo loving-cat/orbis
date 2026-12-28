@@ -25,7 +25,7 @@ import {
   planLoginSnapshot, copyLoginSnapshot, islandBrowserArgs, BROWSER_APPS,
 } from './island-login.js';
 import {
-  ISLAND_FAIL, ISLAND_KNOWN_GUI, ISLAND_DENY, TIER, describeTier,
+  ISLAND_FAIL, ISLAND_DENY, TIER, describeTier,
   planIslandLaunch, planIslandMessages, chooseTier,
 } from './desktop-island.js';
 import {

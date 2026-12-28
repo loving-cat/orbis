@@ -73,8 +73,3 @@ export function readLocalToken(dataDir) {
     return null;
   }
 }
-
-/** 退出时清掉，避免下次启动前留着一个已失效的 token 被误用。 */
-export function clearLocalToken(dataDir) {
-  try { fs.rmSync(tokenPath(dataDir), { force: true }); } catch {}
-}

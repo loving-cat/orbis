@@ -52,25 +52,6 @@ export const PHASE = Object.freeze({
   refunded: 'refunded',
 });
 
-/** 终局阶段：不能再变。 */
-export const FINAL_PHASES = Object.freeze([PHASE.settled, PHASE.refunded]);
-
-/**
- * 阶段序号。用来判断「是不是往回走」。
- *
- * `refunded` 故意给最大值 —— 它是终点，任何转移都算回退。
- */
-const RANK = Object.freeze({
-  [PHASE.reserved]: 0,
-  [PHASE.started]: 1,
-  [PHASE.settled]: 2,
-  [PHASE.refunded]: 3,
-});
-
-export function isFinal(phase) {
-  return FINAL_PHASES.includes(phase);
-}
-
 export function isLive(phase) {
   return phase === PHASE.reserved || phase === PHASE.started;
 }

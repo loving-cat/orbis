@@ -261,10 +261,6 @@ export function callHelper(command, payload = {}, { run = defaultRun, state = nu
   return parseHelperOutput(raw);
 }
 
-/** 给测试用的「跳过缓存」入口（生产不用）。 */
-export function callHelperFresh(command, payload = {}, { run = defaultRun, env = process.env, timeoutMs = 15_000 } = {}) {
-  return callHelper(command, payload, { run, state: helperState({ env, run, force: true }), timeoutMs });
-}
 // ---------------------------------------------------------------- 常驻客户端（阶段 B）
 
 /**

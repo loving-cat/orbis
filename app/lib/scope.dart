@@ -131,13 +131,6 @@ String shortText(String text, int max) {
   return truncate(flat, max);
 }
 
-/// `provider/model-id` → `model-id`
-String shortModel(String? slug) {
-  if (slug == null || slug.isEmpty) return '';
-  final parts = slug.split('/');
-  return parts.last;
-}
-
 class StatusDot extends StatelessWidget {
   const StatusDot({super.key, required this.state});
 
