@@ -108,6 +108,7 @@ const TESTS = [
   'space-workspace',
   'space-protection',
   'space-shutdown',
+  'killed-right-after',
   'space-lifecycle',
   'space-recovery',
   'space-gateway',

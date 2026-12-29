@@ -206,9 +206,9 @@ async function main() {
     log(`本机 token 已写入 ` + config.dataDir + `/local-token`);
   }
 
-  // 主服务被强杀时，Windows 会把子进程一起结束，等不到延迟落盘。所以整条回复先存盘，再由 ws.js 发出去。
-  // 存不进去照样发，和个人空间一样留着下次再存：不能让一次磁盘占用把答好的回复变成失败。
-  if (space) bus.on('event', (event) => { if (event.t === 'msg.done') store.saveNow(); });
+  // 进程随时可能被强制结束（Windows 上退出 App、断电），等不到延迟落盘。用户的话和整条回复先存盘，再由 ws.js 发出去。
+  // 存不进去照样发，留着下次再存：不能让一次磁盘占用把答好的回复变成失败。
+  bus.on('event', ({ t, msg }) => { if (t === 'msg.done' || (t === 'msg.new' && msg.authorType === 'user')) store.saveNow(); });
   const spaces = space ? null : createSpaces({ runner });
   const entrance = new AbortController(); // 收工时最先关掉的入口
   const server = createHttpServer({ runner, pairing, sites, spaces });
