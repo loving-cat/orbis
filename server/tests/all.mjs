@@ -404,12 +404,12 @@ const LANES = Math.max(2, Math.floor(os.availableParallelism() / 2));
 /** 一个文件最多跑这么久，卡住的按红算，别的照样跑完。 */
 const LIMIT_MS = 5 * 60_000;
 
-/** 这一轮用自己的临时目录，跑完整个删掉，用例没删的也不会留下。 */
+/** 这一轮用自己的临时目录，跑完整个删掉，用例没删的也不会留下。每个文件的数据目录也在里面，不碰本机真的那份。 */
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-tests-'));
 process.env.TEMP = process.env.TMP = process.env.TMPDIR = TEMP;
 
 const run = (name) => new Promise((resolve) => {
-  const child = spawn(process.execPath, [path.join(process.cwd(), 'tests', `${name}.mjs`)], { timeout: LIMIT_MS, killSignal: 'SIGKILL' });
+  const child = spawn(process.execPath, [`tests/${name}.mjs`], { env: { ...process.env, ORBIS_HOME: path.join(TEMP, `home-${name}`) }, timeout: LIMIT_MS, killSignal: 'SIGKILL' });
   const out = { stdout: '', stderr: '' };
   for (const key of Object.keys(out)) child[key].setEncoding('utf8').on('data', (text) => { out[key] += text; });
   child.stdin.end();
