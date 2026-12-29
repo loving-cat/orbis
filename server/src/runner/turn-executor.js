@@ -406,9 +406,9 @@ async function runWithLease(
 
   const pushDelta = throttle(() => {
     beat();
-    // ★ 群聊模式「想好了再说」：思考/查资料/写回复期间不往聊天窗推流式半成品，
-    //   只在收尾时一次性发出（工具进度由 pushSteps → 底部胶囊展示）。
-    if (groupTurn) return;
+    // ★ 群聊「想好了再说」：写完前不往聊天窗推半成品（工具进度由 pushSteps → 底部胶囊展示）。
+    //   气泡收好以后，定时器里晚到的那一下也不推：再推一次，界面又变回「正在说」。
+    if (groupTurn || runner.store.getMessage(roomId, botMsg.id)?.status !== 'streaming') return;
     const text = draft.visibleDeltaText();
     if (text.trim()) claimOrder();
     // ★ 同步落库（静默）：duplex-lane 靠 store 里这条消息的 text 判断「写出正文没有」；

@@ -786,17 +786,21 @@ await test('★ P2(GA回归)：硬超时已有半截正文 → 让出续段（�
   const { runner, room, bot } = setup([
     async ({ emit, session: s }) => {
       begin(emit);
-      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '查到一半的内容' } });
+      for (const delta of ['查到', '一半的内容']) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } });
       while (!s.aborted) await sleep(10);
       throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     },
   ], { runTimeoutMs: 60, turnGraceMs: 0 });
+  const pushed = [];
+  runner.bus.on('event', (ev) => pushed.push([ev.t, ev.msgId ?? ev.msg?.id]));
   const res = await runner.run(room.id, bot.id, '慢请求');
   assert.equal(res.ok, true, res.error);
   assert.equal(res.continuation?.reason, 'time', '硬中断要接着跑下一段，而不是原样重试');
   const msg = store.listMessages(room.id, { limit: 50 }).find((m) => m.id === res.messageId);
   assert.notEqual(msg?.status, 'error', '有进展就不该红字报错');
   assert.ok(String(msg?.text ?? '').includes('查到一半的内容'), `已输出正文必须保留：${msg?.text}`);
+  await sleep(100);
+  assert.notEqual(pushed.findLast(([, id]) => id === res.messageId)?.[0], 'msg.delta', '收好以后不能再推字，否则界面又变成正在说');
 });
 
 await test('★ 单次请求超时（≠轮次墙钟）：干了活就续段，不许整轮记死', async () => {
@@ -909,7 +913,7 @@ await test('★ v2.0.2 群聊想好了再说：工具前过程念白不进正文
   const res = await runner.run(room.id, fe.id, '群聊复核', { groupTurn: true, meta: { text: '复核 W5' } });
   runner.bus.off('event', onEvent);
   assert.equal(res.ok, true, res.error);
-  assert.equal(events.filter((ev) => ev.t === 'msg.delta').length, 0, '群聊过程与写完前绝不往聊天窗推 msg.delta');
+  assert.equal(events.filter((ev) => ev.t === 'msg.delta' && ev.roomId === room.id).length, 0, '群聊过程与写完前绝不往聊天窗推 msg.delta');
   assert.equal(events.some((ev) => ev.t === 'msg.steps'), true, '工具进度照常进底部状态栏');
   assert.equal(res.text, 'W5 复核完了，5 份全 failed，详见成员基金研究复核.md。');
   assert.equal(res.text.includes('我先只读复核'), false, '工具前过程念白必须剥离');

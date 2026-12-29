@@ -241,7 +241,7 @@ export async function executeTalkItem(runner, item, inflight) {
       return parts.join('\n\n');
     };
     pushDelta = throttle(() => {
-      if (inflight.aborted || !talkMsg || quietly) return;
+      if (inflight.aborted || quietly || runner.store.getMessage(roomId, talkMsg.id)?.status !== 'streaming') return; // 收好以后晚到的不推
       runner.bus.emit('event', { t: 'msg.delta', roomId, msgId: talkMsg.id, text: render() });
     }, 80);
 

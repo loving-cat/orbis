@@ -187,7 +187,7 @@ await test('(c) 建会话超时 → 报 TIMEOUT 并清掉 pending，下一次重
 // ---------------------------------------------------------------------------
 // (d) 旁路问答超时：落可见错误气泡，inflight.session 释放
 // ---------------------------------------------------------------------------
-await test('(d) 旁路 prompt 假死 → talkTimeoutMs 后收口成错误气泡，不再挂着', async () => {
+await test('(d) 旁路说到一半假死 → talkTimeoutMs 后收口成错误气泡，不再挂着', async () => {
   const { runner, bot, room } = plainRunner();
   const inflight = { aborted: false, turnController: new AbortController(), session: null, next: null };
   const userMessage = store.appendMessage({
@@ -199,13 +199,18 @@ await test('(d) 旁路 prompt 假死 → talkTimeoutMs 后收口成错误气泡�
     bot,
     session: {
       model,
-      subscribe: () => () => {},
+      subscribe(fn) { this.emit = fn; return () => {}; },
       dispose() {},
       async abort() {},
-      async prompt() { await new Promise(() => {}); },
+      async prompt() {
+        for (const delta of ['正在', '看']) this.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } });
+        await new Promise(() => {});
+      },
     },
   });
 
+  const pushed = [];
+  runner.bus.on('event', (ev) => { if (ev.roomId === room.id && ev.t.startsWith('msg.')) pushed.push(ev.t); });
   const started = Date.now();
   await executeTalkItem(runner, {
     roomId: room.id,
@@ -223,6 +228,8 @@ await test('(d) 旁路 prompt 假死 → talkTimeoutMs 后收口成错误气泡�
   assert.ok(talkMsg, '旁路要有气泡');
   assert.equal(talkMsg.status, 'error', '超时要说出来');
   assert.match(String(talkMsg.error), /超时/, '超时要说出来（文案会被 modelFailure 归一成“模型请求超时”）');
+  await sleep(100);
+  assert.equal(pushed.at(-1), 'msg.error', '收好以后不能再推字，否则界面又变成正在说');
 });
 
 // ---------------------------------------------------------------------------
