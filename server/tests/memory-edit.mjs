@@ -383,7 +383,6 @@ await test('自动总结（force: false）只落盘、不重建会话；「重�
   const rebuilt = [];
   const fake = {
     store,
-    constructor: { MEMORY_WINDOW: 400 },
     config: {},
     model: { provider: 'fixture', id: 'fixture' },
     resolveModel: () => null,
@@ -434,7 +433,6 @@ await test('群聊：bot 内部协作不触发自动摘要；手动重新整理�
   let capturedPrompt = '';
   const fake = {
     store,
-    constructor: { MEMORY_WINDOW: 400 },
     config: {},
     model: { provider: 'fixture', id: 'fixture' },
     resolveModel: () => null,
@@ -508,7 +506,6 @@ await test('★ 打开群记忆页自动刷新（HTTP incremental=true）及滑�
   let capturedPrompt = '';
   const httpFake = {
     store,
-    constructor: { MEMORY_WINDOW: 400 },
     config: {},
     model: { provider: 'fixture', id: 'fixture' },
     resolveModel: () => null,

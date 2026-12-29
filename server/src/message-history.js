@@ -67,6 +67,7 @@ function take(source, limit) {
 export function historyPage(store, roomId, { limit, before = null, after = null, around = null }) {
   const id = before ?? after ?? around;
   if (!id) {
+    // 最近这页连内部消息一起给：App 靠它撤掉手上已经收走的过程
     const messages = store.listMessages(roomId, { limit });
     const more = messages.length < recent(store, roomId).length || store.archive.count(roomId) > 0;
     return { messages, older: more ? messages[0].id : null };

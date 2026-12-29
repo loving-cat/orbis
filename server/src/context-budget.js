@@ -161,7 +161,7 @@ export function followContextLimit(session, bot = {}, settings = config) {
       const tokens = estimateSentTokens(session, contextHygiene);
       const photoMb = photoWeight(sentMessages(session, contextHygiene));
       if (learnLimit(event.message, session.model, { tokens, photoMb })) {
-        log(`模型 ${session.model.id} 收不下这么多，之后按 ${realWindow(session.model)} token、图片 ${Math.round(photoLimit(session.model))} MB 算`);
+        log(`模型 ${session.model.id} 收不下这么多，之后按 ${realWindow(session.model)} token、图片合计 ${Math.round(photoLimit(session.model))} MB 算（不到 1 MB 的一张也算 1 MB）`);
       }
       applyCompactionBudget(session, { ...bot, keepRecentTokens: null }, settings, (tokens - fixedOverheadOf(session)) / 2);
     } else if (bot.keepRecentTokens == null) {

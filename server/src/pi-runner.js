@@ -55,7 +55,7 @@ import { sessionLaneKey } from './runner/session-lanes.js';
 import { abortByUser } from './runner/stop-work.js';
 import { startNewSession } from './runner/new-session.js';
 import {
-  MEMORY_WINDOW, COMPACT_PROMPT,
+  COMPACT_PROMPT,
   planCompaction, maybeAutoSummarize, summarizeMemory, compactIfNeeded,
 } from './runner/memory-compactor.js';
 import {
@@ -75,7 +75,6 @@ import { executeTurn } from './runner/turn-executor.js';
 import { cancelPrivateLogin, resumePrivateLogin } from './private-login.js';
 
 export class PiRunner {
-  static MEMORY_WINDOW = MEMORY_WINDOW;
   static COMPACT_PROMPT = COMPACT_PROMPT;
   /** @see planCompaction */
   static planCompaction(args) { return planCompaction(args); }

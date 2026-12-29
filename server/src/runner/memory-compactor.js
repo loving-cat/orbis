@@ -30,7 +30,6 @@ import {
   textOf,
 } from './runner-utils.js';
 
-export { MEMORY_WINDOW };
 export const COMPACT_PROMPT = null;
 
 /**
@@ -70,10 +69,9 @@ export function planCompaction({
 export function maybeAutoSummarize(runner, roomId, botId) {
   if (runner.memoryAutoDisabled) return;
   try {
-    const windowLimit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
     const room = runner.store.getRoom(roomId);
     if (!room) return;
-    const { cached: summary, progress } = memoryInput(runner.store, room, botId, windowLimit);
+    const { cached: summary, progress } = memoryInput(runner.store, room, botId);
     const { conversation, newMessages, totalTurns, changedDecisionIds } = progress;
     if (!conversation.length || !newMessages.length) return;
     const verdict = shouldAutoSummarize({
@@ -104,9 +102,8 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
   // ★ 群聊是团队记忆：用负责人的身份与模型总结（成员各自触发也是同一份、只总结一次）
   const bot = room.kind === 'group' ? (store.getBot(room.leadBotId) ?? store.getBot(botId)) : store.getBot(botId);
   if (!bot) return { error: 'bot 不存在' };
-  const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
   const full = force && !incremental;
-  const view = (error = null) => currentMemory(store, room, botId, limit, { emptyStale: false, error });
+  const view = (error = null) => currentMemory(store, room, botId, { emptyStale: false, error });
 
   // 在后台槽与 provider 租约排队之前取样。新版本或显式重算不能搭旧增量的便车。
   const key = memoryKeyFor(store.state, roomId, botId);
@@ -125,7 +122,7 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
         if (!current()) return;
         runner.flushProviderUpdates();
         return runner.providerUpdates.withLease((lease) => {
-          if (current()) return summarizeMemoryNow(runner, room, bot, { store, limit, job, current, lease });
+          if (current()) return summarizeMemoryNow(runner, room, bot, { store, job, current, lease });
         });
       });
     } catch (err) {
@@ -138,8 +135,8 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
   return job.promise;
 }
 
-async function summarizeMemoryNow(runner, room, bot, { store, limit, job, current, lease }) {
-  const { all, cached, progress, options } = memoryInput(store, room, bot.id, limit);
+async function summarizeMemoryNow(runner, room, bot, { store, job, current, lease }) {
+  const { all, cached, progress, options } = memoryInput(store, room, bot.id);
   const { newMessages, lastId, totalTurns, changedDecisionIds } = progress;
   if (!progress.conversation.length || (!job.full && !newMessages.length)) return;
   const isGroup = room.kind === 'group';
@@ -148,7 +145,7 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
   const rebuildGroup = isGroup && job.full;
   const materials = !rebuildGroup && recursive && newMessages.length ? newMessages : progress.conversation;
   const digest = buildMemoryDigestResult(materials, { ...options, changedDecisionIds });
-  const completeWindow = rebuildGroup && all.length < limit && progress.cursorFound && !digest.truncated;
+  const completeWindow = rebuildGroup && all.length < MEMORY_WINDOW && progress.cursorFound && !digest.truncated;
   const previousText = recursive && !completeWindow ? cached.text : '';
   const decisionCheckpoint = isGroup ? checkpointForDigest(progress, cached?.decisionCheckpoint, digest) : null;
   const prompt = buildSummarizePrompt({

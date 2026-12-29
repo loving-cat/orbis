@@ -13,7 +13,7 @@ import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/pro
 
 /** 低于这个数就当没读到：光是系统提示和工具就放不下。 */
 const MIN_WINDOW = 16_000;
-/** 一次请求最多带多少 MB 图片（base64 之后），超过就从最旧的收起。 */
+/** 一次请求最多带多少图片：按 base64 之后的 MB 数加起来，不到 1 MB 的一张也算 1。超过就从最旧的收起。 */
 const PHOTO_MB = 16;
 /** 同样是「太长」但 pi 认不出的说法：硅基流动、火山方舟、百度千帆、腾讯、讯飞和几种中转。 */
 const MORE_TOO_LONG = /max_seq_len|exceed max message tokens|prompt tokens too long|max input characters is|model context limit|input token limit is|exceeds the maximum length \d|token数量超过上限/i;
@@ -46,7 +46,7 @@ export function realWindow(model) {
   return window;
 }
 
-/** 这个模型一次最多带多少 MB 图片。 */
+/** 这个模型一次最多带多少图片，算法同上。 */
 export const photoLimit = (model) => photos.get(modelKey(model)) ?? PHOTO_MB;
 
 export const isTooLong = (text) => MORE_TOO_LONG.test(String(text ?? ''))

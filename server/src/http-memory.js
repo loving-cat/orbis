@@ -4,7 +4,7 @@
  * 不是这里的接口返回 false，由 http.js 接着找。
  */
 import { readBody } from './http-body.js';
-import { currentMemory, MEMORY_WINDOW, reloadMemorySessions } from './memory-persistence.js';
+import { currentMemory, reloadMemorySessions } from './memory-persistence.js';
 import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 
 const MEMORY = /^\/api\/rooms\/([^/]+)\/memory(\/refresh)?$/;
@@ -43,9 +43,8 @@ export async function memoryRoutes({ req, res, url, pathname, runner, store, sen
   const botId = requested || room.botIds?.[0] || null;
   if (!botId) return refuse(400, 'ROOM_HAS_NO_BOT', '会话里没有 bot');
   if (requested && !(room.botIds ?? []).includes(requested)) return refuse(400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
-  const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
 
-  if (req.method === 'GET') return reply(view(currentMemory(store, room, botId, limit), botId));
+  if (req.method === 'GET') return reply(view(currentMemory(store, room, botId), botId));
 
   if (refresh) {
     const incremental = body.incremental === true;
@@ -66,5 +65,5 @@ export async function memoryRoutes({ req, res, url, pathname, runner, store, sen
   const version = store.memoryVersionFor(roomId, botId);
   try { await reloadMemorySessions(runner, room, botId); }
   catch (err) { if (version === store.memoryVersionFor(roomId, botId)) throw err; }
-  return reply({ ok: true, ...view(currentMemory(store, room, botId, limit, { emptyStale: false }), botId) });
+  return reply({ ok: true, ...view(currentMemory(store, room, botId, { emptyStale: false }), botId) });
 }

@@ -105,13 +105,13 @@ function sinceCleared(messages, from) {
   return messages.slice((at < 0 ? messages.findLastIndex((m) => m.createdAt <= from.at) : at) + 1);
 }
 
-export function memoryInput(store, room, botId, limit = MEMORY_WINDOW) {
+export function memoryInput(store, room, botId) {
   const cached = store.memorySummaryFor(room.id, botId);
   const read = (count) => sinceCleared(store.listMessages(room.id, { limit: count }), cached?.from);
-  const all = read(limit);
+  const all = read(MEMORY_WINDOW);
   let sourceMessages = all;
   let earlierMessages = [];
-  if (room.kind === 'group' && all.length === limit) {
+  if (room.kind === 'group' && all.length === MEMORY_WINDOW) {
     const retained = read(Infinity);
     // 已滑出材料窗口的原卡仍能在 Store 中决议，交由 memoryProgress 核对。
     earlierMessages = retained.slice(0, retained.length - all.length);
@@ -123,12 +123,12 @@ export function memoryInput(store, room, botId, limit = MEMORY_WINDOW) {
   return { all, cached, options, progress: memoryProgress(all, cached, options) };
 }
 
-export function currentMemory(store, room, botId, limit, { emptyStale = true, error = null } = {}) {
+export function currentMemory(store, room, botId, { emptyStale = true, error = null } = {}) {
   const cached = store.memorySummaryFor(room.id, botId);
   let text = cached?.text ?? '';
   let stale = emptyStale;
   if (cached) {
-    const { options, progress } = memoryInput(store, room, botId, limit);
+    const { options, progress } = memoryInput(store, room, botId);
     stale = progress.newMessages.length > 0;
     if (progress.changedDecisionIds.length) {
       // 旧自由文本里的待定句无法可靠逐句撤回。补算前展示当前卡片，保留落盘正文供模型合并。
