@@ -30,20 +30,19 @@ export function roomsByActivity(rooms, mainId, previewFor, summarize) {
   }).map(({ value }) => value);
 }
 
+/** 还没派出去的用户消息、还在写的气泡：后面还要改，不能离开日常列表。 */
+const inUse = (m) => (m?.authorType === 'user' && m.meta?.waits === 'round') || m?.status === 'streaming' || m?.status === 'retrying';
+
 /**
- * 房间记录按聊天顺序保留最近 limit 条，窗口之前尚未派送的用户消息也留到出队。
- * 在原列表里压紧前缀，避免换掉其他调用方持有的数组。返回侧栏预览是否可能受影响。
+ * 日常列表只留最近 limit 条，更早的先交给 archive 存好再移走。存不下就抛，列表保持原样。
+ * 在原列表里删，不换掉其他调用方持有的数组。返回侧栏预览是否可能受影响。
  */
-export function trimRoomMessages(list, limit) {
+export function trimRoomMessages(list, limit, archive) {
   const excess = list.length - Math.max(1, Math.trunc(limit) || list.length);
   if (excess <= 0) return false;
-  let kept = 0;
-  let activityRemoved = false;
-  for (let i = 0; i < excess; i++) {
-    const m = list[i];
-    if (m?.authorType === 'user' && m.meta?.waits === 'round') list[kept++] = m;
-    else if (m && m.meta?.progress !== true) activityRemoved = true;
-  }
-  list.splice(kept, excess - kept);
-  return activityRemoved;
+  const front = list.slice(0, excess);
+  const gone = front.filter((m) => m && !inUse(m));
+  archive(gone);
+  list.splice(0, excess, ...front.filter(inUse));
+  return gone.some((m) => m.meta?.progress !== true);
 }

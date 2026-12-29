@@ -231,8 +231,10 @@ export class OrbisClient {
     return this.request('DELETE', `/api/rooms/${encodeURIComponent(id)}`, { noncePurpose: 'policy' });
   }
 
-  async messages(roomId, { limit = 100 } = {}) {
-    const res = await this.request('GET', `/api/rooms/${encodeURIComponent(roomId)}/messages?limit=${limit}`);
+  /** 最近的一页；给 before（消息 id）就取它之前的一页。 */
+  async messages(roomId, { limit = 100, before = null } = {}) {
+    const from = before ? `&before=${encodeURIComponent(before)}` : '';
+    const res = await this.request('GET', `/api/rooms/${encodeURIComponent(roomId)}/messages?limit=${limit}${from}`);
     return res.messages ?? [];
   }
 

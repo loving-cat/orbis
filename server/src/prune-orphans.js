@@ -2,7 +2,7 @@
  * 孤儿文件盘点与清理（`orbis prune-orphans`）。
  *
  * 「孤儿」= 文件还在磁盘上，但 `state.json` 已经不认它了：
- *   · `rooms/<id>.json` —— 房间被删过（老版本只删索引不删文件，或删一半失败），
+ *   · `rooms/<id>.json` 和它的存档 `<id>.archive.jsonl` —— 房间被删过（老版本只删索引不删文件，或删一半失败），
  *     这批文件永远不会出现在界面上，也永远删不掉（界面只管 state.rooms）。
  *   · `sessions/<文件>.jsonl` —— 会话记录没有了对应的 `state.sessions` 引用。
  *
@@ -19,6 +19,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { ARCHIVE_SUFFIX } from './message-archive.js';
 
 /** 备份目录名前缀（放在数据目录里，用户自己确认后再删） */
 export const BACKUP_PREFIX = 'orphans-backup-';
@@ -100,11 +102,13 @@ export function findOrphans({ dataDir, olderThanMs = 0, now = Date.now() } = {})
   };
 
   const roomFiles = [];
-  for (const file of listFiles(roomsDir, '.json')) {
-    const roomId = path.basename(file, '.json');
-    if (state.rooms?.[roomId]) continue;
-    if (!recent(file)) continue;
-    roomFiles.push({ file, roomId, size: statSize(file) });
+  for (const ext of ['.json', ARCHIVE_SUFFIX]) {
+    for (const file of listFiles(roomsDir, ext)) {
+      const roomId = path.basename(file, ext);
+      if (state.rooms?.[roomId]) continue;
+      if (!recent(file)) continue;
+      roomFiles.push({ file, roomId, size: statSize(file) });
+    }
   }
 
   const sessionFiles = [];

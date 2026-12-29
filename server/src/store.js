@@ -28,12 +28,13 @@ import { normalizeRules } from './shell-policy.js';
 import * as preferencesDomain from './preferences.js';
 import { sanitizeMemoryText } from './memory-sanitize.js';
 import { memoryKeyFor } from './memory-persistence.js';
+import { MessageArchive } from './message-archive.js';
 import { roomActivity, roomsByActivity, trimRoomMessages } from './room-activity.js';
 import { normalizeGroupChatMode } from './group-mode.js';
 import { redactChatSecrets } from './chat-redact.js';
 import { TaskRunStore } from './tasks/task-run-store.js';
 import { channelSufficesFor } from './confirm.js';
-import { normalizeOverride, checkOverrideBounds, resolve as resolveOverride } from './overrides.js';
+import { normalizeOverride, checkOverrideBounds } from './overrides.js';
 import { defaultWindowsInstanceDir, teardownWindowsInstance } from './sandbox-win.js';
 import { defaultInstanceDir } from './child-env-typed.js';
 /** 正整数字符串/数字 → 正整数；其他（含空、null、负数、小数）→ null（= 用上层默认） */
@@ -504,7 +505,8 @@ export class Store {
     if (!Array.isArray(this.state.botOverrides)) this.state.botOverrides = [];
     // ★ 设备表加固：无原型字典 + token 只存散列（老 state.json 原地迁移）
     const migratedDevices = this.#hardenDevices();
-    /** @type {Map<string, any[]>} roomId -> messages */
+    this.archive = new MessageArchive(this.memory ? null : this.roomsDir);
+    /** @type {Map<string, any[]>} roomId -> 最近的消息，更早的在 archive 里 */
     this.messages = new Map();
     for (const room of Object.values(this.state.rooms)) {
       this.messages.set(room.id, this.memory ? [] : this.#loadRoomMessages(room.id));
@@ -613,8 +615,19 @@ export class Store {
   #loadRoomMessages(roomId) {
     const list = readJson(path.join(this.roomsDir, `${roomId}.json`), []);
     if (!Array.isArray(list)) return [];
-    trimRoomMessages(list, this.config.maxMessagesPerRoom);
+    this.#trim(roomId, list, { loading: true });
     return list;
+  }
+
+  /** 装不下的旧消息挪进存档。写不进去就先留在列表里，下一条消息来时再试。 */
+  #trim(roomId, list, { loading = false } = {}) {
+    try {
+      if (loading) this.archive.settle(roomId, list);
+      return trimRoomMessages(list, this.config.maxMessagesPerRoom, (gone) => this.archive.append(roomId, gone));
+    } catch (err) {
+      log(`⚠️  旧消息存档失败（先留在会话里）：`, err?.message || err);
+      return false;
+    }
   }
 
   // 写失败保留 dirty，下次 saveNow 仍会重试。接单时必须把失败传给任务写入器。
@@ -661,6 +674,12 @@ export class Store {
       return { ok: false, text: `state.json 写入失败：${err?.message || err}` };
     }
 
+    const failed = this.#writeRooms();
+    return failed.length ? { ok: false, text: `房间写入失败：${failed.join('；')}` } : { ok: true };
+  }
+
+  /** 只写有变更的房间。一个写不进去不影响别的，没写成的留着下次再试，并返回原因。 */
+  #writeRooms() {
     const failed = [];
     for (const roomId of [...this.dirtyRooms]) {
       try {
@@ -670,10 +689,7 @@ export class Store {
         failed.push(`${roomId}: ${err?.message || err}`);
       }
     }
-    if (failed.length) {
-      return { ok: false, text: `房间写入失败：${failed.join('；')}` };
-    }
-    return { ok: true };
+    return failed;
   }
 
   /**
@@ -692,17 +708,7 @@ export class Store {
         log('⚠️  写 state.json 失败（保持待写，进程继续跑）：', err?.message || err);
       }
     }
-    // 只写有变更的房间：全部重写的话，房间一多（每个群 500 条消息）就是纯浪费。
-    //
-    // 逐房间独立处理：单个房间写入失败不影响其他房间，失败的保留在 dirty 中重试。
-    for (const roomId of [...this.dirtyRooms]) {
-      try {
-        writeJsonAtomic(path.join(this.roomsDir, `${roomId}.json`), this.messages.get(roomId) ?? []);
-        this.dirtyRooms.delete(roomId);
-      } catch (err) {
-        log(`⚠️  写房间 ${roomId} 失败（下次重试）：`, err?.message || err);
-      }
-    }
+    for (const why of this.#writeRooms()) log('⚠️  写房间失败（下次重试）：', why);
   }
 
   /** 释放定时保存器并把脏盘写净（SDK 实例退出前调用）。 */
@@ -713,6 +719,14 @@ export class Store {
     }
     if (this.memory) return;
     this.saveNow();
+  }
+
+  /** 会话没了，聊天记录连同存档一起删；待写名单里也拿掉，别再写出一个空文件。 */
+  #dropMessages(roomId) {
+    this.messages.delete(roomId);
+    this.dirtyRooms.delete(roomId);
+    this.#removeFile(path.join(this.roomsDir, `${roomId}.json`));
+    this.archive.remove(roomId);
   }
 
   /** 删文件（房间/会话）：失败不算错，最多是磁盘上多留一份 */
@@ -967,9 +981,7 @@ export class Store {
     for (const room of Object.values(this.state.rooms)) {
       if (room.kind === 'dm' && room.botIds[0] === id) {
         delete this.state.rooms[room.id];
-        this.messages.delete(room.id);
-        this.dirtyRooms.delete(room.id);
-        this.#removeFile(path.join(this.roomsDir, `${room.id}.json`));
+        this.#dropMessages(room.id);
         this.bus.emit('event', { t: 'room.deleted', roomId: room.id });
       } else if (room.botIds.includes(id)) {
         room.botIds = room.botIds.filter((b) => b !== id);
@@ -2026,14 +2038,6 @@ export class Store {
       .sort((a, b) => (Number(a.readyAt) || 0) - (Number(b.readyAt) || 0));
   }
 
-  /** 取下一个要发的批次：排队中的优先，其次是刚就绪且主控空闲的 */
-  nextChiefSummaryToSend({ mainBusy = false } = {}) {
-    const queued = this.queuedChiefSummaries();
-    if (queued.length) return queued[0];
-    if (mainBusy) return null;
-    return this.chiefSummaries().find((b) => b.state === 'sending') ?? null;
-  }
-
   /** 汇总轮失败：从 sending 退回 ready_blocked，让用户还能重试或忽略（不卡死幽灵态） */
   markChiefSummarySendFailed(id, { reason = '' } = {}) {
     const current = this.chiefSummary(id);
@@ -2803,10 +2807,7 @@ export class Store {
     //   也要能清掉。
     //   注意删的是**这个会话**，不是那个 bot：下次点它 / @它，ensureDm 会重新开一个空的。
     delete this.state.rooms[id];
-    this.messages.delete(id);
-    // 同步删除磁盘文件，并从 dirty 集合移除，避免下次落盘重新写出空数组。
-    this.dirtyRooms.delete(id);
-    this.#removeFile(path.join(this.roomsDir, `${id}.json`));
+    this.#dropMessages(id);
     for (const key of Object.keys(this.state.sessions)) {
       if (key.startsWith(`${id}:`)) {
         this.#removeFile(this.state.sessions[key]);
@@ -3475,19 +3476,6 @@ export class Store {
     return { ok: true, cleared: botId };
   }
 
-  /**
-   * 某个 bot 的**最终**人设相关字段 = 模板值 + 用户覆盖。
-   *
-   * 会话工厂调它来拿 persona / tagline / emoji / model / thinking / skills。
-   * 覆盖只允许白名单字段（见 `overrides.js`），所以这里不可能被用来扩权。
-   *
-   * @returns {{values:object, sources:object, conflicts:Array}}
-   */
-  effectiveBotConfig(botId, { templateValues = {}, templateVersion = '' } = {}) {
-    const override = this.botOverride(botId);
-    return resolveOverride({ templateValues, override, templateVersion });
-  }
-
   /** 照模板开一个部门（重名的人复用现成的，不重复造） */
   applyTemplate(id, { name = '' } = {}) {
     const tpl = this.templates().find((t) => t.id === id || t.name === id);
@@ -3626,7 +3614,7 @@ export class Store {
     const at = beforeStreaming ? insertionPoint(list) : list.length;
     const insertBefore = list[at]?.id ?? null;
     list.splice(at, 0, msg);
-    const evictedActivity = trimRoomMessages(list, this.config.maxMessagesPerRoom);
+    const evictedActivity = this.#trim(roomId, list);
     this.dirtyRooms.add(roomId);
     const room = this.state.rooms[roomId];
     let roomPreview;
@@ -3921,7 +3909,7 @@ export class Store {
       botNames: room.botIds.map((id) => this.state.bots[id]?.name).filter(Boolean),
       lastMessage,
       lastMessageAt,
-      messageCount: list.length,
+      messageCount: this.archive.count(room.id) + list.length,
       // ★ 未读数由纯函数算，前端只读不算（跨端单一真源）
       lastReadAt: room.lastReadAt ?? null,
       unreadCount: computeRoomUnread(room, list),
@@ -3954,9 +3942,9 @@ export class Store {
    * @returns {{ok:boolean, error?:string, changed?:boolean, added?:boolean, msg?:object, reactions?:object}}
    */
   toggleReaction(roomId, msgId, { emoji, actorId, mode = 'toggle' } = {}) {
-    const list = this.messages.get(roomId);
-    if (!list) return { ok: false, error: 'ROOM_NOT_FOUND' };
-    const msg = list.find((m) => m.id === msgId);
+    if (!this.messages.has(roomId)) return { ok: false, error: 'ROOM_NOT_FOUND' };
+    const recent = this.getMessage(roomId, msgId);
+    const msg = recent ?? this.archive.find(roomId, msgId);
     if (!msg) return { ok: false, error: 'MESSAGE_NOT_FOUND' };
     const result = applyReactionToggle(msg.reactions, { emoji, actorId, mode });
     // 规范化后的表情：广播/回执都用它，别把用户输入的原样再传出去
@@ -3974,7 +3962,8 @@ export class Store {
     if (Object.keys(result.reactions).length) msg.reactions = result.reactions;
     else delete msg.reactions;
     msg.updatedAt = now();
-    this.dirtyRooms.add(roomId);
+    if (recent) this.dirtyRooms.add(roomId);
+    else this.archive.replace(roomId, msg);
     this.scheduleSave();
     // DM：用户对 Bot 的回复点了 add → 下一轮提示里自然带一句（一次即清）；
     //     点了又取消 → 把待提示也撤回，别让 Bot 以为用户还点着赞。

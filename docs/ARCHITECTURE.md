@@ -131,7 +131,10 @@
 
 ```
 GET    /api/state                    全部会话 + bot 花名册 + 服务器信息
-GET    /api/rooms/:id/messages       历史消息
+GET    /api/rooms/:id/messages       聊天记录：不带参数给最近的；before= / after= / around=<消息 id> 翻旧消息，
+                                     回执里的 older / newer 是下一页的起点，null = 到头了
+GET    /api/rooms/:id/files          这个会话的全部附件，新的在前
+GET    /api/search?q=                搜全部会话的聊天内容，新的在前
 POST   /api/rooms/:id/send           发消息 {text, mode, attachments}
 POST   /api/rooms/:id/abort          打断
 POST   /api/rooms/:id/reset          开新会话

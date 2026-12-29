@@ -17,14 +17,13 @@ import {
 import { store as defaultStore } from './store.js';
 import { normalizeGrant } from './grants.js';
 import { gzipIfWanted } from './http-compress.js';
-import { liteMessages } from './message-payload.js';
+import { everyMessageList } from './message-history.js';
 import { planGrantsFromRequest } from './grant-request.js';
 import {
   deleteAttachments,
   referencedAttachmentIds,
   isAttachmentDeleted,
   attachmentDeletionRevision,
-  withoutDeletedAttachments,
   metaFor,
   pathFor,
   saveBuffer,
@@ -63,6 +62,7 @@ import { extensionRoutes } from './extensions/routes.js';
 import { pendingState } from './extensions/waiting.js';
 import { readBody, readBytes } from './http-body.js';
 import { botRoutes } from './http-bots.js';
+import { historyRoutes } from './http-history.js';
 import { createTaskRunRoutes } from './task-routes.js';
 import { createRequestResultService, createTerminalPublisher } from './tasks/task-request-result.js';
 import { openRequest, createRequestLifecycle, resumeAdmitted } from './coordination/task-request-gate.js';
@@ -1416,7 +1416,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         if (ids.length > 500) return fail(res, 400, 'TOO_MANY_IDS', '一次最多删 500 个');
         const valid = [...new Set(ids.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))];
         const missingIndex = valid.filter((id) => !metaFor(id) && !isAttachmentDeleted(id));
-        const referencedMissing = referencedAttachmentIds(store.messages.values(), missingIndex);
+        const referencedMissing = referencedAttachmentIds(everyMessageList(store), missingIndex);
         let result;
         try {
           result = deleteAttachments(valid, { referencedMissing });
@@ -1666,15 +1666,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         return send(res, 200, r);
       }
 
-      const msgMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/messages$/);
-      if (msgMatch && req.method === 'GET') {
-        const roomId = msgMatch[1];
-        if (!store.getRoom(roomId)) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
-        const limit = Math.min(Number(url.searchParams.get('limit') || 100), config.maxMessagesPerRoom);
-        const messages = store.listMessages(roomId, { limit }).map(withoutDeletedAttachments);
-        // ?steps=lite：已完成消息清空步骤只留 stepCount（活跃消息原样），老 App 不带参数逐字节不变
-        return send(res, 200, { messages: url.searchParams.get('steps') === 'lite' ? liteMessages(messages) : messages });
-      }
+      if (await historyRoutes({ req, res, url, pathname, store, config, send, fail })) return undefined;
 
       // 已读：客户端只上报「读到哪了」，未读数由服务端算（单一真源）。
       // ★ 广播 room.read，电脑和手机跨端同步。

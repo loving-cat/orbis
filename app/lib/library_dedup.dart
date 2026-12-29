@@ -50,16 +50,8 @@ List<LibraryEntry> deduplicateLibraryAttachments(List<Attachment> newestFirst) {
   final order = <String>[];
   final byKey = <String, List<Attachment>>{};
 
-  /// 有路径的桶里，按「纯文件名」找到**唯一**那个（多目录同名时返回 null，不盲合并）
-  String? uniqueBasenameBucket(String name) {
-    final base = name.trim().toLowerCase();
-    if (base.isEmpty) return null;
-    final hits = [
-      for (final key in order)
-        if (key.contains('/') && key.split('/').last == base) key,
-    ];
-    return hits.length == 1 ? hits.first : null;
-  }
+  /// 有路径的桶，按「纯文件名」归好
+  final byName = <String, List<String>>{};
 
   for (final a in newestFirst) {
     var key = libraryLogicalKey(a);
@@ -67,11 +59,13 @@ List<LibraryEntry> deduplicateLibraryAttachments(List<Attachment> newestFirst) {
     // ★ 老附件只有文件名（没有 relPath），新产物带子目录：
     //   没有这一步，同一份文件会裂成「verify-x.md」和「docs/verify-x.md」两条。
     if ((a.relPath ?? '').trim().isEmpty) {
-      final uniq = uniqueBasenameBucket(a.name);
-      if (uniq != null) key = uniq;
+      // 多个目录里都有这个名字就不合并，分不清是哪一份
+      final same = byName[a.name.trim().toLowerCase()];
+      if (same?.length == 1) key = same!.first;
     }
     final bucket = byKey.putIfAbsent(key, () {
       order.add(key);
+      if (key.contains('/')) byName.putIfAbsent(key.split('/').last, () => []).add(key);
       return <Attachment>[];
     });
     bucket.add(a);

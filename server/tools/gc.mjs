@@ -37,10 +37,10 @@ const liveSessions = new Set(
     .map((p) => path.basename(p)),
 );
 
-function scan(dir, isLive, suffix) {
+function scan(dir, isLive, pattern = /./) {
   let files = [];
   try {
-    files = fs.readdirSync(dir).filter((f) => !suffix || f.endsWith(suffix));
+    files = fs.readdirSync(dir).filter((f) => pattern.test(f));
   } catch {
     return { orphans: [], bytes: 0 };
   }
@@ -61,8 +61,9 @@ function scan(dir, isLive, suffix) {
   return { orphans, bytes };
 }
 
-const rooms = scan(roomsDir, (f) => liveRooms.has(f.replace(/\.json$/, '')), '.json');
-const sessions = scan(sessionsDir, (f) => liveSessions.has(f), '');
+const ROOM_FILE = /\.(json|archive\.jsonl)$/;
+const rooms = scan(roomsDir, (f) => liveRooms.has(f.replace(ROOM_FILE, '')), ROOM_FILE);
+const sessions = scan(sessionsDir, (f) => liveSessions.has(f));
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(1)}MB`;
 console.log(`数据目录：${config.dataDir}`);

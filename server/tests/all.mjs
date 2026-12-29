@@ -379,6 +379,7 @@ const TESTS = [
   'idle-compaction',
   // 长对话整条链路：窗口填大 / 换小模型 / 一次贴太多 / 照片太多，都不能卡死
   'long-chat',
+  'message-archive',
   // 旁观成员回归补课：内存缺口 / 保留首缺口 / 过滤内部讨论 / 群提示词装饰
   'bystander-catchup',
   // Windows 桌面助手（SPEC-PERF-V1 P1-2 阶段 A）：契约 + 回退

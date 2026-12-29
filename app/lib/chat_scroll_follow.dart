@@ -7,6 +7,7 @@ class ChatScrollFollow {
   ChatScrollFollow(
     this.controller, {
     required this.onFollowingChanged,
+    this.canFollow,
     this.nearBottom = 140,
     this.maxFrames = 10,
   }) {
@@ -28,6 +29,9 @@ class ChatScrollFollow {
 
   final ScrollController controller;
   final ValueChanged<bool> onFollowingChanged;
+
+  /// 返回 false = 现在看的是中间一段旧消息，到了这段的底也不算回到最新，不跟随。
+  final bool Function()? canFollow;
   final double nearBottom;
   final int maxFrames;
 
@@ -158,7 +162,7 @@ class ChatScrollFollow {
   }
 
   void _setFollowing(bool value) {
-    if (_following == value) return;
+    if (_following == value || (value && canFollow?.call() == false)) return;
     _following = value;
     onFollowingChanged(value);
   }
@@ -311,6 +315,17 @@ class StickyBottomScrollController extends ScrollController {
   /// 同帧纠偏累计次数（测试用它区分「真的在布局期贴底」与「靠下一帧 jumpTo 补」）。
   int corrections = 0;
 
+  _Hold? _hold;
+
+  /// 马上要在列表前面接进内容：这一帧的布局里把偏移一起补上，看着的地方不动。
+  /// 不走 jumpTo，手指拖着、惯性滑着都不会断。这一帧已经在接了返回 false。
+  bool holdView() {
+    if (_hold != null) return false;
+    _hold = _Hold();
+    SchedulerBinding.instance.addPostFrameCallback((_) => _hold = null);
+    return true;
+  }
+
   bool get _stick => shouldStickToBottom?.call() ?? false;
 
   @override
@@ -328,6 +343,15 @@ class StickyBottomScrollController extends ScrollController {
   }
 }
 
+/// 前面接内容之前的位置和总长。
+class _Hold {
+  double? pixels;
+  double max = 0;
+
+  /// 新接进来的先按估的高度算，排版后变准，要补两三次才停；次数封顶，免得来回补。
+  int corrections = 0;
+}
+
 class _StickyBottomScrollPosition extends ScrollPositionWithSingleContext {
   _StickyBottomScrollPosition({
     required super.physics,
@@ -341,6 +365,22 @@ class _StickyBottomScrollPosition extends ScrollPositionWithSingleContext {
   double? _prevMaxScrollExtent;
   int _corrections = 0;
   bool _resetScheduled = false;
+
+  @override
+  bool correctForNewDimensions(ScrollMetrics oldPosition, ScrollMetrics newPosition) {
+    final hold = controller._hold;
+    if (hold == null) return super.correctForNewDimensions(oldPosition, newPosition);
+    if (hold.pixels == null) {
+      hold.pixels = pixels;
+      hold.max = oldPosition.maxScrollExtent;
+    }
+    final target = hold.pixels! + newPosition.maxScrollExtent - hold.max;
+    if ((target - pixels).abs() <= 0.5 || hold.corrections >= 5) return true;
+    hold.corrections++;
+    correctPixels(target);
+    controller.onPixelsCorrected?.call(this);
+    return false;
+  }
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {

@@ -36,6 +36,7 @@ import { describePlan, MAX_CLICKS } from './desktop-input.js';
 import { buildIslandTools } from './desktop-island-tools.js';
 import { buildGrantRequestTools } from './grant-request-tools.js';
 import { buildResearchBrowserTools } from './research-browser-tools.js';
+import { buildHistoryTool } from './history-tool.js';
 import { buildReactionTools } from './reaction-tool.js';
 import { createDelegatedRun } from './delegated-run.js';
 import {
@@ -888,73 +889,7 @@ export function buildCommonTools({
       },
     }),
 
-    defineTool({
-      name: 'read_department',
-      label: '看部门聊天记录',
-      promptSnippet: '读某个部门或当前会话最近的聊天记录（带时间标签）。查本会话传 groupId="here"；用户问「今天聊了什么/回看一下」时直接用它，不要用 bash 翻磁盘。',
-      description:
-        '读某个部门（群）或当前会话（含私聊）最近的聊天记录（带时间标签）。\n'
-        + '用户让你回看今天/近期的聊天记录、问「刚才谁说了什么」时直接用它，'
-        + '不要用 bash 去翻磁盘上的会话文件 —— 那些文件模型看不到，还容易改坏。\n'
-        + 'groupId 可以传：① "here"（当前会话，无论私聊还是群聊）；② 真实 roomId；'
-        + '③ 部门/会话名称（按名字精确匹配，首尾空格忽略）。',
-      parameters: Type.Object({
-        groupId: Type.String({
-          description: '部门/会话：传 "here" 表示当前会话；也可以给 roomId 或部门名称',
-        }),
-        limit: Type.Optional(Type.Number({ description: '读最近多少条，默认 30（上限 120）' })),
-      }),
-      execute: async (_toolCallId, { groupId, limit }) => {
-        // ★ 三种定位方式，覆盖模型最常见的三种写法："here"（它以为这是占位符）、
-        //   真实 id、以及部门名字（真机见过模型传「广告投放组」而不是 grp_xxx，
-        //   然后系统回一句"找不到部门"，它就改用 bash 翻磁盘了）。
-        const raw = String(groupId ?? '').trim();
-        let room = null;
-        if (raw === 'here' || raw === '' || raw === '当前会话' || raw === '本会话') {
-          room = roomId ? store.getRoom(roomId) : null;
-        } else {
-          room = store.getRoom(raw) ?? null;
-          if (!room) {
-            const wanted = raw.toLowerCase();
-            room = store.listRooms().find(
-              (r) => String(r.name ?? '').trim().toLowerCase() === wanted,
-            ) ?? null;
-          }
-        }
-        if (!room) {
-          return fail(
-            `找不到会话「${groupId}」。可以传 "here" 表示当前会话，`
-              + '或先用 list_departments 看部门名。',
-          );
-        }
-        const cap = Math.min(Math.max(Number(limit) || 30, 1), 120);
-        const msgs = store.listMessages(room.id, { limit: cap });
-        if (!msgs.length) return ok(`「${room.name}」还没有消息`);
-        // 时间前缀：今天只给 [HH:mm]，跨天带 [MM-DD HH:mm] —— 模型据此判断"今天"。
-        const stamp = (atRaw) => {
-          const at = Number(atRaw) || 0;
-          if (!at) return '';
-          const d = new Date(at);
-          const hh = String(d.getHours()).padStart(2, '0');
-          const mi = String(d.getMinutes()).padStart(2, '0');
-          const today = new Date();
-          const sameDay = d.getFullYear() === today.getFullYear()
-            && d.getMonth() === today.getMonth()
-            && d.getDate() === today.getDate();
-          if (sameDay) return `[${hh}:${mi}]`;
-          const mm = String(d.getMonth() + 1).padStart(2, '0');
-          const dd = String(d.getDate()).padStart(2, '0');
-          return `[${mm}-${dd} ${hh}:${mi}]`;
-        };
-        const linesOut = msgs.map((m) => {
-          const who = m.authorType === 'user' ? '用户' : m.authorName;
-          const body = (m.text ?? '').trim();
-          const short = body.length > 700 ? `${body.slice(0, 700)}…` : body;
-          return `${stamp(m.createdAt)}${who}: ${short}`;
-        });
-        return ok(`「${room.name}」最近 ${msgs.length} 条：\n${linesOut.join('\n')}`);
-      },
-    }),
+    buildHistoryTool({ store, roomId }),
     defineTool({
       name: 'message_bot',
       label: '私信某个 bot',

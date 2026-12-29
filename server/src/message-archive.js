@@ -1,0 +1,181 @@
+/**
+ * 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加。
+ *
+ * 日常读写的是 `rooms/<会话>.json` 里最近那些，装不下的挪到这里，不删。
+ * 只有往上翻、搜索、列文件时才来读。按块读，不把整份装进内存，也不留索引。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { renameWithRetry } from './util.js';
+
+export const ARCHIVE_SUFFIX = '.archive.jsonl';
+
+const CHUNK = 256 * 1024;
+const NEWLINE = 10;
+
+/** id 固定写在最前面，按 id 找时只比对行首，不用逐行解析。 */
+const lineOf = (msg) => `${JSON.stringify({ id: msg.id, ...msg })}\n`;
+
+/** 写到一半断电留下的半行读不出来，按没有处理。 */
+export function parseLine(raw) {
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export class MessageArchive {
+  #dir;
+  #counts = new Map();
+
+  /** @param {string|null} dir 会话目录；null（内存模式）时什么都不存 */
+  constructor(dir) {
+    this.#dir = dir;
+  }
+
+  #file(roomId) {
+    return path.join(this.#dir, `${roomId}${ARCHIVE_SUFFIX}`);
+  }
+
+  #size(roomId) {
+    return this.#dir ? fs.statSync(this.#file(roomId), { throwIfNoEntry: false })?.size ?? 0 : 0;
+  }
+
+  #bytes(roomId, from, to) {
+    const fd = fs.openSync(this.#file(roomId), 'r');
+    try {
+      const buf = Buffer.alloc(to - from);
+      return buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  /** 加到末尾。写不进去就抛，并退回原来的长度，调用方据此先不裁剪。 */
+  append(roomId, messages) {
+    if (!this.#dir || !messages.length) return;
+    const file = this.#file(roomId);
+    const size = this.#size(roomId);
+    // 末尾是半行就先换行，别把新的一条接在它后面
+    const torn = size > 0 && this.#bytes(roomId, size - 1, size)[0] !== NEWLINE;
+    try {
+      fs.appendFileSync(file, (torn ? '\n' : '') + messages.map(lineOf).join(''));
+    } catch (err) {
+      try { fs.truncateSync(file, size); } catch { /* 原来就没有这个文件 */ }
+      throw err;
+    }
+    if (this.#counts.has(roomId)) this.#counts.set(roomId, this.#counts.get(roomId) + messages.length);
+  }
+
+  /** 从 end 往前逐行给，新的在前。at 是这一行在文件里的起点。 */
+  *backward(roomId, end = this.#size(roomId)) {
+    let rest = Buffer.alloc(0);
+    for (let pos = end; pos > 0;) {
+      const from = Math.max(0, pos - CHUNK);
+      const buf = Buffer.concat([this.#bytes(roomId, from, pos), rest]);
+      let stop = buf.length;
+      while (stop > 0) {
+        const start = stop < 2 ? 0 : buf.lastIndexOf(NEWLINE, stop - 2) + 1;
+        if (start === 0 && from > 0) break;
+        yield { at: from + start, raw: buf.subarray(start, stop) };
+        stop = start;
+      }
+      rest = buf.subarray(0, stop);
+      pos = from;
+    }
+  }
+
+  /** 从 start 往后逐行给，旧的在前。 */
+  *forward(roomId, start = 0) {
+    const size = this.#size(roomId);
+    let rest = Buffer.alloc(0);
+    for (let pos = start; pos < size;) {
+      const next = Math.min(size, pos + CHUNK);
+      const buf = Buffer.concat([rest, this.#bytes(roomId, pos, next)]);
+      let from = 0;
+      for (let nl = buf.indexOf(NEWLINE); nl >= 0; nl = buf.indexOf(NEWLINE, from)) {
+        yield { at: pos - rest.length + from, raw: buf.subarray(from, nl + 1) };
+        from = nl + 1;
+      }
+      rest = buf.subarray(from);
+      pos = next;
+    }
+    if (rest.length) yield { at: size - rest.length, raw: rest };
+  }
+
+  /** 逐条给消息，新的在前；给了 at 就只给那一行之前的。 */
+  *older(roomId, at) {
+    for (const { raw } of this.backward(roomId, at)) {
+      const msg = parseLine(raw);
+      if (msg) yield msg;
+    }
+  }
+
+  /** at 那一行之后的消息，旧的在前。 */
+  *newer(roomId, at) {
+    for (const line of this.forward(roomId, at)) {
+      const msg = line.at > at && parseLine(line.raw);
+      if (msg) yield msg;
+    }
+  }
+
+  /** 这条消息那一行的起点，没有就是 -1。 */
+  locate(roomId, id) {
+    const head = Buffer.from(`{"id":${JSON.stringify(id)}`);
+    for (const { at, raw } of this.backward(roomId)) {
+      if (raw.subarray(0, head.length).equals(head)) return at;
+    }
+    return -1;
+  }
+
+  find(roomId, id) {
+    const at = this.locate(roomId, id);
+    return at < 0 ? null : parseLine(this.forward(roomId, at).next().value.raw);
+  }
+
+  count(roomId) {
+    let total = this.#counts.get(roomId);
+    if (total === undefined) {
+      total = 0;
+      try {
+        for (const _ of this.forward(roomId)) total += 1;
+      } catch { /* 只拿来显示条数，读不出来不挡着列会话 */ }
+      this.#counts.set(roomId, total);
+    }
+    return total;
+  }
+
+  /** 改其中一条（给旧消息点表情）。整份重写，只有用户动手时才会发生。 */
+  replace(roomId, msg) {
+    const at = this.locate(roomId, msg.id);
+    if (at < 0) return false;
+    const file = this.#file(roomId);
+    const all = fs.readFileSync(file);
+    const end = all.indexOf(NEWLINE, at) + 1 || all.length;
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, Buffer.concat([all.subarray(0, at), Buffer.from(lineOf(msg)), all.subarray(end)]));
+    renameWithRetry(tmp, file);
+    return true;
+  }
+
+  remove(roomId) {
+    this.#counts.delete(roomId);
+    if (!this.#dir) return;
+    try { fs.rmSync(this.#file(roomId), { force: true }); } catch { /* 正被占用：留给 orbis prune-orphans 收 */ }
+  }
+
+  /** 上次退出时写完存档、还没来得及写会话文件的话，两边会重复：从日常列表里去掉。 */
+  settle(roomId, list) {
+    const last = this.older(roomId).next().value;
+    const upto = last ? list.findIndex((m) => m?.id === last.id) + 1 : 0;
+    if (!upto) return;
+    const archived = new Set();
+    for (const msg of this.older(roomId)) {
+      if (archived.size >= upto) break;
+      archived.add(msg.id);
+    }
+    list.splice(0, upto, ...list.slice(0, upto).filter((m) => !archived.has(m?.id)));
+  }
+}

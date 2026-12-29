@@ -32,6 +32,7 @@ if (stage) {
     process.send({ roomId, queued: waitingRounds(lab.runner, roomId).map((m) => m.text) });
   } else {
     const gate = lab.hold('篇报道');
+    lab.store.reapStaleStreaming(); // 真实启动也是先收尾上次没写完的气泡
     await lab.host.recover();
     await lab.until(() => lab.workSince(0).length, '恢复后首轮开始');
     restoreWaitingRounds(lab.runner);

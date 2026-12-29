@@ -21,7 +21,9 @@ import '../widgets/toast.dart';
 import '../widgets/update_banner.dart';
 import '../widgets/avatar_life.dart';
 import '../widgets/anchored_menu.dart';
+import '../widgets/chat_search_hits.dart';
 import '../widgets/create_group_dialog.dart';
+import '../widgets/empty_note.dart';
 import 'pair_screen.dart';
 import '../widgets/theme_toggle_button.dart';
 import '../widgets/blob_avatar.dart';
@@ -86,6 +88,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
     } else {
       Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(room: room)));
     }
+  }
+
+  void _openHit(Room room, String messageId) {
+    AppScope.read(context).history.aim(room.id, messageId);
+    _openRoom(room);
   }
 
   bool _matchesQuery(Room r, AppState state, String q) {
@@ -180,7 +187,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     filled: false,
                     contentPadding: EdgeInsets.zero,
                   ),
-                  onChanged: (v) => setState(() => _query = v),
+                  onChanged: (v) => setState(() => _query = v.trim()),
                 )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -320,6 +327,16 @@ class _RoomsScreenState extends State<RoomsScreen> {
               ? _query.isEmpty && (_filter == _RoomFilter.all || _filter == _RoomFilter.bots)
               : rooms.contains(mainRoom));
           final empty = rooms.isEmpty && !showMain;
+          final nothing = EmptyNote(
+            title: _query.isNotEmpty
+                ? s.tf('rooms.noMatch', {'query': _query})
+                : _filter == _RoomFilter.pending
+                ? s.t('rooms.pendingEmpty')
+                : _filter != _RoomFilter.all && visible
+                ? s.t('rooms.filterEmpty')
+                : s.t('rooms.empty'),
+            hint: s.t(_query.isEmpty && _filter == _RoomFilter.pending ? 'rooms.pendingEmptyHint' : 'rooms.emptyHint'),
+          );
           Widget row(Room r) => _RoomRow(
             key: ValueKey(r.id), room: r, sidebar: widget.embedded, state: state,
             pending: pendingMap[r.id], selected: widget.selectedId == r.id,
@@ -357,57 +374,13 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     if (empty && _query.isEmpty && _filter == _RoomFilter.all &&
                         state.link != LinkState.online)
                       const RoomListSkeleton()
-                    else if (empty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 110),
-                        child: Column(
-                          children: [
-                            Container(
-                              width: 64,
-                              height: 64,
-                              decoration: BoxDecoration(
-                                color: PB.bgBubble,
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: PB.borderTertiary),
-                              ),
-                              child: Icon(
-                                LucideIcons.sparkles,
-                                size: 26,
-                                color: PB.textQuaternary,
-                              ),
-                            ),
-                            const SizedBox(height: 18),
-                            Text(
-                              _query.isNotEmpty
-                                  ? s.tf('rooms.noMatch', {'query': _query})
-                                  : _filter == _RoomFilter.pending
-                                  ? s.t('rooms.pendingEmpty')
-                                  : (_filter != _RoomFilter.all &&
-                                            visible
-                                        ? s.t('rooms.filterEmpty')
-                                        : s.t('rooms.empty')),
-                              style: TextStyle(
-                                color: PB.textSecondary,
-                                fontSize: PB.fsSm,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              _query.isEmpty && _filter == _RoomFilter.pending
-                                  ? s.t('rooms.pendingEmptyHint')
-                                  : s.t('rooms.emptyHint'),
-                              style: TextStyle(
-                                color: PB.textQuaternary,
-                                fontSize: PB.fsXs,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    else if (empty && _query.isEmpty)
+                      nothing,
                     if (showMain)
                       MobileMainBot(bot: main, room: mainRoom, state: state, row: row, onOpen: _openRoom),
                     for (final room in rooms) if (room.id != mainRoom?.id) row(room),
+                    if (_query.isNotEmpty)
+                      ChatSearchHits(query: _query, nothing: empty ? nothing : const SizedBox.shrink(), onOpen: _openHit),
                     if (hidden.isNotEmpty)
                       _HiddenRow(
                         count: hidden.length,

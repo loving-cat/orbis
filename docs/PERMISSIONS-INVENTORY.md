@@ -22,7 +22,8 @@
 
 | 文件 | 数量 | 工具 |
 |---|---|---|
-| `tools.js` | 41 | ask_user, web_search, web_fetch, ego_browser, list_bots, list_departments, read_department, message_bot, reply_bot, extract_file, send_image, run_background, read_shell, write_stdin, kill_shell, query_site, list_sites, add_skill, add_mcp_server, list_local_capabilities, stage_site, confirm_site, commit_site, discard_site, create_bot, update_bot, set_context_budget, delete_bot, list_models, recommend_model, check_models, list_department_templates, create_department, dispatch_to_department, set_department_lead, add_to_department, remove_from_department, announce, list_skills, assign_skill, create_skill |
+| `tools.js` | 40 | ask_user, web_search, web_fetch, ego_browser, list_bots, list_departments, message_bot, reply_bot, extract_file, send_image, run_background, read_shell, write_stdin, kill_shell, query_site, list_sites, add_skill, add_mcp_server, list_local_capabilities, stage_site, confirm_site, commit_site, discard_site, create_bot, update_bot, set_context_budget, delete_bot, list_models, recommend_model, check_models, list_department_templates, create_department, dispatch_to_department, set_department_lead, add_to_department, remove_from_department, announce, list_skills, assign_skill, create_skill |
+| `history-tool.js` | 1 | read_department |
 | `coordination/intake-tool.js` | 1 | accept_task |
 | `coordination/task-insight-tool.js` | 4 | task_status, task_revise, task_unblock, task_extend_budget |
 | `tasks/task-expert-tool.js` | 1 | task_expert_review |

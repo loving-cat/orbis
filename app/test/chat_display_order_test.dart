@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_bot/chat_window.dart';
 import 'package:pi_bot/models.dart';
-import 'package:pi_bot/screens/chat_screen.dart';
 
 Msg _m(
   String id, {

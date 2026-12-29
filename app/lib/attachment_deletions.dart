@@ -64,8 +64,8 @@ class AttachmentDeletions {
     return message;
   }
 
-  void filterCache(Map<String, List<Msg>> messages) {
-    for (final list in messages.values) {
+  void filterCache(Iterable<List<Msg>> lists) {
+    for (final list in lists) {
       for (final message in list) {
         filter(message);
       }

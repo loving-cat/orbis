@@ -23,11 +23,12 @@ import '../chat_input_action.dart';
 import '../chat_layout.dart';
 import '../l10n/l10n.dart';
 import '../chat_scroll_follow.dart';
+import '../chat_window.dart';
 import '../chat_link_resolver.dart';
 import '../clipboard_image.dart';
+import '../message_history.dart';
 import '../models.dart';
 import '../paste_paths.dart';
-import '../progress_messages.dart';
 import '../scope.dart';
 import '../task_kanban_model.dart';
 import '../desktop_shortcuts.dart';
@@ -50,6 +51,7 @@ import '../platform.dart';
 import '../widgets/blob_avatar.dart';
 import '../widgets/context_chip.dart';
 import '../widgets/floating_menu.dart';
+import '../widgets/history_edge_row.dart';
 import '../widgets/md_text.dart';
 import '../widgets/progress_notice.dart';
 import '../widgets/reaction_bar.dart';
@@ -66,22 +68,6 @@ import '../widgets/teach_dialog.dart';
 import '../widgets/user_msg_error_hint.dart';
 
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-/// 「还在思考」的纯空占位：活着、没正文、没附件、没报错。
-///
-/// 这类消息**不该进可见列表**：它没有 `ValueKey`、渲染成 `SizedBox.shrink()`，
-/// 却仍然占着 display / keyIndex / prev-next 里的一个位置 —— 并发流式时顺序一变，
-/// 整块就会重排 + 重播入场动画（用户说的"抽搐"）。
-/// 思考状态本身已经有左下角的 ActivityMonitor 胶囊在显示。
-bool isGhostThinkingPlaceholder(Msg m) =>
-    m.isLive &&
-    m.text.trim().isEmpty &&
-    m.attachments.isEmpty &&
-    (m.error ?? '').isEmpty;
-
-/// 列表显示顺序：过滤掉纯思考空占位（见 [isGhostThinkingPlaceholder]），其余保持原序。
-List<Msg> displayOrderMsgs(List<Msg> msgs) =>
-    msgs.where((m) => !isGhostThinkingPlaceholder(m)).toList(growable: false);
 
 /// 终止的气泡要不要整条隐藏。
 ///
@@ -214,17 +200,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   int _unreadWhileUp = 0;
   String? _lastMsgId;
 
-  /// ★ 冷开尾部优先：_windowStart = 当前已挂载的第一条消息下标（0 = 全挂）。
-  ///   200 条历史的群首次打开只挂末尾 30 条，滚到顶附近再往前扩 40 条。
-  int _windowStart = 0;
-  bool _windowReady = false;
-
-  /// ★ 列表记忆化：签名不变就复用上一次的 display / 分组 / key 表。
-  ///   避免别的房间流式输出时把本房间几百条消息重新排序一遍。
-  int? _listSignatureCache;
-  List<Msg> _displayCache = const [];
-  Map<int, List<Msg>> _progressGroupsCache = const {};
-  Map<Key, int> _keyIndexCache = const {};
+  /// 现在挂着哪些消息
+  final _window = ChatWindow();
   String? _shownError;
   final List<Attachment> _pending = [];
   bool _uploading = false;
@@ -256,8 +233,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// 已挂载消息行的上下文索引，供引用跳转使用
   final Map<String, BuildContext> _msgContexts = {};
-  final Map<String, double> _measuredMsgHeights = {};
-  double? _lastMeasureWidth;
   final ValueNotifier<bool> _railDragging = ValueNotifier<bool>(false);
   String? _highlightedMsgId;
 
@@ -285,6 +260,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
     _scrollFollow = ChatScrollFollow(
       _scroll,
+      canFollow: () => _state?.history.inSection(widget.room.id) != true,
       onFollowingChanged: (following) {
         if (!mounted) return;
         setState(() {
@@ -357,7 +333,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (state != null) {
       state.openRoom(widget.room.id);
       final loaded = state.messages[widget.room.id];
-      if (loaded == null) unawaited(state.loadMessages(widget.room.id));
+      unawaited(state.loadMessages(widget.room.id));
       _lastMsgId = (loaded == null || loaded.isEmpty) ? null : loaded.last.id;
     }
     if (!widget.overlayCovered) {
@@ -410,7 +386,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _typingIdleTimer?.cancel();
     _typingIdleTimer = null;
     _msgContexts.clear();
-    _measuredMsgHeights.clear();
     _railDragging.dispose();
     _paletteIndex.dispose();
     _paletteTick.dispose();
@@ -418,7 +393,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _state?.removeListener(_countIfScrolledUp);
     FocusManager.instance.removeListener(_onFocusChanged);
     // ★ 保活栈淘汰旧房间时，不能把**当前活跃房间**的 activeRoomId 清掉
-    if (_state?.connectionEpoch == _connectionEpoch && _state?.activeRoomId == widget.room.id) _state?.openRoom(null);
+    if (_state?.connectionEpoch == _connectionEpoch) {
+      if (_state!.activeRoomId == widget.room.id) _state!.openRoom(null);
+      _state!.history.release(widget.room.id);
+    }
     _scrollFollow.dispose();
     _scroll.dispose();
     _input.removeListener(_absorbPastedPaths);
@@ -607,7 +585,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _pending.clear();
       _replyingTo = null;
     });
-    _scrollFollow.resume();
+    _backToLatest();
     try {
       await state.sendMessage(
         widget.room.id,
@@ -907,7 +885,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         icon: LucideIcons.download,
         onRun: () async {
           await state.loadMessages(room.id, force: true);
-          _scrollFollow.resume();
+          _backToLatest();
         },
       ),
     ];
@@ -984,181 +962,78 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _focus.requestFocus();
   }
 
-  Future<void> _jumpToMessage(String targetId, List<Msg> display) async {
-    await _ensureWindowContains(targetId, display);
-    if (!mounted) return;
-    final idx = display.indexWhere((m) => m.id == targetId);
-    if (idx < 0) {
+  /// 内容换了就重算挂哪些；前面接进了东西，画面要留在原处。
+  void _syncWindow() {
+    if (_window.update(_state!.history.shown(widget.room.id))) _scroll.holdView();
+  }
+
+  /// 跳到某一条，不在手上就先取它附近的一段。
+  Future<void> _jumpToMessage(String id) async {
+    final found = await _state!.history.reveal(widget.room.id, id);
+    if (!mounted || found == null) return;
+    _syncWindow();
+    if (!found || !_window.display.any((m) => m.id == id)) {
       _toast(L10n.s(context).t('chat.quoteNotFound'));
       return;
     }
     _scrollFollow.pause();
-    setState(() => _highlightedMsgId = targetId);
+    setState(() => _highlightedMsgId = id);
     _highlightTimer?.cancel();
     if (!WidgetsBinding.instance.runtimeType.toString().contains('Test')) {
       _highlightTimer = Timer(const Duration(milliseconds: 1200), () {
         _highlightTimer = null;
-        if (mounted && _highlightedMsgId == targetId) {
-          setState(() => _highlightedMsgId = null);
-        }
+        if (mounted && _highlightedMsgId == id) setState(() => _highlightedMsgId = null);
       });
     }
-    final ctx = _msgContexts[targetId];
-    if (ctx != null && ctx.mounted) {
-      await Scrollable.ensureVisible(
-        ctx,
-        alignment: 0.35,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
-      return;
+    if (_msgContexts[id]?.mounted != true) {
+      // 没挂出来：直接从这条开始挂，再往前补一批，它就一定在眼前
+      setState(() => _window.showFrom(id));
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      _showOlder();
+      await WidgetsBinding.instance.endOfFrame;
     }
-    if (!_scroll.hasClients) return;
-    final maxExtent = _scroll.position.maxScrollExtent;
-    final mountedCount = display.length - _windowStart;
-    final ratio = (idx - _windowStart) / math.max(1, mountedCount - 1);
-    _scroll.jumpTo((ratio * maxExtent).clamp(0.0, maxExtent));
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final mountedCtx = _msgContexts[targetId];
-      if (mounted && mountedCtx != null && mountedCtx.mounted) {
-        unawaited(
-          Scrollable.ensureVisible(
-            mountedCtx,
-            alignment: 0.35,
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-          ),
-        );
-      }
-    });
+    final row = _msgContexts[id];
+    if (!mounted || row == null || !row.mounted) return;
+    await Scrollable.ensureVisible(
+      row,
+      alignment: 0.35,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
   }
 
-  /// 会影响 display / 分组 / key 表的字段，压成一个滚动哈希。
-  ///
-  /// ★ 不拼字符串：这里每次 build 都要跑一遍，200 条消息时字符串拼接的分配
-  ///   成本比排序本身还高。
-  int _listSignature(List<Msg> msgs) {
-    var hash = msgs.length;
-    for (final msg in msgs) {
-      hash = 0x1fffffff & (hash * 31 + msg.id.hashCode);
-      hash = 0x1fffffff & (hash * 31 + msg.status.hashCode);
-      hash = 0x1fffffff & (hash * 31 + msg.text.length);
-      hash = 0x1fffffff & (hash * 31 + msg.attachments.length);
-      hash = 0x1fffffff & (hash * 31 + msg.steps.length);
-      hash = 0x1fffffff & (hash * 31 + (msg.isCompact ? 1 : 0));
-      hash = 0x1fffffff & (hash * 31 + (msg.isProgress ? 1 : 0));
-      // ★ 表态也要进签名：否则点完表情被列表记忆化挡住，界面不刷新
-      hash = 0x1fffffff & (hash * 31 + msg.reactions.length);
-      for (final entry in msg.reactions.entries) {
-        hash = 0x1fffffff & (hash * 31 + entry.key.hashCode);
-        hash = 0x1fffffff & (hash * 31 + entry.value.length);
-      }
+  /// 回到最新。正看着一段旧消息，就先换回最近的。
+  void _backToLatest({bool animate = false}) {
+    final left = _state!.history.leave(widget.room.id);
+    if (left && _scroll.hasClients) {
+      _window.reset();
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
     }
-    return hash;
+    _scrollFollow.resume(animate: animate && !left);
   }
 
-  /// 滚轮 / 触控板的「被动偏移」在 ScrollUpdateNotification 里没有 dragDetails，
-  /// 靠 PointerSignal 打个时间戳区分「用户滚的」和「程序跳的」。
-  DateTime? _pointerScrollAt;
-
-  void _onPointerScrollSignal(PointerSignalEvent event) {
-    if (event is PointerScrollEvent) _pointerScrollAt = DateTime.now();
-  }
-
-  /// 滚到窗口顶附近就往前扩一批历史（每批 40 条），不出现「滚到顶就没了」。
-  ///
-  /// ★ 只认**用户**滚动：`jumpTo` / 右侧滑轨点一下就扩窗会把滚动条量程改掉，
-  ///   现有滚动单测（滑轨极值、补跳期间上翻）会被这种被动扩窗带偏。
-  bool _onScrollNotification(ScrollNotification notification) {
-    if (notification.depth != 0) return false;
-    if (notification is! ScrollUpdateNotification) return false;
-    if (_windowStart <= 0) return false;
-    final dragged = notification.dragDetails != null;
-    final scrolledAt = _pointerScrollAt;
-    final wheel =
-        scrolledAt != null &&
-        DateTime.now().difference(scrolledAt) <
-            const Duration(milliseconds: 250);
-    if (!dragged && !wheel) return false;
-    if (_railDragging.value) return false;
-    if (notification.metrics.pixels > 600) return false;
-    _expandWindow();
+  /// 用户滑到顶附近就往前接，滑到一段旧消息的末尾附近就往后接。
+  /// 看滑动方向：手指、惯性、滚轮都算，程序自己跳的不算。
+  bool _onScrollNotification(ScrollNotification n) {
+    if (n.depth != 0 || n is! ScrollUpdateNotification || _railDragging.value) return false;
+    final direction = _scroll.position.userScrollDirection;
+    if (direction == ScrollDirection.forward && n.metrics.extentBefore < 600) _showOlder();
+    if (direction == ScrollDirection.reverse && n.metrics.extentAfter < 600) {
+      unawaited(_state!.history.loadNewer(widget.room.id));
+    }
     return false;
   }
 
-  /// 扩窗防重入：滚轮一帧能连发多次通知，没锁会同一帧叠跳好几批。
-  bool _expandingWindow = false;
-
-  void _expandWindow() {
-    if (_expandingWindow) return;
-    if (_windowStart <= 0) return;
-    _expandingWindow = true;
-    final before = _scroll.hasClients ? _scroll.position.maxScrollExtent : 0.0;
-    final next = math.max(0, _windowStart - 40);
-    setState(() => _windowStart = next);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _expandingWindow = false;
-      if (!mounted || !_scroll.hasClients) return;
-      // 上面插进来的内容多高，就把偏移补回来多少 —— 视觉上不跳。
-      final delta = _scroll.position.maxScrollExtent - before;
-      if (delta > 0) _scroll.jumpTo(_scroll.position.pixels + delta);
-    });
-  }
-
-  /// 跳到窗口之外的旧消息：先把窗口扩到包含它，再定位。
-  Future<void> _ensureWindowContains(String targetId, List<Msg> display) async {
-    if (_windowStart <= 0) return;
-    final idx = display.indexWhere((m) => m.id == targetId);
-    if (idx < 0 || idx >= _windowStart) return;
-    setState(() => _windowStart = math.max(0, idx - 8));
-    await WidgetsBinding.instance.endOfFrame;
-  }
-
-  double _estimateItemExtent(
-    List<Msg> display,
-    Map<int, List<Msg>> progressGroups,
-    int index,
-    double colW,
-  ) {
-    final msg = display[index];
-    if (msg.isLive && msg.text.trim().isEmpty) return 0.0;
-    if (msg.isProgress) {
-      return progressGroups[index] != null
-          ? (_measuredMsgHeights['progress-${msg.id}'] ?? 38.0)
-          : 0.0;
+  /// 手上的往前多挂一批，快挂完了就去取更早的。
+  void _showOlder() {
+    final history = _state!.history;
+    if (_window.start <= ChatWindow.batch && history.edgeOf(widget.room.id) == HistoryEdge.more) {
+      unawaited(history.loadOlder(widget.room.id));
     }
-    final cached = _measuredMsgHeights[msg.id];
-    if (cached != null && cached > 0) return cached;
-
-    final bubbleW = math.max(180.0, chatLayoutFor(colW).botBubbleMax);
-    final charsPerLine = math.max(18, (bubbleW / 13.5).floor());
-    var lines = 0;
-    var lineLen = 0;
-    for (final unit in msg.text.codeUnits) {
-      if (unit == 0x0A) {
-        lines += math.max(1, (lineLen / charsPerLine).ceil());
-        lineLen = 0;
-      } else {
-        lineLen++;
-      }
-    }
-    if (msg.text.isNotEmpty) {
-      lines += math.max(1, (lineLen / charsPerLine).ceil());
-    }
-
-    var h = 28.0 + lines * 21.0;
-    if (msg.attachments.isNotEmpty) h += msg.attachments.length * 68.0;
-    if (msg.steps.isNotEmpty) h += 36.0;
-    if (msg.isConfirmation || msg.isApproval || msg.isAsk) h += 130.0;
-
-    final prev = index > 0 ? display[index - 1] : null;
-    final newAuthor =
-        prev == null ||
-        prev.authorId != msg.authorId ||
-        prev.authorType != msg.authorType ||
-        (msg.createdAt - prev.createdAt) > 5 * 60 * 1000;
-    if (newAuthor) h += 24.0;
-    return h;
+    if (_window.start == 0 || !_scroll.holdView()) return;
+    setState(_window.expand);
   }
 
   void _openPanelRoute(BuildContext context, Room room) {
@@ -1393,7 +1268,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           title: s.t('chat.reloadMessages'),
           onTap: () async {
             await state.loadMessages(room.id, force: true);
-            _scrollFollow.resume();
+            _backToLatest();
           },
         ),
       ],
@@ -1409,48 +1284,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       orElse: () => widget.room,
     );
     final msgs = state.messages[room.id] ?? const <Msg>[];
-    // ★ 并发时"还在思考"的占位（streaming 且一个字都没有）统一挪到列表最底部，
-    //   否则先开始、后完成的 bot 的占位会被后完成 bot 的长内容顶上去。
-    // 上下文压缩的提示条不再进对话：压缩是后台行为，用户读消息时不该被
-    // 「省下 62k」这种运营数字打断。信息挪到顶栏上下文胶囊的 Tooltip 里。
-    // ★ 列表记忆化：无关通知（别的房间来消息、侧栏宽度变化…）不该重新
-    //   排序 + 分组 + 建 key 表。签名只认「会影响这三样结果」的字段，
-    //   命中就复用上一次的列表对象。
-    final signature = _listSignature(msgs);
-    if (signature != _listSignatureCache) {
-      _listSignatureCache = signature;
-      _displayCache = displayOrderMsgs(msgs)
-          .where((m) => !m.isCompact)
-          .toList();
-      _progressGroupsCache = groupProgressMessages(_displayCache);
-      _keyIndexCache = <Key, int>{
-        for (var i = 0; i < _displayCache.length; i++)
-          if (!_displayCache[i].isProgress)
-            ValueKey(_displayCache[i].id): i
-          else if (_progressGroupsCache[i] != null)
-            ValueKey('progress-${_displayCache[i].id}'): i,
-      };
+    _syncWindow();
+    final display = _window.display;
+    final progressGroups = _window.progressGroups;
+    final edge = _window.start > 0 ? HistoryEdge.more : state.history.edgeOf(room.id);
+    final target = widget.isActive ? state.history.takeTarget(room.id) : null;
+    if (target != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_jumpToMessage(target));
+      });
     }
-    final display = _displayCache;
-    final progressGroups = _progressGroupsCache;
-    // ★ 冷开尾部优先：首次打开长房间只挂末尾 30 条，滚到顶附近再往前扩。
-    if (display.isEmpty) {
-      // 清空/新建会话：窗口状态必须归零 —— 否则 _windowStart 还停在旧列表的
-      // 下标上，新来的 1~2 条消息会被算成 childCount 0，整片聊天区白屏。
-      _windowStart = 0;
-      _windowReady = false;
-    } else {
-      if (!_windowReady) {
-        _windowReady = true;
-        if (display.length > 40) _windowStart = display.length - 30;
-      }
-      // 列表变短（换会话 / 清空重建）时，至少保证末尾 30 条在窗口里
-      final floor = math.max(0, display.length - 30);
-      if (_windowStart > floor) _windowStart = floor;
-    }
-    final windowStart = display.isEmpty
-        ? 0
-        : math.min(_windowStart, display.length);
 
     final busy = state.typing[room.id] == true;
     final streamingTextActive =
@@ -1828,7 +1671,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             Column(
               children: [
                 Expanded(
-                  child: msgs.isEmpty
+                  child: state.history.shown(room.id).isEmpty
                       ? Stack(
                           children: [
                             ValueListenableBuilder<bool>(
@@ -1870,11 +1713,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 child: LayoutBuilder(
                                   builder: (ctx, box) {
                                     final colW = box.maxWidth;
-                                    if (_lastMeasureWidth != null &&
-                                        (_lastMeasureWidth! - colW).abs() > 8) {
-                                      _measuredMsgHeights.clear();
-                                    }
-                                    _lastMeasureWidth = colW;
+                                    _window.fit(colW);
                                     // 统一布局：窄栏吃满、宽屏按比例扩展并居中；
                                     // 右侧留白不小于 24 —— 否则滑轨（18px）会压在正文上。
                                     final layout = chatLayoutFor(colW);
@@ -1889,245 +1728,225 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                       ),
                                       child: NotificationListener<ScrollNotification>(
                                         onNotification: _onScrollNotification,
-                                        child: Listener(
-                                          onPointerSignal:
-                                              _onPointerScrollSignal,
-                                          child: ListView.custom(
-                                            controller: _scroll,
-                                            padding: EdgeInsets.fromLTRB(
-                                              leftPadForGroup,
-                                              20,
-                                              rightPad,
-                                              46,
-                                            ),
-                                            childrenDelegate: _ChatSliverChildDelegate(
-                                              childCount:
-                                                  display.length - windowStart,
-                                              findChildIndexCallback: (key) {
-                                                final index =
-                                                    _keyIndexCache[key];
-                                                if (index == null ||
-                                                    index < windowStart) {
-                                                  return null;
-                                                }
-                                                return index - windowStart;
-                                              },
-                                              extentOfIndex: (i) =>
-                                                  _estimateItemExtent(
-                                                    display,
-                                                    progressGroups,
-                                                    i + windowStart,
-                                                    colW,
+                                        child: ListView.custom(
+                                          controller: _scroll,
+                                          padding: EdgeInsets.fromLTRB(
+                                            leftPadForGroup,
+                                            20,
+                                            rightPad,
+                                            46,
+                                          ),
+                                          childrenDelegate: ChatRowsDelegate(
+                                            _window,
+                                            top: edge == HistoryEdge.none
+                                                ? null
+                                                : HistoryEdgeRow(
+                                                    edge: edge,
+                                                    onTap: _window.start > 0
+                                                        ? _showOlder
+                                                        : () => state.history.loadOlder(room.id),
                                                   ),
-                                              (ctx, i) {
-                                                // 列表只挂尾部窗口；全局下标 = 窗口起点 + 行号
-                                                final index = i + windowStart;
-                                                final msg = display[index];
+                                            row: (ctx, index) {
+                                              final msg = display[index];
 
-                                                // ★ 思考期整条不渲染。
-                                                if (msg.isLive &&
-                                                    msg.text.trim().isEmpty) {
+                                              // ★ 思考期整条不渲染。
+                                              if (msg.isLive &&
+                                                  msg.text.trim().isEmpty) {
+                                                return const SizedBox.shrink();
+                                              }
+
+                                              if (msg.isProgress) {
+                                                final run =
+                                                    progressGroups[index];
+                                                if (run == null) {
                                                   return const SizedBox.shrink();
                                                 }
-
-                                                if (msg.isProgress) {
-                                                  final run =
-                                                      progressGroups[index];
-                                                  if (run == null) {
-                                                    return const SizedBox.shrink();
-                                                  }
-                                                  return _appearOnce(
-                                                    'progress-${msg.id}',
-                                                    _HeightRecorder(
-                                                      id: 'progress-${msg.id}',
-                                                      store:
-                                                          _measuredMsgHeights,
-                                                      child: ProgressNotice(
-                                                        messages: run,
-                                                      ),
-                                                    ),
-                                                  );
-                                                }
-
-                                                final prev = index > 0
-                                                    ? display[index - 1]
-                                                    : null;
-                                                final newAuthor =
-                                                    prev == null ||
-                                                    prev.authorId !=
-                                                        msg.authorId ||
-                                                    prev.authorType !=
-                                                        msg.authorType ||
-                                                    (msg.createdAt -
-                                                            prev.createdAt) >
-                                                        5 * 60 * 1000;
-                                                // 同一个人连着发好几条时，头像挂在**最后一条**上
-                                                final next =
-                                                    index + 1 < display.length
-                                                    ? display[index + 1]
-                                                    : null;
-                                                final endOfRun =
-                                                    next == null ||
-                                                    next.authorId !=
-                                                        msg.authorId ||
-                                                    next.authorType !=
-                                                        msg.authorType ||
-                                                    (next.createdAt -
-                                                            msg.createdAt) >
-                                                        5 * 60 * 1000;
-                                                final authorBot =
-                                                    msg.authorType == 'bot' &&
-                                                        msg.authorId != null
-                                                    ? state.botById(
-                                                        msg.authorId,
-                                                      )
-                                                    : null;
-                                                final onReplyMsg =
-                                                    msg.text.trim().isNotEmpty
-                                                    ? () =>
-                                                          _startReply(msg, room)
-                                                    : null;
-                                                final onMentionMsg =
-                                                    (room.isGroup &&
-                                                        !msg.isUser &&
-                                                        authorBot != null)
-                                                    ? () => _insertMention(
-                                                        authorBot.name,
-                                                      )
-                                                    : null;
-                                                final relayed = isRelayedAuthor(
-                                                  author: authorBot,
-                                                  room: room,
-                                                );
-                                                final relayedBot = relayed
-                                                    ? authorBot
-                                                    : null;
-                                                final relayedRoom =
-                                                    relayedBot == null
-                                                    ? null
-                                                    : state.rooms
-                                                          .where(
-                                                            (r) =>
-                                                                !r.isGroup &&
-                                                                r.botIds
-                                                                    .contains(
-                                                                      relayedBot
-                                                                          .id,
-                                                                    ),
-                                                          )
-                                                          .firstOrNull;
-                                                // 不居中：整行铺满，bot 贴左、我贴右
                                                 return _appearOnce(
-                                                  msg.id,
-                                                  _HeightRecorder(
-                                                    id: msg.id,
-                                                    store: _measuredMsgHeights,
-                                                    child: _MsgAnchor(
-                                                      msgId: msg.id,
-                                                      registry: _msgContexts,
-                                                      child: Column(
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .stretch,
-                                                        children: [
-                                                          if (relayedBot !=
-                                                              null)
-                                                            _RelayedFrom(
-                                                              bot: relayedBot,
-                                                              // 点开那个 bot 的私聊（只读）
-                                                              onTap:
-                                                                  relayedRoom ==
-                                                                      null
-                                                                  ? null
-                                                                  : () => showChatPeek(
-                                                                      context,
-                                                                      refs: [
-                                                                        MsgRef(
-                                                                          botId:
-                                                                              relayedBot.id,
-                                                                          roomId:
-                                                                              relayedRoom.id,
-                                                                        ),
-                                                                      ],
-                                                                    ),
-                                                            ),
-                                                          _MessageRow(
-                                                            msg: msg,
-                                                            // 气泡上限按**这一栏**的宽度算，不按窗口
-                                                            columnWidth: colW,
-                                                            showAuthor:
-                                                                newAuthor,
-                                                            showAvatar:
-                                                                endOfRun,
-                                                            // ★ 只有真 Bot 发言才挂 Bot（系统回执不能冒充本人）
-                                                            bot: authorBot,
-                                                            isGroup:
-                                                                room.isGroup,
-                                                            mentions:
-                                                                effectiveMentions,
-                                                            mentionOf: (name) {
-                                                              final b = state
-                                                                  .botByName(
-                                                                    name,
-                                                                  );
-                                                              return b == null
-                                                                  ? null
-                                                                  : MentionInfo(
-                                                                      seed:
-                                                                          b.id,
-                                                                      subtitle:
-                                                                          b.tagline,
-                                                                      emoji: b
-                                                                          .emoji,
-                                                                    );
-                                                            },
-                                                            isLead:
-                                                                room.isGroup &&
-                                                                authorBot != null &&
-                                                                msg.authorId == room.leadBotId,
-                                                            highlighted:
-                                                                _highlightedMsgId ==
-                                                                msg.id,
-                                                            onQuoteTap: (id) =>
-                                                                unawaited(
-                                                                  _jumpToMessage(
-                                                                    id,
-                                                                    display,
-                                                                  ),
-                                                                ),
-                                                            onReply: onReplyMsg,
-                                                            onMention:
-                                                                onMentionMsg,
-                                                            onLongPress: () =>
-                                                                showMessageActions(
-                                                                  context,
-                                                                  msg,
-                                                                  onReply:
-                                                                      onReplyMsg,
-                                                                  onMention:
-                                                                      onMentionMsg,
-                                                                  onReact: (emoji) =>
-                                                                      AppScope.read(
-                                                                        context,
-                                                                      ).toggleReaction(
-                                                                        msg.roomId,
-                                                                        msg.id,
-                                                                        emoji,
-                                                                      ),
-                                                                  mentionLabel:
-                                                                      authorBot !=
-                                                                          null
-                                                                      ? '@${authorBot.name}'
-                                                                      : null,
-                                                                ),
-                                                          ),
-                                                        ],
-                                                      ),
+                                                  'progress-${msg.id}',
+                                                  HeightRecorder(
+                                                    id: 'progress-${msg.id}',
+                                                    store:
+                                                        _window.heights,
+                                                    child: ProgressNotice(
+                                                      messages: run,
                                                     ),
                                                   ),
                                                 );
-                                              },
-                                            ),
+                                              }
+
+                                              final prev = index > 0
+                                                  ? display[index - 1]
+                                                  : null;
+                                              final newAuthor =
+                                                  prev == null ||
+                                                  prev.authorId !=
+                                                      msg.authorId ||
+                                                  prev.authorType !=
+                                                      msg.authorType ||
+                                                  (msg.createdAt -
+                                                          prev.createdAt) >
+                                                      5 * 60 * 1000;
+                                              // 同一个人连着发好几条时，头像挂在**最后一条**上
+                                              final next =
+                                                  index + 1 < display.length
+                                                  ? display[index + 1]
+                                                  : null;
+                                              final endOfRun =
+                                                  next == null ||
+                                                  next.authorId !=
+                                                      msg.authorId ||
+                                                  next.authorType !=
+                                                      msg.authorType ||
+                                                  (next.createdAt -
+                                                          msg.createdAt) >
+                                                      5 * 60 * 1000;
+                                              final authorBot =
+                                                  msg.authorType == 'bot' &&
+                                                      msg.authorId != null
+                                                  ? state.botById(
+                                                      msg.authorId,
+                                                    )
+                                                  : null;
+                                              final onReplyMsg =
+                                                  msg.text.trim().isNotEmpty
+                                                  ? () =>
+                                                        _startReply(msg, room)
+                                                  : null;
+                                              final onMentionMsg =
+                                                  (room.isGroup &&
+                                                      !msg.isUser &&
+                                                      authorBot != null)
+                                                  ? () => _insertMention(
+                                                      authorBot.name,
+                                                    )
+                                                  : null;
+                                              final relayed = isRelayedAuthor(
+                                                author: authorBot,
+                                                room: room,
+                                              );
+                                              final relayedBot = relayed
+                                                  ? authorBot
+                                                  : null;
+                                              final relayedRoom =
+                                                  relayedBot == null
+                                                  ? null
+                                                  : state.rooms
+                                                        .where(
+                                                          (r) =>
+                                                              !r.isGroup &&
+                                                              r.botIds
+                                                                  .contains(
+                                                                    relayedBot
+                                                                        .id,
+                                                                  ),
+                                                        )
+                                                        .firstOrNull;
+                                              // 不居中：整行铺满，bot 贴左、我贴右
+                                              return _appearOnce(
+                                                msg.id,
+                                                HeightRecorder(
+                                                  id: msg.id,
+                                                  store: _window.heights,
+                                                  child: _MsgAnchor(
+                                                    msgId: msg.id,
+                                                    registry: _msgContexts,
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .stretch,
+                                                      children: [
+                                                        if (relayedBot !=
+                                                            null)
+                                                          _RelayedFrom(
+                                                            bot: relayedBot,
+                                                            // 点开那个 bot 的私聊（只读）
+                                                            onTap:
+                                                                relayedRoom ==
+                                                                    null
+                                                                ? null
+                                                                : () => showChatPeek(
+                                                                    context,
+                                                                    refs: [
+                                                                      MsgRef(
+                                                                        botId:
+                                                                            relayedBot.id,
+                                                                        roomId:
+                                                                            relayedRoom.id,
+                                                                      ),
+                                                                    ],
+                                                                  ),
+                                                          ),
+                                                        _MessageRow(
+                                                          msg: msg,
+                                                          // 气泡上限按**这一栏**的宽度算，不按窗口
+                                                          columnWidth: colW,
+                                                          showAuthor:
+                                                              newAuthor,
+                                                          showAvatar:
+                                                              endOfRun,
+                                                          // ★ 只有真 Bot 发言才挂 Bot（系统回执不能冒充本人）
+                                                          bot: authorBot,
+                                                          isGroup:
+                                                              room.isGroup,
+                                                          mentions:
+                                                              effectiveMentions,
+                                                          mentionOf: (name) {
+                                                            final b = state
+                                                                .botByName(
+                                                                  name,
+                                                                );
+                                                            return b == null
+                                                                ? null
+                                                                : MentionInfo(
+                                                                    seed:
+                                                                        b.id,
+                                                                    subtitle:
+                                                                        b.tagline,
+                                                                    emoji: b
+                                                                        .emoji,
+                                                                  );
+                                                          },
+                                                          isLead:
+                                                              room.isGroup &&
+                                                              authorBot != null &&
+                                                              msg.authorId == room.leadBotId,
+                                                          highlighted:
+                                                              _highlightedMsgId ==
+                                                              msg.id,
+                                                          onQuoteTap: (id) =>
+                                                              unawaited(_jumpToMessage(id)),
+                                                          onReply: onReplyMsg,
+                                                          onMention:
+                                                              onMentionMsg,
+                                                          onLongPress: () =>
+                                                              showMessageActions(
+                                                                context,
+                                                                msg,
+                                                                onReply:
+                                                                    onReplyMsg,
+                                                                onMention:
+                                                                    onMentionMsg,
+                                                                onReact: (emoji) =>
+                                                                    AppScope.read(
+                                                                      context,
+                                                                    ).toggleReaction(
+                                                                      msg.roomId,
+                                                                      msg.id,
+                                                                      emoji,
+                                                                    ),
+                                                                mentionLabel:
+                                                                    authorBot !=
+                                                                        null
+                                                                    ? '@${authorBot.name}'
+                                                                    : null,
+                                                              ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
                                           ),
                                         ),
                                       ),
@@ -2196,6 +2015,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 onDragEnd: (atBottom) {
                                   _scrollFollow.setExternalDragging(false);
                                   if (atBottom) _scrollFollow.resume();
+                                  if (atBottom) unawaited(state.history.loadNewer(room.id));
+                                  if (_scroll.position.extentBefore < 600) _showOlder();
                                 },
                               ),
                             ),
@@ -2226,8 +2047,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                           'n': _unreadWhileUp,
                                         })
                                       : L10n.s(context).t('chat.jumpLatest'),
-                                  onTap: () =>
-                                      _scrollFollow.resume(animate: true),
+                                  onTap: () => _backToLatest(animate: true),
                                 ),
                               ),
                             paletteOverlay,
@@ -3463,7 +3283,7 @@ Future<void> handleChatLinkTap(
   final resolution = resolveChatLink(
     raw,
     message: msg,
-    history: history ?? state.messages[msg.roomId] ?? const <Msg>[],
+    history: history ?? state.history.shown(msg.roomId),
     workspace: state.serverInfo?.workspace,
     fileUrl: (file) => state.fileUrl(file.id),
   );
@@ -3576,22 +3396,15 @@ class _MessageRow extends StatelessWidget {
   Widget _quoteStripFor(BuildContext context, Msg m) {
     final state = AppScope.of(context);
     final target = m.replyToId;
-    Msg? quoted;
-    if (target != null) {
-      for (final x in state.messages[m.roomId] ?? const <Msg>[]) {
-        if (x.id == target) {
-          quoted = x;
-          break;
-        }
-      }
-    }
+    final quoted = target == null ? null : state.history.find(m.roomId, target);
     final fromId = m.replyToAuthorId;
     final fallback = fromId == null ? '' : (state.botById(fromId)?.name ?? '');
     return MsgQuoteStrip(
       quoted: quoted,
       fallbackName: fallback,
-      onTap: quoted != null && onQuoteTap != null
-          ? () => onQuoteTap!(quoted!.id)
+      fallbackText: L10n.s(context).t('chat.quoteOpen'),
+      onTap: target != null && onQuoteTap != null
+          ? () => onQuoteTap!(target)
           : null,
     );
   }
@@ -4540,73 +4353,5 @@ class _QuickBtn extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-/// 布局后记录单条消息的真实高度，供未布局项叠加估算总高度（零重建成本）。
-class _HeightRecorder extends SingleChildRenderObjectWidget {
-  const _HeightRecorder({
-    required this.id,
-    required this.store,
-    required super.child,
-  });
-
-  final String id;
-  final Map<String, double> store;
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderHeightRecorder(id, store);
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    covariant _RenderHeightRecorder renderObject,
-  ) {
-    renderObject
-      ..id = id
-      ..store = store;
-  }
-}
-
-class _RenderHeightRecorder extends RenderProxyBox {
-  _RenderHeightRecorder(this.id, this.store);
-
-  String id;
-  Map<String, double> store;
-
-  @override
-  void performLayout() {
-    super.performLayout();
-    store[id] = size.height;
-  }
-}
-
-/// 带逐项高度缓存与启发式估算的列表代理，避免懒加载滑过长短悬殊消息时 maxScrollExtent 剧烈跳变。
-class _ChatSliverChildDelegate extends SliverChildBuilderDelegate {
-  _ChatSliverChildDelegate(
-    super.builder, {
-    required super.childCount,
-    required super.findChildIndexCallback,
-    required this.extentOfIndex,
-  });
-
-  final double Function(int index) extentOfIndex;
-
-  @override
-  double? estimateMaxScrollOffset(
-    int firstIndex,
-    int lastIndex,
-    double leadingScrollOffset,
-    double trailingScrollOffset,
-  ) {
-    final count = estimatedChildCount ?? 0;
-    var remaining = 0.0;
-    for (var i = lastIndex + 1; i < count; i++) {
-      remaining += extentOfIndex(i);
-    }
-    final minAllowed =
-        trailingScrollOffset - math.min(0.0, leadingScrollOffset);
-    return math.max(minAllowed, trailingScrollOffset + remaining);
   }
 }

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（394 个文件）
+### 服务端 `server/src`（398 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -124,12 +124,14 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/group-prompt.js` | 群聊的**会话层**：谁先开口、每个人能看见什么、提示词怎么拼 |
 | `server/src/group-round.js` | 群聊调度的**决策层**（纯函数：只回答"该做什么"，不执行任何副作用） |
 | `server/src/headless-browser.js` | **无头浏览器**：调研用（规格 `spec-intent-and-habits-v1.md` §1 的"后台"那一档） |
+| `server/src/history-tool.js` | 「看聊天记录」工具：读最近的，或者按词、按时间在全部记录里找 |
 | `server/src/hooks.js` | 工具调用前的钩子：可以**改写入参**或**直接拦下** |
 | `server/src/http-admin.js` | HTTP 侧「管理动作」的判定表（纯逻辑，无 IO） |
 | `server/src/http-body.js` | 读完整的正文，超过上限就抛 `code`（http.js 据此回 413） |
 | `server/src/http-bots.js` | Bot 的 HTTP 接口：列表、新建、从其他空间复制、修改、删除 |
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
+| `server/src/http-history.js` | 翻看聊天记录的只读接口：一页消息、会话里的文件、按内容搜索 |
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
 | `server/src/http.js` | REST 接口 |
 | `server/src/image-watch.js` | 看着工作目录，发现 bot **自己刚生成**的图片 |
@@ -171,6 +173,8 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/memory-sanitize.js` | 记忆摘要的写入脱敏：纯函数，无 IO、无状态，方便单测 |
 | `server/src/mentions.js` | @提及解析 —— 整个组织架构的"调度信号" |
 | `server/src/merge-messages.js` | 多段消息合并 —— 用户连发几条时，让模型**一次看到完整意图** |
+| `server/src/message-archive.js` | 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加 |
+| `server/src/message-history.js` | 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界 |
 | `server/src/message-payload.js` | 打开房间时的消息**瘦身**（v2.1.4 手机端省流 · 提交 7） |
 | `server/src/migrate-cli.js` | `orbis migrate` 的命令行外壳（只有参数解析与输出，干活在 `migrate-home.js`） |
 | `server/src/migrate-command.js` | 生成一条**真正能跑**的迁移命令 |
@@ -410,7 +414,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（300 个文件）
+### 客户端 `app/lib`（306 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -435,6 +439,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/chat_layout.dart` | 聊天栏宽度超过这个值就进入「宽屏」：内容列按比例扩展、左右均分留白 |
 | `app/lib/chat_link_resolver.dart` | 聊天里一条链接的解析结果 |
 | `app/lib/chat_scroll_follow.dart` | 聊天列表的追底调度 |
+| `app/lib/chat_window.dart` | 聊天列表现在挂着哪一段 |
 | `app/lib/clipboard_image_macos.dart` | 检查图片是否带有完整的 PNG 文件签名 |
 | `app/lib/clipboard_image.dart` | 剪贴板图片的文件名、内容和可选临时路径 |
 | `app/lib/connections_controller.dart` | 连接列表与操作请求 |
@@ -484,6 +489,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/main.dart` | 开发用：`--dart-define=ORBIS_URL=http://127.0.0.1:8787 --dart-define=ORBIS_TOKEN=test-token` |
 | `app/lib/markdown_inline.dart` | 行内内容的可见文字、类型，以及显式链接的目标 |
 | `app/lib/memory_requests.dart` | 记忆页的 GET、生成与人工保存共享一个房间/成员状态 |
+| `app/lib/message_history.dart` | 会话消息的加载：最近一页、往上翻、跳到很久以前的某一条 |
 | `app/lib/message_snapshot_merge.dart` | 合并房间消息的 HTTP 快照与请求期间收到的 WebSocket 更新 |
 | `app/lib/mobile_alert.dart` | /// 审批 / 需要用户拍板 → true（更醒目的视觉 + 更长的自动收起时间） |
 | `app/lib/model_display.dart` | 精简且可区分模型组的模型展示信息 |
@@ -597,6 +603,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/browser_pane.dart` | 展示栏的网页与文档阅读界面 |
 | `app/lib/widgets/changed_files.dart` | 一轮回复下面那一行「改了哪些文件」 |
 | `app/lib/widgets/chat_mode_switch.dart` | 群聊模式的两段切换器：`lead`（负责人统筹）↔ `open`（全员群聊） |
+| `app/lib/widgets/chat_search_hits.dart` | 侧栏搜索的「聊天内容」：在全部聊天记录里找，新的在前，点一下打开会话并跳到那条 |
 | `app/lib/widgets/chief_summary_card.dart` | 主控总汇总的右上角浮窗（规格 `docs/SPEC-CHIEF-SUMMARY.md` §4） |
 | `app/lib/widgets/composer_palette.dart` | 光标前是否正在输入 `@成员` 触发词 |
 | `app/lib/widgets/composer_paste_menu.dart` | 输入框右键 / 长按菜单：始终给一个「粘贴」，并统一走支持粘图的回调 |
@@ -614,6 +621,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/desktop_approval_section.dart` | 设置里「这台电脑上的批准与操作」面板（系统标签页，和授权面板同页） |
 | `app/lib/widgets/desktop_window_frame.dart` | 页面保持全尺寸，只在控制角绘制窗口操作 |
 | `app/lib/widgets/diagnostics_sheet.dart` | 后台诊断日志面板（Mac 实机 UX-4） |
+| `app/lib/widgets/empty_note.dart` | 列表里什么都没有时，中间那块图标加两行字 |
 | `app/lib/widgets/extension_access.dart` | 共享的权限说明、确认窗口和安装流程 |
 | `app/lib/widgets/extension_action_card.dart` | 聊天和扩展历史共用的批准卡 |
 | `app/lib/widgets/extension_action_preview.dart` | 只从动作台账读取审批时的文件副本 |
@@ -625,6 +633,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/grant_audit_table.dart` | 判定记录表 |
 | `app/lib/widgets/grants_section.dart` | 授权面板（设置在「系统」标签页里） |
 | `app/lib/widgets/group_limits_section.dart` | 设置里的「群聊轮次」区块 |
+| `app/lib/widgets/history_edge_row.dart` | 消息列表最上面那一行：上面还有、正在取、没取到、到头了 |
 | `app/lib/widgets/html_attachment_preview.dart` | HTML 附件的加载、预览和源码切换 |
 | `app/lib/widgets/kanban_lessons_strip.dart` | 任务看板顶部的待确认经验折叠审阅条（默认收起为 1 行，0 条时占 0 像素） |
 | `app/lib/widgets/kanban_unreadable_strip.dart` | 任务看板顶部的提示：有任务自己的文件读不出来，没有卡片可以写原因（没有时占 0 像素） |
@@ -666,6 +675,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/private_login.dart` | 单次网站登录入口独立于聊天和演示，账号密码不会进入设置草稿 |
 | `app/lib/widgets/progress_notice.dart` | 聚合展示部门进度回执，点击查看完整回执明细 |
 | `app/lib/widgets/reaction_bar.dart` | 把稳定 actorId 解析成当前显示名（Bot 改名后实时生效） |
+| `app/lib/widgets/room_library.dart` | 「资料库」：这个会话里出现过的**所有附件**，按"谁给的"分两组 |
 | `app/lib/widgets/room_panel.dart` | 点聊天顶部的胶囊 → 从右边滑出来的面板 |
 | `app/lib/widgets/room_pending_banner.dart` | 检测单个会话是否存在待用户确认 / 审批 / 回复的阻塞项 |
 | `app/lib/widgets/room_task_panel.dart` | 右侧面板里的任务区：这个会话当前的根任务与跟进情况 |

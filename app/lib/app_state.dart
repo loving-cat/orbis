@@ -19,7 +19,7 @@ import 'ws_frame.dart';
 import 'attachment_preview_request.dart';
 import 'browser_pane_state.dart';
 import 'memory_requests.dart';
-import 'message_snapshot_merge.dart';
+import 'message_history.dart';
 import 'models.dart';
 import 'ws_presence.dart';
 import 'reaction_palette.dart';
@@ -273,6 +273,19 @@ class AppState extends ChangeNotifier {
   bool modelGroupsLoaded = false;
   final Map<String, List<Msg>> messages = {};
 
+  /// 谁取过、翻到了哪、是不是正看着很久以前的一段；messages 里是最近的那份。
+  late final history = MessageHistory(
+    messages,
+    client: () => _disposed ? null : api,
+    deletions: _attachmentDeletions,
+    notify: _notify,
+    onError: (err) => lastError = '$err',
+    // 空私聊：让 bot 自己开口。服务端按房间标记只做一次，重复调用无副作用。
+    onEmpty: (roomId) {
+      final room = rooms.where((r) => r.id == roomId && r.kind == 'dm').firstOrNull;
+      if (room != null && room.botIds.isNotEmpty) unawaited(ensureDm(room.botIds.first));
+    },
+  );
 
   /// 已计入未读的消息 id（防 `msg.updated` + `msg.done` 重复累加）。
   final Set<String> _countedUnreadMsgIds = <String>{};
@@ -359,6 +372,9 @@ class AppState extends ChangeNotifier {
   void setDraft(String roomId, String text) =>
       _drafts.write(_draftSlot(roomId), text, masking: desktopSettings['privacyMasking']);
   final AttachmentDeletions _attachmentDeletions = AttachmentDeletions();
+
+  /// 删过文件就变，拿着文件清单的界面据此重新取
+  int get filesRevision => _attachmentDeletions.version;
 
   /// 记忆摘要缓存（roomId → 摘要）
   late final _memoryRequests = MemoryRequests(
@@ -1334,7 +1350,7 @@ class AppState extends ChangeNotifier {
         deleted,
         revision: res['attachmentDeletionRevision'],
       );
-      _attachmentDeletions.filterCache(messages);
+      _attachmentDeletions.filterCache(history.lists);
       _notify();
       return deleted.length;
     } catch (err) {
@@ -2181,39 +2197,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> loadMessages(String roomId, {bool force = false}) async {
-    final client = api;
-    if (client == null || (!force && messages.containsKey(roomId))) return;
-    _attachmentDeletions.bind(client);
-    final deletionEpoch = _attachmentDeletions.epoch;
-    bool isStale() => _disposed || !identical(api, client) ||
-        deletionEpoch != _attachmentDeletions.epoch;
-    final snap = MessageSnapshot.capture(messages[roomId]);
-    try {
-      final res = await client.get(
-        '/api/rooms/$roomId/messages',
-        // steps=lite：已完成消息只带 stepCount（步骤详情等点开再看），老服务端忽略该参数
-        query: {'limit': '200', 'steps': 'lite'},
-      );
-      if (isStale()) return;
-      final list = ((res['messages'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(_visibleMessage)
-          .toList();
-      final merged = snap.merge(current: messages[roomId], fetched: list);
-      messages[roomId] = merged;
-      _notify();
-      // 空私聊：让 bot 自己开口（自我介绍 + 询问卡片）。
-      // 服务端按房间标记只做一次，重复调用无副作用。
-      final room = rooms.where((r) => r.id == roomId).firstOrNull;
-      final botId = (room?.kind == 'dm') ? room?.botIds.firstOrNull : null;
-      if (merged.isEmpty && botId != null) unawaited(ensureDm(botId));
-    } catch (err) {
-      if (isStale()) return;
-      lastError = '$err';
-      _notify();
-    }
-  }
+  Future<void> loadMessages(String roomId, {bool force = false}) => history.load(roomId, force: force);
 
   Future<MemorySummary?> loadMemory(String roomId, {String? botId}) =>
       _memoryRequests.load(roomId, botId);
@@ -2509,7 +2493,7 @@ class AppState extends ChangeNotifier {
       for (final m in messages[roomId] ?? const <Msg>[]) {
         _retireStreamTick(m.id);
       }
-      messages[roomId] = [];
+      history.startOver(roomId);
     },
   );
 
@@ -2625,7 +2609,7 @@ class AppState extends ChangeNotifier {
   Future<void> deleteRoom(String roomId) => _commitCurrent(
     (client) => client.delete('/api/rooms/$roomId'), (_) {
       rooms = rooms.where((r) => r.id != roomId).toList();
-      messages.remove(roomId);
+      history.forget(roomId);
     },
   );
 
@@ -2940,7 +2924,7 @@ class AppState extends ChangeNotifier {
           ((ev['ids'] as List?) ?? const []).whereType<String>(),
           revision: ev['revision'],
         );
-        _attachmentDeletions.filterCache(messages);
+        _attachmentDeletions.filterCache(history.lists);
         break;
 
       case 'summaries.updated':
@@ -3386,7 +3370,7 @@ class AppState extends ChangeNotifier {
         if (roomId != null) {
           _roomPreviewReads.remove(roomId);
           rooms = rooms.where((r) => r.id != roomId).toList();
-          messages.remove(roomId);
+          history.forget(roomId);
         }
         break;
 
@@ -3664,19 +3648,12 @@ class AppState extends ChangeNotifier {
     return bots.isEmpty ? null : bots.first;
   }
 
-  Msg? _find(String roomId, String msgId) {
-    final list = messages[roomId];
-    if (list == null) return null;
-    for (final m in list) {
-      if (m.id == msgId) return m;
-    }
-    return null;
-  }
+  Msg? _find(String roomId, String msgId) => history.find(roomId, msgId);
 
   bool _invalidateAttachmentCache(Object? revision) {
     _attachmentDeletions.bind(api);
     if (!_attachmentDeletions.synchronize(revision)) return false;
-    messages.clear();
+    history.clear();
     return true;
   }
 
@@ -3708,7 +3685,7 @@ class AppState extends ChangeNotifier {
     final idx = list.indexWhere((m) => m.id == msg.id);
     if (idx >= 0) {
       list[idx] = msg;
-    } else {
+    } else if (!history.isBeyond(msg)) {
       list.add(msg);
     }
     _touchRoom(msg, projection: projection);

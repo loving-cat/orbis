@@ -1,0 +1,171 @@
+/**
+ * 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界。
+ */
+import { withoutDeletedAttachments } from './attachments.js';
+import { parseLine } from './message-archive.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const EXCERPT = 100;
+
+const recent = (store, roomId) => store.messages.get(roomId) ?? [];
+
+/** 派活过程这类内部消息，界面上不显示，翻页和搜索也跳过 */
+const shown = (m) => Boolean(m) && m.meta?.internal !== true;
+
+/** 进度回执和压缩提示不是谁说的话，搜索不算 */
+const spoken = (m) => shown(m) && m.meta?.progress !== true && m.kind !== 'compact';
+
+/** 让别的请求先走一步，长记录搜起来不会卡住整个服务 */
+const pause = () => new Promise((resolve) => { setImmediate(resolve); });
+
+function* newestFirst(list) {
+  for (let i = list.length - 1; i >= 0; i -= 1) yield list[i];
+}
+
+function* chain(...sources) {
+  for (const source of sources) yield* source;
+}
+
+/** 这条消息，以及它两头的消息；没有这条返回 null。 */
+function locate(store, roomId, id) {
+  const { archive } = store;
+  const list = recent(store, roomId);
+  const i = list.findIndex((m) => m.id === id);
+  if (i >= 0) {
+    return {
+      message: list[i],
+      older: () => chain(newestFirst(list.slice(0, i)), archive.older(roomId)),
+      newer: () => list.slice(i + 1),
+    };
+  }
+  const at = archive.locate(roomId, id);
+  return at < 0 ? null : {
+    message: archive.find(roomId, id),
+    older: () => archive.older(roomId, at),
+    newer: () => chain(archive.newer(roomId, at), list),
+  };
+}
+
+function take(source, limit) {
+  const page = [];
+  for (const msg of source) {
+    if (!shown(msg)) continue;
+    if (page.length === limit) return { page, more: true };
+    page.push(msg);
+  }
+  return { page, more: false };
+}
+
+/**
+ * 取一页，旧的在前。不给位置就是最近的；before / after / around 给消息 id。
+ * 返回里的 older / newer 是接着往那头翻时要带的 id，null = 到头了。
+ */
+export function historyPage(store, roomId, { limit, before = null, after = null, around = null }) {
+  const id = before ?? after ?? around;
+  if (!id) {
+    const messages = store.listMessages(roomId, { limit });
+    const more = messages.length < recent(store, roomId).length || store.archive.count(roomId) > 0;
+    return { messages, older: more ? messages[0].id : null };
+  }
+  const spot = locate(store, roomId, id);
+  if (!spot) return null;
+  const size = around ? Math.ceil(limit / 2) : limit;
+  const up = after ? null : take(spot.older(), size);
+  const down = before ? null : take(spot.newer(), size);
+  const messages = [...(up?.page.reverse() ?? []), ...(around ? [spot.message] : []), ...(down?.page ?? [])];
+  return {
+    messages,
+    ...(up && { older: up.more ? messages[0].id : null }),
+    ...(down && { newer: down.more ? messages.at(-1).id : null }),
+  };
+}
+
+/** 空格隔开的几个词都要出现，不分大小写。 */
+const wordsOf = (query) => String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+
+/** 搜的是正文和附件名。 */
+const textOf = (m) => [m.text ?? '', ...(m.attachments ?? []).map((a) => a?.name ?? '')].join('\n');
+
+const hasAll = (text, words) => words.every((word) => text.includes(word));
+
+/** 在一个会话里按词和时间找，新的在前，最多 limit 条。 */
+export async function findMessages(store, roomId, { query = '', since = 0, until = Infinity, limit = 50 } = {}) {
+  const words = wordsOf(query);
+  // 存档先在原文里粗筛，中了才解析
+  const escaped = words.map((word) => JSON.stringify(word).slice(1, -1));
+  const found = [];
+  const keep = (m) => {
+    if (!spoken(m) || m.createdAt < since || m.createdAt > until) return;
+    const msg = withoutDeletedAttachments(m);
+    if (hasAll(textOf(msg).toLowerCase(), words)) found.push(msg);
+  };
+  for (const msg of newestFirst(recent(store, roomId))) {
+    if (found.length >= limit) return found;
+    keep(msg);
+  }
+  let lines = 0;
+  for (const { raw } of store.archive.backward(roomId)) {
+    if (found.length >= limit) break;
+    if ((lines += 1) % 500 === 0) await pause();
+    if (words.length && !hasAll(raw.toString('utf8').toLowerCase(), escaped)) continue;
+    const msg = parseLine(raw);
+    // 个别消息会被挪动位置，多看一天再停
+    if (msg?.createdAt < since - DAY) break;
+    keep(msg);
+  }
+  return found;
+}
+
+/** 命中处前后的一小段，换行压成空格。 */
+function excerpt(msg, words) {
+  const text = textOf(msg).replace(/\s+/g, ' ').trim();
+  const from = Math.max(0, text.toLowerCase().indexOf(words[0]) - 20);
+  const to = from + EXCERPT;
+  return `${from > 0 ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`;
+}
+
+/** 在所有会话里找，新的在前。 */
+export async function searchMessages(store, { query, limit = 50 }) {
+  const words = wordsOf(query);
+  if (!words.length) return { hits: [], more: false };
+  const all = [];
+  for (const room of store.listRooms()) {
+    all.push(...await findMessages(store, room.id, { query, limit: limit + 1 }));
+    await pause();
+  }
+  all.sort((a, b) => b.createdAt - a.createdAt);
+  return {
+    hits: all.slice(0, limit).map((m) => ({
+      roomId: m.roomId,
+      id: m.id,
+      at: m.createdAt,
+      authorType: m.authorType,
+      authorId: m.authorId,
+      authorName: m.authorName,
+      text: excerpt(m, words),
+    })),
+    more: all.length > limit,
+  };
+}
+
+/** 会话里出现过的全部附件，新的在前。 */
+export function roomFiles(store, roomId) {
+  const files = [];
+  const collect = (msg) => {
+    if (!shown(msg)) return;
+    for (const file of withoutDeletedAttachments(msg).attachments ?? []) {
+      if (file?.id) files.push({ ...file, messageId: msg.id, at: msg.createdAt, fromUser: msg.authorType === 'user' });
+    }
+  };
+  for (const msg of newestFirst(recent(store, roomId))) collect(msg);
+  for (const { raw } of store.archive.backward(roomId)) {
+    if (raw.includes('"attachments":[{')) collect(parseLine(raw));
+  }
+  return files;
+}
+
+/** 全部会话的全部消息，一个会话一份。算附件引用用，读不出来就抛。 */
+export function* everyMessageList(store) {
+  yield* store.messages.values();
+  for (const room of store.listRooms()) yield store.archive.older(room.id);
+}

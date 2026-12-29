@@ -15,16 +15,18 @@ class MsgQuoteStrip extends StatelessWidget {
     required this.quoted,
     this.onTap,
     this.fallbackName = '',
+    this.fallbackText = '',
   });
 
-  /// 被引用的那条消息（可能已经不在本地列表里，此时为 null）。
+  /// 被引用的那条消息，还没翻到那么早时为 null。
   final Msg? quoted;
 
   /// 点引用条跳到原消息。
   final VoidCallback? onTap;
 
-  /// 找不到原消息时显示的名字（用 meta.reFrom 查出来的）。
+  /// 手上没有原消息时显示的名字（用 meta.reFrom 查出来的）和那行字。
   final String fallbackName;
+  final String fallbackText;
 
   @override
   Widget build(BuildContext context) {
@@ -42,13 +44,9 @@ class MsgQuoteStrip extends StatelessWidget {
     //     · ** 被截断切掉一半时配对不上，也原样显示。
     //   所以引用条这里显示的是**剥掉标记后的纯文本预览**，
     //   而不是把一小段 Markdown 丢给渲染器 —— 一行摘要也确实排不下标题块。
-    final preview = markdownPreviewText(quoted?.text ?? '', maxChars: 60);
+    final preview = quoted == null ? fallbackText : markdownPreviewText(quoted!.text, maxChars: 60);
 
-    // ★ onTap 为空时不要套 GestureDetector。
-    //
-    //   behavior: opaque 会把点击全部吃掉，但回调是 null ——
-    //   用户点引用条什么都不会发生，也冒泡不到列表和长按菜单。
-    //   目前没有调用方传 onTap（跳转还没实现），所以默认不拦。
+    // onTap 为空时不套 GestureDetector：opaque 会把点击吃掉，冒泡不到列表和长按菜单。
     final body = Container(
           constraints: const BoxConstraints(maxWidth: 460),
           padding: const EdgeInsets.fromLTRB(8, 5, 10, 5),

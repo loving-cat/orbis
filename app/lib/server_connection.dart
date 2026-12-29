@@ -279,7 +279,7 @@ extension _ServerConnection on AppState {
     lastError = null;
     rooms = const [];
     bots = const [];
-    messages.clear();
+    history.clear();
     devices = const [];
     pairRequests = const [];
     pairing = null;
