@@ -154,6 +154,43 @@ await test('行有长有短、跨着读取的分块，也都读得对', () => {
   assert.equal(archive.locate('r', 'x'), -1, 'id 要整个对上');
 });
 
+await test('条数数过就记着：重启后只数后来加的，不把整份存档重读一遍', () => {
+  const room = newRoom();
+  for (let n = 1; n <= 40; n += 1) say(room, n, { text: '字'.repeat(20_000) });
+  const total = (from) => from.roomSummary(from.getRoom(room.id)).messageCount;
+  assert.equal(total(store), 40);
+  store.saveNow();
+  const again = reopen();
+  say(room, 41, {}, again);
+  const { readSync } = fs;
+  let bytes = 0;
+  fs.readSync = (...args) => { const got = readSync(...args); bytes += got; return got; };
+  try { assert.equal(total(again), 41); } finally { fs.readSync = readSync; }
+  assert.ok(bytes > 0 && bytes < 100_000, `只该读新加的那条，实际读了 ${bytes} 字节`);
+
+  // 换回没有这份记录的旧 state.json：照样数得对
+  again.saveNow();
+  const file = path.join(config.dataDir, 'state.json');
+  const { archives, ...rest } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(archives[room.id]);
+  fs.writeFileSync(file, JSON.stringify(rest));
+  assert.equal(total(reopen()), 41);
+});
+
+await test('条数：存档换回旧备份就重新数，写到一半的那行不算', () => {
+  const dir = fs.mkdtempSync(path.join(home, 'raw-'));
+  const file = path.join(dir, 'r.archive.jsonl');
+  const archive = new MessageArchive(dir);
+  archive.append('r', [{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+  assert.equal(archive.count('r'), 3);
+  fs.writeFileSync(file, '{"id":"a"}\n');
+  assert.equal(archive.count('r'), 1);
+  fs.appendFileSync(file, '{"id":"b","te');
+  assert.equal(archive.count('r'), 1);
+  archive.append('r', [{ id: 'c' }]);
+  assert.equal(archive.count('r'), 2);
+});
+
 await test('删会话、删 Bot，存档一起删', () => {
   const room = newRoom();
   fill(room, 12);
@@ -272,12 +309,21 @@ await test('清理孤儿附件：存档里引用着的不算孤儿；存档读�
   assert.ok(uploads().includes(kept.id) && !uploads().includes(stray.id));
 });
 
-await test('给旧消息点表情：存得住，别的消息不受影响', async () => {
+await test('给旧消息点表情：存得住，也取消得掉，存档文件不用重写', async () => {
   const room = newRoom();
   fill(room, 25);
   const react = (id) => call(`/api/rooms/${room.id}/messages/${id}/reactions`, { method: 'POST', body: '{"emoji":"👍"}' });
+  const file = fs.readFileSync(archiveOf(room));
   assert.equal((await react('m7')).ok, true);
+  assert.equal((await react('m8')).ok, true);
+  assert.equal((await react('m8')).ok, true, '再点一下就是取消');
   assert.equal((await react('m99')).status, 404);
+  assert.deepEqual(fs.readFileSync(archiveOf(room)), file);
+  const page = await call(`/api/rooms/${room.id}/messages?limit=4&before=m10`);
+  assert.deepEqual(page.messages.map((m) => Object.keys(m.reactions ?? {}).join()), ['', '👍', '', '']);
+  const next = await call(`/api/rooms/${room.id}/messages?limit=2&after=m5`);
+  assert.deepEqual(next.messages.map((m) => Object.keys(m.reactions ?? {}).join()), ['', '👍']);
+  store.saveNow();
   const again = reopen();
   assert.deepEqual(again.archive.find(room.id, 'm7').reactions, { '👍': ['user'] });
   assert.deepEqual(ids([...again.archive.older(room.id)]).reverse(), range(1, 15));

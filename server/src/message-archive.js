@@ -1,13 +1,12 @@
 /**
- * 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加。
+ * 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加，写进去就不再改。
  *
  * 日常读写的是 `rooms/<会话>.json` 里最近那些，装不下的挪到这里，不删。
  * 只有往上翻、搜索、列文件时才来读。按块读，不把整份装进内存，也不留索引。
+ * 数过的条数和后来点的表情记在 state.json 里，存档再大也不用为它们整份重读、重写。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-
-import { renameWithRetry } from './util.js';
 
 export const ARCHIVE_SUFFIX = '.archive.jsonl';
 
@@ -28,11 +27,27 @@ export function parseLine(raw) {
 
 export class MessageArchive {
   #dir;
-  #counts = new Map();
+  #notes;
 
-  /** @param {string|null} dir 会话目录；null（内存模式）时什么都不存 */
-  constructor(dir) {
+  /**
+   * @param {string|null} dir 会话目录；null（内存模式）时什么都不存
+   * @param {Record<string, {size: number, lines: number, reactions: object}>} [notes]
+   *   有存档的会话各一份：数到文件的哪里、到那里有几条、后来改过的表情。跟着 state.json 存盘
+   */
+  constructor(dir, notes = {}) {
     this.#dir = dir;
+    this.#notes = notes;
+  }
+
+  #note(roomId) {
+    return this.#notes[roomId] ??= { size: 0, lines: 0, reactions: {} };
+  }
+
+  /** 一行变成消息，表情以后来改过的为准。 */
+  #read(roomId, raw) {
+    const msg = parseLine(raw);
+    const later = msg && this.#notes[roomId]?.reactions[msg.id];
+    return later ? { ...msg, ...later } : msg;
   }
 
   #file(roomId) {
@@ -66,7 +81,7 @@ export class MessageArchive {
       try { fs.truncateSync(file, size); } catch { /* 原来就没有这个文件 */ }
       throw err;
     }
-    if (this.#counts.has(roomId)) this.#counts.set(roomId, this.#counts.get(roomId) + messages.length);
+    this.#note(roomId);
   }
 
   /** 从 end 往前逐行给，新的在前。at 是这一行在文件里的起点。 */
@@ -108,7 +123,7 @@ export class MessageArchive {
   /** 逐条给消息，新的在前；给了 at 就只给那一行之前的。 */
   *older(roomId, at) {
     for (const { raw } of this.backward(roomId, at)) {
-      const msg = parseLine(raw);
+      const msg = this.#read(roomId, raw);
       if (msg) yield msg;
     }
   }
@@ -116,7 +131,7 @@ export class MessageArchive {
   /** at 那一行之后的消息，旧的在前。 */
   *newer(roomId, at) {
     for (const line of this.forward(roomId, at)) {
-      const msg = line.at > at && parseLine(line.raw);
+      const msg = line.at > at && this.#read(roomId, line.raw);
       if (msg) yield msg;
     }
   }
@@ -132,36 +147,31 @@ export class MessageArchive {
 
   find(roomId, id) {
     const at = this.locate(roomId, id);
-    return at < 0 ? null : parseLine(this.forward(roomId, at).next().value.raw);
+    return at < 0 ? null : this.#read(roomId, this.forward(roomId, at).next().value.raw);
   }
 
+  /** 一共多少条。只数上次之后加的；文件比记的短（换回了旧备份）就从头数。 */
   count(roomId) {
-    let total = this.#counts.get(roomId);
-    if (total === undefined) {
-      total = 0;
-      try {
-        for (const _ of this.forward(roomId)) total += 1;
-      } catch { /* 只拿来显示条数，读不出来不挡着列会话 */ }
-      this.#counts.set(roomId, total);
-    }
-    return total;
+    const note = this.#notes[roomId];
+    if (!note) return 0;
+    try {
+      const size = this.#size(roomId);
+      let { size: from, lines } = size < note.size ? { size: 0, lines: 0 } : note;
+      if (from < size) {
+        for (const { raw } of this.forward(roomId, from)) if (raw.length > 1 && raw.at(-1) === NEWLINE) lines += 1;
+      }
+      Object.assign(note, { size, lines });
+    } catch { /* 只拿来显示条数，读不出来不挡着列会话 */ }
+    return note.lines;
   }
 
-  /** 改其中一条（给旧消息点表情）。整份重写，只有用户动手时才会发生。 */
-  replace(roomId, msg) {
-    const at = this.locate(roomId, msg.id);
-    if (at < 0) return false;
-    const file = this.#file(roomId);
-    const all = fs.readFileSync(file);
-    const end = all.indexOf(NEWLINE, at) + 1 || all.length;
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, Buffer.concat([all.subarray(0, at), Buffer.from(lineOf(msg)), all.subarray(end)]));
-    renameWithRetry(tmp, file);
-    return true;
+  /** 记下一条旧消息现在的表情。 */
+  react(roomId, { id, reactions = {}, updatedAt }) {
+    this.#note(roomId).reactions[id] = { reactions, updatedAt };
   }
 
   remove(roomId) {
-    this.#counts.delete(roomId);
+    delete this.#notes[roomId];
     if (!this.#dir) return;
     try { fs.rmSync(this.#file(roomId), { force: true }); } catch { /* 正被占用：留给 orbis prune-orphans 收 */ }
   }
@@ -169,6 +179,7 @@ export class MessageArchive {
   /** 上次退出时写完存档、还没来得及写会话文件的话，两边会重复：从日常列表里去掉。 */
   settle(roomId, list) {
     const last = this.older(roomId).next().value;
+    if (last) this.#note(roomId);
     const upto = last ? list.findIndex((m) => m?.id === last.id) + 1 : 0;
     if (!upto) return;
     const archived = new Set();

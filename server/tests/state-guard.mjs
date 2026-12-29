@@ -177,7 +177,7 @@ await test('已有表类型错误或记录损坏时不能当成旧版本缺字�
     ['devices', { phone: null }], ['devices', { phone: [] }], ['sessions', []],
     ['sessions', { 'r:b': {} }], ['memorySummaries', 'broken'],
     ['tasks', {}], ['automations', 'broken'], ['approvals', false],
-    ['approvalGrants', null], ['botOverrides', {}], ['grants', 'broken'],
+    ['approvalGrants', null], ['archives', { r1: null }], ['botOverrides', {}], ['grants', 'broken'],
   ]) {
     fs.writeFileSync(stateFile(u.dir), JSON.stringify({ ...sample, [key]: invalid }));
     const before = snapshot(u.dir);

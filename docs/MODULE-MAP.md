@@ -171,7 +171,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/memory-sanitize.js` | 记忆摘要的写入脱敏：纯函数，无 IO、无状态，方便单测 |
 | `server/src/mentions.js` | @提及解析 —— 整个组织架构的"调度信号" |
 | `server/src/merge-messages.js` | 多段消息合并 —— 用户连发几条时，让模型**一次看到完整意图** |
-| `server/src/message-archive.js` | 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加 |
+| `server/src/message-archive.js` | 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加，写进去就不再改 |
 | `server/src/message-history.js` | 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界 |
 | `server/src/message-payload.js` | 发给 App 的消息**瘦身**：聊天页不带执行步骤，列表预览只留开头，重连只给变过的 |
 | `server/src/migrate-cli.js` | `orbis migrate` 的命令行外壳（只有参数解析与输出，干活在 `migrate-home.js`） |

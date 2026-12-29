@@ -506,7 +506,7 @@ export class Store {
     // ★ 设备表加固：无原型字典 + token 只存散列（老 state.json 原地迁移）
     const migratedDevices = this.#hardenDevices();
     separateNotes(this.state);
-    this.archive = new MessageArchive(this.memory ? null : this.roomsDir);
+    this.archive = new MessageArchive(this.memory ? null : this.roomsDir, this.state.archives ??= {});
     /** @type {Map<string, any[]>} roomId -> 最近的消息，更早的在 archive 里 */
     this.messages = new Map();
     for (const room of Object.values(this.state.rooms)) {
@@ -3958,7 +3958,7 @@ export class Store {
     else delete msg.reactions;
     msg.updatedAt = now();
     if (recent) this.dirtyRooms.add(roomId);
-    else this.archive.replace(roomId, msg);
+    else this.archive.react(roomId, msg);
     this.scheduleSave();
     // DM：用户对 Bot 的回复点了 add → 下一轮提示里自然带一句（一次即清）；
     //     点了又取消 → 把待提示也撤回，别让 Bot 以为用户还点着赞。

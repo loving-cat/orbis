@@ -72,7 +72,7 @@ const recordTable = value => isRecord(value) && Object.values(value).every(isRec
 
 function validTables(state) {
   if (!recordTable(state.bots) || !recordTable(state.rooms)) return false;
-  if (Object.hasOwn(state, 'devices') && !recordTable(state.devices)) return false;
+  if (['devices', 'archives'].some(key => Object.hasOwn(state, key) && !recordTable(state[key]))) return false;
   if (Object.hasOwn(state, 'sessions') && (!isRecord(state.sessions)
       || !Object.values(state.sessions).every(file => typeof file === 'string'))) return false;
   if (Object.hasOwn(state, 'memorySummaries') && !isRecord(state.memorySummaries)) return false;
