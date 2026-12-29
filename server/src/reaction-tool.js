@@ -225,7 +225,7 @@ export function buildReactionTools({ roomId, botId, store, bus }) {
           ? '已对用户那条消息点了'
           : `已对 ${actual?.authorName || '那条消息'} 的消息点了`;
         return {
-          content: [{ type: 'text', text: `${where} ${emoji}。` }],
+          content: [{ type: 'text', text: `${where} ${emoji}。话已经说完就直接结束，不用再补一句。` }],
         };
       },
     }),

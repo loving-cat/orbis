@@ -110,6 +110,7 @@ const TESTS = [
   'space-shutdown',
   'killed-right-after',
   'stopped-halfway',
+  'spoken-stays',
   'space-lifecycle',
   'space-recovery',
   'space-gateway',

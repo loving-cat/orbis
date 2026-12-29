@@ -38,7 +38,7 @@ export async function freePort() {
 
 // ---- 本机假模型：记下每次请求的凭据和正文，照着最后一句话回
 export const modelCalls = [];
-/** 用例可以接管回复：返回文字，或者等一会儿才有的文字；返回 `{tool, args}` 就调工具；返回 `HOLD` 就说两个字停住，返回 `DRIP` 就一直往下说，返回 `CUT` 就说几句断线，都不会说完。空着就照最后一句话回。 */
+/** 用例可以接管回复：返回文字，或者等一会儿才有的文字；返回 `{tool, args}` 就调工具，再带上 `text` 就边说边调；返回 `HOLD` 就说两个字停住，返回 `DRIP` 就一直往下说，返回 `CUT` 就说几句断线，都不会说完。空着就照最后一句话回。 */
 export const script = { reply: () => null };
 export const HOLD = Symbol('hold');
 export const DRIP = Symbol('drip');
@@ -66,9 +66,9 @@ const model = http.createServer(async (req, res) => {
     if (res.destroyed) return;
     chunk({ role: 'assistant', content: `第${n}句。` });
   }
-  const { tool, args } = answer;
+  const { tool, args, text = tool ? undefined : answer } = answer;
   const use = { index: 0, id: 'call-' + modelCalls.length, type: 'function', function: { name: tool, arguments: JSON.stringify(args) } };
-  chunk({ role: 'assistant', ...(tool ? { tool_calls: [use] } : { content: answer }) });
+  chunk({ role: 'assistant', content: text, ...(tool && { tool_calls: [use] }) });
   chunk({}, tool ? 'tool_calls' : 'stop');
   res.end('data: [DONE]\n\n');
 });

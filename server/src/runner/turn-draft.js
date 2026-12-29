@@ -7,7 +7,7 @@
  *   3. 私聊保留流式，但同样只流最终回复本身，把「我先查一下…」关在门外。
  */
 
-import { maskStreamingRawToolCall, stripRawToolCallMarkup } from '../raw-tool-call.js';
+import { containsRawToolCallMarkup, maskStreamingRawToolCall, stripRawToolCallMarkup } from '../raw-tool-call.js';
 
 /**
  * 交付 / 交棒类工具：模型**先写完整结论再去调它们交卷**是常态。
@@ -23,6 +23,12 @@ export const PRESERVE_TEXT_TOOLS = new Set([
   'send_image',
   'ask_user',
 ]);
+
+/** 点表情也不是去干活，它前面的话照留；只是这一轮还没完，所以不算交付类。 */
+const keepsText = (name) => name === 'react_message' || PRESERVE_TEXT_TOOLS.has(name);
+
+/** 过程话都是一两行；写了三行以上的是正文，后面再调什么工具都留着。漏进来的原始工具标记不算。 */
+const isWritten = (text) => text.split('\n').filter((line) => line.trim()).length > 2 && !containsRawToolCallMarkup(text);
 
 /** 从一条 assistant 消息里取出工具调用块的名字（兼容 toolCall / tool_use 两种写法）。 */
 function toolCallNames(message) {
@@ -135,10 +141,10 @@ export function pushDedupedSegment(list, next, { segmentTargets = null, preserve
  *   segmentTargets?:(text:string)=>string[]|null}} [opts]
  *   bufferUntilDone=true（群聊）：过程中对前端隐藏文本增量，只在收尾或被用户打断时释放。
    preserveSegment：这一段文字要不要在「普通工具调用」后仍保留（群聊里 @ 了同事 = 派活，
-   删掉等于把活丢了）。默认 null = 旧行为，100% 兼容。
+   删掉等于把活丢了）。默认 null = 只看是不是三行以上的正文。
    segmentTargets：这段文字 @ 到了谁（返回 id 数组）。传了它、又没显式传
    preserveSegment 时，默认「@ 了人就算要保留」；它同时是分段去重（同一批人二次派发、
-   换词复读）的判据。默认 null = 不做这些，100% 兼容。
+   换词复读）的判据。默认 null = 不做这些。
  */
 export function createTurnDraft({
   bufferUntilDone = false, preserveSegment = null, segmentTargets = null,
@@ -151,9 +157,11 @@ export function createTurnDraft({
       ? (seg) => (segmentTargets(seg)?.length ?? 0) > 0
       : null);
   /** 最终正文的唯一入账口：三层去重都在 pushDedupedSegment 里 */
-  const pushFinal = (seg) => pushDedupedSegment(finalSegments, seg, {
+  const pushFinal = (seg, list = finalSegments) => pushDedupedSegment(list, seg, {
     segmentTargets, preserveSegment: keepSegment,
   });
+  /** 后面去跑普通工具了，这一段还留不留 */
+  const survives = (seg) => isWritten(seg) || keepSegment?.(seg) === true;
   let buffer = '';
   /** 交付类工具先于 message_end 到达时，从 buffer 收进最终正文的那段（防重复入账） */
   let absorbedText = '';
@@ -193,24 +201,22 @@ export function createTurnDraft({
       absorbedText = '';
       allSegments.push(trimmed);
       const isIntermediate = isToolUseAssistantMessage(message);
-      const keepIntermediate = isIntermediate && typeof keepSegment === 'function'
-        && keepSegment(trimmed) === true;
-      if (!isIntermediate) pushFinal(trimmed);
-      else if (keepIntermediate) pushFinal(trimmed);
+      const names = toolCallNames(message);
+      if (!isIntermediate || survives(trimmed) || (names.length > 0 && names.every(keepsText))) pushFinal(trimmed);
       return { isIntermediate, text: trimmed };
     },
     /**
      * 工具开始跑时的正文归属：
-     *   · 普通干活工具（read / bash / edit…，或没传名字）：之前的文字一律视作过程念白，
+     *   · 普通干活工具（read / bash / edit…，或没传名字）：之前的一两句话视作过程念白，
      *     从「最终回复」里清掉（仍留 `allSegments` 供超时/报错时 `fallbackText` 兜底）；
-     *   · 交付/交棒类工具（`PRESERVE_TEXT_TOOLS`）：正文就是交付物，一个字都不清；
+     *   · 交付/交棒类工具（`PRESERVE_TEXT_TOOLS`）和点表情：正文就是交付物，一个字都不清；
      *     若此时 buffer 里还有未落定的字（mock 先发 tool start 再发 message_end），
      *     把它收进最终正文并记住，避免随后的 message_end 重复入账。
      */
     onToolStart(toolName = '') {
       const name = String(toolName ?? '');
       const pending = buffer.trim();
-      if (PRESERVE_TEXT_TOOLS.has(name)) {
+      if (keepsText(name)) {
         if (pending) {
           allSegments.push(pending);
           pushFinal(pending);
@@ -222,27 +228,18 @@ export function createTurnDraft({
       absorbedText = '';
       const hadVisible = finalSegments.length > 0 || pending.length > 0;
       if (pending) allSegments.push(pending);
-      if (typeof keepSegment === 'function') {
-        // 群聊：@ 同事的那段是派活，普通工具（read/write…）不能把它冲掉。
-        // ★ 顺序：先按时间收已落定的 finalSegments，再补 pending（它是最新的）。
-        //   两端都走 pushDedupedSegment：同一批人二次派发 / 换词复读在这里被合并。
-        const kept = [];
-        for (const seg of finalSegments) {
-          if (keepSegment(seg) === true && !kept.includes(seg)) {
-            pushDedupedSegment(kept, seg, { segmentTargets, preserveSegment: keepSegment });
-          }
-        }
-        if (pending && keepSegment(pending) === true && !kept.includes(pending)) {
-          pushDedupedSegment(kept, pending, { segmentTargets, preserveSegment: keepSegment });
-          // 与 PRESERVE_TEXT_TOOLS 同口径：mock 可能先发 tool start 再补 message_end，
-          // 记住这段防止随后重复入账。
-          absorbedText = pending;
-        }
-        finalSegments.length = 0;
-        finalSegments.push(...kept);
-      } else {
-        finalSegments.length = 0;
+      // 正文和 @ 同事的派活不能被普通工具（read/write…）冲掉。
+      // ★ 顺序：先按时间收已落定的 finalSegments，再补 pending（它是最新的）。
+      //   两端都走 pushDedupedSegment：同一批人二次派发 / 换词复读在这里被合并。
+      const kept = [];
+      for (const seg of finalSegments) if (survives(seg) && !kept.includes(seg)) pushFinal(seg, kept);
+      if (pending && survives(pending) && !kept.includes(pending)) {
+        pushFinal(pending, kept);
+        // 与 PRESERVE_TEXT_TOOLS 同口径：mock 可能先发 tool start 再补 message_end，
+        // 记住这段防止随后重复入账。
+        absorbedText = pending;
       }
+      finalSegments.splice(0, finalSegments.length, ...kept);
       buffer = '';
       return hadVisible;
     },
