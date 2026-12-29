@@ -147,23 +147,13 @@ class ChatWindow {
     return newAuthor ? h + 24 : h;
   }
 
-  /// 会影响画面的字段压成一个滚动哈希。每次 build 都要跑，不拼字符串。
+  /// 服务端改过的消息都会换成新的一份，所以认的是对象；原地改的只有「空占位开始说话」会影响列表。
+  /// 每次 build 都要跑，不拼字符串。
   static int _signatureOf(List<Msg> messages) {
     var hash = messages.length;
-    void mix(int value) => hash = 0x1fffffff & (hash * 31 + value);
     for (final msg in messages) {
-      mix(msg.id.hashCode);
-      mix(msg.status.hashCode);
-      mix(msg.text.length);
-      mix(msg.attachments.length);
-      mix(msg.steps.length);
-      mix(msg.isCompact ? 1 : 0);
-      mix(msg.isProgress ? 1 : 0);
-      mix(msg.reactions.length);
-      for (final entry in msg.reactions.entries) {
-        mix(entry.key.hashCode);
-        mix(entry.value.length);
-      }
+      hash = 0x1fffffff & (hash * 31 + identityHashCode(msg));
+      hash = 0x1fffffff & (hash * 31 + (isGhostThinkingPlaceholder(msg) ? 1 : 0));
     }
     return hash;
   }
