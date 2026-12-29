@@ -557,7 +557,7 @@ async function runWithLease(
             timing.countFail(failure.auth ? 'auth' : failure.quota ? 'quota'
               : failure.aborted ? 'aborted' : 'model');
             responseFailure = failure;
-            draft.onFailure();
+            if (!runner.store.getMessage(roomId, botMsg.id)?.meta?.interrupted) draft.onFailure(); // 叫停时气泡已带着正文收好，不能清空
             pushDelta.flush();
             break;
           }

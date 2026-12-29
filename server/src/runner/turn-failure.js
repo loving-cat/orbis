@@ -181,7 +181,8 @@ export function handleTurnFailure(err, ctx) {
     {
       text: failureBubble ? '' : preserved
         ? (interruptPartial || current?.text || partial || '')
-        : recoverable ? (partial || '接口临时不稳定，正在重试…') : partial,
+        : recoverable ? (partial || '接口临时不稳定，正在重试…')
+          : partial || (groupTurn ? '' : draft.brokenText()), // 私聊里已经给用户看过的字留着
       status: preserved ? 'done' : keepAborted ? 'aborted' : (recoverable ? 'retrying' : 'error'),
       error: preserved || recoverable ? null : message,
       steps: failureBubble ? [] : steps,

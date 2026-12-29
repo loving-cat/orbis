@@ -157,6 +157,8 @@ export function createTurnDraft({
   let buffer = '';
   /** 交付类工具先于 message_end 到达时，从 buffer 收进最终正文的那段（防重复入账） */
   let absorbedText = '';
+  /** 断在半路的那一段：接口会从头重说，重说也没成时才用得上。 */
+  let brokenText = '';
 
   const liveText = () => [...finalSegments, ...(buffer ? [buffer] : [])].join('\n\n');
 
@@ -169,6 +171,7 @@ export function createTurnDraft({
       buffer += String(delta ?? '');
     },
     onFailure() {
+      brokenText = buffer || brokenText;
       buffer = '';
       absorbedText = '';
     },
@@ -177,7 +180,7 @@ export function createTurnDraft({
     },
     onMessageEnd({ text = '', message = null } = {}) {
       const trimmed = String(text || buffer).trim();
-      buffer = '';
+      buffer = brokenText = '';
       if (!trimmed) {
         absorbedText = '';
         return { isIntermediate: false, text: '' };
@@ -260,6 +263,9 @@ export function createTurnDraft({
         || stripRawToolCallMarkup([...allSegments, ...(buffer ? [buffer] : [])].join('\n\n'))
           .cleanText.trim();
     },
+    brokenText() {
+      return stripRawToolCallMarkup(brokenText).cleanText.trim();
+    },
     /** 用户打断时只保留正在输出的最终回答；若还在工具阶段只有过程念白，不往窗里倒草稿。 */
     interruptText() {
       return stripRawToolCallMarkup(liveText()).cleanText.trim();
@@ -267,7 +273,7 @@ export function createTurnDraft({
     reset() {
       finalSegments.length = 0;
       allSegments.length = 0;
-      buffer = '';
+      buffer = brokenText = '';
       absorbedText = '';
     },
   };
