@@ -339,6 +339,42 @@ await test('★ 父子：子任务在等上游时，父任务不取消也不阻�
   assert.equal(child.recoverableBlock, 'upstream', '可恢复标记不能被父任务清掉');
 });
 
+await test('★ 父子：子任务失败一次、马上就会重试时，父任务不收回它，等在它后面的那份也留着', async () => {
+  const clockRef = { now: Date.now() };
+  const { parentId, childId } = await makeParentWithChild();
+  const after = await createChildTask({
+    taskRuns, parentTaskRun: read(parentId), botId: chief.id, dependsOn: [childId],
+    goal: { requirement: '用抓来的数据写总结', verification: [{ id: 'v1', kind: 'expert', description: '负责人确认' }] },
+  });
+  assert.equal(after.ok, true, after.text ?? '');
+  const { sup, calls } = makeSupervisor({
+    plan: [{ ok: false, error: '连不上模型接口。请检查电脑的网络' }, { ok: true, stop: 'yielded', text: '接着做', work: { files: 1 } }], clockRef,
+  });
+  sup.notify(childId);
+  await settle(sup, childId, () => calls() >= 2, { clockRef });
+  sup.dispose();
+
+  assert.ok(calls() >= 2, '到点要自己再跑一次');
+  assert.equal(read(parentId).childHandBacks ?? 0, 0, '还会自己重试的活，不能交回负责人重派');
+  assert.notEqual(read(childId).state, 'cancelled');
+  assert.notEqual(read(after.child.id).state, 'cancelled');
+});
+
+await test('重启前停在「刚失败、还没决定」的子任务：收成真正受阻，父任务会被叫醒', async () => {
+  const clockRef = { now: Date.now() };
+  const { parentId, childId } = await makeParentWithChild();
+  await markUpstreamBlocked(childId, { dueAt: null });
+  await taskRuns.mutate(childId, {
+    mutate: (cur) => ({ ...cur, recoverableBlock: null, upstreamWait: null, nextAction: { kind: 'execute_lead', status: 'running', at: clockRef.now } }),
+  });
+  const { sup } = makeSupervisor({ plan: [{ ok: true, text: '重新安排', work: { files: ['x.md'] } }], clockRef });
+  sup.notify(childId);
+  const parent = await settle(sup, parentId, (r) => (r?.childHandBacks ?? 0) > 0, { clockRef });
+  sup.dispose();
+  assert.equal(parent.childHandBacks, 1);
+  assert.equal(read(childId).nextAction ?? null, null);
+});
+
 await test('★ 父子：子任务退避耗尽转永久阻塞 → 父任务被叫醒并收回重排', async () => {
   const clockRef = { now: Date.now() };
   const { parentId, childId } = await makeParentWithChild();

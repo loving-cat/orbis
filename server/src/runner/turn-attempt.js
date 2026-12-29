@@ -111,6 +111,7 @@ export function createAttemptBuilder({ runner, managed, reports, roomId, botId, 
       artifacts: adapted.artifacts,
       phase: adapted.phase,
       waiting: adapted.waiting,
+      reason: payload.error,
     });
 
     return {

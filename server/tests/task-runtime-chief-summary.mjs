@@ -150,6 +150,64 @@ await test('★ 派出去的那件受阻：进主控汇总账本，并立刻封�
   assert.deepEqual(first.targets.map((t) => [t.refId, t.status, t.error]), [[root.id, 'failed', '鉴权失败']]);
 });
 
+await test('★ 过一会儿自己会重试的不算受阻：不告诉主控、不收回临时授权；真停下来才报，带着原因', async () => {
+  const root = await makeTask('C');
+  const grant = { id: 'grant_retry', taskId: root.id };
+  store.state.grants = [...(store.state.grants ?? []), grant];
+  const notes = () => store.listMessages(dept.id, { limit: 50 }).filter((m) => m.meta?.via === 'task_blocked_dept' && m.meta.taskRunId === root.id);
+  const set = (fields) => taskRuns.mutate(root.id, { mutate: (cur) => ({ ...cur, ...fields }) });
+  await forceState(root.id, EVENT.blocked, { reason: '连不上模型接口' });
+
+  for (const fields of [{ nextAction: { status: 'running' } }, { nextAction: null, retryAt: Date.now() + 2000 }]) {
+    await set(fields);
+    await report(root.id);
+    assert.deepEqual([batchesOf(root).length, notes().length, grant.revokedAt], [0, 0, undefined], JSON.stringify(fields));
+  }
+  // 要等上几分钟的：部门群里只说一次，主控还是不用知道
+  for (const attempt of [1, 2]) {
+    await set({
+      recoverableBlock: 'upstream', retryAt: Date.now() + 60_000, upstreamWait: { attempt },
+      flags: { ...taskRuns.read(root.id).taskRun.flags, blockedAt: Date.now() + attempt },
+    });
+    await report(root.id);
+    assert.deepEqual([batchesOf(root).length, notes().length, grant.revokedAt], [0, 1, undefined], '第 ' + attempt + ' 次');
+  }
+
+  await set({ recoverableBlock: null, retryAt: null, upstreamWait: null });
+  await report(root.id);
+  assert.deepEqual(batchesOf(root).flatMap((b) => b.targets.map((t) => [t.status, t.error])), [['failed', '连不上模型接口']]);
+  assert.ok(grant.revokedAt);
+});
+
+await test('★ 没跑成的那一轮：要重试就把「正在重试」的气泡收掉，不再试就写明原因', async () => {
+  const root = await makeTask('D');
+  const bubbles = [];
+  const errors = ['连不上模型接口。请检查电脑的网络', '模型请求认证失败（HTTP 401）'];
+  const runtime = createTaskRuntime({
+    taskRuns, emit: () => {}, log: () => {}, routeOf: () => ({ roomId: dm.id, botId: chief.id, kind: 'dm' }),
+    runner: { store, isBusy: () => false, run: async (roomId, botId, prompt, options) => {
+      assert.equal(options.retryManaged, true);
+      const error = errors[bubbles.length];
+      const bubble = store.appendMessage({
+        roomId, authorType: 'bot', authorId: botId, text: '接口临时不稳定，正在重试…', status: 'retrying', meta: { retrying: true, retryPlaceholder: true },
+      });
+      bubbles.push(bubble.id);
+      return { ok: false, stop: 'failed', error, messageId: bubble.id };
+    } },
+  });
+  try {
+    runtime.supervisor.notify(root.id);
+    for (let i = 0; i < 100 && taskRuns.read(root.id).taskRun.nonRetriableBlock == null; i++) await new Promise((r) => setTimeout(r, 100));
+    await runtime.supervisor.idle();
+  } finally {
+    runtime.supervisor.dispose?.();
+  }
+  assert.equal(bubbles.length, 2, '第一次失败要自己再试一次，密钥不对就不再试');
+  assert.ok(!store.getMessage(dm.id, bubbles[0]), '还会再试的那条占位直接收掉');
+  const last = store.getMessage(dm.id, bubbles[1]);
+  assert.deepEqual([last.status, last.text, last.error], ['error', '', errors[1]]);
+});
+
 clearTimeout(store.saveTimer);
 
 const failed = results.filter((r) => !r.ok);

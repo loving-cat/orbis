@@ -1,4 +1,5 @@
 /** 任务成果与公开视图。只处理已核验的任务快照与附件元数据，不访问存储。 */
+import { retriesByItself } from './task-contract.js';
 import { userPhaseOf, USER_PHASE } from './task-transport.js';
 
 const needs = {
@@ -14,7 +15,7 @@ export function taskStatus(run) {
   if (run.state === 'cancelled') return { phase: USER_PHASE.done, state: 'cancelled', reason: run.reason || '用户已取消' };
   if (run.state === 'completed' && run.delivery) return { phase: USER_PHASE.done, state: 'completed', reason: '' };
   if (run.state === 'completed') return active;
-  if (run.state === 'blocked' && Number.isFinite(run.retryAt)) {
+  if (retriesByItself(run)) {
     const detail = run.flags?.blockedReason || run.reason || '暂时受阻';
     return { ...active, reason: detail + '，稍后自动重试' };
   }

@@ -8,7 +8,7 @@
  * 复用：判定在 task-next-action，控制在 task-controls，提示在 task-prompts，
  * 执行一步在 run-managed-attempt，恢复分类用 TaskRunStore 既有静态方法。
  */
-import { EVENT, STATE, STOP } from './task-contract.js';
+import { EVENT, STATE, STOP, retriesByItself } from './task-contract.js';
 import { reduceTaskRun } from './task-reduce.js';
 import { NEXT, planNextAction, progressSignature, isNoopCompletionRepeat, segmentTextKey } from './task-next-action.js';
 import { verifyTaskRun } from './task-verification.js';
@@ -28,7 +28,7 @@ import {
 } from './task-controls.js';
 import { childrenOf } from './task-subtasks.js';
 import {
-  DEP_STATUS, dependencyStatus, isWaitingOnlyOnCheckpoints,
+  DEP_STATUS, dependencyStatus, isPermanentlyFailed, isWaitingOnlyOnCheckpoints,
   readyDownstreamOf, upstreamFailedIds,
 } from './task-dag.js';
 import { appendEntry, artifactEntryOf } from './task-blackboard.js';
@@ -107,9 +107,9 @@ const CLAIM_RETRY_MS = 5_000;
 const spentReason = (budget, tokensLeft) => (tokensLeft <= 0 && Number.isInteger(budget?.maxTokens)
   ? `Token 预算已用尽（${budget.usedTokens ?? 0}/${budget.maxTokens}）` : '执行次数预算已用尽');
 
-/** 永久受阻：不会自己再动的那种（可恢复阻塞 / 排队中都不算）。 */
+/** 永久受阻：不会自己再动的那种（可恢复阻塞 / 等着重试 / 排队中都不算）。 */
 function permanentlyBlocked(run) {
-  return Boolean(run) && run.state === STATE.blocked && !run.recoverableBlock;
+  return run?.state === STATE.blocked && isPermanentlyFailed(run);
 }
 
 /**
@@ -732,7 +732,7 @@ export function createTaskSupervisor({
               //   这里把它落到明确的阻塞状态并写明原因，用户能看见、能处理。
               try {
                 const now = read(id);
-                if (now?.revision === taskRun.revision && !terminal(now) && !PAUSED.has(now.state) && now.state !== STATE.blocked) {
+                if (now?.revision === taskRun.revision && !terminal(now) && !PAUSED.has(now.state) && (now.state !== STATE.blocked || now.nextAction?.status === 'running')) {
                   await block(id, '推进过程出错：' + String(err?.message ?? err).slice(0, 120));
                 }
               } catch {}
@@ -890,14 +890,17 @@ export function createTaskSupervisor({
   /** 明确阻塞；可恢复原因单独记，便于恢复时解除。 */
   async function block(taskRunId, why, recoverable = null, retryAt = null) {
     const current = read(taskRunId);
-    if (!current || [STATE.blocked, STATE.completed, STATE.cancelled].includes(current.state)) return;
+    if (!current || [STATE.completed, STATE.cancelled].includes(current.state)) return;
+    if (current.state === STATE.blocked) {
+      // 已经受阻的不再报一次，只收掉没用的下一步和重试时间：留着会被当成「还会自己接着做」
+      if (!recoverable && retriesByItself(current)) await patch(taskRunId, { nextAction: null, retryAt: null });
+      return;
+    }
     await settle(taskRunId, {
       type: EVENT.blocked, revision: current.revision, at: clock(),
       reason: String(why).slice(0, 300),
     });
-    // ★ 注意：这里把 `retryAt` 清成 null 了（阻塞 = 不再自动重排）。
-    //   上游可恢复阻塞需要保留到期时间，所以它显式传第三、四个参数，
-    //   而不是「先 block 再 patch」—— 那种写法一旦有人重排顺序就静默失效。
+    // 阻塞 = 不再自动重排，`retryAt` 一起清。要保留到期时间的（等上游）显式传第三、四个参数。
     await patch(taskRunId, {
       nextAction: null,
       retryAt: Number.isFinite(retryAt) ? retryAt : null,
@@ -924,13 +927,12 @@ export function createTaskSupervisor({
     if (!Number.isFinite(nextDelay) || waited + nextDelay > maxUpstreamWaitMs) {
       // 到上限：清掉累计状态，如实阻塞（不再自动排）
       const reason = `上游持续不可用（已累计等待 ${Math.round(waited / 60_000)} 分钟）：${String(why).slice(0, 120)}`;
-      await block(taskRunId, reason, null);
-      // block() 在「已经是 blocked」时会提前返回；而这里恰恰是常见情况
-      // （上一轮就是受阻等上游）。所以清可恢复标记与到期时间必须显式落盘，
+      if (current.state !== STATE.blocked) await block(taskRunId, reason, null);
+      // 常见的是上一轮就已经受阻，那时 block() 不管用：可恢复标记与到期时间在这里显式清掉，
       // 否则任务会永远停在「等上游」——再也不会有人来排、也不会有人来解。
       await patch(taskRunId, {
         [UPSTREAM_STATE_KEY]: null,
-        recoverableBlock: null,
+        recoverableBlock: null, nextAction: null,
         retryAt: null,
         flags: { ...(read(taskRunId)?.flags ?? {}), blockedAt: clock(), blockedReason: reason },
       });
@@ -947,7 +949,6 @@ export function createTaskSupervisor({
       : `${Math.round(nextDelay / 60_000)} 分钟`;
     await patch(taskRunId, {
       [UPSTREAM_STATE_KEY]: { attempt: attempt + 1, waitedMs: waited + nextDelay, at: clock() },
-      nextAction: null,
       // ★ 快速重试的计数**不清**：清掉的话下一次失败又能白拿 10 次快速重试，
       //   分钟级退避就永远轮不到（每轮都从「第 1 次」重新开始）。
       //   这一段真的跑通时（ok 路径）才会把 retry 清空。
@@ -960,7 +961,7 @@ export function createTaskSupervisor({
       // 已经 blocked 时 block() 会提前返回（不重复发 blocked 事件），
       // 但到期时间与可恢复原因必须落盘，否则定时唤醒读不到。
       await patch(taskRunId, {
-        recoverableBlock: 'upstream',
+        recoverableBlock: 'upstream', nextAction: null,
         retryAt: dueAt,
         flags: { ...(read(taskRunId)?.flags ?? {}), blockedAt: clock(), blockedReason: reason },
       });
@@ -1247,7 +1248,7 @@ export function createTaskSupervisor({
               return { status: 'paused_budget', why: 'children_budget_exhausted' };
             }
           }
-          const resumable = stuck.find((k) => k.state === STATE.blocked && k.recoverableBlock);
+          const resumable = stuck.find((k) => k.state === STATE.blocked && !permanentlyBlocked(k));
           if (resumable) {
             return {
               status: 'wait',
@@ -1864,10 +1865,8 @@ export function createTaskSupervisor({
         setTimer(dueAt, taskRun.id);
         return { status: 'retry_scheduled', dueAt };
       }
-      // 不再重试：清掉到期标记，交给状态机判定为明确失败
-      await patch(taskRun.id, { retryAt: null, nextAction: null });
-      // ★ 但如果是上游瞬时故障，这里不该走到「明确失败」：
-      //   快速重试（最多 10 次、总时长几十秒）穿不过一次分钟级的限流。
+      // 快速重试用完了：到期标记清掉。上游瞬时故障改排分钟级的，别的往下判。
+      await patch(taskRun.id, { retryAt: null });
       if (isUpstreamTransient({
         error: String(rawResult?.error ?? rawResult?.text ?? ''),
         status: rawResult?.status ?? null,
@@ -1903,6 +1902,7 @@ export function createTaskSupervisor({
             reason: '自主推进：自动解除本轮失败阻塞',
           });
           if (!released.ok) {
+            await patch(taskRun.id, { nextAction: null });
             log('自主重试解除阻塞失败：', taskRun.id, released.text ?? released.code);
             return { status: 'blocked', why: released.code ?? 'unblock_failed' };
           }
@@ -1921,7 +1921,7 @@ export function createTaskSupervisor({
         const why = '自主重试 ' + misses + ' 次仍未成功，需要你确认下一步：'
           + String(nowRun.flags?.blockedReason ?? '').slice(0, 80);
         await patch(taskRun.id, {
-          autonomyMisses: misses,
+          autonomyMisses: misses, nextAction: null,
           flags: { ...(nowRun.flags ?? {}), blockedAt: clock(), blockedReason: why },
         });
         return { status: 'blocked', why: 'autonomy_exhausted', misses };

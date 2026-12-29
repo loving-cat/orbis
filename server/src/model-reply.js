@@ -16,6 +16,9 @@ export function modelFailure(error) {
   };
 }
 
+/** 请求没送到，或者送到一半线断了。 */
+const NO_CONNECTION = /connection.?(?:error|refused|lost|closed|reset)|fetch failed|other side closed|socket hang up|getaddrinfo|terminated|\bE(?:CONN\w+|TIMEDOUT|PIPE|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|NETDOWN)\b/i;
+
 function classifyFailure(error) {
   const raw = typeof error === 'string' ? error : String(error?.message ?? error?.errorMessage ?? '');
   // ★ 软截止的硬中断必须先认出来：文案是「这一段跑满 N 分钟…」，不是上游超时。
@@ -92,6 +95,13 @@ function classifyFailure(error) {
   if (/timeout|timed out|超时|超过.*未完成/i.test(raw) || status === 408 || status === 504) {
     // ★ timedOut 是运行失败事实，不是用户取消 —— 上层据此区分停止原因
     return { status, auth: false, timedOut: true, error: '模型请求超时，已停止等待，请稍后重试。' };
+  }
+  // SDK 的原话是让人去终端里登录，Orbis 里没有那一步。
+  if (/^No (?:API key found|model selected|models available)/.test(raw)) {
+    return { status, auth: false, error: '还没有可用的模型，或者模型组里没填密钥。请打开「设置 → 模型组」填好，再发一次。' };
+  }
+  if (!status && NO_CONNECTION.test(raw)) {
+    return { status, auth: false, error: '连不上模型接口。请检查电脑的网络；网络正常的话，检查模型组里的接口地址。' };
   }
   return { status, auth: false, error: status
     ? `模型请求失败（HTTP ${status}），请检查接口配置或稍后重试。`

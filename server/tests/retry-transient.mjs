@@ -4,9 +4,11 @@ import {
   decideRetry,
   transientBackoffMs,
   isRecoverableFailure,
+  isUpstreamTransient,
   MAX_RETRIES,
   MAX_RETRIES_TRANSIENT,
 } from '../src/retry-policy.js';
+import { modelFailure } from '../src/model-reply.js';
 
 /// key 不稳定时的行为约束。
 ///
@@ -125,6 +127,15 @@ function main2() {
       assert.equal(d.kind, 'transient', `status=${code} 应识别为临时故障`);
       assert.equal(d.retry, true);
     }
+  });
+
+  test('断网算临时故障：先快速重试，用完了再隔几分钟试一次', () => {
+    const { error } = modelFailure(new Error('Connection error.: connect ECONNREFUSED 127.0.0.1:9'));
+    const first = decideRetry({ error, attempt: 1 });
+    assert.deepEqual([first.retry, first.kind], [true, 'transient']);
+    assert.equal(decideRetry({ error, attempt: MAX_RETRIES_TRANSIENT }).retry, true);
+    assert.equal(isRecoverableFailure({ error }), true);
+    assert.equal(isUpstreamTransient({ error }), true);
   });
 
   test('status 是数字或字符串都能认', () => {

@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（397 个文件）
+### 服务端 `server/src`（398 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -335,6 +335,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/tasks/attempt-ledger.js` | Attempt **账本**（纯逻辑，无 IO） |
 | `server/src/tasks/claim-match.js` | 完成申请只在宿主提供的候选中选交付 |
 | `server/src/tasks/condition-spec.js` | 验收条件写得够不够让机器去查 |
+| `server/src/tasks/failed-turns.js` | 受管任务里没跑成的那几轮 |
 | `server/src/tasks/legacy-task-migration.js` | 旧 `TaskItem` → 历史的**判定与打标**（纯函数，无 IO、不读时钟） |
 | `server/src/tasks/run-managed-attempt.js` | 受管执行一步：预留 → 启动 → 登记 → 调用 → 结算 |
 | `server/src/tasks/task-attempt-lifecycle.js` | 执行预留的**生命周期规则**（纯逻辑：无 IO、无时钟、无随机） |

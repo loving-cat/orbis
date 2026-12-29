@@ -41,6 +41,11 @@ export function isTerminal(state) {
   return TERMINAL_STATES.includes(state);
 }
 
+/** 受阻只是暂时的：重试时间已经排好，或者这一轮刚失败、还没决定怎么办。 */
+export function retriesByItself(run) {
+  return run?.state === STATE.blocked && (Number.isFinite(run.retryAt) || run.nextAction?.status === 'running');
+}
+
 /**
  * 三种"等待"状态：它们在等一个**具体的**外部条件。
  *

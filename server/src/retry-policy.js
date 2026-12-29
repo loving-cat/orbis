@@ -138,7 +138,7 @@ export function decideRetry({
     code === 503 ||
     code === 504 ||
     /\b429\b|rate[ _-]?limit|too many requests|限流|请求过于频繁/i.test(text) ||
-    /\b(500|502|503|504)\b|bad gateway|service unavailable|gateway timeout|上游|服务暂不可用/i.test(
+    /\b(500|502|503|504)\b|bad gateway|service unavailable|gateway timeout|上游|服务暂不可用|连不上模型接口/i.test(
       text,
     )
   ) {
@@ -267,7 +267,7 @@ export function isRecoverableFailure({ error = '', status = null } = {}) {
     code === 503 ||
     code === 504 ||
     /\b429\b|rate[ _-]?limit|too many requests|限流|请求过于频繁/i.test(text) ||
-    /\b(500|502|503|504)\b|bad gateway|service unavailable|gateway timeout|上游|服务暂不可用/i.test(
+    /\b(500|502|503|504)\b|bad gateway|service unavailable|gateway timeout|上游|服务暂不可用|连不上模型接口/i.test(
       text,
     )
   ) {
@@ -317,7 +317,7 @@ export function isUpstreamTransient({ error = '', status = null, kind = '' } = {
   if (Number.isFinite(code) && code >= 500 && code < 600) return true;
   return /\b429\b|rate[ _-]?limit|too many requests|限流|请求过于频繁/i.test(text)
     || /\b(500|502|503|504)\b|bad gateway|service unavailable|gateway timeout/i.test(text)
-    || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network|terminated/i.test(text);
+    || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network|terminated|连不上模型接口/i.test(text);
 }
 
 /**

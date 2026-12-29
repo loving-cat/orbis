@@ -22,7 +22,7 @@
  * 落盘在 `task-subtasks.js`，唤醒在 `task-supervisor.js`，渲染在 `task-prompts.js`。
  * 这样调度判定能单测，也不会和归约器互相打架。
  */
-import { STATE, isTerminal } from './task-contract.js';
+import { STATE, isTerminal, retriesByItself } from './task-contract.js';
 
 /**
  * 依赖状态：只有这四种，没有「大概能跑」。
@@ -169,11 +169,11 @@ export function detectDependencyCycle(nodes) {
   return { ok: true, cycle: null };
 }
 
-/** 永久受阻：不会再自己动起来的那种（可恢复阻塞 / 排队中都不算）。 */
+/** 永久受阻：不会再自己动起来的那种（可恢复阻塞 / 等着重试 / 排队中都不算）。 */
 export function isPermanentlyFailed(run) {
   if (!run) return false;
   if (run.state === STATE.cancelled) return true;
-  return run.state === STATE.blocked && !run.recoverableBlock;
+  return run.state === STATE.blocked && !run.recoverableBlock && !retriesByItself(run);
 }
 
 /** 这道关卡还没放行吗：设了 checkpointBeforeRun 且负责人还没点头。 */
