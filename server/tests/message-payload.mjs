@@ -2,10 +2,11 @@
  * 打开房间时的消息瘦身 + 大响应 gzip（v2.1.4 手机端省流 · 提交 7）。
  *   node tests/message-payload.mjs
  *
- * 三层：
+ * 四层：
  *   1. 纯逻辑：liteMessage / liteMessages（活跃原样、其余清空 steps 但保留 stepCount）；
  *   2. 路由：?steps=lite 的形状、不带参数逐字节不变、gzip 四情形与解压一致；
- *   3. 体积：138 条合成群聊（步骤约占 46%）—— lite <= 全量 50%、lite+gzip <= 全量 18%。
+ *   3. 体积：138 条合成群聊（步骤约占 46%）—— lite <= 全量 50%、lite+gzip <= 全量 18%；
+ *   4. 重连：?skip= 不要的清单不发，?since= 只发变过的消息。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,7 +30,7 @@ const { liteMessage, liteMessages } = await import('../src/message-payload.js');
 const { GZIP_MIN_BYTES, gzipIfWanted, shouldGzip } = await import('../src/http-compress.js');
 
 const LOCAL_TOKEN = installLocalToken();
-const runner = { availableModels: [], modelLabel: () => null, initNote: null, send: async () => ({}) };
+const runner = { availableModels: [], modelLabel: () => null, initNote: null, send: async () => ({}), contextUsage: () => ({}) };
 const server = createHttpServer({ runner, pairing: new Pairing() });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
@@ -196,10 +197,10 @@ await test('(8) 解压结果与明文逐字节一致（用 138 条合成群聊�
   assert.deepEqual(JSON.parse(zlib.gunzipSync(compressed).toString('utf8')), lite.body);
 });
 
-await test('(9) 真实 WS hello 瘦身已完成的预览，并保留流式预览的步骤', async () => {
+await test('(9) 真实 WS hello 里的预览不带步骤，长正文只留开头，切在表情中间也不留半个字符', async () => {
   const done = store.appendMessage({ roomId: room.id, authorType: 'bot', text: '完成', steps: stepsOf(5) });
   const other = store.createGroup({ name: '正在运行', botIds: [] });
-  const live = store.appendMessage({ roomId: other.id, authorType: 'bot', text: '正在写', status: 'streaming', steps: stepsOf(2) });
+  const live = store.appendMessage({ roomId: other.id, authorType: 'bot', text: `${'写'.repeat(299)}😀${'尾'.repeat(500)}`, status: 'streaming', steps: stepsOf(2) });
   const { attachWs } = await import('../src/ws.js');
   const wss = attachWs(server, { runner });
   const { token } = store.addDevice('预览测试');
@@ -215,11 +216,69 @@ await test('(9) 真实 WS hello 瘦身已完成的预览，并保留流式预览
     assert.equal(done.steps.length, 5);
     const streamingPreview = hello.rooms.find((r) => r.id === other.id).lastMessage;
     assert.equal(streamingPreview.id, live.id);
-    assert.deepEqual(streamingPreview.steps, live.steps);
+    assert.deepEqual([streamingPreview.steps, streamingPreview.stepCount], [[], 2]);
+    assert.equal(streamingPreview.text, `${'写'.repeat(299)}\ufffd`);
+    assert.deepEqual([live.steps.length, live.text.length], [2, 801], '只在发出去时瘦身');
+    const state = await call('/api/state');
+    assert.deepEqual(state.body.rooms, hello.rooms, '两处给的列表一样');
   } finally {
     socket.terminate();
     await new Promise((resolve) => wss.close(resolve));
   }
+});
+
+// ---------------------------------------------------------------- 重连
+await test('(10) App 说不要的清单不发，其余照旧；不说就和以前一样', async () => {
+  store.createTask({ title: '旧任务' });
+  const { body: full } = await call('/api/state');
+  assert.equal(full.tasks.length, 1);
+  for (const skip of [['tasks'], ['tasks', 'rooms', 'bots']]) {
+    const { body } = await call(`/api/state?skip=${skip}`);
+    assert.deepEqual(Object.keys(body), Object.keys(full).filter((name) => !skip.includes(name)));
+    assert.deepEqual(body.policy, full.policy);
+  }
+});
+
+await test('(11) 上次取过之后只发变过的，另附这一页现在有哪些', async () => {
+  const where = store.createGroup({ name: '重连', botIds: [] }).id;
+  const say = (id, over = {}) => store.appendMessage({ roomId: where, authorType: 'bot', id, text: id, steps: stepsOf(1), ...over });
+  const pull = async (since) => (await call(`/api/rooms/${where}/messages?limit=5&steps=lite${since ? `&since=${since}` : ''}`)).body;
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const pageOf = () => store.listMessages(where, { limit: 5 }).filter((m) => !m.meta?.internal).map((m) => [m.id, m.updatedAt]);
+  for (const id of ['旧', '一', '二', '三']) say(id);
+  say('跑', { status: 'streaming' });
+  await later();
+  const first = await pull();
+  assert.equal('page' in first, false, '没说从哪里开始就照旧发整页');
+  assert.equal(first.messages.length, 5);
+
+  await later();
+  const same = await pull(first.at);
+  assert.deepEqual(same.messages.map((m) => m.id), ['跑'], '正在跑的每次都带上');
+  assert.deepEqual(same.page, pageOf());
+  assert.equal(same.older, null);
+
+  store.updateMessage(where, '一', { text: '改过' });
+  store.toggleReaction(where, '二', { emoji: '👍', actorId: 'user' });
+  store.deleteMessage(where, '旧');
+  store.updateMessage(where, '跑', { status: 'done' });
+  say('新');
+  await later();
+  const next = await pull(same.at);
+  assert.deepEqual(next.messages.map((m) => m.id), ['一', '二', '跑', '新']);
+  assert.deepEqual([next.messages[0].text, next.messages[0].steps, next.messages[0].stepCount], ['改过', [], 1]);
+  assert.deepEqual(next.page, pageOf());
+  assert.deepEqual(next.page.map(([id]) => id), ['一', '二', '三', '跑', '新'], '删掉的不在');
+
+  store.moveMessageAfter(where, '一', '三');
+  store.updateMessage(where, '二', { meta: { internal: true } });
+  await later();
+  const moved = await pull(next.at);
+  assert.deepEqual(moved.messages.map((m) => [m.id, m.meta?.internal === true]), [['二', true], ['一', false]], '转成内部过程的也要告诉 App');
+  assert.deepEqual(moved.page.map(([id]) => id), ['三', '一', '跑', '新'], '顺序照现在的，内部过程不列');
+  say('再来');
+  const last = await pull(moved.at);
+  assert.deepEqual([last.messages.map((m) => m.id), last.page.length, last.older], [['再来'], 5, '三'], '窗口往后挪了，更早的从这里接着翻');
 });
 
 // ---------------------------------------------------------------- 汇总

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/message_history.dart';
 import 'package:pi_bot/models.dart';
+import 'package:pi_bot/widgets/room_pending_banner.dart';
 
 import 'support/history_api.dart';
 
@@ -24,6 +25,9 @@ void main() {
       ..api = server;
     addTearDown(state.dispose);
   }
+
+  /// 重新连上时服务端先发来的那条
+  const hello = <String, dynamic>{'t': 'hello', 'rooms': <Object>[], 'bots': <Object>[], 'summaries': <Object>[]};
 
   void arrive(int i) {
     final json = HistoryApi.msg(i);
@@ -95,7 +99,7 @@ void main() {
     connect(450);
     await state.loadMessages('r');
     await state.history.loadOlder('r');
-    server.rooms['r']!.addAll([for (var i = 450; i < 460; i++) HistoryApi.msg(i)]);
+    _range(450, 459).forEach(server.add);
     await state.loadMessages('r', force: true);
     expect(_ids(state.messages['r']!), _range(150, 459));
     await state.history.loadOlder('r');
@@ -106,7 +110,7 @@ void main() {
     connect(450);
     await state.loadMessages('r');
     await state.history.loadOlder('r');
-    server.rooms['r']!.addAll([for (var i = 450; i < 800; i++) HistoryApi.msg(i)]);
+    _range(450, 799).forEach(server.add);
     await state.loadMessages('r', force: true);
     expect(_ids(state.messages['r']!), _range(600, 799));
     await state.history.loadOlder('r');
@@ -119,7 +123,7 @@ void main() {
     final gate = server.gate = Completer();
     final older = state.history.loadOlder('r');
     server.gate = null;
-    server.rooms['r']!.addAll([for (var i = 450; i < 800; i++) HistoryApi.msg(i)]);
+    _range(450, 799).forEach(server.add);
     await state.loadMessages('r', force: true);
     gate.complete();
     await older;
@@ -210,6 +214,110 @@ void main() {
     expect(_ids(state.messages['r']!), _range(250, 449));
     await state.history.loadOlder('r');
     expect(_ids(state.messages['r']!), _range(150, 449));
+  });
+
+  group('重连只取变过的', () {
+    test('改过的、新来的、删掉的、挪走的、收起的都对，没变的还是手上那份', () async {
+      connect(300);
+      await state.loadMessages('r');
+      final kept = state.messages['r']!.first;
+      server
+        ..change(250, {'text': '改过'})
+        ..change(251, {'meta': {'internal': true}})
+        ..add(300);
+      final list = server.rooms['r']!..removeWhere((m) => m['id'] == 'm252');
+      list.add({...list.removeAt(list.indexWhere((m) => m['id'] == 'm253')), 'updatedAt': ++server.clock});
+      await state.loadMessages('r', force: true);
+      expect(server.sent, [200, 4], reason: '改的、收起的、新来的、挪走的各一条');
+      expect(_ids(state.messages['r']!), [..._range(100, 250), ..._range(254, 300), 253]);
+      expect(state.messages['r']!.firstWhere((m) => m.id == 'm250').text, '改过');
+      expect(state.messages['r']!.first, same(kept));
+
+      await state.loadMessages('r', force: true);
+      expect(server.sent.last, 0);
+    });
+
+    test('手上少一条，或者改动时间和服务端不一样，就整页重取', () async {
+      connect(300);
+      await state.loadMessages('r');
+      state.messages['r']!.removeAt(150);
+      await state.loadMessages('r', force: true);
+      expect(server.sent, [200, 0, 200]);
+      expect(_ids(state.messages['r']!), _range(100, 299));
+
+      server.change(280, {'text': '改过', 'updatedAt': 5}); // 服务端的钟往回拨过
+      await state.loadMessages('r', force: true);
+      expect(server.sent, [200, 0, 200, 0, 200]);
+      expect(state.messages['r']!.firstWhere((m) => m.id == 'm280').text, '改过');
+    });
+
+    test('老服务端每次都整页取', () async {
+      connect(300);
+      server.old = true;
+      await state.loadMessages('r');
+      await state.loadMessages('r', force: true);
+      expect(server.asked.last.containsKey('since'), isFalse);
+      expect(server.sent, [200, 200]);
+    });
+
+    test('断线前在跑、现在还在跑的，不显示成中断；已经跑完的拿到结果', () async {
+      connect(20);
+      server
+        ..change(18, {'status': 'streaming', 'text': '在跑'})
+        ..change(19, {'status': 'streaming', 'text': '快好了'});
+      await state.loadMessages('r');
+      server.change(19, {'status': 'done', 'text': '好了'});
+      state.applyServerEvent(hello);
+      expect(state.messages['r']!.any((m) => m.isLive), isFalse, reason: '回话之前先不转圈');
+      await pumpEventQueue();
+      expect([for (final m in state.messages['r']!.skip(18)) (m.status, m.text)], [('streaming', '在跑'), ('done', '好了')]);
+    });
+
+    test('断线时没开着的会话，重连后点进去也有断线期间的消息', () async {
+      connect(30);
+      await state.loadMessages('r');
+      server.add(30);
+      state.applyServerEvent(hello);
+      await pumpEventQueue();
+      expect(server.asked.length, 1, reason: '没打开就先不取');
+
+      state.openRoom('r');
+      await state.loadMessages('r');
+      expect(_ids(state.messages['r']!), _range(0, 30));
+      expect(server.sent, [30, 1]);
+      await state.loadMessages('r');
+      expect(server.asked.length, 2, reason: '之后没再断过，就不再取');
+    });
+
+    test('打开过的会话断线期间来了确认卡，重连后列表上马上提示，不用等点开', () async {
+      connect(30);
+      await state.loadMessages('r');
+      server
+        ..add(30)
+        ..change(30, {'authorType': 'bot', 'kind': 'confirmation', 'meta': {'confirmationId': 'cf'}});
+      final again = {...hello, 'rooms': [{'id': 'r', 'name': '会话', 'kind': 'group', 'lastMessage': server.rooms['r']!.last}]};
+      state.applyServerEvent(again);
+      await pumpEventQueue();
+      expect(detectRoomPendingAction(state, state.rooms.single)?.kind, PendingActionKind.confirmation);
+      expect(server.sent, [30, 1]);
+
+      state.applyServerEvent(again);
+      await pumpEventQueue();
+      expect(server.asked.length, 2, reason: '没有新动静就先不取');
+    });
+
+    test('重连以前发出的请求，回来得再晚也不算取过', () async {
+      connect(30);
+      final gate = server.gate = Completer<void>();
+      final early = state.loadMessages('r');
+      state.applyServerEvent(hello);
+      server.gate = null;
+      gate.complete();
+      await early;
+      server.add(30);
+      await state.loadMessages('r');
+      expect(_ids(state.messages['r']!), _range(0, 30));
+    });
   });
 
   test('会话删了或换了服务端，不留旧账', () async {

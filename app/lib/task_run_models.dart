@@ -1,4 +1,4 @@
-/// TaskRun 用户投影模型（独立于旧 TaskItem）。
+/// TaskRun 用户投影模型。
 ///
 /// 只解析服务端用户投影；不暴露内部字段名、模型路由参数或凭据。
 /// revision（目标版本）/ sequence（领域事件序号）/ storeVersion（持久变化版本）

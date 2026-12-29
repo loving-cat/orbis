@@ -18,6 +18,7 @@ import { store as defaultStore } from './store.js';
 import { normalizeGrant } from './grants.js';
 import { gzipIfWanted } from './http-compress.js';
 import { everyMessageList } from './message-history.js';
+import { roomList } from './message-payload.js';
 import { planGrantsFromRequest } from './grant-request.js';
 import {
   deleteAttachments,
@@ -493,16 +494,16 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
       }
 
       if (pathname === '/api/state' && req.method === 'GET') {
+        const skip = new Set(url.searchParams.get('skip')?.split(',')); // App 说用不上的清单，不发
         return send(res, 200, {
           ...await pendingState(store, runner.extensions),
           serverName: config.serverName,
           server: serverInfo(runner),
           device,
-          rooms: store.listRooms({ summaries: true }),
-          bots: store.listBots(),
+          rooms: skip.has('rooms') ? undefined : roomList(store),
+          bots: skip.has('bots') ? undefined : store.listBots(),
           attachmentDeletionRevision: attachmentDeletionRevision(),
-          // 每个活着的会话的上下文占用（key 是 '房间:bot'）。
-          // 放这儿而不是单开接口：App 每次刷新状态就顺带拿到了，少一次往返。
+          // 每个活着的会话的上下文占用（key 是 '房间:bot'）
           context: runner.contextUsage(),
           // 用户自己配的模型组（**key 已打码**，真 key 不出服务端）
           modelGroups: modelGroups.listPublic(),
@@ -510,12 +511,11 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
           groupLimits: store.groupLimits(),
           policy: store.policy(),
           // 快速决策（Jev）的设置。key 已抹掉，只回"配没配"。
-          // 放这里让 App 一次刷新就拿到，设置页不用再单独拉一次。
           decision: publicDecision(store.decision()),
           // 最近被命令策略拦下的执行（新的在前），界面用来做审计提示
           denials: store.listDenials({ limit: 20 }),
-          // 任务板（房间页会按 roomId 过滤）
-          tasks: store.listTasks({ limit: 200 }),
+          // 旧任务板，只有老版本 App 还显示
+          tasks: skip.has('tasks') ? undefined : store.listTasks({ limit: 200 }),
           // 定时任务（房间页按 roomId 过滤）
           automations: store.listAutomations(),
           templates: store.templates(),

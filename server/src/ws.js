@@ -24,7 +24,7 @@ import { log } from './util.js';
 import { collectActiveTyping } from './runner/runner-utils.js';
 import { isStreamEvent, normalizePresence, shouldDeliver } from './ws-presence.js';
 import { createDeltaCoalescer } from './ws-delta-coalescer.js';
-import { liteMessage } from './message-payload.js';
+import { previewOf, roomList } from './message-payload.js';
 
 /**
  * 首次接单请求的发送：预约 → 作用域 → 理解轮 → 收尾。
@@ -203,13 +203,10 @@ export function attachWs(server, { runner, spaces = null, closing = null }) {
         // ★ 能力声明：老 App 不认识这个字段会忽略；新 App 靠它决定要不要发
         //   `presence` —— ≤2.1.3 的服务端没有这条命令，发了就是一条
         //   `unknown command: presence` 弹窗。加能力只加在这里，别让 App 猜版本号。
-        capabilities: { presence: true, extensions: true, spaces: true, keepMemory: true },
+        capabilities: { presence: true, extensions: true, spaces: true, keepMemory: true, stateSkip: true },
         server: serverInfo(runner),
         device,
-        // 房间摘要里的 lastMessage 同样瘦身：hello 是手机上最重的一帧
-        rooms: store.listRooms({ summaries: true }).map((room) => ({
-          ...room, lastMessage: liteMessage(withoutDeletedAttachments(room.lastMessage)),
-        })),
+        rooms: roomList(store),
         bots: store.listBots(),
         attachmentDeletionRevision: attachmentDeletionRevision(),
         taskRuns: snap.taskRuns,
@@ -311,12 +308,8 @@ export function attachWs(server, { runner, spaces = null, closing = null }) {
       return;
     }
     let outgoing = event.msg ? { ...event, msg: withoutDeletedAttachments(event.msg) } : event;
-    const last = event.roomPreview?.lastMessage;
-    if (last) {
-      // 房间侧栏不展示工具步骤。即使预览指向仍在流式的气泡，也只发计数。
-      const lastMessage = { ...withoutDeletedAttachments(last), steps: [], stepCount: last.stepCount ?? last.steps?.length ?? 0 };
-      outgoing = { ...outgoing, roomPreview: { ...event.roomPreview, lastMessage } };
-    }
+    const preview = event.roomPreview;
+    if (preview) outgoing = { ...outgoing, roomPreview: { ...preview, lastMessage: previewOf(preview.lastMessage) } };
     const stream = isStreamEvent(outgoing);
     // 非流式事件只序列化一次（热路径）；流式事件在合并窗口关闭时才序列化
     const payload = stream ? null : JSON.stringify(outgoing);

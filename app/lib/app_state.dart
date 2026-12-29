@@ -179,7 +179,7 @@ class AppState extends ChangeNotifier {
   /// 本连接认证设备 id（hello 下发）；终态事件按来源核对。
   String? _deviceId;
 
-  /// 独立 TaskRun 状态（不并入旧 TaskItem）；连接/事件只在这里接线。
+  /// TaskRun 状态；连接/事件只在这里接线。
   final TaskRunController taskRuns = TaskRunController();
   AppStrings Function()? notificationStrings;
   void Function(String id)? onOpenExtension;
@@ -801,9 +801,6 @@ class AppState extends ChangeNotifier {
   bool get paired =>
       serverUrl != null && (localMode || (token ?? '').isNotEmpty);
 
-  /// 任务板（每条任务带状态/负责人/未读/置顶）
-  List<TaskItem> tasks = const [];
-
   /// 定时任务
   List<Automation> automations = const [];
 
@@ -1301,28 +1298,10 @@ class AppState extends ChangeNotifier {
     String? device, String? fingerprint, bool Function()? stillCurrent,
   }) => _switchRemote(url, rawToken, device: device, fingerprint: fingerprint, stillCurrent: stillCurrent);
 
-  Future<void> refreshTasks() => _commitCurrent((client) => client.get('/api/tasks'), (res) {
-    tasks = ((res['tasks'] as List?) ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(TaskItem.fromJson)
-        .toList();
-    _readAutomations(res);
-  });
-
   void _readAutomations(Map<String, dynamic> res) => automations = ((res['automations'] as List?) ?? const [])
       .whereType<Map<String, dynamic>>()
       .map(Automation.fromJson)
       .toList();
-
-  Future<void> updateTask(String id, Map<String, dynamic> patch) => _commitCurrent(
-    (client) => client.patch('/api/tasks/$id', patch), (res) {
-      final task = res['task'];
-      if (task is! Map<String, dynamic> || task['id'] != id) return;
-      final parsed = TaskItem.fromJson(task);
-      final idx = tasks.indexWhere((t) => t.id == parsed.id);
-      tasks = idx < 0 ? [...tasks, parsed] : ([...tasks]..[idx] = parsed);
-    },
-  );
 
   /// 从资料库删掉附件（一个或一批）。
   ///
@@ -1366,12 +1345,6 @@ class AppState extends ChangeNotifier {
       return 0;
     }
   }
-
-  Future<void> deleteTask(String id) => _commitCurrent(
-    (client) => client.delete('/api/tasks/$id'), (_) {
-      tasks = tasks.where((t) => t.id != id).toList();
-    },
-  );
 
   /// 批准 / 拒绝一次危险动作（服务端会顺手让那个 bot 继续或记一条拒绝）
   Future<void> decideApproval(String approvalId, {required bool approve}) => _commitCurrent(
@@ -2066,7 +2039,9 @@ class AppState extends ChangeNotifier {
   final _settingWrites = <String, int>{};
 
   Future<void> refresh() => _loadState();
-  Future<void> _loadState({_ServerSnapshot? verified}) async {
+
+  /// [lists] = 连会话和 Bot 的列表一起要。刚连上时 hello 已经带来了，就不用。
+  Future<void> _loadState({_ServerSnapshot? verified, bool lists = true}) async {
     final client = api;
     if (client == null) return;
     final deletionVersion = _attachmentDeletions.version;
@@ -2075,12 +2050,13 @@ class AppState extends ChangeNotifier {
     final read = ++_settingSequence;
     bool current(String field) => !_settingWrites.containsKey(field) && (_settingVersions[field] ?? 0) < read;
     try {
-      final snapshot = verified ?? _ServerSnapshot(await client.get('/api/state'));
+      final query = {'skip': lists ? 'tasks' : 'tasks,rooms,bots'};
+      final snapshot = verified ?? _ServerSnapshot(await client.get('/api/state', query: query));
       if (!_settingsCurrent(client)) return;
       final res = snapshot.raw;
       serverInfo = snapshot.info;
-      rooms = snapshot.rooms..sort(_roomOrder);
-      if (current('bots')) {
+      if (res['rooms'] != null && current('rooms')) rooms = snapshot.rooms..sort(_roomOrder);
+      if (res['bots'] != null && current('bots')) {
         bots = snapshot.bots;
         _settingVersions['bots'] = read;
       }
@@ -2105,20 +2081,12 @@ class AppState extends ChangeNotifier {
         decision = snapshot.decision ?? decision;
         _settingVersions['decision'] = read;
       }
-      tasks = snapshot.tasks;
       extensions.applySnapshot(res['extensionActions'], since: actionRevision);
-      // 服务端发的权威待审批清单（老服务端没这个字段 → 保持 null 走回退）
-      final approvalIds = res['pendingApprovalIds'];
-      if (approvalIds is List) {
-        _pendingApprovalIds = approvalIds.map((e) => '$e').toSet();
-      }
-      // 确认的权威清单（老服务端没有 → 保持 null，用本地扫描兜底）
-      final confirmationIds = res['pendingConfirmationIds'];
-      if (confirmationIds is List) {
-        _pendingConfirmationIds = confirmationIds.map((e) => '$e').toSet();
-      } else if (_pendingConfirmationIds == null) {
-        // 老服务端：异步补一次（不阻塞首屏）
-        unawaited(loadPendingConfirmations());
+      if (current('waiting')) {
+        _settingVersions['waiting'] = read;
+        _applyWaiting(res);
+      } else {
+        unawaited(_loadState(lists: false)); // 等的时候又有要批的变了，这份已经旧了
       }
       contexts..clear()..addAll(snapshot.context);
       if (deletionVersion == _attachmentDeletions.version &&
@@ -2858,27 +2826,11 @@ class AppState extends ChangeNotifier {
             talkingBots: talkingBots, typingBots: typingBots);
         queued.clear();
         _invalidateAttachmentCache(ev['attachmentDeletionRevision']);
-        // ★ 断线期间已经结束的 streaming 消息，本地必须处理掉。
-        //
-        //   typing 只是一个布尔，"谁在写"实际上是靠**消息的 status** 画的：
-        //   一条 status='streaming' 且内容为空的消息 → 渲染成"正在输入"的三个点。
-        //   断线时服务端照样跑完了那一轮、把消息收尾成 done 并发 msg.done，
-        //   但那一刻客户端不在线，事件丢了 —— 本地那条就永远停在 streaming。
-        //   再连回来发新一轮，服务端建新消息，界面上就是**旧的三个点还挂着、
-        //   旁边又冒出一批新的**，看起来像"三个在干活又出现三个"。
-        //
-        //   先就地收掉（三个点立刻消失，不用等网络），再强制重拉拿真实状态。
-        //   打开着的那个房间下面本来就会 force 刷新，但**其它房间没人管** ——
-        //   切过去时 loadMessages 因为本地有缓存直接 return，看到的还是旧的。
-        final stale = roomsWithStaleStreaming(messages);
-        if (stale.isNotEmpty) {
-          for (final rid in stale) {
-            final list = messages[rid];
-            if (list != null) clearStaleStreaming(list);
-          }
-          for (final rid in stale) {
-            unawaited(loadMessages(rid, force: true));
-          }
+        // 断线时还在写的先收掉，不然三个点一直挂着；真实状态下面重取
+        history.reconnected();
+        final interrupted = roomsWithStaleStreaming(messages);
+        for (final rid in interrupted) {
+          clearStaleStreaming(messages[rid]!);
         }
         for (final k in contexts.keys.toList()) {
           final c = contexts[k];
@@ -2893,11 +2845,15 @@ class AppState extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(Room.fromJson)
             .toList();
-        _applyRoster(ev, ++_settingSequence);
+        _settingVersions['rooms'] = ++_settingSequence;
+        _applyRoster(ev, _settingSequence);
         rooms.sort(_roomOrder);
+        // 断线期间的审批、设置和上下文占用 hello 里没有，另外取一份小的
+        if ((ev['capabilities'] as Map?)?['stateSkip'] == true) unawaited(_loadState(lists: false));
         _streamTicks.clear();
-        final open = _openRoomId;
-        if (open != null) unawaited(loadMessages(open, force: true));
+        for (final rid in {...interrupted, ...history.behind(rooms), ?_openRoomId}) {
+          unawaited(loadMessages(rid, force: true));
+        }
         // 主控汇总：hello 里带了未终结批次 → 断线/服务端重启后浮窗立刻恢复。
         // 老服务端没有这个字段时退化成主动拉一次（否则浮窗会永久滞后）。
         final helloSums = ev['summaries'] as List?;
@@ -3056,33 +3012,9 @@ class AppState extends ChangeNotifier {
         taskRuns.applyEvent(ev);
         return;
 
-      // ★ 旧任务板（state.tasks）的增量事件。
-      //
-      //   这两个事件服务端一直在发，但前端从没处理过 —— 于是任务板上
-      //   「已完成」的条目要等重连/重新拉取才消失，看起来像卡住了。
-      //   字段名以服务端实际下发为准（store.js）：
-      //     task.updated → { t, task }
-      //     task.deleted → { t, taskId }
+      // 旧任务板的事件，只有老版本 App 还用
       case 'task.updated':
-        final raw = ev['task'];
-        if (raw is! Map) return;
-        final updated = TaskItem.fromJson(Map<String, dynamic>.from(raw));
-        final at = tasks.indexWhere((t) => t.id == updated.id);
-        // ★ 必须整表替换，不能就地改。
-        //   tasks 的初始值是 const []（不可变），往里 add / 下标赋值
-        //   会直接抛 UnsupportedError，整条事件链断掉。
-        tasks = at >= 0
-            ? [for (final t in tasks) t.id == updated.id ? updated : t]
-            : [...tasks, updated];
-        _notify();
-        return;
-
       case 'task.deleted':
-        final id = ev['taskId'];
-        if (id is! String || id.isEmpty) return;
-        // 同上：where().toList() 产生新列表，不碰 const []
-        tasks = tasks.where((t) => t.id != id).toList();
-        _notify();
         return;
 
       case 'msg.steps':
@@ -3419,6 +3351,7 @@ class AppState extends ChangeNotifier {
       //   （转呈到主控私聊的那张副本也会跟着变，不需要再拉消息）。
       case 'confirmation.created':
         {
+          _settingVersions['waiting'] = ++_settingSequence;
           final c = (ev['confirmation'] as Map?)?.cast<String, dynamic>();
           final id = c?['id'] as String?;
           final ids = _pendingConfirmationIds;
@@ -3434,6 +3367,7 @@ class AppState extends ChangeNotifier {
       case 'confirmation.decided':
       case 'confirmation.updated':
         {
+          _settingVersions['waiting'] = ++_settingSequence;
           final c = (ev['confirmation'] as Map?)?.cast<String, dynamic>();
           final id = c?['id'] as String?;
           if (id != null) {
@@ -3449,6 +3383,7 @@ class AppState extends ChangeNotifier {
       case 'approval.created':
       case 'approval.decided':
         {
+          _settingVersions['waiting'] = ++_settingSequence;
           final approval = (ev['approval'] as Map?)?.cast<String, dynamic>();
           final id = approval?['id'] as String?;
           final ids = _pendingApprovalIds;

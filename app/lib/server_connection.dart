@@ -34,7 +34,6 @@ class _ServerSnapshot {
     rooms = rows('rooms', Room.fromJson);
     bots = rows('bots', Bot.fromJson);
     groups = rows('modelGroups', ModelGroup.fromJson);
-    tasks = rows('tasks', TaskItem.fromJson);
     userName = ((raw['user'] as Map?)?['name'] as String?)?.trim() ?? '';
     policy =
         (raw['policy'] as Map?)?.cast<String, dynamic>() ??
@@ -55,7 +54,6 @@ class _ServerSnapshot {
   late final List<Room> rooms;
   late final List<Bot> bots;
   late final List<ModelGroup> groups;
-  late final List<TaskItem> tasks;
   late final String userName;
   late final Map<String, dynamic> policy;
   late final Map<String, dynamic>? decision;
@@ -84,7 +82,7 @@ Future<_ServerSnapshot> _verifyRemote(Api target, String pin) async {
       final client = http.Client();
       try {
         final request =
-            http.Request('GET', Uri.parse('${target.baseUrl}/api/state'))
+            http.Request('GET', Uri.parse('${target.baseUrl}/api/state?skip=tasks'))
               ..followRedirects = false
               ..headers.addAll({
                 Api.clientHeader: Api.clientHeaderValue,
@@ -295,7 +293,6 @@ extension _ServerConnection on AppState {
     mcpLoaded = false;
     connectionsRevision++;
     summaries = const [];
-    tasks = const [];
     automations = const [];
     localCapabilities = null;
     onboardingLoaded = false;

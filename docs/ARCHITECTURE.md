@@ -130,9 +130,11 @@
 > WebSocket 同一份凭据，无 token 一律 4401。
 
 ```
-GET    /api/state                    全部会话 + bot 花名册 + 服务器信息
+GET    /api/state                    全部会话 + bot 花名册 + 服务器信息；skip=tasks,rooms,bots 里写到的清单不发
 GET    /api/rooms/:id/messages       聊天记录：不带参数给最近的；before= / after= / around=<消息 id> 翻旧消息，
-                                     回执里的 older / newer 是下一页的起点，null = 到头了
+                                     回执里的 older / newer 是下一页的起点，null = 到头了。
+                                     since=<上次回执的 at>：messages 只放之后变过的和正在跑的，
+                                     page 按顺序写这一页有哪些 [id, updatedAt]，App 用手上那份拼回整页
 GET    /api/rooms/:id/files          这个会话的全部附件，新的在前
 GET    /api/search?q=                搜全部会话的聊天内容，新的在前
 POST   /api/rooms/:id/send           发消息 {text, mode, attachments}

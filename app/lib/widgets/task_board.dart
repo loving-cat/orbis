@@ -11,20 +11,11 @@ import 'floating_menu.dart';
 import 'task_run_card.dart';
 import 'task_run_sheet.dart';
 
-/// 房间顶栏的「任务」浮层 —— **只读 TaskRun，不再有旧的 TaskItem 双轨。**
+/// 房间顶栏的「任务」浮层，和全局看板读同一份 TaskRun。
 ///
-/// ## 为什么整块换掉
-///
-/// 原来这里是一套独立的 `TaskItem` 清单：能加行、能勾完成、能置顶，数据源是
-/// `state.tasks`（`/api/tasks`）。而全局看板读的是 `TaskRun`（受管任务的真实账本）。
-/// 同一件事在两个地方有两份状态，于是出现「看板显示在跑、房间清单显示没做」这类打架。
-///
-/// 现在统一到 `TaskRun`：
 ///   · 列表 = 本房间的根任务（子任务在根卡的 childrenSummary 里看）；
-///   · 勾选/置顶这些「手工状态」没有对应概念 —— 受管任务是模型+账本推进的，
-///     用户能做的是 pause / resume / cancel / 批准 / 回答，全部在任务详情里；
-///   · 因此「加一条任务」的输入框一并撤掉：派活走对话（主控 accept_task 建单），
-///     这也是 spec 里「淘汰旧 TaskItem 独立维护链路」的落地。
+///   · 用户能做的是 pause / resume / cancel / 批准 / 回答，全部在任务详情里；
+///   · 没有「加一条任务」：派活走对话（主控 accept_task 建单）。
 class TaskBoardSheet extends StatelessWidget {
   const TaskBoardSheet({super.key, required this.roomName, required this.state, required this.roomId});
 

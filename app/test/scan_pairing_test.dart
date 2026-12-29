@@ -170,7 +170,7 @@ void main() {
     );
     expect(calls.map((r) => r.url.toString()), [
       '$url/api/pair',
-      '$url/api/state',
+      '$url/api/state?skip=tasks',
     ]);
     expect(jsonDecode(calls.first.body)['code'], '012345');
     expect(state.serverFingerprint, pin);

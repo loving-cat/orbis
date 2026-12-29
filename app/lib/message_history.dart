@@ -10,7 +10,8 @@ import 'models.dart';
 enum HistoryEdge { none, more, loading, failed, start }
 
 /// 一页消息，和接着往两头翻时要带的 id；null = 到头了，或者服务端太旧不会翻页。
-typedef _Page = ({List<Msg> messages, String? older, String? newer});
+/// at = 服务端取这一页的时刻，0 = 服务端太旧没有写。
+typedef _Page = ({List<Msg> messages, String? older, String? newer, int at});
 
 class _Room {
   String? older;
@@ -18,6 +19,12 @@ class _Room {
   bool loadingOlder = false;
   bool loadingNewer = false;
   bool failed = false;
+
+  /// 上次取最近一页的时刻，再取时只要这之后变过的
+  int at = 0;
+
+  /// 上次取的时候是第几次连上的
+  int link = 0;
 
   /// 离最近的很远的一段：中间隔着没取的，所以单独放，接上了再并进去
   _Section? section;
@@ -58,6 +65,7 @@ class MessageHistory {
   /// messages 里也会有那一条，但历史还没取。
   final _rooms = <String, _Room>{};
   final _loading = <String, Future<void>>{};
+  int _link = 0;
   ({String roomId, String id})? _target;
 
   /// 现在该显示的：一段旧消息，或者最近的。
@@ -119,9 +127,19 @@ class MessageHistory {
     room.older = messages[roomId]!.first.id;
   }
 
-  /// 取最近的一页。取过就不再取，force 除外。
+  /// 重新连上了：断线期间来的消息手上没有，每个会话下次打开时再取一次。
+  void reconnected() => _link++;
+
+  /// 打开过、断线期间又有新动静的会话。列表上的「待处理」照手上的消息算，不能等点开再取。
+  /// 服务端太旧就不算，每个都要整页重取，太费流量。
+  Iterable<String> behind(List<Room> rooms) => [
+    for (final Room(:id, lastMessage: last) in rooms)
+      if (last != null && (_rooms[id]?.at ?? 0) > 0 && find(id, last.id)?.updatedAt != last.updatedAt) id,
+  ];
+
+  /// 取最近的一页。取过、之后又没断过线，就不再取，force 除外。
   Future<void> load(String roomId, {bool force = false}) {
-    if (!force && _rooms.containsKey(roomId)) return Future.value();
+    if (!force && _rooms[roomId]?.link == _link) return Future.value();
     if (!force && _loading[roomId] != null) return _loading[roomId]!;
     late final Future<void> request;
     request = _load(roomId).whenComplete(() {
@@ -133,10 +151,10 @@ class MessageHistory {
   Future<void> _load(String roomId) async {
     final client = _client();
     if (client == null) return;
-    final current = _guard(client);
+    final current = _guard(client), link = _link;
     final snap = MessageSnapshot.capture(messages[roomId]);
     try {
-      final page = await _fetch(client, roomId, _recent);
+      final page = await _fetch(client, roomId, _recent, since: _rooms[roomId]?.at ?? 0);
       if (!current()) return;
       final list = messages[roomId] ?? const <Msg>[];
       // 翻出来的旧消息和这一页接得上就留着，接不上就不要了
@@ -147,7 +165,9 @@ class MessageHistory {
         ...kept,
         ...snap.merge(current: list.sublist(kept.length), fetched: page.messages),
       ];
-      final room = _rooms.putIfAbsent(roomId, _Room.new);
+      final room = _rooms.putIfAbsent(roomId, _Room.new)
+        ..at = page.at
+        ..link = link;
       if (kept.isEmpty) room.older = page.older;
       _join(roomId, room);
       _notify();
@@ -291,7 +311,7 @@ class MessageHistory {
     return () => identical(_client(), client) && epoch == _deletions.epoch;
   }
 
-  Future<_Page> _fetch(Api client, String roomId, int limit, {String? before, String? after, String? around}) async {
+  Future<_Page> _fetch(Api client, String roomId, int limit, {String? before, String? after, String? around, int since = 0}) async {
     final res = await client.get(
       '/api/rooms/$roomId/messages',
       // steps=lite：已完成消息只带 stepCount，老服务端忽略该参数
@@ -301,15 +321,28 @@ class MessageHistory {
         if (before != null) 'before': before,
         if (after != null) 'after': after,
         if (around != null) 'around': around,
+        if (since > 0) 'since': '$since',
       },
     );
-    return (
-      messages: ((res['messages'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map((json) => _deletions.filter(Msg.fromJson(json)))
-          .toList(),
-      older: res['older'] as String?,
-      newer: res['newer'] as String?,
-    );
+    final got = ((res['messages'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map((json) => _deletions.filter(Msg.fromJson(json)))
+        .toList();
+    final whole = res['page'] is List ? _whole(messages[roomId] ?? const [], got, res['page'] as List) : got;
+    if (whole == null) return _fetch(client, roomId, limit);
+    return (messages: whole, older: res['older'] as String?, newer: res['newer'] as String?, at: (res['at'] as num?)?.toInt() ?? 0);
+  }
+
+  /// 服务端只发了变过的：没变的用手上那份，照 [page]（编号和改动时间）拼回整页。
+  /// 手上缺一条、或者改动时间不一样，就拼不成，返回 null。
+  static List<Msg>? _whole(List<Msg> have, List<Msg> changed, List<dynamic> page) {
+    final known = {for (final m in have) m.id: m, for (final m in changed) m.id: m};
+    final whole = changed.where((m) => m.isInternal).toList();
+    for (final row in page) {
+      final msg = row is List && row.length == 2 ? known[row[0]] : null;
+      if (msg == null || msg.updatedAt != (row[1] ?? 0)) return null;
+      whole.add(msg);
+    }
+    return whole;
   }
 }

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_bot/api.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/widgets/room_pending_banner.dart';
@@ -15,7 +18,8 @@ import 'package:pi_bot/widgets/room_pending_banner.dart';
 /// 所以这里守：
 ///   · `detectRoomPendingAction` 的三道兜底（有结论 / 本地过期 / 权威清单没它）；
 ///   · 收到 `confirmation.created / decided / updated` 后，权威清单与本地卡片
-///     都要**即时**同步（不能等下次拉 `/api/state`）。
+///     都要**即时**同步（不能等下次拉 `/api/state`）；
+///   · 断线期间来的，重连以后照样能点。
 class _TestState extends AppState {
   @override
   Future<void> loadMessages(String roomId, {bool force = false}) async {}
@@ -55,7 +59,86 @@ _TestState _newState({List<Msg> messages = const []}) {
   return state;
 }
 
+/// 只答状态接口，给什么由用例说了算。
+class _StateApi extends Api {
+  _StateApi(this.answer) : super('http://state.test', '');
+
+  FutureOr<Map<String, dynamic>> Function() answer;
+  final skipped = <String?>[];
+
+  @override
+  Future<Map<String, dynamic>> get(String path, {Map<String, String>? query}) async {
+    if (path != '/api/state') return {};
+    skipped.add(query?['skip']);
+    return answer();
+  }
+}
+
+Map<String, dynamic> _waiting(List<String> confirmations) =>
+    {'pendingApprovalIds': <String>[], 'pendingConfirmationIds': confirmations};
+
+Map<String, dynamic> _hello({bool skip = true, String room = '甲'}) => {
+  't': 'hello',
+  'rooms': [{'id': 'r1', 'kind': 'dm', 'name': room, 'botIds': ['b1']}],
+  'bots': [{'id': 'b1', 'name': '甲'}],
+  'summaries': <Object>[],
+  'capabilities': {'stateSkip': skip},
+};
+
 void main() {
+  group('重连', () {
+    test('断线期间来的确认卡，重连后能点；会话和 Bot 不再要第二遍', () async {
+      final api = _StateApi(() => _waiting([]));
+      final state = _newState(messages: [confirmationMsg(id: 'cf_offline')])..api = api;
+      addTearDown(state.dispose);
+      await state.refresh();
+      expect(state.isConfirmationStillPending('cf_offline'), isFalse, reason: '断线前的清单里还没有它');
+
+      api.answer = () => _waiting(['cf_offline']);
+      state.applyServerEvent(_hello());
+      await pumpEventQueue();
+      expect(state.isConfirmationStillPending('cf_offline'), isTrue);
+      expect(detectRoomPendingAction(state, state.rooms.single)?.kind, PendingActionKind.confirmation);
+      expect(api.skipped, ['tasks', 'tasks,rooms,bots']);
+      expect(state.bots.single.name, '甲');
+    });
+
+    test('等清单的时候又来了一张，不被旧清单盖掉', () async {
+      final late = Completer<Map<String, dynamic>>();
+      final api = _StateApi(() => late.future);
+      final state = _newState(messages: [confirmationMsg(id: 'cf_new')])..api = api;
+      addTearDown(state.dispose);
+      final loading = state.refresh();
+      state.applyServerEvent({'t': 'confirmation.created', 'confirmation': {'id': 'cf_new', 'decision': null}});
+      api.answer = () => _waiting(['cf_new']);
+      late.complete(_waiting([]));
+      await loading;
+      await pumpEventQueue();
+      expect(state.isConfirmationStillPending('cf_new'), isTrue);
+      expect(api.skipped.length, 2);
+    });
+
+    test('列表以 hello 的为准，先要、晚到的整份状态不盖掉它', () async {
+      final late = Completer<Map<String, dynamic>>();
+      final state = _newState()..api = _StateApi(() => late.future);
+      addTearDown(state.dispose);
+      final loading = state.refresh();
+      state.applyServerEvent(_hello(skip: false, room: '新名字'));
+      late.complete({..._waiting([]), 'rooms': [{'id': 'r1', 'kind': 'dm', 'name': '旧名字', 'botIds': ['b1']}]});
+      await loading;
+      expect(state.rooms.single.name, '新名字');
+    });
+
+    test('老服务端不会少发，重连时就不去要', () async {
+      final api = _StateApi(() => _waiting([]));
+      final state = _newState()..api = api;
+      addTearDown(state.dispose);
+      state.applyServerEvent(_hello(skip: false));
+      await pumpEventQueue();
+      expect(api.skipped, isEmpty);
+    });
+  });
+
   test('★ 权威清单：created 进、decided 出，卡片 meta 同步（不需要重拉 /api/state）', () {
     final card = confirmationMsg(id: 'cf_ws_1');
     final state = _newState(messages: [card]);

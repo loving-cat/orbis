@@ -211,7 +211,8 @@ void main() {
         for (final status in ['done', 'aborted', 'error']) {
           final terminal = _msg('m', status: status);
           expect(_winner(snapshot, live, terminal), same(terminal));
-          expect(_winner(snapshot, terminal, live), same(terminal));
+          expect(_winner(snapshot, terminal, live), same(terminal), reason: '等回话时才收尾的');
+          expect(_winner(MessageSnapshot.capture([terminal]), terminal, live), same(live), reason: '早就收尾、服务端说还在跑');
         }
       }
     });

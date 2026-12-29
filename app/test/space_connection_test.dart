@@ -47,7 +47,6 @@ class _Slow extends Api {
     calls++;
     await gate.future;
     return {
-      'tasks': [{'id': 'old', 'title': 'old'}],
       'automations': [{'id': 'old'}],
       'bot': {'id': 'old', 'name': 'old'},
       'room': {'id': 'dm_chief', 'name': 'old', 'kind': 'dm'},
@@ -269,7 +268,7 @@ void main() {
         ..link = LinkState.offline
         ..messages['dm_chief'] = [Msg.fromJson({'id': 'm', 'roomId': 'dm_chief', 'authorType': 'bot', 'text': '在', 'status': 'done'})];
       final waiting = <Future<Object?>>[
-        state.refreshTasks(), state.refreshAutomations(),
+        state.refreshAutomations(),
         state.createAutomation(roomId: 'team', title: 't', prompt: 'p'), state.updateAutomation('keep', {'enabled': false}),
         state.runAutomationNow('keep'), state.deleteAutomation('keep'),
         state.updateRoom('team', {'name': 'old'}), state.addBotsToRoom('team', ['b']), state.removeBotFromRoom('team', 'chief'),
@@ -284,7 +283,6 @@ void main() {
       expect(slow.calls, waiting.length, reason: '每个请求都停在半路');
       await state.switchSpace(ops);
       state
-        ..tasks = [TaskItem.fromJson({'id': 'keep', 'title': 'keep'})]
         ..automations = [Automation.fromJson({'id': 'keep'})]
         ..devices = [{'id': 'keep'}];
       server.requests.clear();
@@ -292,7 +290,7 @@ void main() {
       final results = await Future.wait(waiting);
       expect((here(), state.lastError), (atOps, null));
       expect((state.bots.single.name, state.rooms.length, state.messages.length), ('运营', 2, 0));
-      expect((state.tasks.single.id, state.automations.single.id, state.devices.single['id']), ('keep', 'keep', 'keep'));
+      expect((state.automations.single.id, state.devices.single['id']), ('keep', 'keep'));
       expect(results.whereType<Attachment>(), isEmpty, reason: '附件属于原空间，不能挂到新空间的输入框');
       expect(server.sent, isEmpty);
     }));

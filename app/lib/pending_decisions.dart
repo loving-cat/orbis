@@ -25,6 +25,17 @@ extension PendingDecisions on AppState {
     return ids.contains(id);
   }
 
+  /// 换成服务端刚给的两份待批清单。老服务端没有的那份保持 null，走各自的兜底。
+  void _applyWaiting(Map<String, dynamic> res) {
+    final approvals = res['pendingApprovalIds'], confirmations = res['pendingConfirmationIds'];
+    if (approvals is List) _pendingApprovalIds = {for (final id in approvals) '$id'};
+    if (confirmations is List) {
+      _pendingConfirmationIds = {for (final id in confirmations) '$id'};
+    } else if (_pendingConfirmationIds == null) {
+      unawaited(loadPendingConfirmations());
+    }
+  }
+
   /// 单测用：直接指定权威清单（null = 模拟“还没从服务端拿到”）。
   @visibleForTesting
   void setPendingConfirmationIdsForTest(Set<String>? ids) {

@@ -1,4 +1,4 @@
-/// 会翻页的假服务端：回话规则和 server/src/message-history.js 一样。
+/// 会翻页的假服务端：回话规则和 server/src/http-history.js 一样。
 library;
 
 import 'dart:async';
@@ -15,7 +15,13 @@ class HistoryApi extends Api {
   /// 要过哪些页，一次一条
   final asked = <Map<String, String>>[];
 
-  /// 旧版服务端：不认翻页参数，回执里也没有游标
+  /// 每次回了几条消息
+  final sent = <int>[];
+
+  /// 服务端的钟，每次改动和回话都往前走
+  int clock = 1000;
+
+  /// 旧版服务端：不认翻页参数，也不会只发变过的
   bool old = false;
   bool down = false;
 
@@ -33,6 +39,13 @@ class HistoryApi extends Api {
     ...extra,
   };
 
+  void add(int i, {String room = 'r'}) => rooms[room]!.add({...msg(i, room: room), 'updatedAt': ++clock});
+
+  void change(int i, Map<String, dynamic> patch, {String room = 'r'}) {
+    final list = rooms[room]!, at = list.indexWhere((m) => m['id'] == 'm$i');
+    list[at] = {...list[at], 'updatedAt': ++clock, ...patch};
+  }
+
   @override
   Future<Map<String, dynamic>> get(String path, {Map<String, String>? query}) async {
     final roomId = RegExp(r'^/api/rooms/([^/]+)/messages$').firstMatch(path)?.group(1);
@@ -46,8 +59,23 @@ class HistoryApi extends Api {
     final limit = int.parse(q['limit'] ?? '100');
     final id = old ? null : q['before'] ?? q['after'] ?? q['around'];
     if (id == null) {
-      final from = math.max(0, all.length - limit);
-      return {'messages': all.sublist(from), if (!old) 'older': from > 0 ? all[from]['id'] : null};
+      final from = math.max(0, all.length - limit), page = all.sublist(from);
+      final since = old ? null : int.tryParse(q['since'] ?? '');
+      final fresh = [
+        for (final m in page)
+          if (since == null || (m['updatedAt'] as int? ?? 0) >= since || m['status'] == 'streaming') m,
+      ];
+      sent.add(fresh.length);
+      return {
+        'messages': fresh,
+        if (since != null)
+          'page': [
+            for (final m in page)
+              if ((m['meta'] as Map?)?['internal'] != true) [m['id'], m['updatedAt']],
+          ],
+        if (!old) 'older': from > 0 ? page.first['id'] : null,
+        if (!old) 'at': ++clock,
+      };
     }
     final at = all.indexWhere((m) => m['id'] == id);
     if (at < 0) throw ApiException('消息不存在', status: 404, code: 'MESSAGE_NOT_FOUND');

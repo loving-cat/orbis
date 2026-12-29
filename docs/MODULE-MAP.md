@@ -173,7 +173,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/merge-messages.js` | 多段消息合并 —— 用户连发几条时，让模型**一次看到完整意图** |
 | `server/src/message-archive.js` | 会话的旧消息存档：`rooms/<会话>.archive.jsonl`，一行一条，旧的在前，只往后加 |
 | `server/src/message-history.js` | 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界 |
-| `server/src/message-payload.js` | 打开房间时的消息**瘦身**（v2.1.4 手机端省流 · 提交 7） |
+| `server/src/message-payload.js` | 发给 App 的消息**瘦身**：聊天页不带执行步骤，列表预览只留开头，重连只给变过的 |
 | `server/src/migrate-cli.js` | `orbis migrate` 的命令行外壳（只有参数解析与输出，干活在 `migrate-home.js`） |
 | `server/src/migrate-command.js` | 生成一条**真正能跑**的迁移命令 |
 | `server/src/migrate-home.js` | `orbis migrate`：把数据从旧品牌目录**复制**到新目录（只复制，绝不动旧目录） |
@@ -559,7 +559,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/task_run_children.dart` | 子任务进度和版本向量 |
 | `app/lib/task_run_controller.dart` | TaskRun 控制器：绑定服务身份与连接代次，合并快照/增量，执行任务级命令 |
 | `app/lib/task_run_merge.dart` | TaskRun 纯合并：拒绝旧回包、检测缺口、按权威快照恢复 |
-| `app/lib/task_run_models.dart` | TaskRun 用户投影模型（独立于旧 TaskItem） |
+| `app/lib/task_run_models.dart` | TaskRun 用户投影模型 |
 | `app/lib/task_run_waterfall_models.dart` | C5：集群全景的模型（详情接口 `GET /api/task-runs/:id` 才下发） |
 | `app/lib/taskbar_badge.dart` | 与原生通道同名（Windows: flutter_window.cpp / macOS: MainFlutterWindow.swift） |
 | `app/lib/text_utils.dart` | 把 Markdown 压成纯文本，给「列表预览 / 通知 / 单行摘要」这类地方用 |
@@ -699,7 +699,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/space_switcher.dart` | 左上角的空间入口：写着现在在哪个空间，点开换到别的空间 |
 | `app/lib/widgets/spaces_section.dart` | 设置里的「空间」页：新建、改名、启停、恢复和「允许运行命令」 |
 | `app/lib/widgets/streaming_markdown_view.dart` | 自适应流式追字渲染器： |
-| `app/lib/widgets/task_board.dart` | 房间顶栏的「任务」浮层 —— **只读 TaskRun，不再有旧的 TaskItem 双轨 |
+| `app/lib/widgets/task_board.dart` | 房间顶栏的「任务」浮层，和全局看板读同一份 TaskRun |
 | `app/lib/widgets/task_kanban.dart` | 全局任务看板（W5b）：四列 + 顶部统计 + 「只看等我的」+ 成员过滤 |
 | `app/lib/widgets/task_run_card.dart` | TaskRun 状态卡与详情：只展示状态与回调，不持状态机 |
 | `app/lib/widgets/task_run_sheet.dart` | TaskRun 详情页：状态、预算、缺项与任务级控制 |

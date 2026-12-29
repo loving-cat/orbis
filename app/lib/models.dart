@@ -143,54 +143,6 @@ class Automation {
   );
 }
 
-/// 任务板上的一条任务
-class TaskItem {
-  const TaskItem({
-    required this.id,
-    required this.title,
-    this.status = 'open',
-    this.ownerName,
-    this.roomId,
-    this.detail = '',
-    this.createdBy = '',
-    this.unreadAt = 0,
-    this.pinnedAt = 0,
-    this.updatedAt = 0,
-  });
-
-  final String id;
-  final String title;
-
-  /// open | doing | done
-  final String status;
-  final String? ownerName;
-  final String? roomId;
-  final String detail;
-
-  /// 谁建的：'dispatch' 是系统自动记的派活流水，界面上不该当任务显示。
-  final String createdBy;
-  final int unreadAt;
-  final int pinnedAt;
-  final int updatedAt;
-
-  bool get isDone => status == 'done';
-  bool get isPinned => pinnedAt > 0;
-  bool get isUnread => unreadAt > 0;
-
-  factory TaskItem.fromJson(Map<String, dynamic> json) => TaskItem(
-    id: json['id'] as String? ?? '',
-    title: json['title'] as String? ?? '',
-    status: json['status'] as String? ?? 'open',
-    ownerName: json['ownerName'] as String?,
-    roomId: json['roomId'] as String?,
-    detail: json['detail'] as String? ?? '',
-    createdBy: json['createdBy'] as String? ?? '',
-    unreadAt: (json['unreadAt'] as num?)?.toInt() ?? 0,
-    pinnedAt: (json['pinnedAt'] as num?)?.toInt() ?? 0,
-    updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
-  );
-}
-
 /// 一轮里工作目录的改动摘要（新增 / 修改 / 删除）
 class ChangedSummary {
   const ChangedSummary({
@@ -247,6 +199,7 @@ class Msg {
     this.usage,
     this.meta,
     this.doneAt,
+    this.updatedAt = 0,
   });
 
   final String id;
@@ -261,6 +214,9 @@ class Msg {
 
   /// 服务端把它标成 done 的时刻（老消息没有 → 回落 [createdAt]）。未读按它算。
   final int? doneAt;
+
+  /// 服务端最近一次改它的时刻，用来认出手上这份还是不是最新的
+  final int updatedAt;
   List<ToolStep> steps;
 
   /// 服务端瘦身（?steps=lite）时给的总步数；未瘦身时为 null（界面上用 steps.length）
@@ -406,6 +362,7 @@ class Msg {
     status: json['status'] as String? ?? 'done',
     createdAt: _asInt(json['createdAt'], DateTime.now().millisecondsSinceEpoch),
     doneAt: (json['doneAt'] as num?)?.toInt(),
+    updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
     steps: ((json['steps'] as List?) ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(ToolStep.fromJson)

@@ -5,7 +5,7 @@
  */
 import { withoutDeletedAttachments } from './attachments.js';
 import { historyPage, roomFiles, searchMessages } from './message-history.js';
-import { liteMessages } from './message-payload.js';
+import { changedSince, liteMessages } from './message-payload.js';
 
 const IN_ROOM = /^\/api\/rooms\/([^/]+)\/(messages|files)$/;
 
@@ -40,8 +40,11 @@ export async function historyRoutes({ req, res, url, pathname, store, config, se
     fail(res, 404, 'MESSAGE_NOT_FOUND', '消息不存在');
     return true;
   }
-  const messages = page.messages.map(withoutDeletedAttachments);
+  const all = page.messages.map(withoutDeletedAttachments);
   // steps=lite：已完成的消息不带步骤，只留 stepCount
-  send(res, 200, { ...page, messages: ask('steps') === 'lite' ? liteMessages(messages) : messages });
+  const messages = ask('steps') === 'lite' ? liteMessages(all) : all;
+  // since：上次那份回执里的 at，只回这之后变过的
+  const since = Number(ask('since'));
+  send(res, 200, { ...page, messages, ...(since > 0 && changedSince(messages, since)), at: Date.now() });
   return true;
 }

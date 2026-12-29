@@ -85,22 +85,19 @@ class MessageSnapshot {
   }
 
   static Msg _choose(Msg current, Msg fetched, _BeforeMessage? before) {
-    if (current.isLive != fetched.isLive) {
-      return current.isLive ? fetched : current;
-    }
     if (current.isLive) {
+      if (!fetched.isLive) return fetched;
       if (current.text.length != fetched.text.length) {
         return current.text.length > fetched.text.length ? current : fetched;
       }
       return current.steps.length > fetched.steps.length ? current : fetched;
     }
-    if (before != null &&
-        (!identical(before.ref, current) ||
-            before.status != current.status ||
-            before.text != current.text ||
-            before.reactionsKey != _reactionsKey(current.reactions))) {
-      return current;
-    }
-    return fetched;
+    // 等回话时才收尾的比快照新。早就收尾、服务端却说还在跑的（重连时先标成中断），以服务端为准。
+    if (before == null) return fetched.isLive ? current : fetched;
+    final changed = !identical(before.ref, current) ||
+        before.status != current.status ||
+        before.text != current.text ||
+        before.reactionsKey != _reactionsKey(current.reactions);
+    return changed ? current : fetched;
   }
 }

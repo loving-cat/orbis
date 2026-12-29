@@ -47,17 +47,6 @@ class _Late extends Api {
   }
 
   @override
-  Future<Map<String, dynamic>> patch(
-    String path,
-    Map<String, dynamic> body,
-  ) async {
-    await pending.future;
-    return {
-      'task': {'id': 'b', 'title': 'old'},
-    };
-  }
-
-  @override
   Future<Map<String, dynamic>> get(
     String path, {
     Map<String, String>? query,
@@ -71,7 +60,6 @@ class _Late extends Api {
       'items': rows,
       'lessons': rows,
       'automations': rows,
-      'tasks': rows,
       'requests': rows,
       'devices': rows,
     };
@@ -202,7 +190,7 @@ void main() {
       move,
       () => MockClient((request) async {
         expect((HttpOverrides.current as FingerprintPin).fingerprint, newPin);
-        expect(request.url.toString(), '$next/api/state');
+        expect(request.url.toString(), '$next/api/state?skip=tasks');
         expect(request.followRedirects, isFalse);
         expect(request.headers['authorization'], 'Bearer new-device');
         unchanged();
@@ -282,7 +270,7 @@ void main() {
     for (final malformed in [
       {'policy': 'invalid'},
       {
-        'tasks': [
+        'modelGroups': [
           {'id': 1},
         ],
       },
@@ -313,7 +301,6 @@ void main() {
       state.loadMcpServers(),
       state.loadLessons(),
       state.loadSummaries(),
-      state.refreshTasks(),
       state.refreshAutomations(),
       state.loadPairRequests(),
     ];
@@ -327,7 +314,6 @@ void main() {
       state.mcpServers,
       state.lessons,
       state.summaries,
-      state.tasks,
       state.automations,
       state.pairRequests,
     ]) {
@@ -351,8 +337,6 @@ void main() {
         'resetSession' => state.resetSession(room, keepMemory: true),
         'deleteRoom' => state.deleteRoom(room),
         _ => Future.wait([
-          state.deleteTask('a'),
-          state.updateTask('b', {'title': 'old'}),
           state.deleteAutomation('auto'),
           state.decideConfirmation('approval', approve: true),
         ]),
@@ -365,10 +349,6 @@ void main() {
       state.messages[room] = [
         Msg.fromJson({'id': 'new'}),
       ];
-      state.tasks = [
-        for (final id in ['a', 'b'])
-          TaskItem.fromJson({'id': id, 'title': 'new'}),
-      ];
       state.automations = [
         Automation.fromJson({'id': 'auto'}),
       ];
@@ -377,7 +357,6 @@ void main() {
       await actionFuture;
       expect(state.rooms.single.name, 'new');
       expect(state.messages[room]?.single.id, 'new');
-      expect(state.tasks.map((t) => t.title), ['new', 'new']);
       expect(state.automations.single.id, 'auto');
       expect(state.isConfirmationStillPending('approval'), isTrue);
     });
