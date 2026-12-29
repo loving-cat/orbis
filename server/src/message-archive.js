@@ -25,6 +25,15 @@ export function* linesOf({ at, block }) {
   }
 }
 
+/** 一块里含有这段原文的行，新的在前。整块地找，不含的行不拆出来。 */
+export function* linesWith({ at, block }, bytes) {
+  for (let i = block.lastIndexOf(bytes); i >= 0;) {
+    const start = block.lastIndexOf(NEWLINE, i) + 1;
+    yield { at: at + start, raw: block.subarray(start, block.indexOf(NEWLINE, i) + 1 || block.length) };
+    i = start ? block.lastIndexOf(bytes, start - 1) : -1;
+  }
+}
+
 export class MessageArchive {
   #dir;
   #notes;
@@ -103,11 +112,6 @@ export class MessageArchive {
     }
   }
 
-  /** 从 end 往前逐行给，新的在前。 */
-  *backward(roomId, end) {
-    for (const part of this.blocks(roomId, end)) yield* linesOf(part);
-  }
-
   /** 从 start 往后逐行给，旧的在前。 */
   *forward(roomId, start = 0) {
     const size = this.#size(roomId);
@@ -128,9 +132,11 @@ export class MessageArchive {
 
   /** 逐条给消息，新的在前；给了 at 就只给那一行之前的。 */
   *older(roomId, at) {
-    for (const { raw } of this.backward(roomId, at)) {
-      const msg = this.read(roomId, raw);
-      if (msg) yield msg;
+    for (const part of this.blocks(roomId, at)) {
+      for (const { raw } of linesOf(part)) {
+        const msg = this.read(roomId, raw);
+        if (msg) yield msg;
+      }
     }
   }
 
@@ -142,13 +148,11 @@ export class MessageArchive {
     }
   }
 
-  /** 这条消息那一行的起点，没有就是 -1。整块地找，不拆成一行行。 */
+  /** 这条消息那一行的起点，没有就是 -1。 */
   locate(roomId, id) {
     const head = Buffer.from(`{"id":${JSON.stringify(id)}`);
-    for (const { at, block } of this.blocks(roomId)) {
-      for (let i = block.lastIndexOf(head); i >= 0; i = block.lastIndexOf(head, i - 1)) {
-        if (i === 0 || block[i - 1] === NEWLINE) return at + i;
-      }
+    for (const part of this.blocks(roomId)) {
+      for (const { at, raw } of linesWith(part, head)) if (raw.indexOf(head) === 0) return at;
     }
     return -1;
   }

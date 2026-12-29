@@ -135,8 +135,8 @@ GET    /api/rooms/:id/messages       聊天记录：不带参数给最近的；b
                                      回执里的 older / newer 是下一页的起点，null = 到头了。
                                      since=<上次回执的 at>：messages 只放之后变过的和正在跑的，
                                      page 按顺序写这一页有哪些 [id, updatedAt]，App 用手上那份拼回整页
-GET    /api/rooms/:id/files          这个会话的全部附件，新的在前
-GET    /api/search?q=                搜全部会话的聊天内容，新的在前
+GET    /api/rooms/:id/files          这个会话的全部附件，新的在前，每个只带资料库用得到的几项
+GET    /api/search?q=&limit=         搜全部会话的聊天内容，新的在前；more = 更早的还有，加大 limit 再要（最多 1000）
 POST   /api/rooms/:id/send           发消息 {text, mode, attachments}
 POST   /api/rooms/:id/abort          打断
 POST   /api/rooms/:id/reset          开新会话 {memory: "keep"|"forget"}：手上的活先停下，前面的对话不再进模型，

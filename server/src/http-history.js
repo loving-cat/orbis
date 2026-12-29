@@ -14,7 +14,7 @@ export async function historyRoutes({ req, res, url, pathname, store, config, se
   const ask = (name) => url.searchParams.get(name);
 
   if (pathname === '/api/search') {
-    const limit = Math.min(Math.max(Number(ask('limit')) || 50, 1), 100);
+    const limit = Math.min(Math.max(Number(ask('limit')) || 50, 1), 1000);
     send(res, 200, await searchMessages(store, { query: ask('q'), limit }));
     return true;
   }
@@ -26,7 +26,7 @@ export async function historyRoutes({ req, res, url, pathname, store, config, se
     return true;
   }
   if (what === 'files') {
-    send(res, 200, { files: roomFiles(store, roomId) });
+    send(res, 200, { files: await roomFiles(store, roomId) });
     return true;
   }
 

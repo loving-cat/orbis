@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setImmediate as pause } from 'node:timers/promises';
 import { config } from './config.js';
 import { createClaimedArchive } from './claimed-archive.js';
 export { sha256File } from './claimed-archive.js';
@@ -224,18 +225,19 @@ function validIds(ids = []) {
   return [...new Set(ids.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))];
 }
 
-/** 从现有消息中确认缺失附件的引用，避免任意未知 ID 生成永久标记。 */
-export function referencedAttachmentIds(messageLists, ids) {
+/** 从现有消息中确认缺失附件的引用，避免任意未知 ID 生成永久标记。看完一批歇一下，别的请求不用等。 */
+export async function referencedAttachmentIds(messageLists, ids) {
   const wanted = new Set(validIds(ids));
   const found = new Set();
   for (const messages of messageLists) {
+    if (!wanted.size) break;
     for (const message of messages) {
       for (const attachment of Array.isArray(message?.attachments) ? message.attachments : []) {
         const id = typeof attachment === 'string' ? attachment : attachment?.id;
         if (wanted.delete(id)) found.add(id);
       }
-      if (!wanted.size) return found;
     }
+    await pause();
   }
   return found;
 }

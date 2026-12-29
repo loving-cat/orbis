@@ -17,7 +17,7 @@ import {
 import { store as defaultStore } from './store.js';
 import { normalizeGrant } from './grants.js';
 import { gzipIfWanted } from './http-compress.js';
-import { everyMessageList } from './message-history.js';
+import { messagesWithFiles } from './message-history.js';
 import { roomList } from './message-payload.js';
 import { planGrantsFromRequest } from './grant-request.js';
 import {
@@ -1416,7 +1416,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         if (ids.length > 500) return fail(res, 400, 'TOO_MANY_IDS', '一次最多删 500 个');
         const valid = [...new Set(ids.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))];
         const missingIndex = valid.filter((id) => !metaFor(id) && !isAttachmentDeleted(id));
-        const referencedMissing = referencedAttachmentIds(everyMessageList(store), missingIndex);
+        const referencedMissing = await referencedAttachmentIds(messagesWithFiles(store), missingIndex);
         let result;
         try {
           result = deleteAttachments(valid, { referencedMissing });

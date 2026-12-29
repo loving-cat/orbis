@@ -23,6 +23,9 @@ class ChatSearchHits extends StatefulWidget {
 }
 
 class _ChatSearchHitsState extends State<ChatSearchHits> {
+  /// 一次多列这么多；服务端最多给 1000 条
+  static const _step = 50, _most = 1000;
+
   Timer? _wait;
 
   /// 上一次搜到的；换了词也先留着，新的到了再换，不闪。null = 还没搜完第一次
@@ -53,16 +56,18 @@ class _ChatSearchHitsState extends State<ChatSearchHits> {
     _wait = Timer(const Duration(milliseconds: 300), _search);
   }
 
-  Future<void> _search() async {
+  /// 每次都从最新的要起：消息的先后和时间有时对不上，只要「更早的」会漏
+  Future<void> _search([int limit = _step]) async {
     final query = widget.query;
     var hits = const <Map<String, dynamic>>[];
     var more = false;
     try {
-      final res = await AppScope.read(context).api?.get('/api/search', query: {'q': query});
+      final res = await AppScope.read(context).api?.get('/api/search', query: {'q': query, 'limit': '$limit'});
       hits = ((res?['hits'] as List?) ?? const []).whereType<Map<String, dynamic>>().toList();
       more = res?['more'] == true;
     } catch (_) {
-      // 断线，或者旧版服务端不会搜内容：会话名照样能搜
+      // 断线，或者旧版服务端不会搜内容：会话名照样能搜，已经列出来的留着
+      if (limit > _step) return;
     }
     if (!mounted || query != widget.query) return;
     setState(() {
@@ -90,19 +95,19 @@ class _ChatSearchHitsState extends State<ChatSearchHits> {
           ),
     ];
     if (rows.isEmpty) return widget.nothing;
-    final note = TextStyle(fontSize: PB.fsXs, color: PB.textTertiary);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 14, 10, 4),
-          child: Text(s.t('rooms.searchHits'), style: note),
+          child: Text(s.t('rooms.searchHits'), style: TextStyle(fontSize: PB.fsXs, color: PB.textTertiary)),
         ),
         ...rows,
         if (_more)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-            child: Text(s.tf('rooms.searchMore', {'n': '${hits.length}'}), style: note),
+          TextButton(
+            onPressed: hits.length < _most ? () => _search(hits.length + _step) : null,
+            style: TextButton.styleFrom(foregroundColor: PB.textTertiary),
+            child: Text(s.tf('rooms.searchMore', {'n': '${hits.length}'}), style: const TextStyle(fontSize: PB.fsXs)),
           ),
       ],
     );

@@ -19,9 +19,10 @@ const { Pairing } = await import('../src/pairing.js');
 const { config } = await import('../src/config.js');
 const { Store, store } = await import('../src/store.js');
 const { MessageArchive } = await import('../src/message-archive.js');
-const { findMessages, historyPage } = await import('../src/message-history.js');
+const { findMessages, historyPage, messagesWithFiles, roomFiles } = await import('../src/message-history.js');
 const { buildHistoryTool, timeOf } = await import('../src/history-tool.js');
-const { saveBuffer, deleteAttachments } = await import('../src/attachments.js');
+const { saveBuffer, deleteAttachments, referencedAttachmentIds } = await import('../src/attachments.js');
+const { issueNonce } = await import('../src/local-nonce.js');
 const { runStorageHousekeeping } = await import('../src/storage-housekeeping.js');
 const { findOrphans } = await import('../src/prune-orphans.js');
 
@@ -33,7 +34,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const call = async (pathname, options = {}) => {
   const res = await fetch(base + pathname, {
     ...options,
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-orbis-client': 'app' },
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-orbis-client': 'app', ...options.headers },
   });
   return { status: res.status, ...await res.json() };
 };
@@ -62,6 +63,16 @@ function bytesRead(fn) {
   fs.readSync = (...args) => { const got = readSync(...args); bytes += got; return got; };
   try { fn(); } finally { fs.readSync = readSync; }
   return bytes;
+}
+
+/** 跑一遍 fn，返回期间别的事插进来几次 */
+async function turnsDuring(fn) {
+  let turns = 0;
+  let done = false;
+  const tick = () => { turns += 1; if (!done) setImmediate(tick); };
+  setImmediate(tick);
+  try { await fn(); } finally { done = true; }
+  return turns;
 }
 
 /** 一直往上翻到头，返回按时间排好的全部 id */
@@ -180,6 +191,15 @@ await test('按 id 找、按词搜：正好跨在读取分块上也找得到，�
   assert.equal(archive.locate('r', 'first'), 0);
   assert.equal(archive.locate('r', 'nobody'), -1);
   assert.equal(archive.locate('没有存档的会话', 'wanted'), -1);
+});
+
+await test('最后一行写全了、只差换行就断电：照样翻得到、列得出文件', async () => {
+  const dir = fs.mkdtempSync(path.join(home, 'raw-'));
+  const archive = new MessageArchive(dir);
+  const last = { id: 'b', attachments: [{ id: 'f1', name: '甲.txt' }] };
+  fs.writeFileSync(path.join(dir, 'r.archive.jsonl'), `{"id":"a"}\n${JSON.stringify(last)}`);
+  assert.deepEqual(archive.find('r', 'b'), last);
+  assert.deepEqual(ids(await roomFiles({ messages: new Map(), archive }, 'r')), ['f1']);
 });
 
 await test('翻到很早以前的一页，存档只找一遍', () => {
@@ -321,13 +341,26 @@ await test('搜索很大的存档：没有这个词的整块跳过，有的一�
   const { toLowerCase } = String.prototype;
   let looked = 0;
   let turns = 0;
-  let done = false;
-  const tick = () => { turns += 1; if (!done) setImmediate(tick); };
-  setImmediate(tick);
   String.prototype.toLowerCase = function lower() { looked += 1; return toLowerCase.call(this); };
-  try { assert.deepEqual(await q('没有的词'), []); } finally { String.prototype.toLowerCase = toLowerCase; done = true; }
+  try {
+    turns = await turnsDuring(async () => assert.deepEqual(await q('没有的词'), []));
+  } finally { String.prototype.toLowerCase = toLowerCase; }
   assert.ok(looked < 100, `没有这个词就不该逐行看，实际看了 ${looked} 行`);
   assert.ok(turns >= 10, `约 11 块，期间别的请求只插进来 ${turns} 次`);
+});
+
+await test('搜索：结果多时加大 limit 接着要，跨会话按时间排，要到头一条不漏，一次最多 1000', async () => {
+  const rooms = [newRoom(), newRoom()];
+  // 排过队的消息，时间会比前一条早
+  for (let n = 1; n <= 1200; n += 1) {
+    say(rooms[n % 2], n, { text: n <= 230 ? `灯塔 ${n} 码头` : `灯塔 ${n}`, createdAt: START + (n % 10 ? n : n - 7) * 60_000 });
+  }
+  const ask = (q, limit) => call(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+  for (const [q, limit, count, more] of [['码头', 50, 50, true], ['码头', 229, 229, true], ['码头', 230, 230, false], ['灯塔', 9999, 1000, true]]) {
+    const page = await ask(q, limit);
+    assert.deepEqual([new Set(ids(page.hits)).size, page.more], [count, more], `${q} ${limit}`);
+    assert.ok(page.hits.every((h, i, all) => !i || all[i - 1].at >= h.at), `${q} ${limit} 没按时间排`);
+  }
 });
 
 await test('搜索：命中在长消息中间时，给的是命中处那一段', async () => {
@@ -338,17 +371,59 @@ await test('搜索：命中在长消息中间时，给的是命中处那一段',
   assert.ok(hit.text.length < 120);
 });
 
-await test('文件列表：存档里的也列，新的在前，删掉的不列', async () => {
+await test('文件列表：存档里的也列，新的在前，删掉的不列，只带资料库用得到的几项', async () => {
   const room = newRoom();
-  const files = [1, 2, 3].map((n) => upload(`资料${n}.txt`));
+  const files = [1, 2, 3].map((n) => saveBuffer(Buffer.from(`${n}`), { name: `资料${n}.txt`, relPath: `out/资料${n}.txt`, supersedes: 'f0' }));
   say(room, 1, { attachments: [files[0]] });
   say(room, 2, { attachments: [files[1]] });
   for (let n = 3; n <= 20; n += 1) say(room, n);
   say(room, 21, { attachments: [files[2]] });
-  const list = async () => (await call(`/api/rooms/${room.id}/files`)).files.map((f) => [f.name, f.messageId, f.fromUser]);
-  assert.deepEqual(await list(), [['资料3.txt', 'm21', true], ['资料2.txt', 'm2', false], ['资料1.txt', 'm1', true]]);
+  const list = async () => (await call(`/api/rooms/${room.id}/files`)).files;
+  const row = ({ id, name, mime, kind, size, relPath }, fromUser) => ({ id, name, mime, kind, size, relPath, fromUser });
+  assert.deepEqual(await list(), [row(files[2], true), row(files[1], false), row(files[0], true)]);
   deleteAttachments([files[1].id]);
-  assert.deepEqual((await list()).map(([name]) => name), ['资料3.txt', '资料1.txt']);
+  assert.deepEqual((await list()).map((f) => f.name), ['资料3.txt', '资料1.txt']);
+});
+
+await test('很大的存档里列文件、认附件引用：没带附件的不解析，期间别的请求照样能插进来', async () => {
+  const archive = new MessageArchive(fs.mkdtempSync(path.join(home, 'raw-')));
+  const files = { 0: ['first'], 1500: ['a', 'b'], 2999: ['last'] };
+  archive.append('r', Array.from({ length: 3000 }, (_, n) => ({
+    id: `n${n}`, text: '字'.repeat(300), attachments: (files[n] ?? []).map((id) => ({ id, name: `${id}.txt` })),
+  })));
+  const big = { messages: new Map(), archive, listRooms: () => [{ id: 'r' }] };
+  const { parse } = JSON;
+  for (const [what, run, wanted] of [
+    ['列文件', async () => ids(await roomFiles(big, 'r')), ['last', 'a', 'b', 'first']],
+    ['认引用', async () => [...await referencedAttachmentIds(messagesWithFiles(big), ['first', 'b', 'nobody'])], ['b', 'first']],
+  ]) {
+    let parsed = 0;
+    let turns = 0;
+    JSON.parse = (...args) => { parsed += 1; return parse(...args); };
+    try {
+      turns = await turnsDuring(async () => assert.deepEqual(await run(), wanted));
+    } finally { JSON.parse = parse; }
+    assert.equal(parsed, 3, `${what}：带附件的只有 3 条，解析了 ${parsed} 条`);
+    assert.ok(turns >= 10, `${what}：约 11 块，期间别的请求只插进来 ${turns} 次`);
+  }
+});
+
+await test('删附件：平常不用翻存档；索引里没有的，旧消息里引用着的记成已删，没人引用的照实说没有', async () => {
+  const room = newRoom();
+  const usual = upload('平常的.txt');
+  say(room, 1, { attachments: [{ id: 'lost1', name: '丢了的.txt' }, usual] });
+  for (let n = 2; n <= 20; n += 1) say(room, n);
+  const files = async () => ids((await call(`/api/rooms/${room.id}/files`)).files);
+  const del = async (...wanted) => {
+    const headers = { 'x-orbis-nonce': issueNonce('files').nonce };
+    const res = await call('/api/files/delete', { method: 'POST', body: JSON.stringify({ ids: wanted }), headers });
+    return [res.status, res.deleted, res.missing];
+  };
+  assert.deepEqual(await files(), ['lost1', usual.id]);
+  store.archive.blocks = () => { throw new Error('不该翻存档'); };
+  try { assert.deepEqual(await del(usual.id), [200, [usual.id], []]); } finally { delete store.archive.blocks; }
+  assert.deepEqual(await del('lost1', 'lost2'), [200, ['lost1'], ['lost2']]);
+  assert.deepEqual(await files(), []);
 });
 
 await test('清理孤儿附件：存档里引用着的不算孤儿；存档读不出来就整项不清', () => {
@@ -361,11 +436,10 @@ await test('清理孤儿附件：存档里引用着的不算孤儿；存档读�
     store, runner, dataDir: config.dataDir, scopes: ['orphanUploads'], now: Date.now() + 90 * DAY,
   });
   const uploads = () => fs.readdirSync(path.join(config.dataDir, 'uploads')).join(' ');
-  const { older } = store.archive;
-  store.archive.older = () => { throw new Error('读不出来'); };
+  store.archive.blocks = () => { throw new Error('读不出来'); };
   sweep();
+  delete store.archive.blocks;
   assert.ok(uploads().includes(stray.id), '有一份存档读不出来，宁可不清');
-  store.archive.older = older;
   sweep();
   assert.ok(uploads().includes(kept.id) && !uploads().includes(stray.id));
 });

@@ -21,7 +21,7 @@ import {
   deleteAttachments, listAttachmentMeta, attachmentSize, attachmentsRoot,
   attachmentDeletionRevision,
 } from './attachments.js';
-import { everyMessageList } from './message-history.js';
+import { messagesWithFiles } from './message-history.js';
 import { shells as defaultShells } from './shells.js';
 import { pruneScreenshots } from './desktop-observe.js';
 import { defaultInstanceDir } from './child-env-typed.js';
@@ -218,7 +218,7 @@ function collectRefStrings(value, into) {
 function collectReferencedIds({ store }, logFn) {
   try {
     const ids = new Set();
-    for (const messages of everyMessageList(store)) {
+    for (const messages of messagesWithFiles(store)) {
       for (const msg of messages) {
         for (const att of msg?.attachments ?? []) if (att?.id) ids.add(String(att.id));
       }

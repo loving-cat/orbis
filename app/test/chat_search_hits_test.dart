@@ -11,6 +11,7 @@ import 'package:pi_bot/screens/chat_screen.dart';
 import 'package:pi_bot/screens/home_shell.dart';
 import 'package:pi_bot/screens/rooms_screen.dart';
 import 'package:pi_bot/widgets/blob_avatar.dart';
+import 'package:pi_bot/widgets/chat_search_hits.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/history_api.dart';
@@ -21,6 +22,9 @@ class _SearchApi extends HistoryApi {
 
   final searched = <String>[];
   bool knowsSearch = true;
+
+  /// 不为空就不管要几条，都给这么多
+  int? gives;
   final gates = <String, Completer<void>>{};
 
   @override
@@ -30,13 +34,15 @@ class _SearchApi extends HistoryApi {
     searched.add(word);
     await gates[word]?.future;
     if (!knowsSearch) throw ApiException('not found', status: 404);
+    if (down) throw ApiException('连不上');
     final hits = [
       for (final list in rooms.values)
         for (final m in list.reversed)
           if ('${m['text']}'.contains(word))
             {'roomId': m['roomId'], 'id': m['id'], 'at': m['createdAt'], 'authorType': 'user', 'authorName': '我', 'text': m['text']},
     ];
-    return {'hits': hits.take(50).toList(), 'more': hits.length > 50};
+    final limit = gives ?? int.parse(query['limit']!);
+    return {'hits': hits.take(limit).toList(), 'more': hits.length > limit};
   }
 }
 
@@ -153,11 +159,42 @@ void main() {
     expect(find.textContaining('第 5', findRichText: true), findsNothing);
   });
 
-  testWidgets('太多时说一声；都没有时照旧说没找到', (tester) async {
+  testWidgets('太多时先列 50 条，点一下继续往前找，直到最早的一条；中途断线，列着的不丢', (tester) async {
     await open(tester);
-    await tester.enterText(find.byType(TextField), '第');
+    await tester.enterText(find.byType(TextField), '第 1');
     await _settle(tester);
-    await tester.scrollUntilVisible(find.textContaining('只列出最近的 50 条'), 600, scrollable: find.byType(Scrollable).last);
+    final rows = find.descendant(
+      of: find.byType(ChatSearchHits),
+      matching: find.textContaining(RegExp('第 1.*条\$'), findRichText: true),
+    );
+    Future<void> earlier(int listed) async {
+      expect(rows, findsNWidgets(listed));
+      final more = find.text('只列出最近的 $listed 条，点一下继续往前找'), asked = server.searched.length;
+      await tester.ensureVisible(more);
+      await tester.pump();
+      await tester.tap(more);
+      await _settle(tester);
+      expect(server.searched.length, asked + 1);
+    }
+
+    server.down = true;
+    await earlier(50);
+    server.down = false;
+    await earlier(50);
+    await earlier(100);
+    expect(rows, findsNWidgets(111));
+    expect(find.textContaining('我：第 1 条', findRichText: true), findsOneWidget);
+    expect(find.textContaining('继续往前找'), findsNothing);
+  });
+
+  testWidgets('列满服务端给的上限就不能再点；都没有时照旧说没找到', (tester) async {
+    await open(tester);
+    server.gives = 1000;
+    server.rooms['r']!.addAll([HistoryApi.msg(1000), HistoryApi.msg(1001)]);
+    await tester.enterText(find.byType(TextField), '条');
+    await _settle(tester);
+    final more = find.widgetWithText(TextButton, '只列出最近的 1000 条，点一下继续往前找');
+    expect(tester.widget<TextButton>(more).onPressed, isNull);
     await tester.enterText(find.byType(TextField), '不存在的词');
     await _settle(tester);
     expect(find.text('没找到「不存在的词」'), findsOneWidget);

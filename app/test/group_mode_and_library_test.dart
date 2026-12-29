@@ -65,11 +65,10 @@ Room groupRoom({String chatMode = 'open'}) => Room(
   chatMode: chatMode,
 );
 
-Attachment att(String id, {String? relPath, String? name, String? sha}) => Attachment(
+Attachment att(String id, {String? relPath, String? name}) => Attachment(
   id: id,
   name: name ?? '报告.md',
   relPath: relPath,
-  sha256: sha,
   size: 100,
 );
 
@@ -105,7 +104,7 @@ void main() {
     test('22 份同名产物收敛成 1 条，allIds 收齐（删就删干净）', () {
       final list = [
         for (var i = 0; i < 22; i++)
-          att('att_$i', relPath: 'out/verify-foreign-instance-2.0.2.md', sha: 'sha_$i'),
+          att('att_$i', relPath: 'out/verify-foreign-instance-2.0.2.md'),
       ];
       final entries = deduplicateLibraryAttachments(list);
       expect(entries.length, 1, reason: '真机上就是这么堆出 22 份的');

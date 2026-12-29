@@ -38,8 +38,6 @@ class Attachment {
     this.kind = 'file',
     this.size = 0,
     this.relPath,
-    this.sha256,
-    this.supersedes,
   });
 
   final String id;
@@ -50,12 +48,6 @@ class Attachment {
 
   /// 工作目录里的相对路径（bot 产出的文件才有）—— 资料库去重的逻辑键
   final String? relPath;
-
-  /// 内容指纹：判断「这份和已挂的那份是不是同一版」
-  final String? sha256;
-
-  /// 这一份覆盖了哪个旧附件（改了就用新的替换旧的）
-  final String? supersedes;
 
   bool get isImage => kind == 'image';
 
@@ -72,16 +64,10 @@ class Attachment {
     mime: json['mime'] as String? ?? '',
     kind: json['kind'] as String? ?? 'file',
     size: _asInt(json['size']),
-    // 老数据没有这几个字段（老 uploads.json / 老消息）—— 一律按缺失处理
+    // 老数据没有这个字段（老 uploads.json / 老消息）—— 按缺失处理
     relPath: (json['relPath'] as String?)?.trim().isEmpty ?? true
         ? null
         : (json['relPath'] as String).trim(),
-    sha256: (json['sha256'] as String?)?.trim().isEmpty ?? true
-        ? null
-        : (json['sha256'] as String).trim(),
-    supersedes: (json['supersedes'] as String?)?.trim().isEmpty ?? true
-        ? null
-        : (json['supersedes'] as String).trim(),
   );
 }
 

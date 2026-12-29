@@ -1,8 +1,10 @@
 /**
  * 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界。
  */
+import { setImmediate as pause } from 'node:timers/promises';
+
 import { withoutDeletedAttachments } from './attachments.js';
-import { linesOf } from './message-archive.js';
+import { linesOf, linesWith } from './message-archive.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const EXCERPT = 100;
@@ -18,9 +20,6 @@ const shown = (m) => Boolean(m) && m.meta?.internal !== true;
 
 /** 进度回执、压缩和开新会话的提示不是谁说的话，搜索不算 */
 const spoken = (m) => shown(m) && m.meta?.progress !== true && m.kind !== 'compact' && m.meta?.via !== NEW_SESSION;
-
-/** 让别的请求先走一步，长记录搜起来不会卡住整个服务 */
-const pause = () => new Promise((resolve) => { setImmediate(resolve); });
 
 function* newestFirst(list) {
   for (let i = list.length - 1; i >= 0; i -= 1) yield list[i];
@@ -140,16 +139,17 @@ function excerpt(msg, words) {
   return `${from > 0 ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`;
 }
 
-/** 在所有会话里找，新的在前。 */
-export async function searchMessages(store, { query, limit = 50 }) {
+/** 在所有会话里找，新的在前。more = 更早的还有，加大 limit 再要。 */
+export async function searchMessages(store, { query, limit }) {
   const words = wordsOf(query);
   if (!words.length) return { hits: [], more: false };
   const all = [];
   for (const room of store.listRooms()) {
     all.push(...await findMessages(store, room.id, { query, limit: limit + 1 }));
+    // 找完一个会话就只留最新的这些，不全攒在内存里
+    all.sort((a, b) => b.createdAt - a.createdAt).splice(limit + 1);
     await pause();
   }
-  all.sort((a, b) => b.createdAt - a.createdAt);
   return {
     hits: all.slice(0, limit).map((m) => ({
       roomId: m.roomId,
@@ -164,24 +164,37 @@ export async function searchMessages(store, { query, limit = 50 }) {
   };
 }
 
-/** 会话里出现过的全部附件，新的在前。 */
-export function roomFiles(store, roomId) {
+/** 带附件的消息，存档的那一行里一定有这段 */
+const FILES = Buffer.from('"attachments":[{');
+
+/** 存档里带附件的消息，一块一批，新的在前。没带附件的不解析。 */
+function* archivedWithFiles(store, roomId) {
+  for (const part of store.archive.blocks(roomId)) {
+    yield Array.from(linesWith(part, FILES), ({ raw }) => store.archive.read(roomId, raw));
+  }
+}
+
+/** 会话里出现过的全部附件，新的在前。只给资料库用得到的几项，文件再多也传得快。 */
+export async function roomFiles(store, roomId) {
   const files = [];
   const collect = (msg) => {
     if (!shown(msg)) return;
     for (const file of withoutDeletedAttachments(msg).attachments ?? []) {
-      if (file?.id) files.push({ ...file, messageId: msg.id, at: msg.createdAt, fromUser: msg.authorType === 'user' });
+      if (!file?.id) continue;
+      const { id, name, mime, kind, size, relPath } = file;
+      files.push({ id, name, mime, kind, size, relPath, fromUser: msg.authorType === 'user' });
     }
   };
   for (const msg of newestFirst(recent(store, roomId))) collect(msg);
-  for (const { raw } of store.archive.backward(roomId)) {
-    if (raw.includes('"attachments":[{')) collect(store.archive.read(roomId, raw));
+  for (const messages of archivedWithFiles(store, roomId)) {
+    messages.forEach(collect);
+    await pause();
   }
   return files;
 }
 
-/** 全部会话的全部消息，一个会话一份。算附件引用用，读不出来就抛。 */
-export function* everyMessageList(store) {
+/** 全部会话里带附件的消息，一批批给。算附件引用用，读不出来就抛。 */
+export function* messagesWithFiles(store) {
   yield* store.messages.values();
-  for (const room of store.listRooms()) yield store.archive.older(room.id);
+  for (const room of store.listRooms()) yield* archivedWithFiles(store, room.id);
 }
