@@ -16,6 +16,15 @@ const NEWLINE = 10;
 /** id 固定写在最前面，按 id 找时只认行首，不用逐行解析。 */
 const lineOf = (msg) => `${JSON.stringify({ id: msg.id, ...msg })}\n`;
 
+/** 把一块拆成一行行，新的在前。at 是这一行在文件里的起点。 */
+export function* linesOf({ at, block }) {
+  for (let stop = block.length; stop > 0;) {
+    const start = stop < 2 ? 0 : block.lastIndexOf(NEWLINE, stop - 2) + 1;
+    yield { at: at + start, raw: block.subarray(start, stop) };
+    stop = start;
+  }
+}
+
 export class MessageArchive {
   #dir;
   #notes;
@@ -52,11 +61,13 @@ export class MessageArchive {
     return this.#dir ? fs.statSync(this.#file(roomId), { throwIfNoEntry: false })?.size ?? 0 : 0;
   }
 
-  #bytes(roomId, from, to) {
+  /** 文件里 from 到 to 的这一段，后面接上 rest。 */
+  #bytes(roomId, from, to, rest = Buffer.alloc(0)) {
     const fd = fs.openSync(this.#file(roomId), 'r');
     try {
-      const buf = Buffer.allocUnsafe(to - from);
-      return buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from));
+      const buf = Buffer.allocUnsafe(to - from + rest.length);
+      const got = fs.readSync(fd, buf, 0, to - from, from);
+      return buf.subarray(0, got + rest.copy(buf, got));
     } finally {
       fs.closeSync(fd);
     }
@@ -78,22 +89,23 @@ export class MessageArchive {
     this.#note(roomId);
   }
 
-  /** 从 end 往前逐行给，新的在前。at 是这一行在文件里的起点。 */
-  *backward(roomId, end = this.#size(roomId)) {
+  /** 从 end 往前一块块给，新的在前。每块都是完整的若干行，at 是它在文件里的起点。 */
+  *blocks(roomId, end = this.#size(roomId)) {
     let rest = Buffer.alloc(0);
     for (let pos = end; pos > 0;) {
       const from = Math.max(0, pos - CHUNK);
-      const buf = Buffer.concat([this.#bytes(roomId, from, pos), rest]);
-      let stop = buf.length;
-      while (stop > 0) {
-        const start = stop < 2 ? 0 : buf.lastIndexOf(NEWLINE, stop - 2) + 1;
-        if (start === 0 && from > 0) break;
-        yield { at: from + start, raw: buf.subarray(start, stop) };
-        stop = start;
-      }
-      rest = buf.subarray(0, stop);
+      const buf = this.#bytes(roomId, from, pos, rest);
+      // 开头不完整的那一行留给前一块
+      const cut = from > 0 ? buf.indexOf(NEWLINE) + 1 : 0;
+      if (cut < buf.length) yield { at: from + cut, block: buf.subarray(cut) };
+      rest = buf.subarray(0, cut);
       pos = from;
     }
+  }
+
+  /** 从 end 往前逐行给，新的在前。 */
+  *backward(roomId, end) {
+    for (const part of this.blocks(roomId, end)) yield* linesOf(part);
   }
 
   /** 从 start 往后逐行给，旧的在前。 */
@@ -130,17 +142,15 @@ export class MessageArchive {
     }
   }
 
-  /** 这条消息那一行的起点，没有就是 -1。从后往前整块地找，不拆成一行行。 */
+  /** 这条消息那一行的起点，没有就是 -1。整块地找，不拆成一行行。 */
   locate(roomId, id) {
-    const head = Buffer.from(`\n{"id":${JSON.stringify(id)}`);
-    const size = this.#size(roomId);
-    for (let to = size; to > 0; to -= CHUNK) {
-      const from = Math.max(0, to - CHUNK);
-      // 多读一点，行首跨在两块之间的也找得到
-      const at = this.#bytes(roomId, from, Math.min(size, to + head.length)).lastIndexOf(head);
-      if (at >= 0) return from + at + 1;
+    const head = Buffer.from(`{"id":${JSON.stringify(id)}`);
+    for (const { at, block } of this.blocks(roomId)) {
+      for (let i = block.lastIndexOf(head); i >= 0; i = block.lastIndexOf(head, i - 1)) {
+        if (i === 0 || block[i - 1] === NEWLINE) return at + i;
+      }
     }
-    return size && this.#bytes(roomId, 0, head.length - 1).equals(head.subarray(1)) ? 0 : -1;
+    return -1;
   }
 
   /** 按 id 取一条。已经知道它那一行的起点，就把 at 也给上，不用再找。 */
@@ -163,9 +173,11 @@ export class MessageArchive {
     return note.lines;
   }
 
-  /** 记下一条旧消息现在的表情。 */
-  react(roomId, { id, reactions = {}, updatedAt }) {
-    this.#note(roomId).reactions[id] = { reactions, updatedAt };
+  /** 记下一条旧消息现在的表情。一个不剩时，存档那一行自己带着表情的才要记。 */
+  react(roomId, { id, reactions, updatedAt }) {
+    const later = this.#note(roomId).reactions;
+    delete later[id];
+    if (reactions || this.find(roomId, id).reactions) later[id] = { reactions: reactions ?? {}, updatedAt };
   }
 
   remove(roomId) {

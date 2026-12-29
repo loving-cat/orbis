@@ -2,6 +2,7 @@
  * 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界。
  */
 import { withoutDeletedAttachments } from './attachments.js';
+import { linesOf } from './message-archive.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const EXCERPT = 100;
@@ -91,11 +92,19 @@ const textOf = (m) => [m.text ?? '', ...(m.attachments ?? []).map((a) => a?.name
 
 const hasAll = (text, words) => words.every((word) => text.includes(word));
 
+/** 在整块原文里粗筛一个词：英文字母不分大小写，别的按字节比。é、я 的大小写从字节上看不出来，不筛。 */
+function roughly(word) {
+  const rest = word.replace(/[a-z]/g, '');
+  if (rest !== rest.toUpperCase()) return [];
+  return [new RegExp(Buffer.from(word).toString('latin1').replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), 'i')];
+}
+
 /** 在一个会话里按词和时间找，新的在前，最多 limit 条。 */
 export async function findMessages(store, roomId, { query = '', since = 0, until = Infinity, limit = 50 } = {}) {
   const words = wordsOf(query);
-  // 存档先在原文里粗筛，中了才解析
+  // 存档先在原文里粗筛：一整块里没有就跳过，那一行里有才解析
   const escaped = words.map((word) => JSON.stringify(word).slice(1, -1));
+  const rough = escaped.flatMap(roughly);
   const found = [];
   const keep = (m) => {
     if (!spoken(m) || m.createdAt < since || m.createdAt > until) return;
@@ -106,15 +115,19 @@ export async function findMessages(store, roomId, { query = '', since = 0, until
     if (found.length >= limit) return found;
     keep(msg);
   }
-  let lines = 0;
-  for (const { raw } of store.archive.backward(roomId)) {
+  for (const part of store.archive.blocks(roomId)) {
     if (found.length >= limit) break;
-    if ((lines += 1) % 500 === 0) await pause();
-    if (words.length && !hasAll(raw.toString('utf8').toLowerCase(), escaped)) continue;
-    const msg = store.archive.read(roomId, raw);
-    // 个别消息会被挪动位置，多看一天再停
-    if (msg?.createdAt < since - DAY) break;
-    keep(msg);
+    await pause();
+    const text = part.block.toString('latin1');
+    if (!rough.every((word) => word.test(text))) continue;
+    for (const { raw } of linesOf(part)) {
+      if (found.length >= limit) break;
+      if (words.length && !hasAll(raw.toString('utf8').toLowerCase(), escaped)) continue;
+      const msg = store.archive.read(roomId, raw);
+      // 个别消息会被挪动位置，多看一天再停
+      if (msg?.createdAt < since - DAY) return found;
+      keep(msg);
+    }
   }
   return found;
 }

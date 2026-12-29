@@ -127,7 +127,8 @@ await test('存档写不进去就先不裁剪，能写了再一起挪', () => {
 await test('末尾有半行（写到一半断电）：后面接着写不受影响，前面的都读得出来', () => {
   const room = newRoom();
   fill(room, 12);
-  fs.appendFileSync(archiveOf(room), '{"id":"m99","text":"写到一');
+  fs.appendFileSync(archiveOf(room), `{"id":"m99","text":"${'写到一半'.repeat(60_000)}`);
+  assert.deepEqual(ids([...store.archive.older(room.id)]).reverse(), range(1, 2));
   say(room, 13);
   assert.deepEqual(ids([...store.archive.older(room.id)]).reverse(), range(1, 3));
 });
@@ -163,7 +164,7 @@ await test('行有长有短、跨着读取的分块，也都读得对', () => {
   assert.equal(archive.locate('r', 'x'), -1, 'id 要整个对上');
 });
 
-await test('按 id 找：行首正好跨在读取分块上也找得到，别的行里引用了它不会认错', () => {
+await test('按 id 找、按词搜：正好跨在读取分块上也找得到，别的行里引用了这个 id 不会认错', async () => {
   const chunk = 256 * 1024;
   const file = path.join(fs.mkdtempSync(path.join(home, 'raw-')), 'r.archive.jsonl');
   const archive = new MessageArchive(path.dirname(file));
@@ -173,6 +174,8 @@ await test('按 id 找：行首正好跨在读取分块上也找得到，别的�
     const head = '{"id":"last","quote":{"id":"wanted"},"text":"';
     fs.writeFileSync(file, `${before}${wanted}${head}${'a'.repeat(chunk + shift - head.length - 3)}"}\n`);
     assert.equal(archive.locate('r', 'wanted'), before.length, `错开 ${shift} 字节`);
+    const found = await findMessages({ messages: new Map(), archive }, 'r', { query: '要找的' });
+    assert.deepEqual(ids(found), ['wanted'], `错开 ${shift} 字节`);
   }
   assert.equal(archive.locate('r', 'first'), 0);
   assert.equal(archive.locate('r', 'nobody'), -1);
@@ -303,6 +306,30 @@ await test('搜索：新旧都找得到，几个词都要有，不分大小写�
   assert.ok(many.hits.every((h, i, all) => !i || all[i - 1].at >= h.at));
 });
 
+await test('搜索很大的存档：没有这个词的整块跳过，有的一条不漏，期间别的请求照样能插进来', async () => {
+  const archive = new MessageArchive(fs.mkdtempSync(path.join(home, 'raw-')));
+  const special = { 100: '钥匙在抽屉', 1500: '周报 Report 初稿', 1501: '钥匙 REPORT', 2000: 'CAFÉ 选址', 2900: '公式 a+b(c)*2' };
+  archive.append('r', Array.from({ length: 3000 }, (_, n) => ({ id: `n${n}`, text: special[n] ?? '字'.repeat(300), createdAt: n })));
+  const big = { messages: new Map(), archive };
+  const q = async (query) => ids(await findMessages(big, 'r', { query }));
+  assert.deepEqual(await q('钥匙'), ['n1501', 'n100']);
+  assert.deepEqual(await q('report'), ['n1501', 'n1500'], '英文不分大小写');
+  assert.deepEqual(await q('钥匙 report'), ['n1501']);
+  assert.deepEqual(await q('café'), ['n2000'], '带音标的字母也不分大小写');
+  assert.deepEqual(await q('A+B(C)*2'), ['n2900'], '符号照原样找');
+
+  const { toLowerCase } = String.prototype;
+  let looked = 0;
+  let turns = 0;
+  let done = false;
+  const tick = () => { turns += 1; if (!done) setImmediate(tick); };
+  setImmediate(tick);
+  String.prototype.toLowerCase = function lower() { looked += 1; return toLowerCase.call(this); };
+  try { assert.deepEqual(await q('没有的词'), []); } finally { String.prototype.toLowerCase = toLowerCase; done = true; }
+  assert.ok(looked < 100, `没有这个词就不该逐行看，实际看了 ${looked} 行`);
+  assert.ok(turns >= 10, `约 11 块，期间别的请求只插进来 ${turns} 次`);
+});
+
 await test('搜索：命中在长消息中间时，给的是命中处那一段', async () => {
   const room = newRoom();
   say(room, 1, { text: `${'前'.repeat(300)}钥匙在抽屉里${'后'.repeat(300)}` });
@@ -360,6 +387,7 @@ await test('给旧消息点表情：存得住，也取消得掉，存档文件�
   const found = await findMessages(store, room.id, { query: '条' });
   assert.deepEqual(found.find((m) => m.id === 'm7').reactions, { '👍': ['user'] }, '搜到的也是现在的样子');
   assert.equal((await react('m9')).ok, true, '进存档之前点的也能取消');
+  assert.deepEqual(Object.keys(store.state.archives[room.id].reactions), ['m7', 'm9'], '取消了、存档里本来也没有的不留');
   const next = await call(`/api/rooms/${room.id}/messages?limit=2&after=m5`);
   assert.deepEqual(next.messages.map((m) => Object.keys(m.reactions ?? {}).join()), ['', '👍']);
   store.saveNow();
