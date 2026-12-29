@@ -188,11 +188,9 @@ class Api {
   }
 
   /// 上报「这个房间读到哪了」。服务端是未读数的单一真源，这里只发已读位。
-  Future<void> markRoomRead(String roomId, {int? readAt}) async {
-    await post('/api/rooms/$roomId/read', {
-      if (readAt != null) 'readAt': readAt,
-    });
-  }
+  Future<void> markRoomRead(String roomId, {int? readAt}) async =>
+      post('/api/rooms/$roomId/read', {if (readAt != null) 'readAt': readAt});
+
   /// 给一条消息加/撤一个表态（服务端把 actorId 固定成 'user'）。
   Future<Map<String, dynamic>> toggleReaction(
     String roomId,
@@ -217,9 +215,11 @@ class Api {
     if (channel != null && channel.isNotEmpty) {
       headers = {...headers, channelHeader: channel};
     }
+    // 验证连接要等服务起来，第一次用的还得先下载：服务端给一分钟，这里多等一会儿
+    final wait = path == '/api/mcp/test' || path.endsWith('/verify') ? 70 : 30;
     final res = await http
         .post(_uri(path), headers: headers, body: jsonEncode(body ?? const {}))
-        .timeout(const Duration(seconds: 30));
+        .timeout(Duration(seconds: wait));
     return _decode(res);
   }
 

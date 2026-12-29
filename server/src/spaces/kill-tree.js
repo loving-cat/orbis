@@ -1,6 +1,6 @@
-/** 回收本次探测拥有的进程；Windows 进程树终止在工作线程内执行。 */
+/** 结束一个子进程和它带起来的全部进程。Windows 上放在工作线程里做，不卡住主线程。 */
 import { Worker } from 'node:worker_threads';
-import { childEnvDirect } from './child-env.js';
+import { childEnvDirect } from '../child-env.js';
 
 const WINDOWS_CLEANUP = `
 const { parentPort, workerData } = require('node:worker_threads');
@@ -29,7 +29,7 @@ try {
 } catch { done(); }
 `;
 
-/** 工作线程仅接收本次创建的 PID，不接收服务名、任意命令或凭据。 */
+/** 工作线程只收到要结束的进程号。 */
 function killWindowsTree(pid, timeoutMs) {
   return new Promise((resolve) => {
     let worker;
@@ -93,8 +93,7 @@ async function waitForGroup(pid, groupAlive, graceMs) {
   return false;
 }
 
-/** platform 和 runTreeKill 供隔离测试替换，真实调用只传本次 spawn 返回的子进程。 */
-export async function stopMcpProbeProcess(child, {
+export async function killTree(child, {
   platform = process.platform,
   runTreeKill = killWindowsTree,
   timeoutMs = 750,

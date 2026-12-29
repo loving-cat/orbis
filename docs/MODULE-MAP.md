@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（400 个文件）
+### 服务端 `server/src`（397 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -153,17 +153,14 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-approval-summary.js` | 审批卡上的 MCP 参数摘要 —— 能看到"它要干什么"，但看不到凭据 |
 | `server/src/mcp-capability.js` | MCP 能力画像：把「这个服务能干什么」变成可判定的标签 |
 | `server/src/mcp-credentials.js` | MCP 凭据的加密、编辑合并与公共摘要 |
+| `server/src/mcp-errors.js` | 连不上 MCP 服务时给用户看的原因 |
 | `server/src/mcp-fetch.js` | 请求用户填的 MCP 地址 |
 | `server/src/mcp-hook.js` | 一个会话怎么用外部 MCP 服务：挂哪些、放行哪些工具名、什么时候连、什么时候断 |
 | `server/src/mcp-library.js` | MCP 服务库的公共投影、运行配置、迁移和原子编辑 |
 | `server/src/mcp-limits.js` | MCP 服务字段上限 |
 | `server/src/mcp-preset-shapes.js` | 预设形状相关 —— **已全部停用** |
 | `server/src/mcp-presets.js` | 曾经的内置 MCP 预设 —— **已全部下线** |
-| `server/src/mcp-probe-cleanup.js` | 回收本次探测拥有的进程 |
-| `server/src/mcp-probe-http.js` | 有响应上限的短时 MCP HTTP 探测 |
-| `server/src/mcp-probe-protocol.js` | MCP 探测的消息校验、资源上限和面向用户的固定错误 |
-| `server/src/mcp-probe-stdio.js` | 使用跨平台命令启动器执行有界 MCP stdio 探测，并回收探测进程 |
-| `server/src/mcp-probe.js` | 完成一次 MCP 初始化和有界工具发现 |
+| `server/src/mcp-probe.js` | 「验证连接」：照 Bot 真用时那样连一次，列出工具就断开，不调用任何工具 |
 | `server/src/mcp-risk.js` | 成员和部门 Bot 调用外部 MCP 工具一律逐次审批 —— 没有"只读免审批"这一档 |
 | `server/src/mcp-tool-registry.js` | MCP 工具名注册表：记住每个 server **最近一次 tools/list 的结果** |
 | `server/src/mcp-transport.js` | Bot 的会话怎么连外部 MCP 服务：本地命令怎么启动，远端地址怎么请求 |
@@ -319,13 +316,13 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/spaces/counts.js` | 一个空间的未读数和待处理数 |
 | `server/src/spaces/gateway.js` | 空间网关：`/s/<编号>/…` 去掉前缀，转给那个空间的子进程 |
 | `server/src/spaces/index.js` | 主服务这边的空间：登记表、子进程、转发和管理接口装在一起 |
+| `server/src/spaces/kill-tree.js` | 结束一个子进程和它带起来的全部进程 |
 | `server/src/spaces/lock.js` | 一个空间的数据目录同时只能有一个进程在写 |
 | `server/src/spaces/manager.js` | 空间子进程的启动、停用和重启 |
 | `server/src/spaces/registry-storage.js` | 空间登记的两份文件：登记表和备份 |
 | `server/src/spaces/registry.js` | 空间登记表：有哪些空间、工作目录在哪、要不要启动 |
 | `server/src/spaces/routes.js` | 空间管理接口 |
 | `server/src/spaces/tool-scope.js` | 空间里的 Bot 能用哪些工具、能碰哪些文件 |
-| `server/src/spawn-command.js` | 跨平台启动一条**用户填写的命令**（MCP 本地服务、外部 CLI 探测都走这里） |
 | `server/src/state-guard.js` | state.json 的读写关口：只有数据目录真的是空的，才允许新建一份空白数据 |
 | `server/src/state-recovery.js` | 启动前的关口：数据还不能用时停在这里，只说明原因，不碰任何持久化状态 |
 | `server/src/stop-intent.js` | 听懂「停」：把一句话判成 停下 / 取消 / 重来 / 换成别的，或者都不是（纯逻辑、零 IO、不读时钟） |

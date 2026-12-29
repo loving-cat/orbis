@@ -3,16 +3,16 @@
  * 先查地址，只连查过的那个；有系统代理就走代理，代理不通也不改成直连；不跟着跳转走。
  */
 import { currentProxy, isDirectHost } from './http-client.js';
-import { probeError } from './mcp-probe-protocol.js';
+import { linkError } from './mcp-errors.js';
 import { assertPublicTarget, pinnedLookup } from './net-guard.js';
 
 /** 只认 https，本机可以用 http；地址里不能带账号。 */
 function endpointOf(raw) {
   let url;
-  try { url = new URL(raw); } catch { throw probeError('invalid_config'); }
+  try { url = new URL(raw); } catch { throw linkError('invalid_config'); }
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.hash || !(url.protocol === 'https:' || (local && url.protocol === 'http:'))) {
-    throw probeError('invalid_config');
+    throw linkError('invalid_config');
   }
   return url;
 }
@@ -23,7 +23,7 @@ export function mcpHeaders(raw) {
   for (const [name, value] of Object.entries(raw ?? {})) {
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[\r\n]/.test(String(value))
         || /^(host|content-length|transfer-encoding|connection|upgrade|proxy-authorization)$/i.test(name)) {
-      throw probeError('invalid_config');
+      throw linkError('invalid_config');
     }
     headers[name.toLowerCase()] = String(value);
   }
@@ -43,7 +43,7 @@ export function createMcpFetch(rawUrl, deps = {}) {
   return {
     async send(init = {}) {
       try { ({ addresses } = await assertPublicTarget(url, { scope: 'user-config', lookup: deps.lookup })); }
-      catch { throw probeError('unsafe_target'); }
+      catch { throw linkError('unsafe_target'); }
       const proxy = isDirectHost(url.hostname) ? '' : await (deps.currentProxy ?? currentProxy)();
       init.signal?.throwIfAborted();
       const { Agent, ProxyAgent, fetch } = await import('undici');

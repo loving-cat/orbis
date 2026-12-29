@@ -14,7 +14,7 @@
  *
  *   'mcp'   —— MCP server 子进程。只给 PATH / HOME / LANG / TMPDIR。
  *   'bash'  —— bash / powershell 工具跑的命令。同上，但 HOME 指向实例目录。
- *   'probe' —— MCP 探测进程。和 mcp 一样，而且**不继承调用方给的 env**。
+ *   'probe' —— 宿主自己跑的一次性系统命令（如 taskkill）。
  *
  * ## 一律不传
  *

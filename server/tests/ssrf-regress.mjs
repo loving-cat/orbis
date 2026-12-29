@@ -20,7 +20,7 @@ const { publicFetch } = await import('../src/net-guard.js');
 const { probeLogin } = await import('../src/site-probe.js');
 const { createSiteRuntime } = await import('../src/site-runtime.js');
 const { normalizeSite } = await import('../src/sites.js');
-const { testMcpServer } = await import('../src/mcp.js');
+const { testMcpServer } = await import('../src/mcp-probe.js');
 const { checkForUpdate, clearUpdateCache } = await import('../src/update-checker.js');
 const { testModelGroup } = await import('../src/model-groups.js');
 

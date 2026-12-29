@@ -1,4 +1,3 @@
-import { probeMcpServer } from './mcp-probe.js';
 import { MCP_LIMITS } from './mcp-limits.js';
 // 凭据名表只有一张（mcp-credentials.js 里导出），别再内联抄一份 ——
 // 两份正则各改一半，就会出现「脱敏认得、校验不认得」的缝。
@@ -299,9 +298,4 @@ export function mcpPromptLines(servers = []) {
     lines.push(`- ${server.name}（${state}）：${describeMcpServer(server)}${what}`);
   }
   return lines.join('\n');
-}
-
-/** 完成 MCP 初始化和工具发现，返回可用性及脱敏错误。 */
-export async function testMcpServer(server = {}) {
-  return probeMcpServer(server);
 }

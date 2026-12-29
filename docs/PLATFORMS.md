@@ -32,8 +32,8 @@ Flutter 官方的做法就是所有平台目录放在一个仓库里：`flutter 
    不要把平台逻辑写成两份文件再二选一。
 2. **路径**：拼接用 `Platform.pathSeparator`；**解析**已有路径要同时认 `/` 和 `\`
    （测试里会喂进来混合分隔符的临时路径）。版本目录名从**最后一段**解析。
-3. **进程**：用户填的命令统一走 `server/src/spawn-command.js`（PATHEXT / `.cmd` / 参数转义
-   都在里面）；固定 node 的启动在 `app/lib/server/supervisor.dart` 按平台分流。
+3. **进程**：用户填的 MCP 命令统一走 `server/src/mcp-transport.js`（按 PATHEXT 找程序，
+   参数转义交给 cross-spawn）；固定 node 的启动在 `app/lib/server/supervisor.dart` 按平台分流。
 4. **平台专属能力**（剪贴板、快捷键、通知、窗口）：共享文件留接口 + 平台文件实现，
    不要在共享文件里堆 `if (mac) … else if (win) …`。
 5. **枚举/档位**只在服务端定义一次（如 `model-thinking.js`），客户端通过接口取，

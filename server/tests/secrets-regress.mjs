@@ -35,7 +35,6 @@ const {
 const { runPiCli } = await import('../src/pi-args.js');
 const { providerKeys } = await import('../src/provider-keys.js');
 const { ShellRegistry } = await import('../src/shells.js');
-const { spawnCommand } = await import('../src/spawn-command.js');
 const { toMcpServersConfig } = await import('../src/mcp.js');
 const { openMcpTransport } = await import('../src/mcp-transport.js');
 
@@ -366,22 +365,7 @@ await test('MCP 本地服务拿到的环境：用户填的留下，继承的 key
   assert.equal(twice.ORBIS_TOKEN, undefined);
 });
 
-await test('spawnCommand 与后台 shell 也不继承 token', async () => {
-  const child = spawnCommand(process.execPath, [dumpJs], {
-    env: childEnv(process.env, { SPECIAL_API_KEY: 'test-key-e' }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const captured = await new Promise((resolve, reject) => {
-    let out = '';
-    let err = '';
-    child.stdout?.on('data', (buf) => { out += buf; });
-    child.stderr?.on('data', (buf) => { err += buf; });
-    child.on('error', reject);
-    child.on('exit', (code) => resolve({ code, out, err }));
-  });
-  assert.equal(captured.code, 0, captured.err);
-  assertClean(JSON.parse(captured.out), { SPECIAL_API_KEY: 'test-key-e' });
-
+await test('后台 shell 也不继承 token', async () => {
   const reg = new ShellRegistry({ idleMs: 60_000 });
   try {
     const started = reg.start({

@@ -187,9 +187,8 @@ npm 依次找 `<node 目录>\npm.cmd` → `<node 目录>\node_modules\npm\bin\np
 ### 用户填的命令（MCP / 外部 CLI）
 
 `npx` / `npm` / `pnpm` / `uvx` 在 Windows 上是 `.cmd` 批处理 shim。
-`server/src/spawn-command.js` 先按 `PATHEXT` 解析真实文件，再对 `.cmd/.bat`
-用 `cmd.exe /d /s /c` + 逐参数转义启动；只有 npm 生成的
-`node_modules/.bin/*.cmd` 才做双转义（它内部会再展开一次 `%*`）。
+`server/src/mcp-transport.js` 先按 `PATHEXT` 找到真实文件，再由 pi 用的 cross-spawn
+启动并转义参数。
 原因和代价见 `PITFALLS.md` 第 33 条。
 
 ### 剪贴板图片
@@ -339,12 +338,12 @@ $env:PUB_HOSTED_URL = 'https://pub.dev'; flutter analyze --no-pub
 
 1. **创建进程偶尔阻塞 3~6 秒**：在装了实时防护的机器上，`CreateProcessW(taskkill)`
    实测同步阻塞约 2.8s，`reg.exe` 3~6s（都会间隔性重来）。处理方式：
-   - "测试连接"的探测进程不调 taskkill，改成关 stdin + 结束直接子进程；
+   - 结束 MCP 服务先关 stdin，半秒后还没退的才用 taskkill；
    - 读系统代理的 `reg query` 放进 **worker 线程**，主线程不被冻；
    - 代理缓存过期时先返回旧值、后台刷新，调用方不为探测付等待；
    - 只有用户主动停止服务端时才用 `taskkill /T /F`（一次操作，可接受）。
-2. **.cmd 参数转义**：`spawn-command.js` 的规则与 cross-spawn 一致，但只覆盖
-   `.cmd/.bat`；其它脚本类型（`.ps1`、`.py`）仍按普通可执行文件处理。
+2. **MCP 的启动命令**只认可执行文件和 `.cmd/.bat`；`.ps1`、`.py` 要写成
+   `powershell -File …`、`python …`。
 3. **没有签名**：SmartScreen 会警告（setup.exe 和 zip 都一样）；企业环境可能需要 IT 放行。
 4. **Node 不在 PATH 且未 `-WithNode`**：启动失败页可直接改端口/路径，
    也能打开日志目录看服务端为什么没起来。

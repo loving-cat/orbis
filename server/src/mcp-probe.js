@@ -1,106 +1,61 @@
-/** 完成一次 MCP 初始化和有界工具发现；不调用任何业务工具。 */
-import { credentialMask } from './mcp-credentials.js';
-import { createHttpProbe } from './mcp-probe-http.js';
-import { createStdioProbe } from './mcp-probe-stdio.js';
-import { McpProbeError, displayText, isRecord, probeError, PROBE_LIMITS, PROBE_VERSIONS } from './mcp-probe-protocol.js';
+/**
+ * 「验证连接」：照 Bot 真用时那样连一次，列出工具就断开，不调用任何工具。
+ * 起哪个程序、带哪些环境变量、等多久、认哪些协议版本都和会话里一样，这里通过了 Bot 就用得上。
+ */
+import { pathToFileURL } from 'node:url';
+import {
+  McpClient, McpConnectionClosedError, McpError, McpHttpError, McpInitializeRejectedError, McpTimeoutError, STATELESS_PROTOCOL_VERSION,
+} from '@earendil-works/pi-mcp';
 
-function validateInitialize(result) {
-  if (!isRecord(result) || !isRecord(result.serverInfo) ||
-      typeof result.serverInfo.name !== 'string' || !result.serverInfo.name.trim() ||
-      typeof result.serverInfo.version !== 'string' || !isRecord(result.capabilities)) {
-    throw probeError('protocol_error');
+import { config } from './config.js';
+import { linkError, McpLinkError } from './mcp-errors.js';
+import { openMcpTransport } from './mcp-transport.js';
+
+const LIMIT_SECONDS = 60;
+
+/** 客户端报的错归成用户看得懂的几种。 */
+function reasonOf(error) {
+  if (error instanceof McpLinkError) return error;
+  if (error instanceof McpTimeoutError) return linkError('timeout');
+  if (error instanceof McpConnectionClosedError) return linkError('process_exit');
+  if (error instanceof McpHttpError) return linkError(error.status === 403 ? 'auth_required' : 'http_error');
+  if (error instanceof McpError || error instanceof McpInitializeRejectedError) return linkError('rpc_error');
+  if (error?.syscall?.startsWith('spawn')) return linkError('command_missing');
+  return linkError(error instanceof TypeError ? 'network' : 'protocol_error');
+}
+
+/** 连一次，返回它有哪些工具。没说自己有工具的服务不用问。 */
+async function toolsOf(server, timeoutMs, limit, protocol = 'auto') {
+  const client = new McpClient({
+    name: 'orbis', version: '1.0', protocol, requestTimeoutMs: timeoutMs, roots: [{ uri: pathToFileURL(config.workspace).href }],
+  });
+  const stop = () => { void client.close().catch(() => {}); };
+  limit.addEventListener('abort', stop, { once: true });
+  try {
+    await client.connect(openMcpTransport(server));
+    return client.serverCapabilities?.tools ? await client.listTools() : [];
+  } finally {
+    limit.removeEventListener('abort', stop);
+    await client.close().catch(() => {});
   }
-  if (!PROBE_VERSIONS.includes(result.protocolVersion)) throw probeError('unsupported_protocol');
 }
 
-function toolSummary(tool, redact) {
-  if (!isRecord(tool) || typeof tool.name !== 'string' || !tool.name.trim() || tool.name.length > 256 ||
-      /[\u0000-\u001f\u007f]/.test(tool.name) ||
-      !isRecord(tool.inputSchema) || tool.inputSchema.type !== 'object') throw probeError('protocol_error');
-  return {
-    name: redact(tool.name, 256),
-    title: redact(tool.title, 200),
-    description: redact(tool.description, 500),
-  };
-}
-
-/** 可选 signal 取消整次验证；timeoutMs 仅供内部调用限制全程时长。 */
-export async function probeMcpServer(server = {}, options = {}) {
+/** @param {object} server 凭据已经解开的一条配置 */
+export async function testMcpServer(server, { timeoutMs = Math.min(server.timeout || LIMIT_SECONDS, LIMIT_SECONDS) * 1000 } = {}) {
   const startedAt = Date.now();
-  const controller = new AbortController();
-  const timeoutMs = Math.min(15_000, Math.max(50, Number(options.timeoutMs ?? (server.timeout || 15) * 1000) || 15_000));
-  const timer = setTimeout(() => controller.abort(probeError('timeout')), timeoutMs);
-  const onAbort = () => controller.abort(probeError('cancelled'));
-  if (options.signal?.aborted) onAbort();
-  else options.signal?.addEventListener('abort', onAbort, { once: true });
-  let transport;
+  const limit = AbortSignal.timeout(timeoutMs);
   let result;
   try {
-    const hide = credentialMask(server);
-    // 先去凭据再裁剪，免得长凭据裁成半截就认不出来
-    const redact = (raw, max) => displayText(hide(typeof raw === 'string' ? raw : ''), max);
-    transport = server.type === 'http'
-      ? createHttpProbe(server, controller.signal, options)
-      : createStdioProbe(server, controller.signal);
-    const work = async () => {
-      let nextId = 1;
-      const request = (method, params) => transport.request({ jsonrpc: '2.0', id: nextId++, method, ...(params ? { params } : {}) });
-      const initialized = await request('initialize', {
-        protocolVersion: PROBE_VERSIONS[0],
-        capabilities: {},
-        clientInfo: { name: 'orbis', version: '1.0' },
-      });
-      validateInitialize(initialized);
-      transport.setVersion(initialized.protocolVersion);
-      await transport.notify({ jsonrpc: '2.0', method: 'notifications/initialized' });
-      const tools = [];
-      const names = new Set();
-      const cursors = new Set();
-      let cursor;
-      if (initialized.capabilities.tools != null) {
-        if (!isRecord(initialized.capabilities.tools)) throw probeError('protocol_error');
-        for (let page = 0; ; page++) {
-          if (page >= PROBE_LIMITS.pages) throw probeError('response_limit');
-          const response = await request('tools/list', cursor ? { cursor } : {});
-          if (!Array.isArray(response.tools)) throw probeError('protocol_error');
-          if (tools.length + response.tools.length > PROBE_LIMITS.tools) throw probeError('response_limit');
-          for (const tool of response.tools) {
-            const summary = toolSummary(tool, redact);
-            if (names.has(summary.name)) throw probeError('protocol_error');
-            names.add(summary.name);
-            tools.push(summary);
-          }
-          const next = response.nextCursor;
-          if (next == null) break;
-          if (typeof next !== 'string' || !next || next.length > 2000 || cursors.has(next)) throw probeError('pagination');
-          cursors.add(next);
-          cursor = next;
-        }
-      }
-      return { tools, protocolVersion: initialized.protocolVersion };
-    };
-    const aborted = new Promise((_, reject) => {
-      if (controller.signal.aborted) reject(controller.signal.reason);
-      else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+    const tools = await toolsOf(server, timeoutMs, limit).catch((error) => {
+      // 只会新版协议的本地服务，用旧办法打招呼它会直接退出，换新版再起一次
+      const newOnly = !server.url && error instanceof McpInitializeRejectedError && !(error.discoverError instanceof McpTimeoutError);
+      if (!newOnly) throw error;
+      return toolsOf(server, timeoutMs, limit, STATELESS_PROTOCOL_VERSION);
     });
-    const discovered = await Promise.race([work(), aborted]);
-    result = {
-      ok: true, state: 'ready', via: server.type === 'http' ? 'http' : 'stdio',
-      tools: discovered.tools, toolCount: discovered.tools.length,
-      protocolVersion: discovered.protocolVersion,
-      detail: `MCP 初始化及工具发现完成（${discovered.tools.length} 个工具）`,
-    };
+    result = { ok: true, tools, detail: `MCP 初始化及工具发现完成（${tools.length} 个工具）` };
   } catch (error) {
-    const safe = controller.signal.aborted ? controller.signal.reason
-      : error instanceof McpProbeError ? error : probeError('network');
-    result = {
-      ok: false, state: safe.code === 'auth_required' ? 'auth_required' : 'error',
-      errorCode: safe.code, error: safe.message, tools: [], toolCount: 0,
-    };
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', onAbort);
-    await transport?.close().catch(() => {});
+    const { code, message } = limit.aborted ? linkError('timeout') : reasonOf(error);
+    result = { ok: false, state: code === 'auth_required' ? code : 'error', errorCode: code, error: message };
   }
-  return { ...result, ms: Date.now() - startedAt, checkedAt: Date.now() };
+  return { ...result, via: server.url ? 'http' : 'stdio', ms: Date.now() - startedAt, checkedAt: Date.now() };
 }

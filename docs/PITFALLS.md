@@ -499,10 +499,9 @@ Node 22 起对 `.bat/.cmd` 的 `shell:false` 行为各小版本不一致
 参数会被拼进一条命令串，用户填的 `--root "C:\My Files"` 里只要有空格/引号/`&`，
 就会被 cmd 重新切分甚至执行别的命令。
 
-**修法**：`server/src/spawn-command.js` 显式按 `PATHEXT` 解析真实文件；
-`.cmd/.bat` 用 `cmd.exe /d /s /c` 传一条**逐参数转义**过的命令行
-（cross-spawn 同款规则；只有 `node_modules/.bin/*.cmd` 这种 npm shim 才双转义，
-它内部会再展开一次 `%*`）。参数里带空格的用例写在 `server/tests/mcp.mjs`。
+**修法**：`server/src/mcp-transport.js` 按 `PATHEXT` 找到真实文件，再交给 pi 的
+`StdioTransport` 启动，`.cmd/.bat` 的参数转义由它用的 cross-spawn 负责。
+「验证连接」和 Bot 的会话都走这里，参数里带空格的用例写在 `server/tests/mcp-verify.mjs`。
 
 ---
 
@@ -515,15 +514,9 @@ Node 22 起对 `.bat/.cmd` 的 `shell:false` 行为各小版本不一致
 `CreateProcessW` —— 装了实时防护的机器上，创建进程会被同步扫描，
 实测 **2.8 秒**，而且是同步调用，直接冻住 Node 主线程。
 
-**修法**：需要结束探测进程时，不要调 taskkill：
-
-```js
-child.stdin?.end();   // MCP 的 EOF 退出信号，服务会自己退
-child.kill();         // 再收掉直接子进程
-```
-
-"测试连接"的探测就这样做，实测 3.0s 返回、无残留进程。
-真正的会话结束仍交给 pi 自己的 `taskkill /T`（不在服务端热路径上）。
+**修法**：结束 MCP 服务时先关它的标准输入，正常的服务收到就自己退，不用 taskkill。
+过半秒还没退的才由 pi 调 `taskkill /T`。空间子进程要连带收掉它起的进程，
+所以 `server/src/spaces/kill-tree.js` 把 taskkill 放进 **worker 线程**。
 
 **同一类坑还有第二个入口**：读系统代理要跑 `reg query`，同样是
 `CreateProcessW`，同样会被扫 3~6 秒。这次没法不用子进程，所以拆成两步：

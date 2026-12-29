@@ -128,6 +128,7 @@ const TESTS = [
   'mcp-session',
   'mcp-hook',
   'mcp-transport',
+  'mcp-verify',
   'mcp-attach-keeps-memory',
   'mcp-presets',
   'reply-bot-guard',

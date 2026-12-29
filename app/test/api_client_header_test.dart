@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -81,5 +82,20 @@ void main() {
     expect(put, isNotNull, reason: 'PUT 请求本身要发出去');
     expect(put![Api.nonceHeader], 'fake-nonce',
         reason: '服务端对这条路由要求 nonce，不带就是 403 nonce_required');
+  });
+
+  testWidgets('验证连接等服务启动够一分钟，别的请求照旧 30 秒', (tester) async {
+    final slow = MockClient((_) => Future.delayed(const Duration(seconds: 60), () => http.Response('{"ok":true}', 200)));
+    final got = <String, Object>{};
+    await http.runWithClient(() async {
+      final api = Api('http://127.0.0.1:1', 'fake-token');
+      for (final path in ['/api/mcp/test', '/api/connections/c_fake/verify', '/api/tasks']) {
+        unawaited(api.post(path).then((r) => got[path] = r, onError: (Object e) => got[path] = e));
+      }
+      await tester.pump(const Duration(seconds: 61));
+    }, () => slow);
+    expect(got['/api/mcp/test'], {'ok': true});
+    expect(got['/api/connections/c_fake/verify'], {'ok': true});
+    expect(got['/api/tasks'], isA<TimeoutException>());
   });
 }

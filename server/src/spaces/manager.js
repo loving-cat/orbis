@@ -13,11 +13,11 @@ import path from 'node:path';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
 import { CHILD_ENV_MARKER, childEnvDirect, childEnvMarkerStrict } from '../child-env.js';
-import { stopMcpProbeProcess as killTree } from '../mcp-probe-cleanup.js';
 import { checkState, problemText, restoreState } from '../state-guard.js';
 import { activeTls } from '../tls.js';
 import { log } from '../util.js';
 import { watchCounts } from './counts.js';
+import { killTree } from './kill-tree.js';
 
 const ENTRY = fileURLToPath(new URL('../space-main.js', import.meta.url));
 const RETRIES = [1000, 5000, 30_000];

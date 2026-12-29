@@ -33,8 +33,8 @@ import {
 import { log } from '../util.js';
 
 const CODE_RE = /^[0-9a-f]{12}$/;
-/** 单个请求等多久（毫秒） */
-const REQUEST_TIMEOUT = 30_000;
+/** 单个请求等多久（毫秒）。最慢的是「验证连接」，服务端给它一分钟 */
+const REQUEST_TIMEOUT = 75_000;
 
 /**
  * @param {{secret?:string, port?:number, host?:string}} options

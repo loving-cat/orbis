@@ -39,8 +39,7 @@
  * ## 平台
  *
  * 规格 §12 要求 Windows 与 macOS 分列：Windows 首条路径是 PowerShell 调
- * `git.exe`，macOS 用系统 `git`。这里统一走 `spawnCommand`（它已经处理了
- * PATHEXT / .cmd shim / 参数转义），并把解析到的可执行路径与版本记下来。
+ * `git.exe`，macOS 用系统 `git`。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +49,6 @@ import { noticeBrandDeprecation, readBrandEnv } from './brand.js';
 import { config } from './config.js';
 import { repoTrustVerdict } from './repo-trust.js';
 import { acquireRepoWrite, releaseRepoWrite } from './repo-lock.js';
-import { spawnCommand } from './spawn-command.js';
 
 /** 一次 git 调用的默认超时。clone/fetch 之类的长操作另行放宽。 */
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -735,8 +733,6 @@ export function parseStatus(text) {
   }
   return out;
 }
-
-export { spawnCommand };
 
 /**
  * push 的**确认目标**：用户到底在批准什么。

@@ -82,22 +82,21 @@
 
 这些**完全绕过工具层**，是规格所说「遗漏入口」的主体。
 
-### spawn / execFile（13 处，8 个文件）
+### spawn / execFile（10 处，7 个文件）
 
 | 文件 | 处 | 用途 |
 |---|---|---|
 | `sandbox-win.js` | 4 | 启动器：grant/revoke/delete-profile/run |
-| `spawn-command.js` | 3 | 统一命令启动（PATHEXT/.cmd 处理） |
 | `ego-browser.js` | 1 | 跑浏览器脚本 |
 | `shells.js` | 1 | 内置 bash/powershell |
 | `sandboxed-shell.js` | 1 | 沙箱版 shell |
 | `sandbox.js` | 1 | selfCheck |
-| `mcp-probe-cleanup.js` | 1 | 探测进程清理 |
+| `spaces/kill-tree.js` | 1 | 结束空间子进程和它带起来的进程 |
 | `http-client.js` | 1 | 走代理的 HTTP |
 
-### 网络出口（8 处）
+### 网络出口（7 处）
 
-`http-client.js`(5)、`http.js`(1 入站)、`mcp-probe-http.js`(1)、`relay/agent.js`(1)
+`http-client.js`(5)、`http.js`(1 入站)、`relay/agent.js`(1)
 
 ### 写盘（48 处，未逐条列）
 
