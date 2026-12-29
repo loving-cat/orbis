@@ -15,8 +15,6 @@
  *   2. 抓不到就**老实说抓不到**，绝不能编。模型拿不到内容时最爱圆一个答案出来。
  *   3. 正文要截断。一个网页塞进上下文，几千 token 就没了。
  */
-import * as cheerio from 'cheerio';
-
 import { proxyStatus } from './http-client.js';
 import { config } from './config.js';
 import { readBrandEnv } from './brand.js';
@@ -175,9 +173,12 @@ async function readCapped(res, { maxBytes = MAX_BYTES, timeoutMs = 0 } = {}) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** 解析网页的库很重，第一次用到才加载。 */
+const parse = async (html) => (await import('cheerio')).load(html);
+
 /** HTML → 可读文本。去掉脚本/样式/导航那些噪音，块级元素之间补换行。 */
-export function readable(html, { maxChars = MAX_TEXT_CHARS } = {}) {
-  const $ = cheerio.load(html);
+export async function readable(html, { maxChars = MAX_TEXT_CHARS } = {}) {
+  const $ = await parse(html);
   $('script, style, noscript, iframe, svg, header, footer, nav, form, aside').remove();
 
   // 优先抓正文容器；没有就用 body
@@ -207,9 +208,9 @@ export function readable(html, { maxChars = MAX_TEXT_CHARS } = {}) {
 }
 
 /** 标题（抓不到就空） */
-function titleOf(html) {
+async function titleOf(html) {
   try {
-    return cheerio.load(html)('title').first().text().trim().slice(0, 200);
+    return (await parse(html))('title').first().text().trim().slice(0, 200);
   } catch {
     return '';
   }
@@ -266,7 +267,7 @@ async function searchDuckDuckGo(query, limit) {
     await discardBody(res);
     throw new Error(`DuckDuckGo ${res.status}`);
   }
-  const $ = cheerio.load(await readCapped(res));
+  const $ = await parse(await readCapped(res));
   const out = [];
   $('.result, .web-result').each((_, el) => {
     if (out.length >= limit) return;
@@ -293,7 +294,7 @@ async function searchBing(query, limit) {
     await discardBody(res);
     throw new Error(`Bing ${res.status}`);
   }
-  const $ = cheerio.load(await readCapped(res));
+  const $ = await parse(await readCapped(res));
   const out = [];
   $('li.b_algo').each((_, el) => {
     if (out.length >= limit) return;
@@ -404,8 +405,8 @@ export async function webFetch(url, { maxChars = MAX_TEXT_CHARS, fetchImpl, look
     return { url: pageUrl, title: '', text, truncated: raw.length > maxChars, contentType: type };
   }
 
-  const { text, truncated } = readable(raw, { maxChars });
-  const title = titleOf(raw);
+  const { text, truncated } = await readable(raw, { maxChars });
+  const title = await titleOf(raw);
 
   // ★ 正文为空不是错误，但要**说清楚原因**。
   //

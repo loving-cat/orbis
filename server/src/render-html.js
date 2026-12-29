@@ -20,8 +20,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import XLSX from 'xlsx';
-import mammoth from 'mammoth';
 import { log } from './util.js';
 import { getExtractPool } from './extract-pool.js';
 
@@ -182,7 +180,8 @@ ${body}
  * 表格渲染：每个工作表一张表，首行当表头。
  * 数字列右对齐（能一眼比大小）。
  */
-export function sheetToHtml(workbook, { maxRows = 2000, maxCols = 200 } = {}) {
+export async function sheetToHtml(workbook, { maxRows = 2000, maxCols = 200 } = {}) {
+  const { default: XLSX } = await import('xlsx');
   const blocks = [];
   for (const name of workbook.SheetNames) {
     const rows = XLSX.utils.sheet_to_json(workbook.Sheets[name], {
@@ -306,6 +305,7 @@ export function cleanDocxHtml(html) {
 }
 
 export async function docxToHtml(buffer, { theme } = {}) {
+  const { default: mammoth } = await import('mammoth');
   const result = await mammoth.convertToHtml(
     { buffer },
     {
@@ -360,8 +360,8 @@ export async function renderFileAsHtmlInline(filePath, { displayName, theme } = 
         }),
       };
     }
-    const workbook = XLSX.readFile(filePath, { cellDates: true });
-    return { kind, html: pageShell({ title: name, body: sheetToHtml(workbook), theme }) };
+    const workbook = (await import('xlsx')).default.readFile(filePath, { cellDates: true });
+    return { kind, html: pageShell({ title: name, body: await sheetToHtml(workbook), theme }) };
   }
 
   if (kind === 'docx') {

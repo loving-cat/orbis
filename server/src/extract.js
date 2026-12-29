@@ -4,13 +4,12 @@
  * 用法两处：
  *   1. 用户发文件时，自动提取正文塞进提示词（bot 不用再操作一步）
  *   2. bot 用 extract_file 工具按需读工作目录里的文件
+ *
+ * 解析库都很重，用到哪个才加载哪个，不放在文件开头引入。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import XLSX from 'xlsx';
-import mammoth from 'mammoth';
-import * as cheerio from 'cheerio';
 import { log } from './util.js';
 import { getExtractPool } from './extract-pool.js';
 
@@ -75,7 +74,8 @@ async function extractPdf(file) {
   }
 }
 
-function extractSheet(file) {
+async function extractSheet(file) {
+  const { default: XLSX } = await import('xlsx');
   const workbook = XLSX.readFile(file, { cellDates: true });
   const parts = [];
   for (const name of workbook.SheetNames) {
@@ -94,6 +94,7 @@ function extractSheet(file) {
 }
 
 async function extractDocx(file) {
+  const { default: mammoth } = await import('mammoth');
   let markdown = '';
   try {
     // 不让 mammoth 把图片内联成 base64（一张图几千字，会把正文挤没）
@@ -112,9 +113,9 @@ async function extractDocx(file) {
     .replace(/data:image\/[a-zA-Z+]+;base64,[A-Za-z0-9+/=]+/g, '[图片]');
 }
 
-function extractHtml(file) {
-  const html = fs.readFileSync(file, 'utf8');
-  const $ = cheerio.load(html);
+async function extractHtml(file) {
+  const { load } = await import('cheerio');
+  const $ = load(fs.readFileSync(file, 'utf8'));
   $('script, style, noscript, svg, iframe').remove();
   $('br').replaceWith('\n');
   $('p, div, li, tr, h1, h2, h3, h4, h5, h6, section, article').each((_, el) => {
@@ -171,7 +172,7 @@ export async function parseFileInline(filePath, { maxChars = MAX_CHARS } = {}) {
       case '.xls':
       case '.xlsm':
       case '.ods':
-        raw = extractSheet(filePath);
+        raw = await extractSheet(filePath);
         break;
       case '.docx':
         raw = await extractDocx(filePath);
@@ -181,7 +182,7 @@ export async function parseFileInline(filePath, { maxChars = MAX_CHARS } = {}) {
         return { ok: false, error: `${ext} 是老式二进制格式，解析不了。让用户另存为 .docx 或 .pdf 再发。` };
       case '.html':
       case '.htm':
-        raw = extractHtml(filePath);
+        raw = await extractHtml(filePath);
         break;
       case '.csv':
       case '.tsv':

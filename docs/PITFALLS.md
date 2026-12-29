@@ -45,6 +45,7 @@ const fail = (text, details = {}) => ({ content: [{ type: 'text', text }], detai
 > 编译期就红，不用等 `XLSX.readFile is not a function`。
 
 修法：`import XLSX from 'xlsx'`（`read/write/utils` 在命名空间上，`readFile` 只在 default 上）。
+按需加载时同理，取 `(await import('xlsx')).default`。解析附件、读网页、认电话号码的库都很重，只在用到时加载，不写在文件开头（`tests/startup-light.mjs` 会查）。
 
 ---
 

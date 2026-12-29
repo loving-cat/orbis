@@ -198,6 +198,7 @@ const TESTS = [
   'local-csrf',
   'mcp-credential-target',
   'render-html',
+  'startup-light',
   'memory-policy',
   'memory-prompt',
   'memory-digest',

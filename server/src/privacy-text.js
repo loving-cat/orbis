@@ -3,8 +3,7 @@
  * 代号由调用方分配。密码只做遮盖，不还原；本模块不保存任何映射。
  */
 
-import { Metadata, getCountries, isPossiblePhoneNumber } from 'libphonenumber-js/core';
-import metadata from 'libphonenumber-js/metadata.max.json';
+import { createRequire } from 'node:module';
 
 const FIELDS = new Map();
 for (const [kind, names] of Object.entries({
@@ -172,9 +171,15 @@ const API_KEYS = /(?<![\w])(?:sk-[A-Za-z0-9_-]{16,}|(?:sk_(?:live_|test_)?|gsk_|
 const TOKENS = /(?<![\w])(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:github_pat_|glpat-|hf_|npm_)[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,})/g;
 const BEARER = /\bBearer[ \t]+([a-z0-9_~+/=-][a-z0-9_.~+/=-]{6,}[a-z0-9_~+/=-])/gi;
 const EMAIL = /(?<![\w.%+-])[\w.%+-]{1,64}@(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}(?![\w-])/gi;
+const require = createRequire(import.meta.url);
+let numberPlans;
+/** 号码库很重，第一次要认号码时才加载。 */
+const phoneRules = () => (numberPlans ??= loadPhoneRules());
 // 各国的本地号没有统一长度，且部分地区（例如北美）手机和固话共用号段。
 // 预编译号码库的移动号段与国内拨号前缀，避免每段长对话逐个国家试解析。
-function mobilePatterns() {
+function loadPhoneRules() {
+  const { Metadata, getCountries, isPossiblePhoneNumber } = require('libphonenumber-js/core');
+  const metadata = require('libphonenumber-js/metadata.max.json');
   const meta = new Metadata(metadata);
   const patterns = new Set();
   for (const country of getCountries(metadata)) {
@@ -187,9 +192,9 @@ function mobilePatterns() {
     const prefix = plan.nationalPrefix();
     patterns.add((prefix ? '(?:' + prefix + ')?' : '') + '(?:' + body + ')');
   }
-  return new RegExp('^(?:' + [...patterns].join('|') + ')$');
+  const mobile = new RegExp('^(?:' + [...patterns].join('|') + ')$');
+  return { isMobile: (digits) => mobile.test(digits), isPossible: (number) => isPossiblePhoneNumber(number, metadata) };
 }
-const NATIONAL_MOBILE = mobilePatterns();
 // 大陆手机号按自己的写法认：11 位连写，或 3-4-4、3-8、7-4 分组，前面可以带 86。
 // 不看旁边挨着什么数字，序号、年龄、时间都不影响。小数不算；跟在别国区号后面的，留给下面的通用规则。
 const GAP = '(?: ?- ?|[ .])?';
@@ -238,13 +243,13 @@ function isPhone(value, local) {
   if (international(value)) {
     const dial = value.startsWith('00') ? digits.slice(2) : digits;
     // 可拨长度即可，不要求已分配的具体号段，避免遗漏新发放和示例号码。
-    return dial.length >= 5 && dial.length <= 15 && (isPossiblePhoneNumber('+' + dial, metadata) ||
+    return dial.length >= 5 && dial.length <= 15 && (phoneRules().isPossible('+' + dial) ||
       (/^\(?\+\d/.test(value) && dial.length >= 7));
   }
   return (local && digits.length >= 4 && digits.length <= 15) ||
     // 大陆手机号的其他分组，如 4-3-4、3-3-5。只有两段的和表格里的两列数字分不开，不算。
     (/^(?:86)?1[3-9]\d{9}$/.test(digits) && /^(?:86[ -]?)?1[3-9]\d{1,3}([ -])\d{2,5}(?:\1\d{2,5})+$/.test(value)) ||
-    (digits.length >= 7 && digits.length <= 12 && groupedPhone(value) && NATIONAL_MOBILE.test(digits)) ||
+    (digits.length >= 7 && digits.length <= 12 && groupedPhone(value) && phoneRules().isMobile(digits)) ||
     // 部分本地格式会额外插入运营商接入码，按分组形状识别。
     (digits.length >= 7 && digits.length <= 15 && /^(?:0\d{2,4} 15-|8 0\d{2} )/.test(value));
 }
