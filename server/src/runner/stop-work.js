@@ -1,12 +1,6 @@
 /**
- * 「停」只走这一条路：停止按钮、HTTP、WS、聊天里说「停」。
+ * 「停」只走这一条路：停止按钮、HTTP、WS、聊天里说「停」、开新会话。
  *
- * 为什么收在一处：同一个动作以前有三种结果。
- *   · 按钮只中止会话，任务账目不知道是用户叫停的，按「执行失败」记成受阻；
- *   · 私聊里说「停」会把任务直接取消，再把「停」这个字当新需求跑一轮；
- *   · 群里说「停」则清掉整轮，再起一轮新的。
- *
- * 现在的约定：
  *   · 停下 = 受管任务记成「暂停」，说「继续」就接着做；明说取消才取消；「重来」沿原任务升一版；
  *   · 只动正在这个房间里跑的任务，同房间别的任务照常；
  *   · 先记账、再中止会话：执行退出时看到的已经是「用户暂停」，不会再被盖成失败；
@@ -308,12 +302,17 @@ export function roomsAtWork(runner, exceptRoomId) {
     && (isWorking(runner, room.id) || waitingRoots(runner, room.id).length > 0));
 }
 
-/** 停止按钮、HTTP、WS、SDK：会话中止、任务记好账就返回，退出后的说明在后台补。 */
-export async function abortByUser(runner, roomId, { scope = 'all' } = {}) {
+/**
+ * 停止按钮、HTTP、WS、SDK：会话中止、任务记好账就返回，退出后的说明在后台补。
+ * wait：只停正在跑的，等它真的退出、说明也写完再返回。
+ */
+export async function abortByUser(runner, roomId, { scope = 'all', wait = false } = {}) {
   const running = runningRoots(runner, roomId);
-  const roots = running.length || isWorking(runner, roomId) ? running : waitingRoots(runner, roomId);
+  const roots = wait || running.length || isWorking(runner, roomId) ? running : waitingRoots(runner, roomId);
   const stopped = await abortRoom(runner, roomId, { scope, roots });
-  if (stopped.tasks.length || stopped.dropped) void finishStop(runner, roomId, stopped).catch((err) => log('叫停收尾失败：', err?.message || err));
+  const ending = (wait || stopped.tasks.length || stopped.dropped)
+    && finishStop(runner, roomId, stopped).catch((err) => log('叫停收尾失败：', err?.message || err));
+  if (wait) await ending;
   return {
     aborted: stopped.aborted,
     ...(stopped.tasks.length ? { tasks: stopped.tasks.map(({ id, title, state }) => ({ id, title, state })) } : {}),

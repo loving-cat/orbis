@@ -4,7 +4,7 @@
  *
  * 守两件事：
  *   1. 改名 / 人设 / 签名 / 技能变更会触发 reloadSessionForBot（重建内存会话
- *      套新 systemPrompt），但**绝不** reset 清空历史；
+ *      套新 systemPrompt，历史还在）；
  *   2. 群聊提示词里未读记录的发言人按 authorId 现查最新名字 —— 刚改完名时，
  *      旧 authorName 快照不会继续出现在同事称呼里。
  */
@@ -44,10 +44,8 @@ function test(name, fn) {
 }
 
 const reloaded = [];
-const reset = [];
 const runner = {
   reloadSessionForBot: (id) => reloaded.push(id),
-  resetSessionForBot: (id) => reset.push(id),
   health: null,
   model: {},
   resolveModel: () => ({}),
@@ -59,11 +57,10 @@ const lead = store.createBot({ name: 'Arill', persona: '旧人设', tagline: '�
 const peer = store.createBot({ name: '同事', persona: '' });
 const room = store.createGroup({ name: '测试部门', botIds: [lead.id, peer.id], leadBotId: lead.id });
 
-test('★ 改名触发 reloadSessionForBot，绝不 reset 历史', () => {
+test('★ 改名触发 reloadSessionForBot', () => {
   const r = service.bots.update(lead.id, { name: '新主控' });
   assert.equal(r.ok, true);
   assert.deepEqual(reloaded, [lead.id], '改名必须热重载内存会话');
-  assert.deepEqual(reset, [], '改名不能走 reset（会清空历史）');
   assert.equal(store.getBot(lead.id).name, '新主控');
 });
 
@@ -73,7 +70,6 @@ test('★ 人设 / 签名 / 技能变更同样热重载', () => {
   service.bots.update(lead.id, { tagline: '新签名' });
   service.bots.update(lead.id, { skills: [] });
   assert.deepEqual(reloaded, [lead.id, lead.id, lead.id]);
-  assert.deepEqual(reset, []);
 });
 
 test('★ composeGroupPrompt：未读记录里的发言人用最新名字，不用旧快照', () => {

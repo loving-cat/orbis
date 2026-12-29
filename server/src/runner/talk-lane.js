@@ -16,6 +16,7 @@ import { recordFailure } from '../diagnostics-log.js';
 import { releaseEntry } from '../session-pool.js';
 import { createSessionBuilder } from '../session-factory.js';
 import { DUPLEX_KIND } from '../duplex-router.js';
+import { sinceNewSession } from '../message-history.js';
 import { sessionKey, textOf, throttle } from './runner-utils.js';
 
 export function recordSideContext(runner, roomId, botId, userText, replyText) {
@@ -278,8 +279,7 @@ export async function executeTalkItem(runner, item, inflight) {
       }
     }) ?? null;
 
-    const memText = String(runner.store.memorySummaryFor(roomId, botId)?.text ?? '').trim().slice(0, 600);
-    const recentDone = runner.store.listMessages(roomId, { limit: 12 })
+    const recentDone = sinceNewSession(runner.store.listMessages(roomId, { limit: 12 }))
       .filter((m) => m.authorType !== 'system' && m.status === 'done' && !askedIds.includes(m.id) && m.id !== talkMsg.id)
       .slice(-8)
       .map((m) => `${m.authorName || (m.authorType === 'user' ? '用户' : bot.name)}：${String(m.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)}`)
@@ -287,7 +287,6 @@ export async function executeTalkItem(runner, item, inflight) {
 
     const { texts, images } = await questionsOf(runner, roomId, asked);
     const promptParts = [
-      memText ? `【历史记忆摘要】\n${memText}` : '',
       recentDone.length ? `【近期对话片段】\n${recentDone.join('\n')}` : '',
       view.prompt(),
       ...(asked.length > 1 ? [

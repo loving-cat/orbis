@@ -7,13 +7,17 @@ import { parseLine } from './message-archive.js';
 const DAY = 24 * 60 * 60 * 1000;
 const EXCERPT = 100;
 
+/** 开新会话时留在聊天里的那一行，用它认出从哪里重新开始 */
+export const NEW_SESSION = 'new_session';
+export const sinceNewSession = (messages) => messages.slice(messages.findLastIndex((m) => m.meta?.via === NEW_SESSION) + 1);
+
 const recent = (store, roomId) => store.messages.get(roomId) ?? [];
 
 /** 派活过程这类内部消息，界面上不显示，翻页和搜索也跳过 */
 const shown = (m) => Boolean(m) && m.meta?.internal !== true;
 
-/** 进度回执和压缩提示不是谁说的话，搜索不算 */
-const spoken = (m) => shown(m) && m.meta?.progress !== true && m.kind !== 'compact';
+/** 进度回执、压缩和开新会话的提示不是谁说的话，搜索不算 */
+const spoken = (m) => shown(m) && m.meta?.progress !== true && m.kind !== 'compact' && m.meta?.via !== NEW_SESSION;
 
 /** 让别的请求先走一步，长记录搜起来不会卡住整个服务 */
 const pause = () => new Promise((resolve) => { setImmediate(resolve); });

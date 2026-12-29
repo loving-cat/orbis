@@ -5,7 +5,7 @@
 >
 > **2026-11-05 复核**：第 7 项的「400 条扫描」实测不是性能问题
 > （单次 0.0093ms，5 bot 群跑 20 轮共 0.9ms，读的是内存 Map 不是磁盘），
-> 已降级为观察项。真正待办的只剩「摘要不进上下文」。
+> 已降级为观察项。
 
 ## 一、上下文压缩：让用户无感知
 
@@ -19,7 +19,7 @@
 | 4 | ContextChip 在刚压缩完时整个消失（不是跳变，是消失再出现） | 已修 |
 | 5 | 压缩失败后只 log，接着照常跑 → 撞 pi 的 98% 阈值，用户经历两段卡顿 | 已修 `950af2e` |
 | 6 | 群聊压缩期间 `entry.busy=true`，用户一说话就 `#interruptRoundForUser` 把全群 abort | 已修 `776f350` |
-| 7 | 记忆摘要**不进上下文**，纯 UI 展示 | 待做（阶段 2，见下） |
+| 7 | 记忆摘要**不进上下文**，纯 UI 展示 | 已修（见「会话记忆」） |
 | 7b | 每轮 finally 跑一次 400 条全量扫描 | **不成立** — 实测 0.0093ms/次，读内存 Map |
 | 8 | 刚压缩完 `getContextUsage().percent` 是 **null** → 阈值判定直接放过；小窗口里只数正文的粗估把 117k / 128k 报成 45% | 已修（§1.4） |
 | 9 | 被长度上限截断（`stopReason: 'length'`、正文为空）时，工具前那句过渡话被标成 `done`：不报错、不压缩、不重试 | 已修（§1.4） |
@@ -42,30 +42,17 @@
   压缩期间打 `compactingOnly` 标记，`isRoomBusy` 与 `#interruptRoundForUser`
   都跳过它；压缩结束、回合真正开始时清掉，插话语义恢复原样
 
-**记忆摘要：递归更新与写入脱敏** —— 已落地（不涉及 prompt 注入）
+**会话记忆** —— 已落地
 
-- 递归更新：`memory-digest.js` 新增 `buildSummarizePrompt({ botName, previousText, digest })`。
-  有旧摘要时开头改成「在已有记忆上更新，不要整份重写」，正文分「【已有记忆】」和「【新增对话】」两段；
-  并补一条矛盾处理规则：**以用户更正为准，只保留现行结论，不并列两份相反事实**，
-  旧摘要里仍成立的结论和数字必须保留。
-  `#summarizeMemoryNow` 有缓存文本时只对 `memoryProgress` 返回的 **newMessages** 做 digest，
-  首次仍取整窗口。开关 `ORBIS_MEMORY_RECURSIVE=0` 可退回旧行为（整窗口 digest + 旧提示词）。
-  空结果、超时、脱敏失败都不覆盖旧摘要。
-- 写入脱敏：新增 `memory-sanitize.js`，`setMemorySummary` 落盘前调用，
-  `#summarizeMemoryNow` 写入前也过一次（双重把关）。抹掉邮箱、PEM 私钥块、Bearer 令牌、
-  赋值式 api_key / access_token / secret / password。**本阶段不处理文件路径** —— 路径脱敏还没拍板。
-  规则锚定在「像赋值 / 像令牌」的形状上，不用裸 token 字样匹配，避免误删「token 预算」这类表述。
-- 未改：提示词第 4 条「重要的文件路径或系统状态」、`memory-policy.js` 的 `IMPORTANT_SIGNALS` 路径正则、
-  `memorySummaries` 存储键形状（仍是 `roomId:botId`）、`GET/POST /memory` 回包形状。
-
-**阶段 2（1–2 周，滚动摘要）** —— 仍是**待拍板**，尚未落地
-- 先只在群聊开；复用 `memory-policy.js` + `memory-digest.js`
-- 摘要必须**每轮拼进 prompt**，而不是 `appendSystemPrompt`（后者会累积）
-- 上之前先算清 prompt cache 命中率的账：摘要每轮变化会击穿缓存
-- ⚠️ 上面「递归更新与写入脱敏」只解决了**摘要怎么生成、怎么写干净**，
-  **没有**把摘要或结构化事实拼进模型 prompt。注入方案（建议上限「最多 8 条、合计 800 字」）
-  连同持仓类状态的唯一写入者规则、结构化共享事实层（facts.js / ADD-UPDATE-DELETE-NOOP）
-  都还没定，不要当成已落地。
+- 一条记录两段（`memory-persistence.js`）：`notes` 是用户手写的，只有用户能改；`text` 是自动整理的，用户可以改正，之后接着整理。
+  两段都在建会话时拼进系统提示，手写的在前。私聊按 `roomId:botId` 存，一个群一份（`roomId:team`）。
+- 自动整理（`runner/memory-compactor.js`）：在旧的上面只并入新消息（`ORBIS_MEMORY_RECURSIVE=0` 改成每次看整个窗口），
+  分【长期】【最近】两段，最多 1500 字；手写的给模型对照，不抄进来。以用户更正为准，不并列两份相反事实。
+  空结果、超时、没写完、脱敏失败都不覆盖旧的。
+- 清空以后（`from`）只从新的消息整理，旧话不会再整理回来。
+- 写入前脱敏（`memory-sanitize.js`）：邮箱、PEM 私钥块、Bearer 令牌、赋值式 api_key / access_token / secret / password。
+  规则锚定在「像赋值 / 像令牌」的形状上，避免误删「token 预算」这类表述；不处理文件路径。
+- 开新会话（`runner/new-session.js`）时由用户选留不留记忆。留着时，还没整理进去的那几句先带原话摘录（最多 4000 字），整理过就不再带。
 
 **上下文压缩：线和保留量按窗口算** —— 已落地
 - **窗口**：填过的用填的；新模型没填时查 pi 自带的模型目录，查不到按 128,000。

@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { countTurns } from './memory-policy.js';
+import { AUTO_SUMMARY_CHARS, countTurns } from './memory-policy.js';
 import { isDecisionMessage } from './unread.js';
 
 const DECISION_LABELS = {
@@ -194,70 +194,42 @@ export function checkpointForDigest(progress, previousCheckpoint, digestResult) 
 /**
  * 拼「让模型更新记忆」的提示词。纯函数，方便单测。
  *
- * 两种形态：
- *   · 有 previousText（已有摘要）：在旧摘要上**增量更新** ——
- *     模型只需要并入新信息、修正过时结论，不必从零重写。
- *     整份重写的代价是：上一版里仍然成立的结论容易在重写中丢失。
- *   · 没有 previousText（首次）：只用对话材料。
- *
- * 注意：要点 1–3 的措辞改过，第 4 条「重要的文件路径或系统状态」
- * 和「总长不超过 500 字」保持原文 —— 那两条还没拍板。
+ * previousText 是已有的自动摘要：有就在它上面更新。整份重写的话，仍然成立的结论容易丢。
+ * notes 是用户手写的那份，只给模型对照：它单独保存，不会被这里改动。
  */
 export function buildSummarizePrompt({
-  botName = '', previousText = '', digest = '', roomKind = null, roomName = '',
+  botName = '', previousText = '', notes = '', digest = '', roomKind = null, roomName = '',
 } = {}) {
-  const hasPrevious = Boolean(String(previousText ?? '').trim());
-  if (roomKind === 'group') {
-    const label = roomName || botName || '该团队群';
-    const gHead = hasPrevious
-      ? `下面是团队群「${label}」已有的记忆和最近筛选后的主流程对话记录（已过滤成员间内部讨论）。请在已有记忆上更新，同时清理之前误混入的成员内部参数/过程细节：`
-      : `下面是团队群「${label}」的用户发言与主流程结论记录（已过滤成员间内部讨论）。请整理成一份“团队记忆摘要”：`;
-    const gRules = [
-      '1) 用户的核心目标、明确偏好、红线与拍板决定（以用户发言为准）；',
-      '2) 主流程阶段进展与已向用户交付的里程碑结论；',
-      '3) 待用户拍板的事项、当前卡点与下一步；',
-      '4) 重要交付物路径或系统状态。',
-    ];
-    const gConstraints = [
-      '要求：要点式中文，每行一条，总长不超过 500 字；严禁记录 bot 之间的内部争论、试错过程、临时数值权重或未经用户确认的细枝末节；不要复述原话，不要寒暄。',
-    ];
-    if (hasPrevious) {
-      gConstraints.push(
-        '相互矛盾时以用户更正为准，只保留现行结论；已有记忆中如果混入了 bot 内部讨论的中间数字或细节，本次必须删掉，只保留用户决定与主流程结论。',
-      );
-    }
-    const gParts = [gHead, ...gRules, ...gConstraints];
-    if (hasPrevious) gParts.push('', '【已有记忆】', String(previousText).trim());
-    gParts.push('', hasPrevious ? '【新增主流程记录】' : '', digest);
-    return gParts.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-  }
-
-  const head = hasPrevious
-    ? `下面是「${botName}」已有的记忆和最近新增的对话记录。请在已有记忆上更新，不要整份重写：`
-    : `下面是「${botName}」与用户最近的对话记录。请把它整理成一份"记忆摘要"：`;
-
-  const rules = [
-    '1) 用户长期关注什么、有什么偏好与要求；',
-    '2) 已经确定的结论/数据/口径（保留关键数字）；',
-    '3) 还没做完的事与下一步；',
-    '4) 重要的文件路径或系统状态。',
-  ];
-
-  const constraints = [
-    '要求：要点式中文，每行一条，总长不超过 500 字；不要复述原话，不要寒暄。',
-  ];
-  if (hasPrevious) {
-    constraints.push(
-      '相互矛盾时以用户更正为准，只保留现行结论，不要并列两份相反事实；已有记忆中仍成立的结论和数字必须保留。',
-    );
-  }
-
-  const parts = [head, ...rules, ...constraints];
-  if (hasPrevious) {
-    parts.push('', '【已有记忆】', String(previousText).trim());
-  }
-  parts.push('', hasPrevious ? '【新增对话】' : '', digest);
-  return parts.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  const previous = String(previousText ?? '').trim();
+  const written = String(notes ?? '').trim();
+  const group = roomKind === 'group';
+  const label = group ? `团队群「${roomName || botName || '该团队群'}」` : `「${botName}」`;
+  const head = group
+    ? (previous
+      ? `下面是${label}已有的记忆和最近筛选后的主流程对话记录（已过滤成员间内部讨论）。请在已有记忆上更新，同时清理之前误混入的成员内部参数/过程细节。`
+      : `下面是${label}的用户发言与主流程结论记录（已过滤成员间内部讨论）。请整理成一份“团队记忆摘要”。`)
+    : (previous
+      ? `下面是${label}已有的记忆和最近新增的对话记录。请在已有记忆上更新，不要整份重写。`
+      : `下面是${label}与用户最近的对话记录。请把它整理成一份"记忆摘要"。`);
+  return [
+    head,
+    '分两段写，段名单独占一行：',
+    ...(group ? [
+      '【长期】用户的核心目标、明确偏好、红线与拍板决定（以用户发言为准）；重要交付物路径或系统状态。',
+      '【最近】主流程阶段进展与已向用户交付的结论；待用户拍板的事项、当前卡点与下一步。',
+    ] : [
+      '【长期】用户长期关注什么、有什么偏好与要求；已经确定的结论/数据/口径（保留关键数字）；重要的文件路径或系统状态。',
+      '【最近】手上的事做到哪了、还没做完的事与下一步。',
+    ]),
+    '做完的事从【最近】里去掉，以后还用得上的结论挪进【长期】。',
+    `要求：要点式中文，每行一条，总长不超过 ${AUTO_SUMMARY_CHARS} 字，事情少就写短；不要复述原话，不要寒暄。`,
+    group && '严禁记录 bot 之间的内部争论、试错过程、临时数值权重或未经用户确认的细枝末节。',
+    previous && '相互矛盾时以用户更正为准，只保留现行结论，不要并列两份相反事实；已有记忆中仍成立的结论和数字必须保留。',
+    group && previous && '已有记忆中如果混入了 bot 内部讨论的中间数字或细节，本次必须删掉，只保留用户决定与主流程结论。',
+    written && `\n【用户手写的记忆】（单独保存，不用抄进来；和它冲突的旧说法删掉）\n${written}`,
+    previous && `\n【已有记忆】\n${previous}`,
+    `\n${previous ? (group ? '【新增主流程记录】' : '【新增对话】') : '【对话记录】'}\n${digest}`,
+  ].filter(Boolean).join('\n').trimEnd();
 }
 
 function describeLine({ message, role, index }, group) {

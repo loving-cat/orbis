@@ -137,7 +137,11 @@ GET    /api/rooms/:id/files          这个会话的全部附件，新的在前
 GET    /api/search?q=                搜全部会话的聊天内容，新的在前
 POST   /api/rooms/:id/send           发消息 {text, mode, attachments}
 POST   /api/rooms/:id/abort          打断
-POST   /api/rooms/:id/reset          开新会话
+POST   /api/rooms/:id/reset          开新会话 {memory: "keep"|"forget"}：手上的活先停下，前面的对话不再进模型，
+                                     聊天记录还在；memory 不给就是 forget（手写的记忆也清空）
+GET    /api/rooms/:id/memory         记忆：notes 是用户手写的，auto 是自动整理的（summary 是两段合在一起，给旧 App）
+PUT    /api/rooms/:id/memory         改记忆 {notes} 或 {auto}，没给的那段不动
+POST   /api/rooms/:id/memory/refresh 重新整理 auto；{incremental: true} 只并入新的
 POST   /api/uploads?name=x.png       上传附件（raw body）
 GET    /api/files/:id?token=         取附件（可直接当 <img> src）
 GET    /api/pairing                  当前配对码（公开）
@@ -150,7 +154,8 @@ GET    /api/devices                  已配对设备
 
 ```
 上行  {t:"send", roomId, text, mode, attachments, clientId}
-      {t:"abort"|"reset"|"ping", roomId}
+      {t:"abort"|"ping", roomId}
+      {t:"reset", roomId, memory}
 
 下行  hello / msg.new / msg.delta / msg.steps / msg.done / msg.error
       msg.updated / msg.deleted / typing / queue / steer.accepted

@@ -1876,7 +1876,7 @@ export function buildChiefTools({
       promptSnippet: '改某个 bot 的名字 / 人设 / 模型 / 思考档位等属性。',
       description:
         '改某个 bot 的名字/人设/模型/思考等级/emoji/几何形象/颜色/专属技能，以及给它配 MCP 服务。' +
-        '换了模型或改了 MCP 会自动重开会话。',
+        '换模型、改 MCP 从下一句起生效，聊过的都还在。',
       parameters: Type.Object({
         botId: Type.String(),
         name: Type.Optional(Type.String()),
@@ -1915,7 +1915,6 @@ export function buildChiefTools({
         const res = services.bots.update(target, patch, {
           checkModel: 'assignable',
           verifyMcp: true,
-          resetOnModelChange: true,
           health,
         });
         if (!res.ok) {

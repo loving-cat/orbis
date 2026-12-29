@@ -106,12 +106,6 @@ class MessageHistory {
     _rooms.remove(roomId);
   }
 
-  /// 开了新会话：从空的开始，不用再取。
-  void startOver(String roomId) {
-    messages[roomId] = [];
-    _rooms[roomId] = _Room();
-  }
-
   /// 会话关掉了：翻出来的旧消息不留在内存里。
   void release(String roomId) {
     final room = _rooms[roomId], list = messages[roomId];

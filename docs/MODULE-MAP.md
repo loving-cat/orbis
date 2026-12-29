@@ -11,7 +11,7 @@
 CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致。
 
 <!-- module-map:auto:start -->
-### 服务端 `server/src`（398 个文件）
+### 服务端 `server/src`（400 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -132,6 +132,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/http-client.js` | 带代理支持的 HTTP 请求 |
 | `server/src/http-compress.js` | 大响应 gzip（v2.1.4 手机端省流 · 提交 7） |
 | `server/src/http-history.js` | 翻看聊天记录的只读接口：一页消息、会话里的文件、按内容搜索 |
+| `server/src/http-memory.js` | 会话记忆的接口：GET 看，PUT 用户改，POST /refresh 重新整理 |
 | `server/src/http-private-login.js` | 私聊登录表单入口 |
 | `server/src/http.js` | REST 接口 |
 | `server/src/image-watch.js` | 看着工作目录，发现 bot **自己刚生成**的图片 |
@@ -168,7 +169,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/mcp-transport.js` | Bot 的会话怎么连外部 MCP 服务：本地命令怎么启动，远端地址怎么请求 |
 | `server/src/mcp.js` | (无文件头说明) |
 | `server/src/memory-digest.js` | 记忆摘要的"材料挑选"：纯函数，方便单测 |
-| `server/src/memory-persistence.js` | 记忆读写共用同一个历史窗口和可见性 |
+| `server/src/memory-persistence.js` | 会话记忆：用户手写的一段、自动整理的一段，存在同一条记录里 |
 | `server/src/memory-policy.js` | 记忆摘要的**自动触发策略**：纯函数，方便单测 |
 | `server/src/memory-sanitize.js` | 记忆摘要的写入脱敏：纯函数，无 IO、无状态，方便单测 |
 | `server/src/mentions.js` | @提及解析 —— 整个组织架构的"调度信号" |
@@ -255,6 +256,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/memory-compactor.js` | 记忆摘要与主动上下文压缩子模块 |
 | `server/src/runner/model-fallback.js` | 单轮临时切健康模型（SPEC-PERF-V1 §4.2 d / §11·3） |
 | `server/src/runner/model-idle.js` | 「等模型」的两种可见性（SPEC-PERF-V1 §4.2 b / §4.2 c） |
+| `server/src/runner/new-session.js` | 「开新会话」：手上的活先停下，前面的对话不再进模型，聊天记录照旧看得到 |
 | `server/src/runner/round-queue.js` | 群轮的房间级串行：锁、等待队列、排空、打断 |
 | `server/src/runner/run-settled.js` | `run.settled` 终态事件（路线图 §4 T2.4，对齐 pi 的 `agent_settled`） |
 | `server/src/runner/runner-utils.js` | 运行器共享常量与无状态工具函数 |
@@ -262,7 +264,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/runner/session-injection.js` | T2.3 注入点的归一化（纯逻辑，不读盘、不建实例） |
 | `server/src/runner/session-keys.js` | 会话键的构造和解析集中在一个无状态模块，避免会话释放和运行器工具互相导入 |
 | `server/src/runner/session-lanes.js` | 会话泳道的释放和退订 |
-| `server/src/runner/stop-work.js` | 「停」只走这一条路：停止按钮、HTTP、WS、聊天里说「停」 |
+| `server/src/runner/stop-work.js` | 「停」只走这一条路：停止按钮、HTTP、WS、聊天里说「停」、开新会话 |
 | `server/src/runner/stream-bubbles.js` | 气泡收尾与「换条」的落库逻辑（从 `turn-executor.js` 抽出的自包含部分） |
 | `server/src/runner/stream-order.js` | 并发群聊的「首字落位」 |
 | `server/src/runner/talk-lane.js` | 旁路问答（Talk）：工作在跑时，另开一条只读会话回答用户，不碰工作会话 |
@@ -414,7 +416,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/ws-presence.js` | WS 投递策略：远程客户端「要不要这一帧」的纯判定（v2.1.4 手机端省流） |
 | `server/src/ws.js` | WebSocket 通道：手机 App 的长连接 |
 
-### 客户端 `app/lib`（306 个文件）
+### 客户端 `app/lib`（308 个文件）
 
 | 文件 | 职责 |
 |---|---|
@@ -488,7 +490,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/library_dedup.dart` | 资料库里的一条「逻辑文件」：一个最新版 + 它包含的所有历史 id |
 | `app/lib/main.dart` | 开发用：`--dart-define=ORBIS_URL=http://127.0.0.1:8787 --dart-define=ORBIS_TOKEN=test-token` |
 | `app/lib/markdown_inline.dart` | 行内内容的可见文字、类型，以及显式链接的目标 |
-| `app/lib/memory_requests.dart` | 记忆页的 GET、生成与人工保存共享一个房间/成员状态 |
+| `app/lib/memory_requests.dart` | 一个会话的记忆：用户自己写的一段，自动整理的一段 |
 | `app/lib/message_history.dart` | 会话消息的加载：最近一页、往上翻、跳到很久以前的某一条 |
 | `app/lib/message_snapshot_merge.dart` | 合并房间消息的 HTTP 快照与请求期间收到的 WebSocket 更新 |
 | `app/lib/mobile_alert.dart` | /// 审批 / 需要用户拍板 → true（更醒目的视觉 + 更长的自动收起时间） |
@@ -647,6 +649,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/mcp_section.dart` | 兼容已有 MCP 面板入口，统一展示应用连接中心 |
 | `app/lib/widgets/md_quote.dart` | 带独立复制入口的引用正文 |
 | `app/lib/widgets/md_text.dart` | Markdown 渲染（面向 agent 输出，流式友好） |
+| `app/lib/widgets/memory_tab.dart` | 会话右侧「记忆」页：你写的一段、自动整理的一段，各改各的 |
 | `app/lib/widgets/message_actions.dart` | 长按消息 → 底部操作面板 |
 | `app/lib/widgets/message_anchor_rail.dart` | 聊天区右侧的滑轮式滚动条（可拖拽） |
 | `app/lib/widgets/message_cards.dart` | (无文件头说明) |
@@ -662,6 +665,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `app/lib/widgets/model_setup_gate.dart` | 没有任何模型组时的一站式首次配 Key 引导页 |
 | `app/lib/widgets/msg_quote_strip.dart` | 气泡上方的引用条：这条消息在回应谁、回应的是哪句话 |
 | `app/lib/widgets/msg_ref_chip.dart` | 展示私信接收方与往来数量，点击打开只读会话查看器 |
+| `app/lib/widgets/new_session_dialog.dart` | 「开新会话」：先选记忆留着还是一起忘掉 |
 | `app/lib/widgets/no_scrollbar.dart` | 不画滚动条（滚动本身照常可用） |
 | `app/lib/widgets/offline_html_view.dart` | 仅加载宿主生成的离线文档 |
 | `app/lib/widgets/pair_nearby.dart` | 附近的电脑：列表 + 搜索/重新搜索 |

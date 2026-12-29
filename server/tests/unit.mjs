@@ -381,8 +381,7 @@ await test('记忆摘要：存取按 room:bot 隔离', () => {
   assert.equal(store.memorySummaryFor('mem_room_a', 'mem_bot_b'), null);
   assert.equal(store.memorySummaryFor('mem_room_b', 'mem_bot_a'), null);
 
-  // 重置会话时摘要必须一起作废
-  store.clearMemorySummariesForRoom('mem_room_a');
+  store.forgetMemory('mem_room_a');
   assert.equal(store.memorySummaryFor('mem_room_a', 'mem_bot_a'), null);
 });
 

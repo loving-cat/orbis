@@ -8,6 +8,7 @@
  *   · 同时收敛群聊提示词的前置装饰（`decorateGroupPrompt`），让编排器与受管单次执行共用且零净增行。
  */
 import { buildMemoryDigestResult } from '../memory-digest.js';
+import { sinceNewSession } from '../message-history.js';
 import { continuationPrompt } from '../turn-continuation.js';
 
 const GAP_START = '__START__';
@@ -61,7 +62,7 @@ export function takeBystanderCatchup(runner, room, botId, currentCursor) {
     startIdx = gapIdx + 1;
   }
   if (startIdx > endIdx) return '';
-  const missed = messages.slice(startIdx, endIdx + 1);
+  const missed = sinceNewSession(messages.slice(startIdx, endIdx + 1));
   const digest = buildMemoryDigestResult(missed, {
     roomKind: 'group',
     leadBotId: room.leadBotId ?? room.botIds?.[0] ?? null,

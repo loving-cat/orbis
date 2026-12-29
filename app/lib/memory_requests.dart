@@ -1,7 +1,50 @@
 import 'dart:async';
 
 import 'api.dart';
-import 'models.dart';
+
+/// 一个会话的记忆：用户自己写的一段，自动整理的一段。
+class MemorySummary {
+  MemorySummary({
+    this.notes,
+    this.summary = '',
+    this.savedSummary,
+    this.at,
+    this.count,
+    this.stale = false,
+    this.error,
+    this.locked = false,
+  });
+
+  /// 用户自己写的那一段；服务端还不分段时是 null
+  final String? notes;
+
+  /// 自动整理的那一段；服务端还不分段时是整份
+  final String summary;
+  /// 决策刚变化时，summary 先显示处理结果，编辑仍使用上一次保存的完整正文。
+  final String? savedSummary;
+  final int? at;
+  final int? count;
+
+  /// 生成之后会话里又有新消息 → 摘要可能过期
+  final bool stale;
+  final String? error;
+
+  /// 服务端还不分段，而整份是用户写的：过期时**不要**自动重新整理去覆盖它
+  final bool locked;
+
+  bool get isEmpty => summary.trim().isEmpty;
+
+  factory MemorySummary.fromJson(Map<String, dynamic> json) => MemorySummary(
+    notes: json['notes'] as String?,
+    summary: (json['auto'] ?? json['summary'] ?? '') as String,
+    savedSummary: json[json['notes'] == null ? 'savedSummary' : 'savedAuto'] as String?,
+    at: (json['at'] as num?)?.toInt(),
+    count: (json['count'] as num?)?.toInt(),
+    stale: json['stale'] == true,
+    error: json['error'] as String?,
+    locked: json['notes'] == null && json['manual'] == true,
+  );
+}
 
 /// 记忆页的 GET、生成与人工保存共享一个房间/成员状态。保存串行发送，
 /// 避免旧编辑在服务端最后落地。过期的读请求也向调用方返回最后确认的人工值。
@@ -50,11 +93,16 @@ class MemoryRequests {
     }),
   );
 
-  Future<MemorySummary?> save(String roomId, String? botId, String text) =>
+  /// 保存一段，另一段不动；空串 = 清空这一段。
+  Future<MemorySummary?> save(String roomId, String? botId, String text, bool notes) =>
       _request(
         roomId,
         botId,
-        (client, bot) => client.saveMemory(roomId, text, botId: bot),
+        (client, bot) => client.put('/api/rooms/$roomId/memory', {
+          // 还不分段的服务端只认 summary
+          if (notes) 'notes': text else ...{'auto': text, 'summary': text},
+          if (bot != null) 'botId': bot,
+        }),
         edit: true,
       );
 

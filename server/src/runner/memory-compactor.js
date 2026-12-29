@@ -22,7 +22,7 @@ import { buildMemoryDigestResult, buildSummarizePrompt, checkpointForDigest } fr
 import { currentMemory, memoryInput, memoryKeyFor, MEMORY_WINDOW, reloadMemorySessions } from '../memory-persistence.js';
 import { sanitizeMemoryText } from '../memory-sanitize.js';
 import { withRequestPrivacy } from '../privacy-runtime.js';
-import { shouldAutoSummarize } from '../memory-policy.js';
+import { AUTO_SUMMARY_CHARS, shouldAutoSummarize } from '../memory-policy.js';
 import {
   COMPACT_COOLDOWN_MS,
   COMPACT_MAX_ATTEMPTS,
@@ -74,7 +74,6 @@ export function maybeAutoSummarize(runner, roomId, botId) {
     const room = runner.store.getRoom(roomId);
     if (!room) return;
     const { cached: summary, progress } = memoryInput(runner.store, room, botId, windowLimit);
-    if (summary?.manual) return;
     const { conversation, newMessages, totalTurns, changedDecisionIds } = progress;
     if (!conversation.length || !newMessages.length) return;
     const verdict = shouldAutoSummarize({
@@ -108,7 +107,6 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
   const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
   const full = force && !incremental;
   const view = (error = null) => currentMemory(store, room, botId, limit, { emptyStale: false, error });
-  if (!full && store.memorySummaryFor(roomId, botId)?.manual) return view();
 
   // 在后台槽与 provider 租约排队之前取样。新版本或显式重算不能搭旧增量的便车。
   const key = memoryKeyFor(store.state, roomId, botId);
@@ -143,9 +141,8 @@ export async function summarizeMemory(runner, roomId, botId, { force = false, in
 async function summarizeMemoryNow(runner, room, bot, { store, limit, job, current, lease }) {
   const { all, cached, progress, options } = memoryInput(store, room, bot.id, limit);
   const { newMessages, lastId, totalTurns, changedDecisionIds } = progress;
-  if (!progress.conversation.length || (!job.full && cached?.manual)) return;
+  if (!progress.conversation.length || (!job.full && !newMessages.length)) return;
   const isGroup = room.kind === 'group';
-  if (!job.full && cached && (isGroup ? !newMessages.length : cached.lastId === lastId)) return;
 
   const recursive = runner.config.memoryRecursive !== false && Boolean(cached?.text);
   const rebuildGroup = isGroup && job.full;
@@ -157,6 +154,7 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
   const prompt = buildSummarizePrompt({
     botName: bot.name,
     previousText,
+    notes: cached?.notes,
     digest: digest.text,
     roomKind: room.kind,
     roomName: room.name,
@@ -176,20 +174,22 @@ async function summarizeMemoryNow(runner, room, bot, { store, limit, job, curren
         systemPrompt: '你是一个记忆整理器，只输出整理后的记忆摘要。',
         messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
       },
-      { maxTokens: 1200, signal: controller.signal },
+      { maxTokens: 3 * AUTO_SUMMARY_CHARS, signal: controller.signal },
     );
     if (!current()) return;
     const raw = textOf(reply).trim();
     if (!raw) throw new Error('模型没有返回内容');
+    // 没写完就截断的，后半段的旧记忆会丢，不如留着原来的
+    if (previousText && reply.stopReason === 'length') throw new Error('模型没写完，先留着原来的记忆');
     let text;
     try { text = sanitizeMemoryText(raw); }
     catch (err) { throw new Error(`脱敏失败：${err?.message || err}`, { cause: err }); }
     const saved = store.setMemorySummary(room.id, bot.id, {
-      text, lastId, count: totalTurns, turns: totalTurns, at: Date.now(),
+      text, lastId, count: totalTurns, at: Date.now(),
       ...(decisionCheckpoint ? { decisionCheckpoint } : {}),
       ...(progress.streamMaterialIds ? { streamMaterialIds: progress.streamMaterialIds } : {}),
     });
-    if (!saved || saved === cached) throw new Error('记忆摘要未保存');
+    if (!saved) throw new Error('记忆摘要未保存');
     job.version = store.memoryVersionFor(room.id, bot.id);
     // 显式整理立即更新系统提示，后台摘要在下次自然建会话时注入。
     // ★ 群聊：全群成员都要看到新记忆（不只负责人一个）

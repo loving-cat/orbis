@@ -64,6 +64,7 @@ import '../widgets/tool_steps.dart';
 import '../widgets/browser_pane.dart';
 import '../widgets/room_panel.dart';
 import '../widgets/message_actions.dart';
+import '../widgets/new_session_dialog.dart';
 import '../widgets/teach_dialog.dart';
 import '../widgets/user_msg_error_hint.dart';
 
@@ -846,7 +847,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         title: s.t('chat.cmdNew'),
         hint: s.t('chat.cmdNewHint'),
         icon: LucideIcons.refreshCw,
-        onRun: () => unawaited(_confirmResetSession(context, state, room)),
+        onRun: () => unawaited(startNewSession(context, state, room)),
       ),
       if (state.mainBot != null || state.bots.isNotEmpty)
         ComposerSlashItem(
@@ -1058,31 +1059,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ).push(MaterialPageRoute(builder: (ctx) => _FullPageBrowser(state: state)));
   }
 
-  Future<void> _confirmResetSession(
-    BuildContext context,
-    AppState state,
-    Room room,
-  ) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(L10n.s(ctx).t('chat.newSession')),
-        content: Text(L10n.s(ctx).t('chat.newSessionBody')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(L10n.s(ctx).t('common.cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(L10n.s(ctx).t('chat.newSession')),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) await state.resetSession(room.id);
-  }
-
   /// 把拖进来的东西展开成 (名字, 读字节) 列表。
   ///
   /// · 普通文件 → 原样
@@ -1206,27 +1182,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
         AnchoredMenuItem(
           icon: LucideIcons.refreshCw,
-          title: s.t('chat.resetMenu'),
-          onTap: () async {
-            final ok = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: Text(L10n.s(ctx).t('chat.newSession')),
-                content: Text(L10n.s(ctx).t('chat.newSessionBody')),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: Text(L10n.s(ctx).t('common.cancel')),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: Text(L10n.s(ctx).t('chat.newSession')),
-                  ),
-                ],
-              ),
-            );
-            if (ok == true) await state.resetSession(room.id);
-          },
+          title: s.t('chat.newSession'),
+          onTap: () => startNewSession(context, state, room),
         ),
         // ★ 唯一能主动打开浏览器栏的入口。
         //

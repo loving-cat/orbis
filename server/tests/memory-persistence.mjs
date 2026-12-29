@@ -1,4 +1,4 @@
-/** 真实 HTTP、Store 与离线模型：覆盖记忆生成、人工定稿和决策就地更新。 */
+/** 真实 HTTP、Store 与离线模型：覆盖记忆生成、手写与自动整理同时发生、决策就地更新。 */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -27,7 +27,7 @@ const botMessage = (room, text, extra = {}) => say(room, text, {
   authorType: 'bot', authorId: member.id, authorName: member.name, ...extra,
 });
 const remember = (room, lastId, text) => store.setMemorySummary(room.id, lead.id, {
-  lastId, text, count: 1, turns: 1, at: Date.now() - 600_000,
+  lastId, text, count: 1, at: Date.now() - 600_000,
 });
 const barrier = () => {
   const started = Promise.withResolvers();
@@ -63,7 +63,9 @@ async function request(method, url, body) {
 }
 const endpoint = (room) => `/api/rooms/${room.id}/memory`;
 const read = (room) => request('GET', endpoint(room));
+/** 旧 App 的存法：整份都算手写的。 */
 const put = (room, summary, botId = lead.id) => request('PUT', endpoint(room), { botId, summary });
+const write = (room, notes) => request('PUT', endpoint(room), { botId: lead.id, notes });
 const refresh = (room, incremental = false, botId = lead.id) =>
   request('POST', `${endpoint(room)}/refresh`, { botId, incremental });
 after(async () => {
@@ -102,11 +104,12 @@ for (const [name, initial, edits, mode] of [
     assert.equal(result.error, null);
     assert.equal(result.stale, false);
     assert.equal((await read(room)).summary, latest);
-    assert.equal(store.memorySummaryFor(room.id, lead.id)?.text ?? '', latest);
+    const { notes, text } = store.memorySummaryFor(room.id, lead.id);
+    assert.deepEqual([notes, text], [latest, '']);
   });
 }
 
-test('排队前绑定版本，静默请求保护人工定稿；同房成员共用团队定稿，其他房间可以生成', async (t) => {
+test('排着队时手写了记忆：排队的那次作废，之后只整理新说的；同房成员共用，其他房间照常', async (t) => {
   const room = group('排队');
   const other = group('邻房');
   say(room, '主房材料');
@@ -119,17 +122,31 @@ test('排队前绑定版本，静默请求保护人工定稿；同房成员共�
   await gate.started;
   try { await put(room, '排队时定稿'); } finally { gate.release(); }
   assert.equal((await waiting).summary, '排队时定稿');
-  say(room, '用户又说了一句');
-  assert.equal((await refresh(room, true)).manual, true);
-  assert.equal((await summarizeMemory(runner, room.id, lead.id)).text, '排队时定稿');
   assert.equal(prompts.length, before);
-  const memberRes = await refresh(room, true, member.id);
-  assert.equal(memberRes.summary, '排队时定稿');
-  assert.equal(memberRes.manual, true);
+  say(room, '用户又说了一句');
+  for (const botId of [lead.id, member.id]) {
+    const { notes, auto, stale } = await refresh(room, true, botId);
+    assert.deepEqual([notes, auto, stale], ['排队时定稿', '离线模型', false]);
+  }
+  assert.equal(prompts.length, before + 1);
+  assert.match(prompts.at(-1), /用户又说了一句/);
+  assert.doesNotMatch(prompts.at(-1), /主房材料/);
   assert.equal((await refresh(other, true)).summary, '离线模型');
-  assert.equal((await read(room)).summary, '排队时定稿');
-  assert.equal((await refresh(room)).manual, false);
-  assert.equal(prompts.length, before + 2);
+  assert.deepEqual([(await refresh(room)).notes, prompts.length], ['排队时定稿', before + 3], '重新整理也不碰手写的');
+});
+
+test('整理途中改了手写的那段：两边都留下，整理按新的再来一次', async () => {
+  const room = group('同时改');
+  say(room, '第一件事');
+  const gate = barrier();
+  model = async () => { await gate.wait(); return '迟到的整理'; };
+  const running = refresh(room, true);
+  await gate.started;
+  try { await write(room, '一律用中文'); } finally { gate.release(); }
+  const { notes, auto, stale, error } = await running;
+  assert.deepEqual([notes, auto, stale, error], ['一律用中文', '', true, null]);
+  model = (prompt) => (prompt.includes('一律用中文') ? '看着手写的整理的' : '没看到手写的');
+  assert.equal((await refresh(room, true)).auto, '看着手写的整理的');
 });
 
 test('清空后新版本能在旧租约仍排队时重试，旧任务返回新记录', async (t) => {
@@ -147,6 +164,7 @@ test('清空后新版本能在旧租约仍排队时重试，旧任务返回新�
   await gate.started;
   try {
     await put(room, '');
+    say(room, '清空以后说的');
     const newer = await refresh(room);
     assert.equal(newer.summary, '生成 1');
   } finally { gate.release(); }
@@ -365,7 +383,7 @@ for (const legacy of [false, true]) {
   });
 }
 
-test('旧摘要缺检查点仅补一次；人工 PUT 基线化，内部更新不触发，变更后的人工文本保留', async () => {
+test('旧摘要缺检查点仅补一次；手写不影响检查点，内部更新不触发，改了答案接着整理', async () => {
   const room = group('旧版迁移');
   const ask = botMessage(room, '选择交付格式', { kind: 'ask' });
   remember(room, ask.id, '尚待决定');
@@ -378,13 +396,12 @@ test('旧摘要缺检查点仅补一次；人工 PUT 基线化，内部更新不
   assert.equal(auto.text, '用户选择纯文本');
   assert.equal((await read(room)).summary, '用户选择纯文本');
   assert.equal((await read(room)).stale, false);
-  await put(room, '人工摘要');
+  await write(room, '人工摘要');
   assert.ok(store.memorySummaryFor(room.id, lead.id).decisionCheckpoint);
   botMessage(room, '内部讨论', { meta: { groupInternal: true } });
   assert.equal((await read(room)).stale, false);
   store.updateMessage(room.id, ask.id, { meta: { ...ask.meta, answer: '改用 CSV' } });
-  const manual = await refresh(room, true);
-  assert.equal(manual.summary, '人工摘要');
-  assert.equal(manual.manual, true);
-  assert.equal(manual.stale, true);
+  model = (prompt) => prompt.includes('改用 CSV') ? '用户改用 CSV' : '错误';
+  const after = await refresh(room, true);
+  assert.deepEqual([after.notes, after.auto, after.stale], ['人工摘要', '用户改用 CSV', false]);
 });

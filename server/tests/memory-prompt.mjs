@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import {
   buildMemoryDigest, buildSummarizePrompt, isGroupMemoryMaterial, memoryConversation, memoryProgress,
 } from '../src/memory-digest.js';
+import { AUTO_SUMMARY_CHARS, MAX_MEMORY_SUMMARY_CHARS } from '../src/memory-policy.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -81,18 +82,21 @@ test('没有旧摘要：不含【已有记忆】分段，用原开头', () => {
   );
 });
 
-test('要点 1-4 与字数限制保持原文', () => {
-  const prompt = buildSummarizePrompt({
-    botName: '分析员',
-    previousText: '旧',
-    digest: '新',
-  });
-  assert.ok(prompt.includes('1) 用户长期关注什么、有什么偏好与要求；'));
-  assert.ok(prompt.includes('2) 已经确定的结论/数据/口径（保留关键数字）；'));
-  assert.ok(prompt.includes('3) 还没做完的事与下一步；'));
-  // ★ 第 4 条还没拍板，不能改
-  assert.ok(prompt.includes('4) 重要的文件路径或系统状态。'), '第 4 条被改了');
-  assert.ok(prompt.includes('总长不超过 500 字'), '字数限制被改了');
+test('分【长期】【最近】两段写，长度有上限；私聊和群一样', () => {
+  for (const roomKind of ['dm', 'group']) {
+    const prompt = buildSummarizePrompt({ botName: '分析员', previousText: '旧', digest: '新', roomKind });
+    assert.match(prompt, /\n【长期】/);
+    assert.match(prompt, /\n【最近】/);
+    assert.ok(prompt.includes(`总长不超过 ${AUTO_SUMMARY_CHARS} 字`));
+  }
+  assert.ok(AUTO_SUMMARY_CHARS < MAX_MEMORY_SUMMARY_CHARS, '模型写满也存得下');
+});
+
+test('手写的记忆只给模型对照：单独一段，说明不用抄；没有就不提', () => {
+  const written = buildSummarizePrompt({ botName: '分析员', notes: '一律用中文', previousText: '旧', digest: '新' });
+  assert.match(written, /【用户手写的记忆】（单独保存，不用抄进来；和它冲突的旧说法删掉）\n一律用中文\n/);
+  assert.ok(written.indexOf('一律用中文') < written.indexOf('【已有记忆】'));
+  assert.doesNotMatch(buildSummarizePrompt({ botName: '分析员', digest: '新' }), /手写/);
 });
 
 test('开关关闭时：材料回到整窗口 digest，且不含【已有记忆】', () => {

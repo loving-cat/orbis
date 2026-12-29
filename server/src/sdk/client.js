@@ -248,8 +248,9 @@ export class OrbisClient {
     return this.request('POST', `/api/rooms/${encodeURIComponent(roomId)}/abort`, { body: { scope } });
   }
 
-  reset(roomId) {
-    return this.request('POST', `/api/rooms/${encodeURIComponent(roomId)}/reset`, { body: {} });
+  /** 开新会话；不说就连记忆一起清。 */
+  reset(roomId, { keepMemory = false } = {}) {
+    return this.request('POST', `/api/rooms/${encodeURIComponent(roomId)}/reset`, { body: { memory: keepMemory ? 'keep' : 'forget' } });
   }
 
   updatePolicy(patch) {

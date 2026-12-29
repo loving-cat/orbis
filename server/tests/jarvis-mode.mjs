@@ -142,9 +142,6 @@ const runner = {
   reloadSessionForBot() {
     return 1;
   },
-  resetSessionForBot() {
-    return 1;
-  },
   grantGeneration() {
     return 'gen-jarvis-test';
   },

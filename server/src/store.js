@@ -27,7 +27,7 @@ import { planLegacyNotes, withLegacyNotes } from './tasks/legacy-task-migration.
 import { normalizeRules } from './shell-policy.js';
 import * as preferencesDomain from './preferences.js';
 import { sanitizeMemoryText } from './memory-sanitize.js';
-import { memoryKeyFor } from './memory-persistence.js';
+import { memoryKeyFor, separateNotes } from './memory-persistence.js';
 import { MessageArchive } from './message-archive.js';
 import { roomActivity, roomsByActivity, trimRoomMessages } from './room-activity.js';
 import { normalizeGroupChatMode } from './group-mode.js';
@@ -505,6 +505,7 @@ export class Store {
     if (!Array.isArray(this.state.botOverrides)) this.state.botOverrides = [];
     // ★ 设备表加固：无原型字典 + token 只存散列（老 state.json 原地迁移）
     const migratedDevices = this.#hardenDevices();
+    separateNotes(this.state);
     this.archive = new MessageArchive(this.memory ? null : this.roomsDir);
     /** @type {Map<string, any[]>} roomId -> 最近的消息，更早的在 archive 里 */
     this.messages = new Map();
@@ -721,8 +722,9 @@ export class Store {
     this.saveNow();
   }
 
-  /** 会话没了，聊天记录连同存档一起删；待写名单里也拿掉，别再写出一个空文件。 */
+  /** 会话没了，聊天记录连同存档、记忆一起删；待写名单里也拿掉，别再写出一个空文件。 */
   #dropMessages(roomId) {
+    this.forgetMemory(roomId);
     this.messages.delete(roomId);
     this.dirtyRooms.delete(roomId);
     this.#removeFile(path.join(this.roomsDir, `${roomId}.json`));
@@ -3519,47 +3521,40 @@ export class Store {
     return this.state.memorySummaries?.[memoryKeyFor(this.state, roomId, botId)] ?? null;
   }
 
-  clearMemorySummary(roomId, botId) {
-    const key = memoryKeyFor(this.state, roomId, botId);
-    this.#memoryVersions.delete(key);
-    if (this.state.memorySummaries) delete this.state.memorySummaries[key];
-    this.scheduleSave();
-  }
-
-  #clearMemorySummaries(matches) {
-    for (const key of this.#memoryVersions.keys()) {
-      if (matches(key)) this.#memoryVersions.delete(key);
-    }
-    for (const key of Object.keys(this.state.memorySummaries ?? {})) {
-      if (matches(key)) delete this.state.memorySummaries[key];
-    }
-    this.scheduleSave();
-  }
-
-  clearMemorySummariesForRoom(roomId) {
-    this.#clearMemorySummaries((key) => key.startsWith(`${roomId}:`));
-  }
-
-  clearMemorySummariesForBot(botId) {
-    this.#clearMemorySummaries((key) => key.endsWith(`:${botId}`));
-  }
-
-  /** 长期保存前再脱敏一次。脱敏失败保留旧值和版本，允许任务重试。 */
+  /** 长期保存前再脱敏一次。手写的、从哪条起没给就沿用。脱敏失败保留旧值和版本，返回 null。 */
   setMemorySummary(roomId, botId, record) {
-    if (!this.state.memorySummaries) this.state.memorySummaries = {};
-    let text;
-    try {
-      text = sanitizeMemoryText(String(record?.text ?? ''));
-    } catch (err) {
-      log('记忆摘要脱敏失败，保留旧值：', err?.message || err);
-      return this.memorySummaryFor(roomId, botId);
-    }
-    const next = { ...record, text, at: record.at ?? now() };
+    const all = (this.state.memorySummaries ??= {});
     const key = memoryKeyFor(this.state, roomId, botId);
-    this.state.memorySummaries[key] = next;
+    const next = { notes: all[key]?.notes ?? '', from: all[key]?.from ?? null, ...record, at: record.at ?? now() };
+    try {
+      for (const part of ['notes', 'text']) next[part] = sanitizeMemoryText(next[part]);
+    } catch (err) {
+      log('记忆脱敏失败，保留旧值：', err?.message || err);
+      return null;
+    }
+    all[key] = next;
     this.#memoryVersions.delete(key);
     this.scheduleSave();
     return next;
+  }
+
+  /** 用户改记忆，没给的那段不动。自动整理的清空以后，只从新的消息重新记。 */
+  editMemory(roomId, botId, { notes, text }) {
+    const old = this.memorySummaryFor(roomId, botId) ?? { text: '' };
+    const last = this.messages.get(roomId)?.at(-1);
+    const kept = text === '' ? { from: last ? { id: last.id, at: last.createdAt } : null } : old;
+    return this.setMemorySummary(roomId, botId, { ...kept, notes: notes ?? old.notes ?? '', text: text ?? old.text, at: now() });
+  }
+
+  /** 这个会话的记忆全部忘掉，手写的也算；之前聊过的不会再被整理回来。 */
+  forgetMemory(roomId) {
+    const all = this.state.memorySummaries ?? {};
+    for (const key of [...Object.keys(all), ...this.#memoryVersions.keys()]) {
+      if (!key.startsWith(`${roomId}:`)) continue;
+      delete all[key];
+      this.#memoryVersions.delete(key);
+    }
+    for (const botId of this.state.rooms[roomId]?.botIds ?? []) this.editMemory(roomId, botId, { notes: '', text: '' });
   }
 
   // ---------- 消息 ----------

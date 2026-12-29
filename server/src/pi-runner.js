@@ -53,6 +53,7 @@ import { intakeEnabled } from './coordination/intake-tool.js';
 import { sessionKey } from './runner/runner-utils.js';
 import { sessionLaneKey } from './runner/session-lanes.js';
 import { abortByUser } from './runner/stop-work.js';
+import { startNewSession } from './runner/new-session.js';
 import {
   MEMORY_WINDOW, COMPACT_PROMPT,
   planCompaction, maybeAutoSummarize, summarizeMemory, compactIfNeeded,
@@ -732,29 +733,15 @@ export class PiRunner {
     return n;
   }
 
-  resetSessionForBot(botId) {
-    const removed = disposeMatching(this.sessions, (key) => key.endsWith(`:${botId}`));
-    for (const key of removed) {
-      const [roomId] = key.split(':');
-      this.store.clearSessionFile(roomId, botId);
-    }
-    this.store.clearMemorySummariesForBot(botId);
-    return removed.length;
-  }
-
   applyPolicyChange() {
     const n = disposeMatching(this.sessions, (_key, entry) => !entry.busy).length;
     if (n) log(`⚙️ 部门规矩变了 → 作废 ${n} 个空闲会话（下次跑会用新规矩重建）`);
     return n;
   }
 
-  resetRoomSessions(roomId) {
-    const mine = (key) => key.startsWith(`${roomId}:`);
-    // 没开着的会话只剩文件，要一起清，不然下一句话又读回来
-    const keys = new Set([...disposeMatching(this.sessions, mine), ...Object.keys(this.store.state.sessions).filter(mine)]);
-    for (const key of keys) this.store.clearSessionFile(roomId, key.slice(roomId.length + 1));
-    this.store.clearMemorySummariesForRoom(roomId);
-    return keys.size;
+  /** 开新会话，见 runner/new-session.js */
+  resetRoomSessions(roomId, opts) {
+    return startNewSession(this, roomId, opts);
   }
 
   disposeAll() {

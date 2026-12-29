@@ -33,8 +33,6 @@ import { lanAddresses } from './pairing.js';
 import { log } from './util.js';
 import { authenticate, checkNonce, isLoopback, refusal } from './request-source.js';
 export { hostAllowed, NONCE_HEADER, resetLocalTokenCache } from './request-source.js';
-import { currentMemory, memoryInput, MEMORY_WINDOW, reloadMemorySessions } from './memory-persistence.js';
-import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
 import { NONCE_PURPOSE, issueNonce } from './local-nonce.js';
 import { adminRouteNeedsBody, planAdminRoute } from './http-admin.js';
 import { checkLoginRequest, handlePrivateLogin, loginTransportAllowed } from './http-private-login.js';
@@ -63,6 +61,7 @@ import { pendingState } from './extensions/waiting.js';
 import { readBody, readBytes } from './http-body.js';
 import { botRoutes } from './http-bots.js';
 import { historyRoutes } from './http-history.js';
+import { memoryRoutes } from './http-memory.js';
 import { createTaskRunRoutes } from './task-routes.js';
 import { createRequestResultService, createTerminalPublisher } from './tasks/task-request-result.js';
 import { openRequest, createRequestLifecycle, resumeAdmitted } from './coordination/task-request-gate.js';
@@ -1728,101 +1727,7 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
         });
       }
 
-      // 记忆摘要（私聊右侧「记忆」页）：GET 返回缓存 + 是否过期；POST 重新生成
-      const memoryMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/memory$/);
-      if (memoryMatch && req.method === 'GET') {
-        const roomId = memoryMatch[1];
-        const room = store.getRoom(roomId);
-        if (!room) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
-        // 群聊可以指定看哪个 bot 的记忆；不传就默认第一个
-        const requested = url.searchParams.get('botId');
-        const botId = requested || room.botIds?.[0] || null;
-        if (!botId) return fail(res, 400, 'ROOM_HAS_NO_BOT', '会话里没有 bot');
-        if (requested && !(room.botIds ?? []).includes(requested)) {
-          return fail(res, 400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
-        }
-        const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
-        const rec = currentMemory(store, room, botId, limit);
-        return send(res, 200, {
-          summary: rec.text, savedSummary: rec.savedSummary, at: rec.at, count: rec.count, stale: rec.stale, botId, manual: rec.manual,
-        });
-      }
-      // 记忆摘要（PUT）：用户手动编辑。
-      //
-      // ★ 落盘前过 setMemorySummary 里的 sanitizeMemoryText；写完必须
-      //   reloadSessionForBot —— 系统提示是建会话时算好的，不作废缓存就
-      //   “改完记忆下一句还是老记忆”，用户会以为改动没生效。
-      if (memoryMatch && req.method === 'PUT') {
-        const roomId = memoryMatch[1];
-        const room = store.getRoom(roomId);
-        if (!room) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
-        const body = await readBody(req);
-        const requested = typeof body.botId === 'string' ? body.botId : '';
-        const botId = requested || room.botIds?.[0] || null;
-        if (!botId) return fail(res, 400, 'ROOM_HAS_NO_BOT', '会话里没有 bot');
-        if (requested && !(room.botIds ?? []).includes(requested)) {
-          return fail(res, 400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
-        }
-        if (typeof body.summary !== 'string') {
-          return fail(res, 400, 'INVALID_SUMMARY', 'summary 必须是字符串');
-        }
-        const summary = body.summary.trim();
-        // 超限直接拒绝，不悄悄截断：存得进去的就要能完整注入系统提示（同一个上限），
-        // 否则就是最难查的那种“数据丢了但没人报错”。
-        if (summary.length > MAX_MEMORY_SUMMARY_CHARS) {
-          return fail(
-            res, 400, 'SUMMARY_TOO_LONG',
-            `记忆摘要最多 ${MAX_MEMORY_SUMMARY_CHARS} 字（当前 ${summary.length} 字）`,
-          );
-        }
-        const limit = runner?.constructor?.MEMORY_WINDOW ?? MEMORY_WINDOW;
-        if (summary) {
-          const { cached, progress } = memoryInput(store, room, botId, limit);
-          const { lastId, totalTurns, decisionCheckpoint, streamMaterialIds } = progress;
-          const saved = store.setMemorySummary(roomId, botId, {
-            text: summary, lastId, count: totalTurns, turns: totalTurns, manual: true, at: Date.now(),
-            ...(decisionCheckpoint ? { decisionCheckpoint } : {}),
-            ...(streamMaterialIds ? { streamMaterialIds } : {}),
-          });
-          if (!saved || saved === cached) return fail(res, 500, 'MEMORY_SAVE_FAILED', '记忆摘要未保存');
-        } else {
-          store.clearMemorySummary(roomId, botId);
-        }
-        // 重载期间也可能有下一次保存/清空。按此刻的已存值作答。
-        const version = store.memoryVersionFor(roomId, botId);
-        try { await reloadMemorySessions(runner, room, botId); }
-        catch (err) { if (version === store.memoryVersionFor(roomId, botId)) throw err; }
-        const rec = currentMemory(store, room, botId, limit, { emptyStale: false });
-        return send(res, 200, {
-          ok: true, summary: rec.text, savedSummary: rec.savedSummary, at: rec.at, count: rec.count, stale: rec.stale, botId, manual: rec.manual,
-        });
-      }
-
-      const memoryRefreshMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/memory\/refresh$/);
-      if (memoryRefreshMatch && req.method === 'POST') {
-        const roomId = memoryRefreshMatch[1];
-        const room = store.getRoom(roomId);
-        if (!room) return fail(res, 404, 'ROOM_NOT_FOUND', '会话不存在');
-        const body = await readBody(req);
-        const requested = typeof body.botId === 'string' ? body.botId : '';
-        const botId = requested || room.botIds?.[0] || null;
-        if (!botId) return fail(res, 400, 'ROOM_HAS_NO_BOT', '会话里没有 bot');
-        if (requested && !(room.botIds ?? []).includes(requested)) {
-          return fail(res, 400, 'BOT_NOT_IN_ROOM', '这个 bot 不在会话里');
-        }
-        const incremental = body.incremental === true;
-        const rec = await runner.summarizeMemory(roomId, botId, { force: !incremental, incremental });
-        return send(res, 200, {
-          summary: rec?.text ?? '',
-          savedSummary: rec?.savedSummary,
-          at: rec?.at ?? null,
-          count: rec?.count ?? null,
-          stale: rec?.stale === true,
-          error: rec?.error ?? null,
-          botId,
-          manual: rec?.manual === true,
-        });
-      }
+      if (await memoryRoutes({ req, res, url, pathname, runner, store, send, fail })) return undefined;
 
       const sendMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/send$/);
       if (sendMatch && req.method === 'POST') {
@@ -1915,8 +1820,9 @@ export function createRequestHandler({ runner, pairing, sites = createSiteRuntim
 
       const resetMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/reset$/);
       if (resetMatch && req.method === 'POST') {
-        const n = runner.resetRoomSessions(resetMatch[1]);
-        return send(res, 200, { ok: true, reset: n });
+        // 没说怎么处理记忆就清掉：旧 App 的菜单写的是「清记忆」
+        const { memory } = await readBody(req);
+        return send(res, 200, { ok: true, reset: await runner.resetRoomSessions(resetMatch[1], { keepMemory: memory === 'keep' }) });
       }
 
       return send(res, 404, { error: 'not found', path: pathname });

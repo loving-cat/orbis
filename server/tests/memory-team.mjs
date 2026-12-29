@@ -6,8 +6,7 @@
  *   2. 房间不存在时回退到 per-bot 键（不猜）；
  *   3. 旧 per-bot 记录一次性提升：人工优先，其次最新；提升只做一次，清空后不复活；
  *   4. 编辑（PUT）与全量刷新（POST /refresh 的 full 分支）都让全群会话重建；
- *   5. 重置单个成员（resetSessionForBot）不清团队记忆；
- *   6. N 个成员轮流触发总结只跑一次（单飞键是记忆键）。
+ *   5. N 个成员轮流触发总结只跑一次（单飞键是记忆键）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,7 +16,7 @@ process.env.ORBIS_HOME = path.join(process.cwd(), 'data', '_unit_test_memory_tea
 fs.rmSync(process.env.ORBIS_HOME, { recursive: true, force: true });
 
 const { store } = await import('../src/store.js');
-const { memoryKeyFor, reloadMemorySessions } = await import('../src/memory-persistence.js');
+const { memoryKeyFor, reloadMemorySessions, separateNotes } = await import('../src/memory-persistence.js');
 const { summarizeMemory } = await import('../src/runner/memory-compactor.js');
 
 const results = [];
@@ -60,23 +59,16 @@ await test('旧记录一次性提升：人工优先、其次最新；只提升�
   // 模拟升级前的 per-bot 存法（直接写 state，绕过新键）
   store.state.memorySummaries[`${room.id}:${lead.id}`] = { text: '较新的自动摘要', at: 200 };
   store.state.memorySummaries[`${room.id}:${dev.id}`] = { text: '用户改过的人工版', at: 100, manual: true };
-  assert.equal(store.memorySummaryFor(room.id, lead.id)?.text, '用户改过的人工版', '人工记录优先提升');
+  separateNotes(store.state);
+  assert.equal(store.memorySummaryFor(room.id, lead.id)?.notes, '用户改过的人工版', '人工记录优先提升');
   assert.ok(store.state.memorySummaries[`${room.id}:${lead.id}`], '旧键原地保留（便于回滚）');
-  store.clearMemorySummary(room.id, dev.id);
-  assert.equal(store.memorySummaryFor(room.id, lead.id), null, '清空团队记忆后，旧副本不能被再次提升复活');
+  store.editMemory(room.id, dev.id, { notes: '', text: '' });
+  const { notes, text } = store.memorySummaryFor(room.id, lead.id);
+  assert.deepEqual([notes, text], ['', ''], '清空团队记忆后，旧副本不能被再次提升复活');
   const other = group();
   store.state.memorySummaries[`${other.room.id}:${other.lead.id}`] = { text: '旧A', at: 1 };
   store.state.memorySummaries[`${other.room.id}:${other.dev.id}`] = { text: '旧B', at: 2 };
   assert.equal(store.memorySummaryFor(other.room.id, other.lead.id)?.text, '旧B', '都是自动的就取最新');
-});
-
-await test('重置单个成员不清团队记忆；重置整个房间才清', () => {
-  const { lead, dev, room } = group();
-  store.setMemorySummary(room.id, lead.id, { text: '团队结论', at: 1 });
-  store.clearMemorySummariesForBot(dev.id);
-  assert.equal(store.memorySummaryFor(room.id, lead.id)?.text, '团队结论');
-  store.clearMemorySummariesForRoom(room.id);
-  assert.equal(store.memorySummaryFor(room.id, lead.id), null);
 });
 
 await test('改了记忆：群让全群会话重建，私聊只重建这个 bot', () => {

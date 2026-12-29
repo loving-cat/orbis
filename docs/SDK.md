@@ -70,7 +70,7 @@ await runtime.dispose(); // 清空会话、停掉定时器与总线监听，事�
 - `runtime.send(roomId, text, opts)`：向任意私聊或部门群发消息（异步触发编排轮次，结合 `onEvent` 订阅流式输出）。
 - `runtime.runBotOnce({ roomId, botId, prompt, timeoutMs, meta })`：在指定会话跑完单次 Bot 回合。
 - `runtime.bots` / `runtime.rooms` / `runtime.models` / `runtime.automations` / `runtime.capabilities` / `runtime.policy`：对应 `server/src/services/*` 的领域服务实例。
-- `runtime.abort(roomId)` / `runtime.reset(roomId)` / `runtime.dispose()`。
+- `runtime.abort(roomId)` / `runtime.reset(roomId, { keepMemory })`（默认连记忆一起清） / `runtime.dispose()`。
 
 ### 六类注入点（T2.3）
 

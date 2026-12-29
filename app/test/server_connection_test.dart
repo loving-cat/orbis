@@ -348,7 +348,7 @@ void main() {
       final actionFuture = switch (action) {
         'ensureDm' => state.ensureDm('chief'),
         'createGroup' => state.createGroup('stale'),
-        'resetSession' => state.resetSession(room),
+        'resetSession' => state.resetSession(room, keepMemory: true),
         'deleteRoom' => state.deleteRoom(room),
         _ => Future.wait([
           state.deleteTask('a'),

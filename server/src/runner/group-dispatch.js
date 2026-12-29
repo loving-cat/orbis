@@ -14,6 +14,7 @@ import { parseMentions } from '../mentions.js';
 import { departmentOf, isStrictlyAfter, lastDoneIdOf } from '../group-prompt.js';
 import { shouldRunLeadFollowUp } from '../group-mode.js';
 import { mirrorProgress, MIRROR_SKIPPED_NO_DM } from '../dm.js';
+import { sinceNewSession } from '../message-history.js';
 import { log } from '../util.js';
 import {
   decide as decidePoint, interpretShouldReply, shouldAskShouldReply, shouldUseJev,
@@ -312,7 +313,7 @@ export async function askShouldReply(runner, { room, roomId, item, bot }) {
   try {
     decision = await decidePoint('should-reply', {
       message: String(item?.fromText || item?.reason || '').slice(0, 2000),
-      recent: runner.store.listMessages(roomId, { limit: 8 })
+      recent: sinceNewSession(runner.store.listMessages(roomId, { limit: 8 }))
         .filter((m) => m.authorType !== 'system')
         .map((m) => `${m.authorName || '用户'}：${String(m.text ?? '').slice(0, 300)}`),
       botName: bot.name,

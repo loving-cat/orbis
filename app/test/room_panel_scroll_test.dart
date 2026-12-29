@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/l10n/l10n.dart';
+import 'package:pi_bot/memory_requests.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';
 import 'package:pi_bot/widgets/room_panel.dart';
@@ -47,6 +48,7 @@ class _State extends AppState {
   @override
   Future<MemorySummary?> loadMemory(String roomId, {String? botId}) async =>
       MemorySummary(
+        notes: _longSummary,
         summary: _longSummary,
         at: DateTime.now().millisecondsSinceEpoch - 3600 * 1000,
         count: 12,

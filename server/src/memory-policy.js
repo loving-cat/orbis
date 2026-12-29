@@ -21,10 +21,13 @@ export const MIN_TURNS_STEP = 6;
 export const MAX_TURNS_STEP = 20;
 
 /**
- * 记忆摘要字数上限（单一真源）：手动保存的校验、系统提示注入、前端编辑器都用它。
+ * 记忆的字数上限（单一真源），手写的、自动整理的各算各的：保存校验、系统提示注入、前端编辑器都用它。
  * 系统提示每一轮都要带，宁可短一点；超出时保存直接拒绝，不悄悄截断。
  */
 export const MAX_MEMORY_SUMMARY_CHARS = 4000;
+
+/** 自动整理时让模型最多写这么长。 */
+export const AUTO_SUMMARY_CHARS = 1500;
 
 /**
  * 关键内容的信号。命中越多，越该马上总结。

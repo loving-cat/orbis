@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/api.dart';
 import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/l10n/l10n.dart';
+import 'package:pi_bot/memory_requests.dart';
 import 'package:pi_bot/library_dedup.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';

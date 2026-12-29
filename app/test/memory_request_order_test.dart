@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_bot/api.dart';
 import 'package:pi_bot/app_state.dart';
+import 'package:pi_bot/memory_requests.dart';
 import 'package:pi_bot/models.dart';
 
 class _PendingApi extends Api {
@@ -10,6 +11,7 @@ class _PendingApi extends Api {
   final reads = <Completer<Map<String, dynamic>>>[];
   final refreshes = <Completer<Map<String, dynamic>>>[];
   final edits = <(String, Completer<Map<String, dynamic>>)>[];
+  final bodies = <Map<String, dynamic>>[];
 
   @override
   Future<Map<String, dynamic>> get(String path, {Map<String, String>? query}) {
@@ -30,22 +32,15 @@ class _PendingApi extends Api {
   }
 
   @override
-  Future<Map<String, dynamic>> saveMemory(
-    String roomId,
-    String summary, {
-    String? botId,
-  }) {
+  Future<Map<String, dynamic>> put(String path, [Map<String, dynamic>? body]) {
     final done = Completer<Map<String, dynamic>>();
-    edits.add((summary, done));
+    bodies.add(body!);
+    edits.add(((body['auto'] ?? body['notes']) as String, done));
     return done.future;
   }
 }
 
-Map<String, dynamic> _reply(
-  String text, {
-  bool manual = false,
-  String bot = 'a',
-}) => {'summary': text, 'manual': manual, 'botId': bot};
+Map<String, dynamic> _reply(String text, {String bot = 'a'}) => {'notes': '', 'auto': text, 'botId': bot};
 
 AppState _state(_PendingApi api) => AppState()
   ..api = api
@@ -54,6 +49,23 @@ AppState _state(_PendingApi api) => AppState()
   ];
 
 void main() {
+  test('存哪段就发哪段；自动整理的那段顺带给还不分段的服务端一份整的', () async {
+    final api = _PendingApi();
+    final state = _state(api);
+    addTearDown(state.dispose);
+    final notes = state.saveMemory('r', '手写的', notes: true);
+    api.edits.single.$2.complete({'notes': '手写的', 'auto': '整理的', 'summary': '手写的 整理的', 'botId': 'a'});
+    final got = await notes;
+    expect([got?.notes, got?.summary], ['手写的', '整理的']);
+    unawaited(state.saveMemory('r', '改过的'));
+    await Future<void>.delayed(Duration.zero);
+    expect(api.bodies, [
+      {'notes': '手写的', 'botId': 'a'},
+      {'auto': '改过的', 'summary': '改过的', 'botId': 'a'},
+    ]);
+    api.edits.last.$2.complete(_reply('改过的'));
+  });
+
   test('先发的 GET 与增量 POST 均返回当前人工值，默认 bot 和首成员共享记忆', () async {
     final api = _PendingApi();
     final state = _state(api);
@@ -61,13 +73,12 @@ void main() {
     final read = state.loadMemory('r');
     final refresh = state.refreshMemory('r', botId: 'a', incremental: true);
     final saved = state.saveMemory('r', '人工定稿');
-    api.edits.single.$2.complete(_reply('人工定稿', manual: true));
-    expect((await saved)?.manual, true);
+    api.edits.single.$2.complete(_reply('人工定稿'));
+    await saved;
     api.reads.single.complete(_reply('旧模型'));
     api.refreshes.single.completeError(StateError('过时的网络错误'));
     for (final result in await Future.wait([read, refresh])) {
       expect(result?.summary, '人工定稿');
-      expect(result?.manual, true);
     }
     expect(state.memorySummaries['r:a']?.summary, '人工定稿');
     expect(state.memorySummaries['r']?.summary, '人工定稿');
@@ -80,7 +91,7 @@ void main() {
     addTearDown(state.dispose);
     final read = state.loadMemory('r');
     final save = state.saveMemory('r', '定稿', botId: 'a');
-    api.edits.single.$2.complete(_reply('定稿', manual: true));
+    api.edits.single.$2.complete(_reply('定稿'));
     await save;
     api.reads.single.complete(_reply('旧的默认 bot 快照'));
     expect((await read)?.summary, '定稿');
@@ -108,10 +119,9 @@ void main() {
       lookup.completeError(StateError('过期的成员查询失败'));
     }
     await Future<void>.delayed(Duration.zero);
-    api.edits.single.$2.complete(_reply('已确认的定稿', manual: true));
+    api.edits.single.$2.complete(_reply('已确认的定稿'));
     for (final result in await Future.wait([read, refresh, save])) {
       expect(result?.summary, '已确认的定稿');
-      expect(result?.manual, true);
     }
     expect(state.lastError, isNull);
     expect(api.refreshes, isEmpty);
@@ -127,7 +137,7 @@ void main() {
     api.reads.single.complete(_reply('旧值'));
     await Future<void>.delayed(Duration.zero);
     expect(api.edits.map((edit) => edit.$1), ['先保存']);
-    api.edits.first.$2.complete(_reply('先保存', manual: true));
+    api.edits.first.$2.complete(_reply('先保存'));
     await Future<void>.delayed(Duration.zero);
     expect(api.edits.map((edit) => edit.$1), ['先保存', '']);
     api.edits.last.$2.complete(_reply(''));
@@ -151,7 +161,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(returned, false);
     expect(state.memorySummaries, isEmpty);
-    api.edits.single.$2.complete(_reply('服务端脱敏后的定稿', manual: true));
+    api.edits.single.$2.complete(_reply('服务端脱敏后的定稿'));
     for (final value in await Future.wait([observed, save])) {
       expect(value?.summary, '服务端脱敏后的定稿');
     }
@@ -169,13 +179,12 @@ void main() {
     expect(api.refreshes, isEmpty);
     api.reads.single.complete(_reply('乙的记忆', bot: 'b'));
     expect((await other)?.summary, '乙的记忆');
-    api.edits.first.$2.complete(_reply('先保存', manual: true));
+    api.edits.first.$2.complete(_reply('先保存'));
     await Future<void>.delayed(Duration.zero);
     expect(api.edits.map((e) => e.$1), ['先保存', '']);
     api.edits.last.$2.complete(_reply(''));
     for (final result in await Future.wait([first, clear, silent])) {
       expect(result?.summary, '');
-      expect(result?.manual, false);
     }
     expect(state.memorySummaries['r:b']?.summary, '乙的记忆');
   });
@@ -242,7 +251,7 @@ void main() {
     final settledBeforeNewLookup = results.length;
     next.reads.single.complete(_reply('新服原值'));
     await Future<void>.delayed(Duration.zero);
-    next.edits.single.$2.complete(_reply('新服定稿', manual: true));
+    next.edits.single.$2.complete(_reply('新服定稿'));
     await Future.wait([read, lookup, otherRead]);
     expect(settledBeforeNewLookup, 3);
     expect(results, [null, null, null]);
@@ -255,14 +264,14 @@ void main() {
     final state = _state(api);
     addTearDown(state.dispose);
     final initial = state.saveMemory('r', '已保存');
-    api.edits.single.$2.complete(_reply('已保存', manual: true));
+    api.edits.single.$2.complete(_reply('已保存'));
     await initial;
     final failed = state.saveMemory('r', '新值');
     api.edits.last.$2.completeError(StateError('暂时失败'));
     await expectLater(failed, throwsStateError);
     expect(state.memorySummaries['r']?.summary, '已保存');
     final retry = state.saveMemory('r', '新值');
-    api.edits.last.$2.complete(_reply('新值', manual: true));
+    api.edits.last.$2.complete(_reply('新值'));
     expect((await retry)?.summary, '新值');
   });
 }

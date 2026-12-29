@@ -384,6 +384,8 @@ class AppState extends ChangeNotifier {
     (err) => lastError = '$err',
   );
   Map<String, MemorySummary> get memorySummaries => _memoryRequests.summaries;
+  /// 开新会话时能不能选留着记忆（服务端说了才算）
+  bool canKeepMemory = false;
   /// 正在发言/干活的 Bot（roomId → botId 集合）。
   ///
   /// 以前只记 roomId → bool：知道「有人在写」，但不知道**是谁**。
@@ -2205,8 +2207,8 @@ class AppState extends ChangeNotifier {
   Future<MemorySummary?> refreshMemory(String roomId, {String? botId, bool incremental = false}) =>
       _memoryRequests.refresh(roomId, botId, incremental);
 
-  Future<MemorySummary?> saveMemory(String roomId, String summary, {String? botId}) =>
-      _memoryRequests.save(roomId, botId, summary);
+  Future<MemorySummary?> saveMemory(String roomId, String text, {String? botId, bool notes = false}) =>
+      _memoryRequests.save(roomId, botId, text, notes);
 
   /// 「请切到某个会话」的一次性请求 —— 点 @提及 / 点引用气泡 / 点通知这些
   /// **外部入口**用。
@@ -2488,13 +2490,9 @@ class AppState extends ChangeNotifier {
     }, (_) {});
   }
 
-  Future<void> resetSession(String roomId) => _commitCurrent(
-    (client) => client.post('/api/rooms/$roomId/reset'), (_) {
-      for (final m in messages[roomId] ?? const <Msg>[]) {
-        _retireStreamTick(m.id);
-      }
-      history.startOver(roomId);
-    },
+  Future<void> resetSession(String roomId, {required bool keepMemory}) => _commitCurrent(
+    (client) => client.post('/api/rooms/$roomId/reset', {'memory': keepMemory ? 'keep' : 'forget'}),
+    (_) => unawaited(loadMemory(roomId)),
   );
 
   Future<Room?> createRoom(String name) async {
@@ -2829,6 +2827,7 @@ class AppState extends ChangeNotifier {
         taskRuns.applyHello(ev);
         _extensionHello(ev);
         _spacesHello(ev);
+        canKeepMemory = (ev['capabilities'] as Map?)?['keepMemory'] == true;
         unawaited(_reconcileOutbox());
         // 断线期间来的连接请求要补上，否则那台手机点完"允许"就石沉大海
         if (isHostPlatform) unawaited(loadPairRequests());

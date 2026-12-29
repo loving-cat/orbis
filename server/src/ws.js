@@ -203,7 +203,7 @@ export function attachWs(server, { runner, spaces = null, closing = null }) {
         // ★ 能力声明：老 App 不认识这个字段会忽略；新 App 靠它决定要不要发
         //   `presence` —— ≤2.1.3 的服务端没有这条命令，发了就是一条
         //   `unknown command: presence` 弹窗。加能力只加在这里，别让 App 猜版本号。
-        capabilities: { presence: true, extensions: true, spaces: true },
+        capabilities: { presence: true, extensions: true, spaces: true, keepMemory: true },
         server: serverInfo(runner),
         device,
         // 房间摘要里的 lastMessage 同样瘦身：hello 是手机上最重的一帧
@@ -278,7 +278,7 @@ export function attachWs(server, { runner, spaces = null, closing = null }) {
             await runner.abort(cmd.roomId, { scope: cmd.scope ?? 'all' });
             break;
           case 'reset':
-            runner.resetRoomSessions(cmd.roomId);
+            await runner.resetRoomSessions(cmd.roomId, { keepMemory: cmd.memory === 'keep' });
             socket.send(JSON.stringify({ t: 'room.reset', roomId: cmd.roomId }));
             break;
           default:

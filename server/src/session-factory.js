@@ -24,7 +24,7 @@ import { config as defaultConfig } from './config.js';
 import { readBrandEnv } from './brand.js';
 import { store as defaultStore } from './store.js';
 import { preferencesPromptLines } from './preferences.js';
-import { MAX_MEMORY_SUMMARY_CHARS } from './memory-policy.js';
+import { memoryPrompt } from './memory-persistence.js';
 import { isDelegatingLead, isRoomLead, isReadonlyPolicy, readonlyToolAllowed, toolsForRole, customToolsForRole, roleConfigurationKey } from './role-tools.js';
 import { executionModeOf } from './exec-mode.js';
 import { followContextLimit, withCapacity } from './context-budget.js';
@@ -390,24 +390,14 @@ export function createSessionBuilder({
     if (scope.note && !isolatedLane) baseAppendList.push(scope.note);
 
     /**
-     * 记忆摘要进系统提示。
+     * 记忆进系统提示。
      *
      * ★ 只有主会话注入：评审员（critic）是故意隔离的，
      *   给它看主会话记忆就等于把执行者的自述喂进“独立评审”。
-     * ★ 上限 MAX_MEMORY_SUMMARY_CHARS（与保存校验同源：存得进去就注入得全）。
      * ★ 必须 push 到数组里（不能拼字符串）：见上面 applySources 的说明。
      */
-    if (!isCriticLane) {
-      const memoryText = String(
-        store.memorySummaryFor(roomId, botId)?.text ?? '',
-      ).trim().slice(0, MAX_MEMORY_SUMMARY_CHARS);
-      if (memoryText) {
-        baseAppendList.push(
-          '【当前会话记忆摘要（用户可随时编辑纠正；与历史旧话冲突时以此为准）】\n' +
-          memoryText,
-        );
-      }
-    }
+    const memory = isCriticLane ? '' : memoryPrompt(store, roomId, botId);
+    if (memory) baseAppendList.push(memory);
 
     const talkAppendPrompt = isTalkLane
       ? [...baseAppendList,

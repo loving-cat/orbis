@@ -484,7 +484,7 @@ await test('模型组注册后刷新空默认模型与 initNote，并采用新�
 await test('假 HTTP 校验 bot 容量并只刷新历史会话', async () => {
   let reloads = 0;
   const runner = { model, availableModels: [], modelLabel: () => null, resolveModel: () => model,
-    reloadSessionForBot: () => reloads++, resetSessionForBot: () => assert.fail('不能清历史') };
+    reloadSessionForBot: () => reloads++ };
   const bot = store.createBot({ name: 'model-a', persona: 'fixture' });
   const server = createHttpServer({ runner, pairing: {} });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

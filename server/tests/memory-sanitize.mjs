@@ -115,7 +115,7 @@ await test('★ 脱敏器抛异常时不写入，保留旧摘要', () => {
   const still = store.memorySummaryFor(room, bot);
   assert.equal(still.text, '原始结论：收益 12.5%', '旧摘要被覆盖了');
   assert.equal(still.lastId, 'old', 'lastId 被覆盖了');
-  assert.equal(after.text, '原始结论：收益 12.5%');
+  assert.equal(after, null, '没存成要说得出来');
 });
 
 await test('不同 room/bot 的摘要互不可见', () => {
@@ -128,7 +128,7 @@ await test('不同 room/bot 的摘要互不可见', () => {
 await test('开新会话清房间摘要的行为不变', () => {
   store.setMemorySummary('reset_room', 'reset_bot', { text: '会被清掉', lastId: 'y', count: 2 });
   assert.ok(store.memorySummaryFor('reset_room', 'reset_bot'));
-  store.clearMemorySummariesForRoom('reset_room');
+  store.forgetMemory('reset_room');
   assert.equal(store.memorySummaryFor('reset_room', 'reset_bot'), null);
 });
 

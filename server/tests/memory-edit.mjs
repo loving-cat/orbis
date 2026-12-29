@@ -1,12 +1,14 @@
 /**
- * 记忆摘要「手动编辑」：PUT 落盘（脱敏）+ 作废会话缓存 + 注入系统提示。
+ * 用户改记忆：手写的一段、自动整理的一段，各改各的。PUT 落盘（脱敏）+ 作废会话缓存 + 注入系统提示。
  *
  * 守的关键：
  *   1. 用户写的东西要**真的进系统提示**（不做这一步，界面保存成功但下一句
  *      还是老记忆，用户会以为改动没生效）；
  *   2. 落盘前必须脱敏（记忆长期留存、跨会话复用）；
  *   3. 超长明确报 400，不悄悄截断；
- *   4. 独立评审通道（criticLane）不注入主会话记忆 —— 它本来就该隔离。
+ *   4. 自动整理不碰手写的，手写了也不耽误自动整理；清空的不再从旧话里整理回来；
+ *   5. 旧 App 只认一整份，照样能看能改；
+ *   6. 独立评审通道（criticLane）不注入主会话记忆 —— 它本来就该隔离。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,8 +37,8 @@ const { createHttpServer } = await import(src('http.js'));
 const { Pairing } = await import(src('pairing.js'));
 const { createSessionBuilder } = await import(src('session-factory.js'));
 const { maybeAutoSummarize, summarizeMemory } = await import(src('runner/memory-compactor.js'));
-const { memoryProgress } = await import(src('memory-digest.js'));
-const { shouldAutoSummarize, MAX_MEMORY_SUMMARY_CHARS } = await import(src('memory-policy.js'));
+const { separateNotes } = await import(src('memory-persistence.js'));
+const { MAX_MEMORY_SUMMARY_CHARS } = await import(src('memory-policy.js'));
 
 const results = [];
 async function test(name, fn) {
@@ -95,56 +97,89 @@ function request(method, pathname, body = null) {
 }
 const put = (pathname, body) => request('PUT', pathname, body);
 
-await test('PUT 保存：脱敏落盘 + manual 标记 + 作废会话缓存', async () => {
-  const bot = store.createBot({ name: '记忆测试员', persona: 't' });
+/** 新开一个私聊，返回它的记忆接口。 */
+function dm(name) {
+  const bot = store.createBot({ name, persona: 't' });
   const room = store.ensureDm(bot.id);
-  // 先有一条消息：保存时游标要指到它，下一次自动总结才不会把这段重复并入
-  const last = store.appendMessage({
-    roomId: room.id, authorType: 'user', authorName: '用户', text: '你好', status: 'done',
-  });
+  const say = (text) => store.appendMessage({ roomId: room.id, authorType: 'user', authorName: '用户', text, status: 'done' });
+  const url = `/api/rooms/${room.id}/memory`;
   reloads.length = 0;
-  const res = await put(`/api/rooms/${room.id}/memory`, {
-    summary:
-      '  长期约定：回答简短。\napi_key: YOURKEY123456\n联系 someone@example.com  ',
-  });
+  return { bot, room, say, read: () => request('GET', url), save: (body) => put(url, body), record: () => store.memorySummaryFor(room.id, bot.id) };
+}
+const parts = ({ json }) => [json.notes, json.auto];
+
+await test('改手写的：脱敏落盘，自动整理的不动，作废会话缓存', async () => {
+  const { bot, room, save, read, record } = dm('记忆测试员');
+  store.setMemorySummary(room.id, bot.id, { text: '自动整理过一次', lastId: 'm1', count: 3 });
+  const res = await save({ notes: '  长期约定：回答简短。\napi_key: YOURKEY123456\n联系 someone@example.com  ' });
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);
-  assert.equal(res.json.manual, true, '手动保存要标记 manual');
   assert.equal(res.json.botId, bot.id);
-  assert.doesNotMatch(res.json.summary, /YOURKEY123456/, 'API key 必须脱敏');
-  assert.doesNotMatch(res.json.summary, /someone@example\.com/, '邮箱必须脱敏');
-  assert.match(res.json.summary, /\[已脱敏\]/);
-  assert.match(res.json.summary, /长期约定：回答简短/, '正常内容不能被误删');
-  assert.ok(!res.json.summary.startsWith(' '), '首尾空白要去掉');
-
-  const saved = store.memorySummaryFor(room.id, bot.id);
-  assert.equal(saved?.manual, true, '落盘的记录也要带 manual');
-  assert.equal(saved?.lastId, last.id, '游标要推到当前最新一条');
+  assert.doesNotMatch(res.json.notes, /YOURKEY123456/, 'API key 必须脱敏');
+  assert.doesNotMatch(res.json.notes, /someone@example\.com/, '邮箱必须脱敏');
+  assert.match(res.json.notes, /^长期约定：回答简短/, '正常内容不能被误删，首尾空白要去掉');
+  assert.equal(res.json.auto, '自动整理过一次');
+  assert.deepEqual([record().lastId, record().count], ['m1', 3], '接着上次整理到的地方继续');
   assert.deepEqual(reloads, [bot.id], '必须作废该 bot 的会话缓存（否则系统提示还是旧的）');
+  assert.deepEqual(parts(await read()), parts(res));
 });
 
-await test('PUT 空串 = 清空摘要（并作废会话缓存）', async () => {
-  const bot = store.createBot({ name: '记忆测试员2', persona: 't' });
-  const room = store.ensureDm(bot.id);
-  await put(`/api/rooms/${room.id}/memory`, { summary: '先写一条' });
-  assert.ok(store.memorySummaryFor(room.id, bot.id));
-
-  reloads.length = 0;
-  const res = await put(`/api/rooms/${room.id}/memory`, { summary: '   ' });
-  assert.equal(res.status, 200);
-  assert.equal(res.json.summary, '');
-  assert.equal(res.json.manual, false);
-  assert.equal(store.memorySummaryFor(room.id, bot.id), null, '清空要真的删掉记录');
-  assert.deepEqual(reloads, [bot.id]);
+await test('改自动整理的：手写的不动，进度也不动', async () => {
+  const { bot, room, save, record } = dm('改自动的');
+  await save({ notes: '用中文' });
+  store.setMemorySummary(room.id, bot.id, { text: '上线日期是周三', lastId: 'm1', count: 3 });
+  const res = await save({ auto: '上线日期是周五' });
+  assert.deepEqual(parts(res), ['用中文', '上线日期是周五']);
+  assert.deepEqual([record().lastId, record().from], ['m1', null]);
 });
 
-await test('PUT 超长：400 SUMMARY_TOO_LONG（不悄悄截断）', async () => {
-  const bot = store.createBot({ name: '记忆测试员3', persona: 't' });
-  const room = store.ensureDm(bot.id);
-  const res = await put(`/api/rooms/${room.id}/memory`, { summary: 'x'.repeat(MAX_MEMORY_SUMMARY_CHARS + 1) });
-  assert.equal(res.status, 400);
-  assert.equal(res.json.code, 'SUMMARY_TOO_LONG');
-  assert.equal(store.memorySummaryFor(room.id, bot.id), null, '失败不能写入');
+await test('清空自动整理的：手写的还在，以前的话不再算材料', async () => {
+  const { bot, room, say, save, read, record } = dm('清空自动的');
+  say('以前说过的');
+  await save({ notes: '用中文' });
+  store.setMemorySummary(room.id, bot.id, { text: '整理出来的', lastId: null, count: 1 });
+  assert.equal((await read()).json.stale, true);
+  const res = await save({ auto: '' });
+  assert.deepEqual(parts(res), ['用中文', '']);
+  assert.equal(record().from.id, store.listMessages(room.id).at(-1).id);
+  assert.equal((await read()).json.stale, false, '没有要整理的了');
+});
+
+await test('旧 App：看到两段合在一起的一份；存回来整份都算手写的，自动整理从头记', async () => {
+  const { bot, room, say, save, read } = dm('旧版界面');
+  say('以前说过的');
+  await save({ notes: '用中文' });
+  store.setMemorySummary(room.id, bot.id, { text: '上线日期是周三', lastId: null, count: 1 });
+  const seen = (await read()).json;
+  assert.deepEqual([seen.summary, seen.manual], ['用中文\n\n上线日期是周三', true]);
+  const res = await save({ summary: '用中文\n\n上线日期是周五' });
+  assert.deepEqual(parts(res), ['用中文\n\n上线日期是周五', '']);
+  assert.deepEqual([res.json.summary, res.json.manual, res.json.stale], ['用中文\n\n上线日期是周五', true, false]);
+  const cleared = await save({ summary: '   ' });
+  assert.deepEqual([...parts(cleared), cleared.json.summary, cleared.json.manual], ['', '', '', false]);
+});
+
+await test('老数据：手动改过的整份变成手写的，自动整理的照旧', () => {
+  const state = { memorySummaries: {
+    'r1:b1': { text: '手动改过的', manual: true, at: 100, lastId: 'm9', count: 9, turns: 9 },
+    'r2:b2': { text: '自动整理的', at: 100, lastId: 'm3', count: 3, turns: 3 },
+  } };
+  separateNotes(state);
+  assert.deepEqual(state.memorySummaries['r1:b1'], { notes: '手动改过的', text: '', from: { id: 'm9', at: 100 }, at: 100 });
+  assert.deepEqual(state.memorySummaries['r2:b2'], { text: '自动整理的', at: 100, lastId: 'm3', count: 3, turns: 3 });
+  const once = structuredClone(state);
+  separateNotes(state);
+  assert.deepEqual(state, once, '再开一次不会再动');
+});
+
+await test('PUT 超长：400 SUMMARY_TOO_LONG（不悄悄截断），一段都不存', async () => {
+  const { save, record } = dm('记忆测试员3');
+  for (const part of ['summary', 'notes', 'auto']) {
+    const res = await save({ notes: '没超', auto: '没超', [part]: 'x'.repeat(MAX_MEMORY_SUMMARY_CHARS + 1), ...(part === 'summary' && { notes: undefined, auto: undefined }) });
+    assert.equal(res.status, 400);
+    assert.equal(res.json.code, 'SUMMARY_TOO_LONG');
+    assert.equal(record(), null, '失败不能写入');
+  }
 });
 
 await test('PUT 房间不存在：404 ROOM_NOT_FOUND', async () => {
@@ -163,10 +198,12 @@ await test('PUT botId 不属于该房间：400 BOT_NOT_IN_ROOM', async () => {
   });
   assert.equal(res.status, 400);
   assert.equal(res.json.code, 'BOT_NOT_IN_ROOM');
-  // 非字符串也要拒绝
-  const bad = await put(`/api/rooms/${room.id}/memory`, { summary: 42 });
-  assert.equal(bad.status, 400);
-  assert.equal(bad.json.code, 'INVALID_SUMMARY');
+  // 非字符串也要拒绝，什么都没给也一样
+  for (const body of [{ summary: 42 }, { notes: 42 }, { auto: null }, {}]) {
+    const bad = await put(`/api/rooms/${room.id}/memory`, body);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.code, 'INVALID_SUMMARY');
+  }
 });
 
 // ------------------------------------------------------- 系统提示注入
@@ -219,37 +256,22 @@ function buildFixture({ capturedRef }) {
   return { bot, room, builder };
 }
 
-await test('主会话：记忆摘要作为**数组元素**注入 appendSystemPrompt', async () => {
+await test('主会话：记忆作为**数组元素**注入 appendSystemPrompt，手写的在前、各有说明', async () => {
   const capturedRef = { value: null };
   const { bot, room, builder } = buildFixture({ capturedRef });
-  store.setMemorySummary(room.id, bot.id, {
-    text: '用户偏好：结论先行，不要客套。',
-    lastId: null,
-    count: 0,
-    turns: 0,
-    at: Date.now(),
-    manual: true,
-  });
+  store.setMemorySummary(room.id, bot.id, { notes: '结论先行，不要客套。', text: '上线日期是周五。' });
 
   await builder(room.id, bot.id, {});
   const append = capturedRef.value?.appendSystemPrompt;
   assert.ok(Array.isArray(append), 'appendSystemPrompt 必须是数组（SDK reload 会 map）');
-  const hit = append.find((x) => String(x).includes('记忆摘要'));
-  assert.ok(hit, '要把记忆摘要追加进系统提示');
-  assert.match(String(hit), /结论先行/);
+  const hit = String(append.find((x) => String(x).includes('记忆摘要')));
+  assert.match(hit, /^【用户写下的记忆[^\n]*】\n结论先行，不要客套。\n\n【当前会话记忆摘要[^\n]*】\n上线日期是周五。$/);
 });
 
 await test('独立评审通道（criticLane）：不注入主会话记忆', async () => {
   const capturedRef = { value: null };
   const { bot, room, builder } = buildFixture({ capturedRef });
-  store.setMemorySummary(room.id, bot.id, {
-    text: '这段记忆不该出现在评审员上下文里',
-    lastId: null,
-    count: 0,
-    turns: 0,
-    at: Date.now(),
-    manual: true,
-  });
+  store.setMemorySummary(room.id, bot.id, { notes: '不该出现在评审员上下文里（手写）', text: '不该出现在评审员上下文里（自动）' });
 
   await builder(room.id, bot.id, { criticLane: true });
   const append = capturedRef.value?.appendSystemPrompt ?? [];
@@ -257,71 +279,98 @@ await test('独立评审通道（criticLane）：不注入主会话记忆', asyn
   assert.doesNotMatch(flat, /不该出现在评审员上下文里/, '评审通道必须保持隔离');
 });
 
-await test('上限单一真源：MAX_MEMORY_SUMMARY_CHARS 字能存，注入系统提示时一字不截', async () => {
+await test('上限单一真源：两段各写满 MAX_MEMORY_SUMMARY_CHARS 字都能存，注入系统提示时一字不截', async () => {
   const capturedRef = { value: null };
   const { bot, room, builder } = buildFixture({ capturedRef });
   const unit = '用户偏好结论先行不要客套。';
   const full = unit.repeat(Math.ceil(MAX_MEMORY_SUMMARY_CHARS / unit.length)).slice(0, MAX_MEMORY_SUMMARY_CHARS);
   assert.equal(full.length, MAX_MEMORY_SUMMARY_CHARS);
-  const res = await put(`/api/rooms/${room.id}/memory`, { summary: full });
+  const res = await put(`/api/rooms/${room.id}/memory`, { notes: full, auto: full });
   assert.equal(res.status, 200, '上限以内必须能存');
-  assert.equal(res.json.summary.length, MAX_MEMORY_SUMMARY_CHARS);
+  assert.deepEqual([res.json.notes, res.json.auto], [full, full]);
   await builder(room.id, bot.id, {});
   const append = capturedRef.value?.appendSystemPrompt ?? [];
   const hit = (Array.isArray(append) ? append : [append]).find((x) => String(x).includes('记忆摘要'));
-  assert.ok(String(hit ?? '').endsWith(full), '存进去多少就注入多少（不能悄悄截断）');
+  assert.equal(String(hit ?? '').split(full).length, 3, '存进去多少就注入多少（不能悄悄截断）');
 });
 
-await test('maybeAutoSummarize：手改过的记忆不会被后台自动总结悄悄覆写', async () => {
-  const bot = store.createBot({ name: '自动总结守门员', persona: 't' });
-  const room = store.ensureDm(bot.id);
-  // 攒 20 轮（user 发言计数），并把上次总结时间推到冷却窗口之外：
-  // 阶梯门槛是 step*2 = 20，够到它才算「这份数据本来就会触发总结」
-  for (let i = 0; i < 20; i += 1) {
-    store.appendMessage({
-      roomId: room.id, authorType: 'user', authorName: '用户', text: `第 ${i} 句`, status: 'done',
-    });
-    store.appendMessage({
-      roomId: room.id, authorType: 'bot', authorName: bot.name, text: `回 ${i}`, status: 'done',
-    });
-  }
-  store.setMemorySummary(room.id, bot.id, {
-    text: '用户手写的记忆，别动',
-    lastId: null,
-    count: 0,
-    turns: 0,
-    at: Date.now() - 10 * 60 * 1000,
-    manual: true,
-  });
-
-  // 前置条件：这份数据本来是「该总结」的，否则用例就是空转
-  const all = store.listMessages(room.id, { limit: 400 });
-  const summary = store.memorySummaryFor(room.id, bot.id);
-  const progress = memoryProgress(all, summary);
-  const verdict = shouldAutoSummarize({
-    summary,
-    totalTurns: progress.totalTurns,
-    newMessages: progress.newMessages,
-    now: Date.now(),
-  });
-  assert.equal(verdict.due, true, '前置条件不成立：这份数据本来就不会触发总结');
-
-  let spawned = 0;
-  const fakeRunner = {
-    store,
-    constructor: { MEMORY_WINDOW: 400 },
-    flushProviderUpdates() {},
-    providerUpdates: { withLease: async () => null },
-    withBackgroundSlot: () => {
-      spawned += 1;
-      return async () => null;
-    },
+/** 只有模型是假的：reply(提示词) 返回整理结果，prompts 是每次的提示词。 */
+function summarizer(reply) {
+  const prompts = [];
+  return {
+    prompts, store, sessions: new Map(), config: {}, model: { provider: 'fixture', id: 'fixture' }, resolveModel: () => null,
+    flushProviderUpdates() {}, reloadSessionForBot() {},
+    providerUpdates: { withLease: async (fn) => fn({ restrictTo() {} }) },
+    withBackgroundSlot: (_label, fn) => fn(),
+    modelRuntime: { completeSimple: async (_model, { messages }) => {
+      prompts.push(messages[0].content);
+      const out = reply(messages[0].content);
+      return typeof out === 'string' ? { content: [{ type: 'text', text: out }] } : out;
+    } },
   };
-  maybeAutoSummarize(fakeRunner, room.id, bot.id);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+}
 
-  assert.equal(spawned, 0, 'manual 记忆不能被自动总结覆盖');
-  assert.equal(store.memorySummaryFor(room.id, bot.id)?.text, '用户手写的记忆，别动');
+await test('手写了记忆，自动整理照常进行：手写的给模型对照，一个字都不变', async () => {
+  const { bot, room, say, save, record } = dm('照常整理');
+  await save({ notes: '用户手写的记忆，别动' });
+  for (let i = 0; i < 20; i += 1) say(`第 ${i} 句`);
+  const fake = summarizer(() => '【长期】\n在排上线日期');
+  maybeAutoSummarize(fake, room.id, bot.id);
+  await Promise.all([...fake.memoryJobs.values()].map((job) => job.promise));
+  assert.equal(fake.prompts.length, 1);
+  assert.match(fake.prompts[0], /【用户手写的记忆】[^\n]*\n用户手写的记忆，别动\n/);
+  assert.deepEqual([record().notes, record().text], ['用户手写的记忆，别动', '【长期】\n在排上线日期']);
+});
+
+await test('忘掉以后再聊，只整理后来的话；点「重新整理」也不会把以前的找回来', async () => {
+  const { bot, room, say, record } = dm('忘了就是忘了');
+  say('以前的秘密');
+  store.setMemorySummary(room.id, bot.id, { notes: '手写的秘密', text: '整理过的秘密', lastId: null, count: 1 });
+  store.forgetMemory(room.id);
+  assert.deepEqual([record().notes, record().text], ['', '']);
+  const fake = summarizer(() => '后来的事');
+  await summarizeMemory(fake, room.id, bot.id, { force: true });
+  assert.equal(fake.prompts.length, 0, '没有新的话就不用问模型');
+  say('后来说的');
+  await summarizeMemory(fake, room.id, bot.id, { force: true });
+  say('又说了一句');
+  await summarizeMemory(fake, room.id, bot.id, { incremental: true });
+  assert.equal(fake.prompts.length, 2);
+  for (const prompt of fake.prompts) assert.doesNotMatch(prompt, /秘密/);
+  assert.match(fake.prompts[0], /后来说的/);
+  assert.equal(record().text, '后来的事');
+
+  // 清空时的最后一条后来被删了，也认得出哪些是以前的
+  store.forgetMemory(room.id);
+  const { id } = store.listMessages(room.id).at(-1);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  say('最新说的');
+  store.deleteMessage(room.id, id);
+  await summarizeMemory(fake, room.id, bot.id, { force: true });
+  assert.match(fake.prompts[2], /最新说的/);
+  assert.doesNotMatch(fake.prompts[2], /秘密|后来说的/);
+});
+
+await test('模型没写完就断了：留着原来的，不拿半截顶替', async () => {
+  const { bot, room, say, record } = dm('半截');
+  say('第一件事');
+  let out = '完整的记忆';
+  const fake = summarizer(() => out);
+  await summarizeMemory(fake, room.id, bot.id);
+  say('第二件事');
+  out = { stopReason: 'length', content: [{ type: 'text', text: '完整的' }] };
+  const res = await summarizeMemory(fake, room.id, bot.id);
+  assert.match(res.error, /没写完/);
+  assert.equal(record().text, '完整的记忆');
+});
+
+await test('会话删了，记忆一起删；正在整理的也不会再存回来', async () => {
+  const { bot, room, say } = dm('删掉的会话');
+  say('要删的会话');
+  await put(`/api/rooms/${room.id}/memory`, { notes: '手写的' });
+  const fake = summarizer(() => { store.deleteRoom(room.id); return '迟到的整理'; });
+  await summarizeMemory(fake, room.id, bot.id);
+  assert.deepEqual(Object.keys(store.state.memorySummaries).filter((key) => key.startsWith(room.id)), []);
 });
 
 await test('自动总结（force: false）只落盘、不重建会话；「重新整理」（force: true）立刻重建', async () => {
@@ -369,7 +418,6 @@ await test('群聊：bot 内部协作不触发自动摘要；手动重新整理�
     text: '旧污染摘要：Heavy Bow 物理前缀权重 6300/44755',
     lastId: baseLead.id,
     count: 1,
-    turns: 1,
     at: Date.now() - 10 * 60 * 1000,
   });
 
@@ -445,7 +493,6 @@ await test('★ 打开群记忆页自动刷新（HTTP incremental=true）及滑�
     text: '1) 核心红线：必须离线验收。',
     lastId: initUser.id,
     count: 1,
-    turns: 1,
     at: Date.now() - 60_000,
   });
 

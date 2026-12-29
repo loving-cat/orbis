@@ -104,7 +104,7 @@ import { clearSettleTimers } from '../runner/run-settled.js';
  * @property {(text: string, opts?: Record<string, any>) => Promise<any>} askMain
  * @property {(args: Record<string, any>) => Promise<any>} runBotOnce
  * @property {(roomId: string, opts?: Record<string, any>) => Promise<any>} abort
- * @property {(roomId: string) => Promise<any>} reset
+ * @property {(roomId: string, opts?: {keepMemory?: boolean}) => Promise<any>} reset 开新会话；不说就连记忆一起清
  * @property {() => Promise<{ok: boolean, already?: boolean, failed?: object[]}>} dispose
  */
 
@@ -608,9 +608,9 @@ async function buildRuntime(options, cleanup) {
         throw asOrbisError(err);
       }
     },
-    reset: async (roomId) => {
+    reset: async (roomId, opts) => {
       assertAlive();
-      return runner.resetRoomSessions(roomId);
+      return runner.resetRoomSessions(roomId, opts);
     },
     onEvent: guarded({ onEvent }).onEvent,
     dispose,
