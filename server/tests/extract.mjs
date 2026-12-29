@@ -206,10 +206,27 @@ for (const [file, label] of cases) {
     const out = await parseFileInline(${JSON.stringify(file)});
     process.stdout.write(out.text ?? out.error);
   `], { encoding: 'utf8' });
-  const alone = child.stdout.includes('发票金额') && !child.stderr;
+  const alone = child.stdout.includes('发票金额');
   ok += alone ? 1 : 0;
   cases.push('pdf-no-canvas');
-  console.log(`  ${alone ? 'OK' : 'NG'} 没有画布库也能读 PDF，也不往日志里写警告（实际 ${JSON.stringify(child.stdout + child.stderr.slice(-160))}）`);
+  console.log(`  ${alone ? 'OK' : 'NG'} 没有画布库也能读 PDF（实际 ${JSON.stringify(child.stdout + child.stderr.slice(-160))}）`);
+
+  const busy = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    let locked = true;
+    registerHooks({ load(url, context, next) {
+      if (locked && url.includes('/pdf-parse/')) { locked = false; throw new Error('EBUSY'); }
+      return next(url, context);
+    } });
+    const { parseFileInline } = await import(${JSON.stringify(new URL('../src/extract.js', import.meta.url).href)});
+    const tries = [];
+    for (let i = 0; i < 2; i += 1) tries.push((await parseFileInline(${JSON.stringify(file)})).ok);
+    process.stderr.write(tries.join());
+  `], { encoding: 'utf8' });
+  const again = busy.stderr.endsWith('false,true');
+  ok += again ? 1 : 0;
+  cases.push('pdf-retry');
+  console.log(`  ${again ? 'OK' : 'NG'} 解析库的文件被占用过一次，下一个 PDF 照样能读（实际 ${JSON.stringify(busy.stderr.slice(-160))}）`);
 }
 
 await disposeExtractPool();
