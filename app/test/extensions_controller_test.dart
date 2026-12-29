@@ -82,9 +82,9 @@ void main() {
     await server.close(force: true);
   });
 
-  /// 等到有提醒为止，机器忙时多等一会儿。
-  Future<void> untilNoticed() async {
-    for (var i = 0; i < 300 && notices.isEmpty; i++) {
+  /// 等到有 [count] 条提醒为止，机器忙时多等一会儿。
+  Future<void> untilNoticed([int count = 1]) async {
+    for (var i = 0; i < 300 && notices.length < count; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
   }
@@ -125,7 +125,7 @@ void main() {
     expect(controller.pendingFor(key), 0);
     controller.applyEvent({...event(), 'expiresAt': DateTime.now().millisecondsSinceEpoch + 40});
     expect(controller.pendingFor(key), 1);
-    await Future<void>.delayed(const Duration(milliseconds: 90));
+    await untilNoticed();
     expect(controller.waiting, isEmpty);
     expect(notices.where((n) => n.highPriority), isEmpty);
   });
@@ -135,19 +135,19 @@ void main() {
     for (final id in ids) {
       controller.applyEvent(event('pending', id));
     }
-    await Future<void>.delayed(const Duration(milliseconds: 95));
+    await untilNoticed();
     expect(notices.single.count, 20);
     expect(notices.single.highPriority, isTrue);
     expect(notices.single.roomId, 'team');
     controller.applyEvent(event('failed', ids.first));
     controller.applyEvent(event('failed', ids.first));
-    await Future<void>.delayed(const Duration(milliseconds: 95));
+    await untilNoticed(2);
     expect(notices.length, 2);
     expect(notices.last.highPriority, isFalse);
     expect(controller.waiting.length, 19);
     // 隔一会儿又来一条。新通知会顶掉旧的，写的是现在一共有几条。
     controller.applyEvent(event('pending', "xa_${'c' * 64}"));
-    await Future<void>.delayed(const Duration(milliseconds: 95));
+    await untilNoticed(3);
     expect(notices.last.count, 20);
   });
 
@@ -351,7 +351,7 @@ void main() {
     controller.applySnapshot([
       {...action(), 'expiresAt': DateTime.now().millisecondsSinceEpoch + 25},
     ]);
-    await Future<void>.delayed(const Duration(milliseconds: 130));
+    await untilNoticed();
     expect(notices.single.kind, 'expired');
     controller.applyEvent(event('expired'));
     await Future<void>.delayed(const Duration(milliseconds: 100));

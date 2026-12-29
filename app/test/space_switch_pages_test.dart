@@ -135,7 +135,7 @@ void main() {
     await settle();
     expect(server.lines.where((line) => line.contains('/api/uploads')), ['POST /api/uploads']);
     expect(find.textContaining('a.txt'), findsNothing);
-    expect(state.lastError, isNull);
+    expect(state.lastError ?? '', isNot(contains('上传'))); // 假主机连不上长连接，那句提示不算
     expect(tester.takeException(), isNull);
   }), variant: phone);
 

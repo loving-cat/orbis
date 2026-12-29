@@ -361,6 +361,7 @@ await test('开了决策器但它答不上来：照规则走，同样不打断',
     const one = await busyTalk('决策器坏了');
     await send('http', one.roomId, NEW);
     await send('ws', one.roomId, '感觉不太对');
+    await lab.until(() => said(one.roomId).includes('旁路答：还在做'), '旁路先答完'); // 答的时候活正好做完，会按最新情况重说一遍
     assert.ok(running(one.old));
     release(one);
     await quiet(one.roomId);
