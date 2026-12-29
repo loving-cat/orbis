@@ -197,7 +197,8 @@ export function copyLoginSnapshot({ sourceRoot, destRoot, entries = [], fsImpl =
 /**
  * 浏览器在岛上启动时该带的参数。
  *
- * `--user-data-dir` 指给我们那一份快照，`--no-first-run` 跳过引导页。
+ * `--user-data-dir` 指给我们那一份快照，`--no-first-run` 跳过引导页，
+ * `--profile-directory` 指明快照里带的那个用户，不然本机浏览器有好几个用户时会停在「选择用户」窗口。
  * 注意：**不加** `--headless` —— 我们要的是"有窗口、能截图"，无头模式那是另一条路。
  */
 export function islandBrowserArgs({ app, userDataDir, extra = [] } = {}) {
@@ -206,6 +207,7 @@ export function islandBrowserArgs({ app, userDataDir, extra = [] } = {}) {
   if (!userDataDir) return args;
   args.unshift(
     `--user-data-dir=${userDataDir}`,
+    '--profile-directory=Default',
     '--no-first-run',
     '--no-default-browser-check',
   );

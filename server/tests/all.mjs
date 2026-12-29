@@ -191,6 +191,7 @@ const TESTS = [
   'model-health',
   'net-guard',
   'research-browser-tools',
+  'browser-attach',
   'security-regress',
   'relay-openstream',
   'ssrf-regress',

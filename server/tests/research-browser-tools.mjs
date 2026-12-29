@@ -124,6 +124,17 @@ test('单页会话仅安装一次，重定向与子请求逐一复核，拒绝�
   }
 });
 
+test('同时打开两个网址：一个读完再开下一个，各自拿到自己的内容', async t => {
+  const f = fixture(t);
+  let shown = '';
+  const slow = (work) => new Promise(done => setTimeout(() => done(work()), 20));
+  f.session.navigate = url => slow(() => { shown = url; });
+  f.session.evaluate = () => slow(() => ({url:shown, title:shown, text:shown}));
+  const urls = [external, 'https://192.0.2.34/'];
+  const pages = await Promise.all(urls.map(url => f.run({action:'open',url})));
+  assert.deepEqual(pages.map(one => one.details.url), urls);
+});
+
 test('会话未就绪或拦截协议异常时停止，仅关闭出错的受控标签页', async t => {
   const waiting = fixture(t);
   waiting.session.page = null;

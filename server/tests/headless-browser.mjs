@@ -437,14 +437,13 @@ try {
   });
 
   await test('★ 同一个 key 切换 shareLogin：必须重建会话', async () => {
-    const a = await openHeadless({ key: `${KEY}-switch`, shareLogin: false, dataDir: root });
-    assert.equal(a.ok, true, a.text);
-    const b = await openHeadless({ key: `${KEY}-switch`, shareLogin: true, dataDir: root });
-    assert.equal(b.ok, true, b.text);
-    assert.ok(!b.reused, 'shareLogin 变了就必须重建');
-    assert.notEqual(b.session, a.session);
-    assert.equal(b.session.shareLogin, true);
-    await closeHeadless({ key: `${KEY}-switch` });
+    // 带登录态的那个用假会话代替，不去复制这台电脑上真的登录文件
+    const key = __registerHeadlessSessionForTest({ key: `${KEY}-switch`, mode: 'headless', shareLogin: true, lastUsed: Date.now() });
+    const r = await openHeadless({ key, shareLogin: false, dataDir: root });
+    assert.equal(r.ok, true, r.text);
+    assert.ok(!r.reused, 'shareLogin 变了就必须重建');
+    assert.equal(r.session.shareLogin, false);
+    await closeHeadless({ key });
   });
 
   await test('★ 两个不同 key 并行：profile 不打架，关闭后都干净退出', async () => {

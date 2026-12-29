@@ -57,6 +57,15 @@ export function researchBrowserDescription({ island = islandSupported() } = {}) 
     + '· close ：收掉浏览器（用完记得收，它占着一个进程）';
 }
 
+/** 一个 Bot 只有一个后台浏览器、一个页面。同时来的几次操作排着做，不然会读到别人刚打开的网页。 */
+const turns = new Map();
+function inTurn(key, work) {
+  const run = (turns.get(key) ?? Promise.resolve()).then(work);
+  const settled = run.catch(() => {}).then(() => { if (turns.get(key) === settled) turns.delete(key); });
+  turns.set(key, settled);
+  return run;
+}
+
 const guardSetup = new WeakMap();
 const guardTimeout = { timeout: 3000 };
 
@@ -134,7 +143,7 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
           Type.Literal('island'), Type.Literal('headless'),
         ], { description: 'island=另一张桌面上的真窗口（默认，兼容性最好）；headless=无窗口（更省，部分站点会识别）' })),
       }),
-      execute: async (_toolCallId, { action, url, js, mode, shareLogin }) => {
+      execute: (_toolCallId, { action, url, js, mode, shareLogin }) => inTurn(sessionKey, async () => {
         // ★ 不传就保持 undefined（沿用已有会话）；只有显式布尔才改模式。
         //   以前这里默认成 true，会导致「先开干净会话，再调不带 shareLogin 的
         //   browser_research」把好会话误杀重建。
@@ -215,7 +224,7 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
         return ok(`已截图：${spot.file}（${Math.round(png.length / 1024)} KB）`, {
           file: spot.file, bytes: png.length, mode: session.mode ?? 'headless',
         });
-      },
+      }),
     }),
   ];
 }

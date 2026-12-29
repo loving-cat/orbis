@@ -57,6 +57,9 @@ const IDLE_CLOSE_MS = 5 * 60_000;
 /** 起进程等多久才算就绪。 */
 const READY_TIMEOUT_MS = 20_000;
 
+/** 起来以后，等多久才算没有能用的网页。 */
+const PAGE_TIMEOUT_MS = 8_000;
+
 /** 试图给一个空闲端口（Windows 上 `--remote-debugging-port=0` 也能用，但我们想提前知道端口）。 */
 async function freePort() {
   return new Promise((resolve, reject) => {
@@ -132,6 +135,7 @@ export function locateBrowser({
  * | `--headless=new` | **不建窗口**（这就是"调研不弹窗"的本体） |
  * | `--remote-debugging-port` | CDP 的大门 |
  * | `--user-data-dir` | 指向登录态**快照**（复制品，不碰用户正在用的那份） |
+ * | `--profile-directory` | 快照只带了这一个用户；用户清单里有好几个时，不指明就停在「选择用户」窗口 |
  * | `--no-first-run` / `--no-default-browser-check` | 否则首次启动会弹"设为默认浏览器"横幅（截图上那条就是） |
  * | `--disable-gpu` | 无头环境里 GPU 合成经常失败（黑图） |
  * | `--window-size` | 无头也有视口尺寸，小视口会让响应式页面渲染成手机版 |
@@ -169,7 +173,7 @@ export function headlessArgs({
     '--disable-crash-reporter',
     '--disable-breakpad',
   ];
-  if (userDataDir) args.push(`--user-data-dir=${userDataDir}`);
+  if (userDataDir) args.push(`--user-data-dir=${userDataDir}`, '--profile-directory=Default');
   return args;
 }
 
@@ -360,19 +364,43 @@ export function prepareProfileDir({
   return { profileDir, login, ephemeralProfile };
 }
 
+/** 挑一个网页。插件、「选择用户」窗口、一闪而过的内部页面都不算。 */
+const pickPageTarget = (list) => (Array.isArray(list) ? list : []).find((t) => t?.type === 'page' && t.webSocketDebuggerUrl);
+
 /**
- * 从 `/json/list` 里挑一个可驱动的页面目标。
+ * 等浏览器应答，连上一个网页，把操作挂到会话上。
  *
- * ★ 不能只要 `type === 'page'`：Chrome 用**带登录态的快照 profile** 启动时，
- *   首屏目标的 type 是 `other`（about:blank 的新标签），只认 page 会误报
- *   「浏览器起来了但没有可用的页面目标」。both 都有 webSocketDebuggerUrl，
- *   点进去照样能导航/执行 JS。
+ * 刚启动时清单里的页面可能马上又没了，所以挑和连一起重试；一直没有现成的，就自己开一个。
+ *
+ * @returns {Promise<{code:string, text:string}|null>} null = 连上了
  */
-function pickPageTarget(list) {
-  const all = Array.isArray(list) ? list : [];
-  return all.find((t) => t?.type === 'page' && t.webSocketDebuggerUrl)
-    ?? all.find((t) => t?.webSocketDebuggerUrl && t?.type === 'other')
-    ?? null;
+export async function attachPage(session, { readyMs = READY_TIMEOUT_MS, pageMs = PAGE_TIMEOUT_MS } = {}) {
+  const at = `http://127.0.0.1:${session.port}/json`;
+  const from = Date.now();
+  let version;
+  while (!(version = await fetchJson(`${at}/version`).catch(() => null))) {
+    if (Date.now() - from > readyMs || isProcExited(session.proc)) return { code: 'not_ready', text: '浏览器起来了，但端口没有应答' };
+    await pause(200);
+  }
+  const up = Date.now();
+  for (let why = '没有打开的网页'; !session.page;) {
+    const waited = Date.now() - up;
+    if (waited > pageMs) return { code: 'no_target', text: `浏览器起来了，但连不上网页：${why}` };
+    try {
+      const target = pickPageTarget(await fetchJson(`${at}/list`, { timeout: 1500 }))
+        ?? (waited > pageMs / 8 ? await fetchJson(`${at}/new?about:blank`, { method: 'PUT', timeout: 1500 }) : null);
+      if (target) session.page = await connectCdp({ wsUrl: target.webSocketDebuggerUrl });
+      else await pause(150);
+    } catch (err) {
+      why = err?.message ?? String(err);
+      await pause(150);
+    }
+  }
+  session.browserVersion = version.Browser ?? '';
+  session.navigate = (url, opts) => navigate(session.page, url, opts);
+  session.evaluate = (expr, opts) => evaluate(session.page, expr, opts);
+  session.screenshot = (opts) => screenshot(session.page, opts);
+  return null;
 }
 
 /** 进程级会话表：botKey → session */
@@ -404,11 +432,13 @@ async function reuseSession(id, shareLogin) {
   return { ok: true, session: existing, reused: true };
 }
 
-async function fetchJson(url, { timeout = 1000 } = {}) {
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchJson(url, { method = 'GET', timeout = 1000 } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    const res = await fetch(url, { method, signal: ctrl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
@@ -489,82 +519,19 @@ export async function openHeadless({
   };
   sessions.set(id, session);
 
-  // 等 `/json/version` 起来 —— 那是"浏览器真的在听了"的唯一证据。
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  let version = null;
-  while (Date.now() < deadline) {
-    try {
-      version = await fetchJson(`http://127.0.0.1:${port}/json/version`);
-      break;
-    } catch {
-      if (isProcExited(child)) break;
-      await new Promise((r) => setTimeout(r, 200));
-    }
+  const failed = await attachPage(session);
+  if (!failed) return { ok: true, session };
+  await closeHeadless({ key: id });
+  // ★ 起不来先重试一次：Chrome 偶尔起不来，换一个端口就好。目录也换全新的，
+  //   上一次没起完的进程可能已经把锁留在原地。
+  if (failed.code === 'not_ready' && !attempt) {
+    return openHeadless({ key, app, shareLogin: wantLogin, dataDir, platform, attempt: 1, forceFresh: true });
   }
-  if (!version) {
-    session.closed = true;
-    sessions.delete(id);
-    killBrowserProc(child, platform, { force: true });
-    if (prepared.ephemeralProfile) {
-      // 进程刚退、内核可能还占着句柄：重试到删掉为止（正常一次就成）
-      await removeDirWithRetry(profileDir);
-    } else {
-      clearProfileLocks(profileDir);
-    }
-    // ★ 起不来先重试一次：CI 上见过 Chrome 偶发吐
-    //   `Could not parse server address`，换一次端口就好。生产上撞上同样的
-    //   偶发，整轮调研会话就废了 —— 重试比报错便宜得多。
-    //   ★ 重试换**全新隔离 profile**：上一次的半启动进程可能已经把锁留在原地。
-    if (!attempt) {
-      return openHeadless({ key, app, shareLogin: wantLogin, dataDir, platform, attempt: 1, forceFresh: true });
-    }
-    return {
-      ok: false,
-      code: 'not_ready',
-      text: `无头浏览器没起来（${found.file}）
-参数：${args.join(' ')}
-输出：${stderr.slice(-400) || '端口没响应'}`,
-    };
-  }
-
-  // 建一个空白页并把 Cdp 会话连到它身上
-  // ★ 轮询最多 2s：刚重启/刚起进程时 `/json/list` 还可能是空的（新版 Chrome
-  //   又要求 PUT 才能 /json/new），只试一次会偶发 no_target —— 明明浏览器是好的。
-  let target = null;
-  const targetDeadline = Date.now() + 6000;
-  while (!target?.webSocketDebuggerUrl && Date.now() < targetDeadline) {
-    try {
-      target = await fetchJson(`http://127.0.0.1:${port}/json/new?about:blank`, { timeout: 1500 });
-    } catch {
-      try {
-        const list = await fetchJson(`http://127.0.0.1:${port}/json/list`, { timeout: 1500 });
-        target = pickPageTarget(list);
-      } catch {
-        target = null;
-      }
-    }
-    if (!target?.webSocketDebuggerUrl) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
-  }
-  if (!target?.webSocketDebuggerUrl) {
-    session.closed = true;
-    sessions.delete(id);
-    killBrowserProc(child, platform, { force: true });
-    if (prepared.ephemeralProfile) {
-      // 进程刚退、内核可能还占着句柄：重试到删掉为止（正常一次就成）
-      await removeDirWithRetry(profileDir);
-    } else {
-      clearProfileLocks(profileDir);
-    }
-    return { ok: false, code: 'no_target', text: '浏览器起来了但没有可用的页面目标' };
-  }
-  session.page = await connectCdp({ wsUrl: target.webSocketDebuggerUrl });
-  session.browserVersion = version['Browser'] ?? '';
-  session.navigate = (url, opts) => navigate(session.page, url, opts);
-  session.evaluate = (expr, opts) => evaluate(session.page, expr, opts);
-  session.screenshot = (opts) => screenshot(session.page, opts);
-  return { ok: true, session };
+  return {
+    ok: false,
+    code: failed.code,
+    text: `${failed.text}（${found.file}）\n参数：${args.join(' ')}\n输出：${stderr.slice(-400) || '没有'}`,
+  };
 }
 
 /**
@@ -647,46 +614,10 @@ async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
   };
   sessions.set(id, session);
 
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  let version = null;
-  while (Date.now() < deadline) {
-    try {
-      version = await fetchJson(`http://127.0.0.1:${port}/json/version`);
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 200));
-    }
-  }
-  if (!version) {
-    session.closed = true;
-    sessions.delete(id);
-    await closeIsland({ name: islandName }).catch(() => {});
-    if (prepared.ephemeralProfile) {
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
-    }
-    return { ok: false, code: 'not_ready', text: '岛上的浏览器起来了但 CDP 端口没响应' };
-  }
-
-  let target = null;
-  try {
-    const list = await fetchJson(`http://127.0.0.1:${port}/json/list`, { timeout: 3000 });
-    target = pickPageTarget(list);
-  } catch { target = null; }
-  if (!target?.webSocketDebuggerUrl) {
-    session.closed = true;
-    sessions.delete(id);
-    await closeIsland({ name: islandName }).catch(() => {});
-    if (prepared.ephemeralProfile) {
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
-    }
-    return { ok: false, code: 'no_target', text: '浏览器起来了但没有可用的页面目标' };
-  }
-  session.page = await connectCdp({ wsUrl: target.webSocketDebuggerUrl });
-  session.browserVersion = version['Browser'] ?? '';
-  session.navigate = (url, opts) => navigate(session.page, url, opts);
-  session.evaluate = (expr, opts) => evaluate(session.page, expr, opts);
-  session.screenshot = (opts) => screenshot(session.page, opts);
-  return { ok: true, session };
+  const failed = await attachPage(session);
+  if (!failed) return { ok: true, session };
+  await closeHeadless({ key: id });
+  return { ok: false, ...failed };
 }
 
 /** 收掉一个无头会话：先杀进程，再删临时 profile（顺序反了 Windows 上删不掉）。 */
