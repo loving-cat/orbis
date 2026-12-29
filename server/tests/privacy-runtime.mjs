@@ -156,6 +156,14 @@ await test('不同会话的代号必须不同，不能恢复对方的占位符�
     assert.ok(!JSON.stringify(result).includes(addr));
   }
 });
+await test('Responses 接口把消息编号放在签名字段里，联系方式照样还原', async () => {
+  const sample=setup(c=>{
+    const msg=output(c.messages[0].content);
+    msg.content[0].textSignature=JSON.stringify({v:1,id:'msg_1',phase:'final_answer'});
+    return msg;
+  });
+  assert.equal((await sample.api.streamSimple({},ctx(addr)).result()).content[0].text,addr);
+});
 await test('同一会话再发一次，开头和上一次逐字相同，重启后也不变', async () => {
   const history=[
     ...ctx('邮箱 '+addr+'，密码：'+secret).messages,

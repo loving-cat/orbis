@@ -221,9 +221,12 @@ function requestView(context, { personal, contacts, activeLogin, codeKey, find }
   return { clean, restore };
 }
 
+// Responses 接口在这个字段里放的是消息编号，不是对正文的签名。
+const messageId = /^\{"v":1,"id":"[^"]*"/;
+
 function canRestore(message) {
   if (message?.stopReason !== 'stop' || !Array.isArray(message.content)) return false;
-  if (message.content.some((p) => p.type === 'toolCall' || p.textSignature)) return false;
+  if (message.content.some((p) => p.type === 'toolCall' || (p.textSignature && !messageId.test(p.textSignature)))) return false;
   if (message.content.filter((p) => p.type === 'text').length !== 1) return false;
   return !unsafeReply.test(message.content.filter((p) => p.type === 'text').map((p) => p.text).join(''));
 }
