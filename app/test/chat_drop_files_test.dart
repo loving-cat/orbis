@@ -1,7 +1,7 @@
 // 拖进窗口的文件只归眼前这个会话：
 //   · 切走后还留着的会话看不见，不能也收一份；
 //   · 上面盖着别的页面或弹窗时，底下的会话不收，也不提示松手；
-//   · 没发出去之前，离开会话再回来还在。
+//   · 没发出去之前，离开会话再回来还在；发送失败也一样，文字和文件都放回来。
 import 'dart:async';
 import 'dart:io';
 
@@ -21,8 +21,8 @@ class _State extends AppState {
   final uploaded = <String>[];
   final sent = <String>[];
 
-  /// 给了就等它放行才算传完。
-  Completer<void>? slow;
+  /// 给了就等它放行才算传完、才算有发送结果。
+  Completer<void>? slow, sending;
 
   @override
   Future<void> loadMessages(String roomId, {bool force = false}) async {}
@@ -45,7 +45,10 @@ class _State extends AppState {
     List<Attachment> attachments = const [],
     bool flushMerge = true,
     String duplexMode = 'auto',
-  }) async => sent.addAll([for (final file in attachments) '$roomId ${file.name}']);
+  }) async {
+    sent.addAll([for (final file in attachments) '$roomId ${file.name}']);
+    await sending?.future;
+  }
 }
 
 final _waiting = find.byKey(const ValueKey('composer-pending'));
@@ -108,6 +111,14 @@ Future<void> _drop(WidgetTester tester, Offset at) async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
   });
   await _settle(tester);
+}
+
+/// 手机上退出会话。
+Future<void> _leave(WidgetTester tester) async {
+  tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+  expect(find.byType(ChatScreen), findsNothing);
 }
 
 void main() {
@@ -195,25 +206,52 @@ void main() {
     expect(_waiting, findsNothing);
   });
 
+  testWidgets('没送到的话放回输入框：等结果时又打的字、已经退出会话的，都不丢', (tester) async {
+    final state = await _open(tester, size: const Size(390, 844));
+    String typed() => tester.widget<TextField>(find.byType(TextField).last).controller!.text;
+    Future<void> send(String text) async {
+      state.sending = Completer();
+      await tester.enterText(find.byType(TextField).last, text);
+      await tester.tap(find.byTooltip('发送 (Enter)').last);
+      await _settle(tester);
+      expect(typed(), '');
+    }
+
+    Future<void> fail() async {
+      state.sending!.completeError('没送到');
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+    }
+
+    await send('先说这句');
+    await tester.enterText(find.byType(TextField).last, '又打的字');
+    await fail();
+    expect(typed(), '先说这句\n又打的字');
+
+    await _drop(tester, tester.getCenter(find.byType(TextField).last));
+    await send('发完就走');
+    expect(_waiting, findsNothing);
+    await _leave(tester);
+    await fail();
+    await _show(tester, '助手私聊');
+    expect(typed(), '发完就走');
+    expect(_waiting, findsOneWidget);
+    await tester.pump(const Duration(seconds: 5)); // 等提示收起
+  });
+
   testWidgets('手机上退出会话再进来：没发的附件还在，传到一半就退出的也在', (tester) async {
     final state = await _open(tester, size: const Size(390, 844));
     final at = tester.getCenter(find.byType(TextField).last);
-    Future<void> leave() async {
-      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.byType(ChatScreen), findsNothing);
-    }
 
     await _drop(tester, at);
     expect(_waiting, findsOneWidget);
-    await leave();
+    await _leave(tester);
     await _show(tester, '助手私聊');
     expect(_waiting, findsOneWidget);
 
     state.slow = Completer();
     await _drop(tester, at);
-    await leave();
+    await _leave(tester);
     state.slow!.complete();
     await _settle(tester);
     await _show(tester, '助手私聊');

@@ -17,6 +17,9 @@ class _Host {
   final String pin;
   final sockets = <WebSocket>[];
   final requests = <HttpRequest>[];
+  final frames = <Map>[];
+  final posts = <(String, Map)>[];
+  bool mute = false; // 连着，但再也没有回音
   bool reject = false;
   bool redirect = false;
   String get base => 'https://127.0.0.1:${server.port}';
@@ -55,6 +58,9 @@ class _Host {
 
   Future<void> handle(HttpRequest req) async {
     if (!WebSocketTransformer.isUpgradeRequest(req)) {
+      if (req.method == 'POST') {
+        posts.add((req.uri.path, jsonDecode(await utf8.decodeStream(req)) as Map));
+      }
       req.response.headers.contentType = ContentType.json;
       req.response.write(
         jsonEncode({
@@ -80,7 +86,11 @@ class _Host {
     }
     final socket = await WebSocketTransformer.upgrade(req);
     sockets.add(socket);
-    socket.listen((_) {}, onError: (Object _) {});
+    socket.listen((raw) {
+      final frame = jsonDecode(raw as String) as Map;
+      frames.add(frame);
+      if (frame['t'] == 'ping' && !mute) socket.add(jsonEncode({'t': 'pong'}));
+    }, onError: (Object _) {});
     socket.add(
       jsonEncode({
         't': 'hello',
@@ -156,6 +166,24 @@ void main() {
       () => b.sockets.length == before + 2 && state.link == LinkState.online,
     );
     expect(state.lastError, isNull);
+  });
+
+  test('连着但没有回音：发送和停止改走普通请求，编号不变，再重新连上；有回音就只走长连接', () async {
+    await state.useToken(a.base, credential, fingerprint: a.pin);
+    await _waitFor(() => state.link == LinkState.online);
+    await state.sendMessage('r1', '在吗');
+    await state.abort('r1');
+    expect(a.posts, isEmpty);
+    a.mute = true;
+    addTearDown(() => a.mute = false);
+    final before = a.sockets.length;
+    await Future.wait([state.sendMessage('r1', '还在吗'), state.abort('r1')]);
+    expect(a.posts.map((p) => p.$1), unorderedEquals(['/api/rooms/r1/send', '/api/rooms/r1/abort']));
+    final sent = a.frames.where((f) => f['t'] == 'send');
+    expect(sent.map((f) => f['text']), ['在吗', '还在吗']);
+    final again = a.posts.firstWhere((p) => p.$1.endsWith('/send')).$2;
+    expect([again['text'], again['requestId']], ['还在吗', sent.last['requestId']]);
+    await _waitFor(() => a.sockets.length > before && state.link == LinkState.online);
   });
 
   test('另一个 http 客户端与当前主机的指纹不同时仍能收到 hello', () async {

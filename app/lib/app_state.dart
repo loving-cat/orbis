@@ -725,8 +725,6 @@ class AppState extends ChangeNotifier {
   ServerSocketConnection? _channel;
   StreamSubscription<dynamic>? _sub;
   Timer? _reconnectTimer;
-  Timer? _pingWatchTimer;
-  int _pongSeq = 0;
   int _attempt = 0;
   bool _disposed = false;
   String? _openRoomId;
@@ -2379,11 +2377,6 @@ class AppState extends ChangeNotifier {
       _notify();
       rethrow;
     }
-    // 写盘期间切了服务：原请求属于旧服务，不能把它的文字发给新目标。放回原处的草稿，切回去还在
-    if (_serviceIdentity != identityAtSend) {
-      if (_drafts.read(draft).isEmpty) _drafts.write(draft, trimmed, masking: desktopSettings['privacyMasking']);
-      throw StateError('发送期间服务连接已变化，原请求未发送；切回原服务后可重试');
-    }
     final body = {
       'text': trimmed,
       'mode': mode,
@@ -2392,17 +2385,20 @@ class AppState extends ChangeNotifier {
       if (askId != null) 'askId': askId,
       if (ids.isNotEmpty) 'attachments': ids,
     };
-    final channel = _channel;
-    if (channel != null && link == LinkState.online) {
-      final clientId = DateTime.now().microsecondsSinceEpoch.toString();
-      channel.sink.add(jsonEncode({
-        't': 'send', 'roomId': roomId, 'clientId': clientId, if (flushMerge) 'flushMerge': true, ...body,
-      }));
+    if (_serviceIdentity == identityAtSend && await _deliver({
+      't': 'send', 'roomId': roomId, 'clientId': effectiveRequestId, if (flushMerge) 'flushMerge': true, ...body,
+    })) {
       return;
+    }
+    // 写盘或等回音期间切了服务：原请求属于旧服务，不能把它的文字发给新目标。放回原处的草稿，切回去还在
+    if (_serviceIdentity != identityAtSend) {
+      if (_drafts.read(draft).isEmpty) _drafts.write(draft, trimmed, masking: desktopSettings['privacyMasking']);
+      throw StateError('发送期间服务连接已变化，原请求未发送；切回原服务后可重试');
     }
     final client = api;
     if (client == null) return;
     try {
+      // 编号不变：刚才那帧其实到了的话，服务端认得出是同一句，不会变成两条
       await client.post('/api/rooms/$roomId/send', body);
       if (_settingsCurrent(client)) unawaited(_pollRequestResult(effectiveRequestId));
     } catch (err) {
@@ -2451,10 +2447,8 @@ class AppState extends ChangeNotifier {
     _notify();
     final scoped = {if (cleanScope != 'all') 'scope': cleanScope};
     await _commitCurrent((client) async {
-      final channel = _channel;
-      if (channel == null || link != LinkState.online) return client.post('/api/rooms/$roomId/abort', scoped);
-      channel.sink.add(jsonEncode({'t': 'abort', 'roomId': roomId, ...scoped}));
-      return const {};
+      if (await _deliver({'t': 'abort', 'roomId': roomId, ...scoped})) return const {};
+      return client.post('/api/rooms/$roomId/abort', scoped);
     }, (_) {});
   }
 
@@ -3328,9 +3322,7 @@ class AppState extends ChangeNotifier {
         return;
 
       case 'pong':
-        _pongSeq++;
-        _pingWatchTimer?.cancel();
-        _pingWatchTimer = null;
+        _channel?.answered();
         return;
 
       case 'ack':
@@ -3506,24 +3498,16 @@ class AppState extends ChangeNotifier {
       }
       return;
     }
-    try {
-      _channel!.sink.add(
-        jsonEncode({
-          't': 'ping',
-          'ts': DateTime.now().millisecondsSinceEpoch,
-        }),
-      );
-    } catch (_) {
-      _onClosed('连接已断开');
-      return;
-    }
-    _pingWatchTimer?.cancel();
-    final seq = ++_pongSeq;
-    _pingWatchTimer = Timer(const Duration(seconds: 4), () {
-      _pingWatchTimer = null;
-      if (_disposed || _pongSeq != seq || link != LinkState.online) return;
-      _onClosed('连接无响应，正在重连');
-    });
+    unawaited(_deliver());
+  }
+
+  /// 从长连接送一帧，并确认对方收到。没有回音就断开重连，由调用方改走普通请求。
+  Future<bool> _deliver([Map<String, Object?>? frame]) async {
+    final channel = _channel;
+    if (channel == null || link != LinkState.online) return false;
+    if (await channel.deliver(frame)) return true;
+    if (identical(_channel, channel)) _onClosed('连接无响应，正在重连');
+    return false;
   }
 
   /// 按名字找 bot —— @提及 的 chip 和悬停卡要用它把"名字"换成"那个 bot"。
@@ -3649,8 +3633,6 @@ class AppState extends ChangeNotifier {
     _roomPreviewReads.clear();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-    _pingWatchTimer?.cancel();
-    _pingWatchTimer = null;
     final channel = _channel;
     _channel = null;
     unawaited(_sub?.cancel());

@@ -580,42 +580,42 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
 
     _input.clear();
-    _lastInputText = '';
-    _lastTriggerSig = '';
+    _lastInputText = _lastTriggerSig = '';
     _paletteTick.value++;
     _pending.clear();
     setState(() => _replyingTo = null);
     _backToLatest();
+    final roomId = widget.room.id;
+    final sending = state.sendMessage(
+      roomId,
+      payload,
+      attachments: files,
+      // ★ 用户还在连续输入（打完一句立刻接着下一句）→ 让服务端攒一下，
+      //   把这几条合成一段给模型，它才能看懂完整意图。
+      //   明确按发送/回车 → 立刻投递，一秒都不多等。
+      flushMerge: flushMerge,
+    );
+    // ★ 发送后只在「确实没焦点」时补一次，不再对已聚焦/组词中的输入框做
+    //   unfocus→requestFocus（那会打断 IME，表现就是发完消息接着打字掉字）。
+    if (widget.isActive && !widget.overlayCovered && !_focus.hasFocus) {
+      final composing = _input.value.composing;
+      final inIme = composing.isValid && !composing.isCollapsed;
+      final routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+      final otherEditable = FocusManager.instance.primaryFocus?.context?.widget is EditableText;
+      if (!inIme && routeCurrent && !otherEditable) _focus.requestFocus();
+    }
     try {
-      await state.sendMessage(
-        widget.room.id,
-        payload,
-        attachments: files,
-        // ★ 用户还在连续输入（打完一句立刻接着下一句）→ 让服务端攒一下，
-        //   把这几条合成一段给模型，它才能看懂完整意图。
-        //   明确按发送/回车 → 立刻投递，一秒都不多等。
-        flushMerge: flushMerge,
-      );
+      await sending;
     } catch (err) {
+      // 等结果的几秒里可能又打了字，也可能已经离开这一页：接在前面放回去，不覆盖也不弄丢
+      _pending.insertAll(0, files);
+      final back = [text, mounted ? _input.text : state.draftFor(roomId)].where((t) => t.isNotEmpty).join('\n');
       if (mounted) {
         toast(context, '$err');
-        _input.text = text;
-        _lastInputText = text;
-        setState(() {
-          _pending.addAll(files);
-          _replyingTo = reply;
-        });
-      }
-    } finally {
-      // ★ 发送后只在「确实没焦点」时补一次，不再对已聚焦/组词中的输入框做
-      //   unfocus→requestFocus（那会打断 IME，表现就是发完消息接着打字掉字）。
-      if (mounted && widget.isActive && !widget.overlayCovered && !_focus.hasFocus) {
-        final composing = _input.value.composing;
-        final inIme = composing.isValid && !composing.isCollapsed;
-        final routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
-        final primary = FocusManager.instance.primaryFocus;
-        final otherEditable = primary?.context?.widget is EditableText;
-        if (!inIme && routeCurrent && !otherEditable) _focus.requestFocus();
+        _input.text = _lastInputText = back;
+        setState(() => _replyingTo ??= reply);
+      } else if (state.connectionEpoch == _connectionEpoch) {
+        state.setDraft(roomId, back);
       }
     }
   }

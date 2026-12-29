@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:web_socket_channel/io.dart';
@@ -29,6 +30,7 @@ final class ServerSocketConnection {
         url,
         customClient: http,
         connectTimeout: const Duration(seconds: 15),
+        pingInterval: const Duration(seconds: 30), // 手机切网、电脑睡着时系统不一定报断线
         headers: {
           if (credential != null && credential.isNotEmpty)
             HttpHeaders.authorizationHeader: 'Bearer $credential',
@@ -43,11 +45,31 @@ final class ServerSocketConnection {
 
   final _HandshakeClient _http;
   final IOWebSocketChannel _channel;
+  final _waiting = <Completer<bool>>[];
 
   Stream<dynamic> get stream => _channel.stream;
   WebSocketSink get sink => _channel.sink;
 
+  /// 发一帧，等对方确认收到。对方按顺序处理，所以紧跟着的 ping 有了回音，前面那帧就到了。
+  /// 4 秒没有回音就当连接已经断了。
+  Future<bool> deliver([Map<String, Object?>? frame]) {
+    if (frame != null) sink.add(jsonEncode(frame));
+    sink.add(jsonEncode({'t': 'ping', 'ts': DateTime.now().millisecondsSinceEpoch}));
+    final answer = Completer<bool>();
+    _waiting.add(answer);
+    return answer.future.timeout(const Duration(seconds: 4), onTimeout: () => false);
+  }
+
+  /// 收到 pong。
+  void answered() {
+    if (_waiting.isNotEmpty) _waiting.removeAt(0).complete(true);
+  }
+
   void close() {
+    for (final answer in _waiting) {
+      answer.complete(false);
+    }
+    _waiting.clear();
     _http.close(force: true);
     unawaited(_channel.sink.close().then<void>((_) {}, onError: (Object _) {}));
   }
