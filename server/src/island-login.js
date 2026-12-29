@@ -146,9 +146,9 @@ export async function releaseIslandProfiles(name, opts) {
 }
 
 /**
- * 服务端启动时清掉上次留下的资料目录。
+ * 服务端占到端口后调一次，清掉上次留下的资料目录。
  *
- * 那时没有任何浏览器在用它们（进程刚起），全删；运行期间不许调 ——
+ * 那时自己还没开过浏览器，也没有别的服务在用，全删；运行期间不许调 ——
  * 会把正在用的那份删掉。
  */
 export function purgeBrowserProfiles({ dataDir, fsImpl = fs } = {}) {

@@ -21,7 +21,7 @@ import { Type } from 'typebox';
 import fs from 'node:fs';
 import { config } from './config.js';
 import { screenshotPath } from './desktop-observe.js';
-import { planBrowserLaunch, registerIslandProfile, releaseIslandProfiles } from './island-login.js';
+import { planBrowserLaunch, registerIslandProfile, removeProfileDir } from './island-login.js';
 import {
   ISLAND_FAIL, ISLAND_DENY, TIER, describeTier,
   planIslandLaunch, planIslandMessages, chooseTier,
@@ -181,7 +181,7 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
         }
         const r = await launchOnIsland({ name, commandLine: plan.commandLine });
         if (!r.ok) {
-          await releaseIslandProfiles(name);
+          await removeProfileDir(launch.profileDir);
           return fail(`${head(TIER.island)}启动失败：${r.text}`, { code: r.code });
         }
         const windows = await waitForWindows(name);

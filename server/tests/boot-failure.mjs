@@ -36,6 +36,13 @@ async function occupyPort() {
   return { server, port: server.address().port };
 }
 
+/** 上次没删掉的浏览器资料目录。 */
+function leftover(port) {
+  const dir = path.join(root, `home-${port}`, 'island-login', 'chrome-left');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 /** 跑一次 Orbis 启动，返回 {code, output} */
 function boot({ port, timeoutMs = 15000, env = {} }) {
   return new Promise((resolve) => {
@@ -70,12 +77,14 @@ function boot({ port, timeoutMs = 15000, env = {} }) {
 
 await test('★ 端口被占：退出码 1，并说清为什么和怎么查', async () => {
   const { server, port } = await occupyPort();
+  const profile = leftover(port);
   try {
     const r = await boot({ port });
     assert.equal(r.killed, false, '必须自己退出，不能一直挂着');
     assert.equal(r.code, 1, `退出码应为 1，实际 ${r.code}`);
     assert.match(r.output, /已被占用/, '要说清是端口被占');
     assert.match(r.output, /lsof/, '要给自查命令');
+    assert.ok(fs.existsSync(profile), '占着端口的那个可能正在用，不能删');
   } finally {
     server.close();
   }
@@ -96,10 +105,12 @@ await test('★ 端口被占时不能只留一句"未捕获异常"', async () =>
 await test('端口空闲时能正常起来（不误杀）', async () => {
   const { server, port } = await occupyPort();
   await new Promise((r) => server.close(r)); // 释放掉
+  const profile = leftover(port);
   const r = await boot({ port, timeoutMs: 6000 });
   // 正常启动的进程会一直跑；本测试主动 kill 它 —— 或者它自己因为
   // 没有模型等原因退出，都不该是"端口被占用"
   assert.ok(!/已被占用/.test(r.output), '端口空着不该报占用');
+  assert.equal(fs.existsSync(profile), false, '真的起来了，就清掉上次留下的');
 });
 
 console.log(`\n${failed ? '✗' : '✓'} ${passed} 通过，${failed} 失败`);

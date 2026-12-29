@@ -45,9 +45,12 @@ if (!env.ok || env.session !== true) {
   process.exit(0);
 }
 
+// 单独跑时也不碰本机真的数据目录
+const home = process.env.ORBIS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-island-'));
 const { buildIslandTools, defaultIslandName } = await import(src('desktop-island-tools.js'));
 const { locateBrowser } = await import(src('headless-browser.js'));
 const { config } = await import(src('config.js'));
+const { registerIslandProfile } = await import(src('island-login.js'));
 // 默认岛名按**部门**分（一个部门一张桌子）；没有部门就按 bot 分。
 // 这里故意给一个 roomId，顺便验证"同部门的两个 bot 会落到同一张岛"。
 const BOT_ID = 'b_test_island';
@@ -152,6 +155,18 @@ try {
     assert.match(textOf(r), /不许自己指定资料目录/);
   });
 
+  await test('有一个浏览器没启动成，只删它自己那份资料目录，岛上别的照用', async () => {
+    const root = path.join(config.dataDir, 'island-login');
+    const inUse = path.join(root, 'chrome-in-use');
+    fs.mkdirSync(inUse, { recursive: true });
+    registerIslandProfile(island, inUse);
+    const r = await call('desktop_island_launch', { app: path.join(root, 'nothing', 'firefox.exe') });
+    assert.equal(r.isError, true, textOf(r));
+    assert.deepEqual(fs.readdirSync(root), ['chrome-in-use']);
+    await call('desktop_island_input', { action: 'close' });
+    assert.deepEqual(fs.readdirSync(root), [], '关了岛再删');
+  });
+
   await test('★ 浏览器用 island-login 下自己的空资料目录，关了岛就删', async () => {
     const found = locateBrowser({ app: 'chrome.exe' });
     if (!found.ok) return;
@@ -181,6 +196,7 @@ try {
   });
 } finally {
   await win.closeIsland({ name: island }).catch(() => {});
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 const failed = results.filter((r) => !r.ok);

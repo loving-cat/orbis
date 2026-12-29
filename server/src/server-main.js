@@ -265,15 +265,6 @@ async function main() {
   const storageBootAt = Date.now();
   let lastStorageSweepAt = 0;
 
-  // 浏览器资料目录：每次打开都是新的空目录、关闭即删。上次没来得及删的（进程被强杀之类），
-  // 刚启动时没人在用，全清。
-  try {
-    const purged = purgeBrowserProfiles({ dataDir: config.dataDir });
-    if (purged?.removed) log(`清理上次残留的浏览器资料目录：${purged.removed} 个`);
-  } catch (err) {
-    log('清理浏览器资料目录失败：' + (err?.message || err));
-  }
-
   const housekeeping = setInterval(() => {
     try {
       const swept = desktopInputSession().sweepLeases();
@@ -348,6 +339,9 @@ async function main() {
     if (closing) return;
     banner(pairing, runner);
     store.saveNow(); backupState(config.dataDir);
+    // 占到端口才清：没占到就是另一个服务还在跑，这些目录可能正被它用着
+    const { removed } = purgeBrowserProfiles({ dataDir: config.dataDir });
+    if (removed) log(`清理上次残留的浏览器资料目录：${removed} 个`);
     space?.onListening({ port: server.address().port, runner });
 
     // ★ 加密监听：手机连的是这条。证书是本机自签的（局域网里没有可信 CA），
