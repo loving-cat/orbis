@@ -137,7 +137,7 @@ CI 用 `node scripts/sync-module-map.mjs --check` 判定它与仓库是否一致
 | `server/src/http.js` | REST 接口 |
 | `server/src/image-watch.js` | 看着工作目录，发现 bot **自己刚生成**的图片 |
 | `server/src/index.js` | (无文件头说明) |
-| `server/src/island-login.js` | 把浏览器的登录态带进独立桌面（规格 §5.6 T1 的"可用性"那一半） |
+| `server/src/island-login.js` | 浏览器资料目录：后台浏览器和独立桌面里的浏览器共用同一套规则， |
 | `server/src/jarvis-tools.js` | 贾维斯（主控）对话式系统管家工具集（Jarvis Steward Tools） |
 | `server/src/jev-client.js` | TypeSafe / Jev 决策模型客户端 |
 | `server/src/lesson-reflect-prompt.js` | 复盘提示词与输出解析 —— **纯函数，不 import pi SDK** |

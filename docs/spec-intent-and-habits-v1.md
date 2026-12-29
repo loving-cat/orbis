@@ -124,7 +124,7 @@
 | 规格 | 落在哪 | 怎么验 |
 |---|---|---|
 | §1 一条判据（要不要用户用眼睛看） | `server/src/system-prompt.js` 的「【先分清：给用户看，还是你自己查】」 | `buildAppendSystemPrompt()` 输出里搜「先分清」 |
-| §1 后台那一档（要 JS + 要登录态，但用户不用看） | `server/src/research-browser-tools.js` + `server/src/headless-browser.js` + `server/src/cdp-client.js` | `server/tests/headless-browser.mjs`（真起浏览器、跑 JS、截图、岛模式） |
+| §1 后台那一档（要 JS 渲染，但用户不用看） | `server/src/research-browser-tools.js` + `server/src/headless-browser.js` + `server/src/cdp-client.js` | `server/tests/headless-browser.mjs`（真起浏览器、跑 JS、截图、岛模式） |
 | §1 只读抓取仍用 `web_fetch` | `server/src/tools.js` | 工具清单里有 `web_fetch` 与 `browser_research` 两档 |
 | §2 前台三条硬约束 | `server/src/system-prompt.js` + `server/src/ego-browser.js` 的 `buildFullscreenCleanupScript()` | `server/tests/ego-browser.mjs`：收尾必须 `handOff`、且不碰 `ownership !== 'agent'` 的空间 |
 | §2 服务端兜底退全屏 | 同上 | 同上 |
@@ -140,4 +140,4 @@
 - **无头会被一部分站点识别**（Cloudflare 之类）。默认 `mode: 'island'`（Windows），
   非 Windows 自动降级为无头。
 - **非 Windows 没有岛**：`desktop_island_*` 明确拒绝并说明原因，不静默降级成"动用户鼠标"。
-- **`mode: 'headless'` 不会同步登录态回本机**：快照是复制品，在后台浏览器里登录/退出不影响用户的浏览器。
+- **后台浏览器不带登录态**：每次用一份空的资料目录（`island-login/` 下），关了浏览器就删；要登录的网页用 `ego_browser`。

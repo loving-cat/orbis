@@ -417,7 +417,7 @@ flag **逐步累加**，然后按主键、再倒序松开修饰键。
 
 | 功能 | Windows 上 | macOS 现在 | 需要做什么 |
 |---|---|---|---|
-| 调研后台浏览器 `browser_research` | 岛里起真 Chromium（窗口在另一张桌面）+ CDP 驱动 | **自动降级为无头**（`islandSupported()` 为假）。登录态照旧带：快照路径取 `~/Library/Application Support/Google/Chrome`，Cookie 由 Keychain 里 "Chrome Safe Storage" 那把钥匙解开，同一用户可读 | 不用改代码。真机跑一次**需要登录**的站点，确认 `open` 返回的是登录后的正文 |
+| 调研后台浏览器 `browser_research` | 岛里起真 Chromium（窗口在另一张桌面）+ CDP 驱动 | **自动降级为无头**（`islandSupported()` 为假）。每次用一份空的资料目录，不带登录态，关了浏览器就删 | 不用改代码。要登录的网页用 ego_browser |
 | 岛 `desktop_island_*` | `CreateDesktop` 独立桌面 | **明确拒绝**并说明原因（macOS 没有 `CreateDesktop` 等价 API），不会静默降级成"动用户鼠标" | 二选一：虚拟机做 GUI 隔离，或接受"操作当前桌面"（必须先单独确认）。见 GitHub Issues |
 | 桌面输入 `desktop_input` | `SendInput` + 租约 + 接管检测 | 空壳：六个函数留了槽位，13 项测试守着"不许谎报成功" | GitHub Issue「桌面输入：macOS 实现（W2d）」 |
 | ego 收尾与全屏 | 退全屏 + `handOff()` 把控制权交回用户 | 同一份脚本（ego 是跨平台 Chromium），未在 Mac 实测 | 跑一次"打开给我看"，确认收尾后页面能点、底下没有 "Agent is in control" |

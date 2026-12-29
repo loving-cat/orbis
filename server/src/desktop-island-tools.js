@@ -21,9 +21,7 @@ import { Type } from 'typebox';
 import fs from 'node:fs';
 import { config } from './config.js';
 import { screenshotPath } from './desktop-observe.js';
-import {
-  planLoginSnapshot, copyLoginSnapshot, islandBrowserArgs, BROWSER_APPS,
-} from './island-login.js';
+import { planBrowserLaunch, registerIslandProfile, releaseIslandProfiles } from './island-login.js';
 import {
   ISLAND_FAIL, ISLAND_DENY, TIER, describeTier,
   planIslandLaunch, planIslandMessages, chooseTier,
@@ -151,57 +149,23 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
         + '什么程序都能起（按 cmd.exec 的权限走），只有三个例外：'
         + `${Object.keys(ISLAND_DENY).join(' / ')} —— 它们会把参数当命令串解释。`
         + '参数按"一个参数一项"给，不要拼命令串（含 & | > ; $ 之类的会被拒）。\n'
-        + '★ 浏览器会自动带上你的登录态（见 shareLogin）：它复制一份你的浏览器配置到岛上，'
-        + '所以打开的网站是已登录的。代价是：那是一份**快照**，不会和正在用的浏览器同步；'
-        + '不想共享就传 shareLogin=false。',
+        + '★ 浏览器一律用一份**空的资料目录**（不带你的登录态），岛一关就删；'
+        + '要登录的网页用 ego_browser。参数里自己指定资料目录（--user-data-dir 等）会被拒。',
       parameters: Type.Object({
         app: Type.String({ description: '可执行文件（完整路径或能通过 PATH 找到的名字），例如 notepad.exe 或 C:/Program Files/Foo/app.exe' }),
         args: Type.Optional(Type.Array(Type.String(), { description: '参数数组，一项一个，不要拼成命令串' })),
         island: Type.Optional(Type.String({ description: '岛的名字（默认共用一个；要并行跑两个就各给一个名字）' })),
-        shareLogin: Type.Optional(Type.Boolean({
-          description: '浏览器要不要带你的登录态（默认 true：复制一份浏览器配置到岛上，只读快照，不同步）',
-        })),
       }),
-      execute: async (_id, { app, args, island, shareLogin }) => {
+      execute: async (_id, { app, args, island }) => {
         const g = guardTier();
         if (g.error) return g.error;
         const name = islandName(island, botId, roomId);
 
-        // ---- 登录态共享（规格 §5.6 的可用性那一半）----
-        //
-        // 默认开：用户要的是"帮我干这件事"，不是"再登一次"。
-        // 但只对浏览器生效，而且只是**复制一份快照** —— 不同步，不碰正在用的那份。
-        let loginNote = '';
-        let loginSnapshot = null;
-        let launchArgs = args ?? [];
-        if (BROWSER_APPS[String(app ?? '').toLowerCase()] && shareLogin !== false) {
-          // ★ 带上会话键：不同 Bot 的岛浏览器各有各的快照目录，
-          //   否则和 browser_research 抢同一份 profile（SingletonLock 冲突）。
-          const snap = planLoginSnapshot({
-            app,
-            dataDir: config.dataDir,
-            sessionKey: name,
-          });
-          if (!snap.ok) {
-            loginNote = `\n（登录态没共享：${snap.text}）`;
-          } else {
-            const copied = copyLoginSnapshot({
-              sourceRoot: snap.sourceRoot,
-              destRoot: snap.destRoot,
-              entries: snap.entries,
-            });
-            if (copied.ok) {
-              launchArgs = islandBrowserArgs({ app, userDataDir: snap.destRoot, extra: launchArgs });
-              loginSnapshot = { browser: snap.browser, copied: copied.copied, skipped: copied.skipped };
-              loginNote = `\n（已带上登录态：复制了 ${copied.copied} 份浏览器配置到岛上。`
-                + '那是**快照**，在岛上登录/退出不会同步回本机；要干净实例就传 shareLogin=false。）';
-            } else {
-              loginNote = '\n（登录态没共享成功：配置目录读不出来，这次用干净实例启动）';
-            }
-          }
-        }
+        // ---- 浏览器：自己的空资料目录，不碰用户正在用的那份 ----
+        const launch = planBrowserLaunch({ app, args, dataDir: config.dataDir, key: name });
+        if (!launch.ok) return fail(`没启动：${launch.text}`, { code: launch.code });
 
-        const plan = planIslandLaunch({ exe: app, args: launchArgs });
+        const plan = planIslandLaunch({ exe: app, args: launch.args });
         if (!plan.ok) {
           return fail(
             `没启动：${plan.text}\n`
@@ -211,17 +175,25 @@ export function buildIslandTools({ botId, roomId = '' } = {}) {
             { code: plan.code },
           );
         }
+        if (launch.profileDir) {
+          fs.mkdirSync(launch.profileDir, { recursive: true });
+          registerIslandProfile(name, launch.profileDir);
+        }
         const r = await launchOnIsland({ name, commandLine: plan.commandLine });
-        if (!r.ok) return fail(`${head(TIER.island)}启动失败：${r.text}`, { code: r.code });
+        if (!r.ok) {
+          await releaseIslandProfiles(name);
+          return fail(`${head(TIER.island)}启动失败：${r.text}`, { code: r.code });
+        }
         const windows = await waitForWindows(name);
         const visible = windows.filter((w) => w.visible && w.width > 40 && w.height > 40);
+        const browserNote = launch.profileDir ? '\n（浏览器用的是空资料目录：不带登录态，关了岛就删。）' : '';
         return ok(
           `${head(TIER.island)}已在岛上启动：${plan.exe}（pid ${r.pid}，岛名 ${name}）\n`
           + `岛现在的窗口（${visible.length} 个）：\n${describeWindows(windows) || '（还没出来，稍等再看）'}\n`
-          + loginNote
+          + browserNote
           + '\n下一步：desktop_island_observe 看清楚画面，再用 desktop_island_input 点/打字。\n'
           + '收尾记得 desktop_island_input 传 action=close。久不操作，岛和上面的程序会自动关掉，没保存的内容就没了。',
-          { island: name, pid: r.pid, windows: windows.length, loginSnapshot },
+          { island: name, pid: r.pid, windows: windows.length, profileDir: launch.profileDir },
         );
       },
     }),

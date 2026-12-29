@@ -3,10 +3,9 @@
  *
  * 它不是 ego 的替代，是**另一档**：用户只要结果时用后台浏览器（岛 / 无头），
  * 用户要看时用 ego_browser；只要 HTML 用 web_fetch 更省。
- * 登录态用用户浏览器配置的**副本**（不会同步回本机）。
+ * 每次都用一份空的资料目录：不带用户浏览器的登录态，关了浏览器就删。
  *
- * ★ 非 Windows 没有独立桌面：默认走无头，说明文案按平台区分，
- *   并把 `shareLogin=false`（干净隔离登录环境）写进工具描述。
+ * ★ 非 Windows 没有独立桌面：默认走无头，说明文案按平台区分。
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -33,8 +32,8 @@ export function researchBrowserDescription({ island = islandSupported() } = {}) 
       + '什么时候用它：要查资料、抓数据、核对官方口径，而**用户只要结果**（不需要看见那个浏览器）。\n'
       + '什么时候**不要**用它：用户要看（"打开给我看"/"播放这个"）→ 用 ego_browser。\n'
       + '\n'
-      + '它会带上用户浏览器配置的**副本**（Cookies 登录态），所以能读需要登录的页面；\n'
-      + '那份副本不同步回本机 —— 你在里面登录/退出，用户那边不受影响。\n'
+      + '它每次用一份**空的资料目录**：不带用户浏览器的登录态，关了浏览器就删。\n'
+      + '要登录的网页用 ego_browser（用户眼前那只浏览器）。\n'
       + '\n'
       + 'action 用法：\n'
       + '· open  + url：打开页面，返回标题 + 正文开头（够判断内容对不对）\n'
@@ -47,8 +46,8 @@ export function researchBrowserDescription({ island = islandSupported() } = {}) 
     + '什么时候用它：要查资料、抓数据、核对官方口径，而**用户只要结果**（不需要看见那个浏览器）。\n'
     + '什么时候**不要**用它：用户要看（"打开给我看"/"播放这个"）→ 用 ego_browser。\n'
     + '\n'
-    + '默认带本机浏览器登录态的副本（Cookies），能读需要登录的页面；\n'
-    + '做全新账号登录 / 干净环境核验时传 shareLogin=false（隔离 profile，完全不带本机登录态）。\n'
+    + '它每次用一份**空的资料目录**：不带用户浏览器的登录态，关了浏览器就删。\n'
+    + '要登录的网页用 ego_browser（用户眼前那只浏览器）。\n'
     + '\n'
     + 'action 用法：\n'
     + '· open  + url：打开页面，返回标题 + 正文开头（够判断内容对不对）\n'
@@ -114,16 +113,12 @@ async function currentPageAllowed(page) {
 
 export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
   const sessionKey = String(botId || roomId || 'default');
-  const withSession = async (useLogin) => {
-    const r = await openBrowser({
-      key: sessionKey,
-      mode: 'island',
-      app: 'chrome.exe',
-      shareLogin: useLogin,
-      dataDir: config.dataDir,
-    });
-    return r;
-  };
+  const withSession = async () => openBrowser({
+    key: sessionKey,
+    mode: 'island',
+    app: 'chrome.exe',
+    dataDir: config.dataDir,
+  });
 
   return [
     defineTool({
@@ -136,19 +131,11 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
         ], { description: 'open / eval / shot / close' }),
         url: Type.Optional(Type.String({ description: 'open 要打开的地址' })),
         js: Type.Optional(Type.String({ description: 'eval 要执行的表达式（返回可 JSON 化的值）' })),
-        shareLogin: Type.Optional(Type.Boolean({
-          description: '是否带本机浏览器登录态副本（默认 true；做新账号注册/干净登录核验时传 false）',
-        })),
         mode: Type.Optional(Type.Union([
           Type.Literal('island'), Type.Literal('headless'),
         ], { description: 'island=另一张桌面上的真窗口（默认，兼容性最好）；headless=无窗口（更省，部分站点会识别）' })),
       }),
-      execute: (_toolCallId, { action, url, js, mode, shareLogin }) => inTurn(sessionKey, async () => {
-        // ★ 不传就保持 undefined（沿用已有会话）；只有显式布尔才改模式。
-        //   以前这里默认成 true，会导致「先开干净会话，再调不带 shareLogin 的
-        //   browser_research」把好会话误杀重建。
-        const shareLoginArg =
-          typeof shareLogin === 'boolean' ? shareLogin : undefined;
+      execute: (_toolCallId, { action, url, js, mode }) => inTurn(sessionKey, async () => {
         if (action === 'close') {
           const r = await closeHeadless({ key: sessionKey });
           if (!r.ok) return fail('会话已关闭，但临时目录未清理完成。');
@@ -167,14 +154,13 @@ export function buildResearchBrowserTools({ botId, roomId = '' } = {}) {
               key: sessionKey,
               mode: 'headless',
               app: 'chrome.exe',
-              shareLogin: shareLoginArg,
               dataDir: config.dataDir,
             })
-          : await withSession(shareLoginArg);
+          : await withSession();
         if (!opened.ok) {
           return fail(
             `后台浏览器起不来：${opened.text}\n`
-            + '（没有可用浏览器时，纯文本抓取可以退到 web_fetch —— 但它拿不到 JS 渲染和登录态。）',
+            + '（没有可用浏览器时，纯文本抓取可以退到 web_fetch —— 但它拿不到 JS 渲染的页面。）',
             { code: opened.code },
           );
         }

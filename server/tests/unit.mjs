@@ -2030,11 +2030,13 @@ await test('★ system-prompt：macOS 引导 browser_research，Windows 仍教�
   const mac = buildAppendSystemPrompt({ role: 'member' }, { platform: 'darwin' }).join('\n');
   assert.ok(!mac.includes('desktop_island_launch'), 'macOS 不能引导一个不存在的工具');
   assert.ok(mac.includes('browser_research'), 'macOS 要引导后台无头浏览器');
-  assert.ok(mac.includes('shareLogin=false'), '要说明干净隔离环境怎么开');
+  assert.ok(mac.includes('不带登录态'), '要说明后台浏览器不带登录态');
+  assert.ok(mac.includes('ego_browser'), '要登录的网页用 ego_browser');
 
   const win = buildAppendSystemPrompt({ role: 'member' }, { platform: 'win32' }).join('\n');
   assert.ok(win.includes('desktop_island_launch'), 'Windows 保留独立桌面引导');
   assert.ok(win.includes('desktop_island_input'), 'Windows 保留岛内输入引导');
+  assert.ok(!win.includes('shareLogin'), '不再有 shareLogin 这个参数');
 });
 
 await test('★ formatEgoError：带/不带输出都能拼，含用法说明且不抛', async () => {

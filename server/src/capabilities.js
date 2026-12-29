@@ -283,7 +283,7 @@ export const TOOL_SPECS = Object.freeze({
   ego_browser: { action: ACTION.netFetch, mutating: true, opaqueScript: true },
   browser_login: { action: ACTION.netFetch, mutating: true, target: { kind: 'host', fields: ['url'] } },
   // ★ 后台浏览器（调研）：同样是"访问网络"，同在 mutating 一档。
-  //   它挂的是用户浏览器配置的副本，所以"能读登录页"这件事和 ego 同级。
+  //   每次一份空的资料目录，不带用户的登录态；要登录页用 ego_browser。
   browser_research: { action: ACTION.netFetch, mutating: true, opaqueScript: 'eval' },
   web_fetch: { action: ACTION.netFetch, readonly: true, target: { kind: 'host', fields: ['url'] } },
   web_search: { action: ACTION.netFetch, readonly: true },

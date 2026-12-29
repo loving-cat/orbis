@@ -31,7 +31,7 @@ import {
   runStorageHousekeeping, STORAGE_AUTO_MIN_INTERVAL_MS, STORAGE_AUTO_SCOPES,
 } from './storage-housekeeping.js';
 import { sweepIdleIslands, isSupported as islandSupported } from './desktop-island-win.js';
-import { pruneLoginSnapshots } from './island-login.js';
+import { purgeBrowserProfiles } from './island-login.js';
 import { sweepHeadless, closeAllHeadless } from './headless-browser.js';
 import { applyReconcile } from './grant-reconcile.js';
 import { applyRestamp } from './grant-generation.js';
@@ -265,6 +265,15 @@ async function main() {
   const storageBootAt = Date.now();
   let lastStorageSweepAt = 0;
 
+  // 浏览器资料目录：每次打开都是新的空目录、关闭即删。上次没来得及删的（进程被强杀之类），
+  // 刚启动时没人在用，全清。
+  try {
+    const purged = purgeBrowserProfiles({ dataDir: config.dataDir });
+    if (purged?.removed) log(`清理上次残留的浏览器资料目录：${purged.removed} 个`);
+  } catch (err) {
+    log('清理浏览器资料目录失败：' + (err?.message || err));
+  }
+
   const housekeeping = setInterval(() => {
     try {
       const swept = desktopInputSession().sweepLeases();
@@ -304,14 +313,6 @@ async function main() {
       }
     } catch (err) {
       log('运行数据清理失败：' + (err?.message || err));
-    }
-    // 登录态快照过期就清：那是**可用的登录凭据**，不能长期躺在数据目录里
-    // （规格 §5.6 T1 的"共享登录态"必须配一条保留期，否则就是把凭据复制了一份永久留着）。
-    try {
-      const pruned = pruneLoginSnapshots({ dataDir: config.dataDir });
-      if (pruned?.removed) log(`清理过期登录态快照：${pruned.removed} 份`);
-    } catch (err) {
-      log('清理登录态快照失败：' + (err?.message || err));
     }
     // 后台浏览器：Bot 没关的，空闲一会儿就替它关。
     sweepHeadless()

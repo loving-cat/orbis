@@ -59,18 +59,18 @@ test('一直连不上：说清楚原因，不抛错', async (t) => {
   assert.equal(session.page, undefined);
 });
 
-test('浏览器有好几个用户时，直接开出网页，不停在「选择用户」', async (t) => {
+test('★ 后台浏览器用自己的空资料目录：用户 Chrome 资料里的文件不会被带过去', async (t) => {
   // macOS 上换了家目录，Chrome 会找不到钥匙串
   if (process.platform === 'darwin' || !locateBrowser().ok) return t.skip('没有能用编造资料启动的 Chrome');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-users-'));
   const before = { LOCALAPPDATA: process.env.LOCALAPPDATA, HOME: process.env.HOME };
-  const key = 'many-users';
+  const key = 'own-profile';
   t.after(async () => {
     for (const [name, value] of Object.entries(before)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
     await closeHeadless({ key });
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
-  // 编造的浏览器资料，里面有三个用户。不碰这台电脑上真的那份
+  // 编造的浏览器资料，里面放一个标记文件。不碰这台电脑上真的那份
   const source = path.join(home, process.platform === 'win32' ? 'Google/Chrome/User Data' : '.config/google-chrome');
   fs.mkdirSync(path.join(source, 'Default'), { recursive: true });
   fs.writeFileSync(path.join(source, 'Local State'), JSON.stringify({ profile: {
@@ -78,15 +78,18 @@ test('浏览器有好几个用户时，直接开出网页，不停在「选择�
     last_used: 'Profile 2', last_active_profiles: ['Profile 2'], picker_shown: true,
   } }));
   fs.writeFileSync(path.join(source, 'Default', 'Preferences'), '{}');
+  fs.writeFileSync(path.join(source, 'Default', 'OrbisMarker.txt'), 'marker');
   Object.assign(process.env, { LOCALAPPDATA: home, HOME: home });
 
-  const opened = await openHeadless({ key, shareLogin: true, dataDir: path.join(home, 'data') });
+  const opened = await openHeadless({ key, dataDir: path.join(home, 'data') });
   assert.equal(opened.ok, true, opened.text);
-  assert.ok(opened.session.login, '带上了登录态');
-  const list = await (await fetch(`http://127.0.0.1:${opened.session.port}/json/list`)).json();
-  assert.deepEqual(list.filter((one) => one.url.includes('profile-picker')), [], '没有停在选择用户');
+  const own = opened.session.profileDir;
+  assert.equal(path.dirname(own), path.join(home, 'data', 'island-login'), '资料目录落在数据目录下');
+  assert.notEqual(own, source, '用的不是用户正在用的那份');
+  assert.equal(fs.existsSync(path.join(own, 'Default', 'OrbisMarker.txt')), false, '用户资料里的文件没被复制过来');
   await opened.session.navigate('data:text/html,<title>ready</title>');
   assert.equal(await opened.session.evaluate('document.title'), 'ready');
   await closeHeadless({ key });
+  assert.equal(fs.existsSync(own), false, '关掉以后资料目录要删掉');
   assert.ok(!listHeadless().some((one) => one.key === key));
 });

@@ -9,8 +9,7 @@
  * | 要 JS 渲染 **且** 要登录态 | 只有 ego | **窗口弹在用户屏幕上**，而且拿走控制权 |
  *
  * 中间那一档一直缺着，所以 bot 只能选 ego —— 这就是"调研把浏览器弹到前台"的根因。
- * 现在补上：**无头 Chromium + 用户配置快照 + CDP**。无窗口，所以零打扰；
- * 有快照，所以带着登录态。
+ * 现在补上：**无头 Chromium + CDP**。无窗口，所以零打扰；每次一份空的资料目录。
  *
  * ## 为什么不是"岛 + 窗口消息"
  *
@@ -18,10 +17,10 @@
  * 窗口消息 —— 对现代网页基本不可靠（实测：只有经典 Win32 控件吃得进消息）。
  * 无头模式下没有任何窗口，一切走 CDP 协议，可靠得多。
  *
- * ## 登录态从哪来
+ * ## 资料目录
  *
- * 复用 `island-login.js` 的那份快照（Cookies / Login Data / Local State…）。
- * 它是**复制品**：无头浏览器里的登录/退出不会同步回用户正在用的浏览器。
+ * 每次打开都用一份全新的空目录（`island-login/` 下），不读用户正在用的浏览器资料；
+ * 关闭或空闲回收时删掉。要登录的网页用 `ego_browser`。
  *
  * ## 生命周期
  *
@@ -35,12 +34,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { connectCdp, evaluate, navigate, screenshot } from './cdp-client.js';
-import {
-  planLoginSnapshot,
-  copyLoginSnapshot,
-  sanitizeSessionKey,
-  inspectAndCleanBrowserLocks,
-} from './island-login.js';
+import { browserProfileDir, removeProfileDir } from './island-login.js';
 import { isSupported as islandSupported, launchOnIsland, closeIsland, touchIsland } from './desktop-island-win.js';
 
 /** 认得出"这个可执行体能当浏览器用"。 */
@@ -134,8 +128,8 @@ export function locateBrowser({
  * |---|---|
  * | `--headless=new` | **不建窗口**（这就是"调研不弹窗"的本体） |
  * | `--remote-debugging-port` | CDP 的大门 |
- * | `--user-data-dir` | 指向登录态**快照**（复制品，不碰用户正在用的那份） |
- * | `--profile-directory` | 快照只带了这一个用户；用户清单里有好几个时，不指明就停在「选择用户」窗口 |
+ * | `--user-data-dir` | 指向本次专用的空目录（不碰用户正在用的那份） |
+ * | `--profile-directory` | 只认 Default 这一个用户；用户清单里有好几个时，不指明就停在「选择用户」窗口 |
  * | `--no-first-run` / `--no-default-browser-check` | 否则首次启动会弹"设为默认浏览器"横幅（截图上那条就是） |
  * | `--disable-gpu` | 无头环境里 GPU 合成经常失败（黑图） |
  * | `--window-size` | 无头也有视口尺寸，小视口会让响应式页面渲染成手机版 |
@@ -259,109 +253,19 @@ export function isProcessGroupAlive(pid, { kill = process.kill } = {}) {
 }
 
 /**
- * 删目录，删不掉就等一会儿再删（进程刚退、内核还占着句柄是常态）。
+ * 准备一份本次专用的空资料目录（无头与岛共用）。
  *
- * ★ 语义：**正常情况第一次就成功，不多等**（`!fs.existsSync` 立刻返回）；
- *   真占着才进入重试，退完 `attempts` 次说实话“没删掉”（由调用方维持
- *   “占着就下次再删”的原语义，不假装成功）。
- *
- * @param {string} dir
- * @param {{attempts?:number, delayMs?:number}} [opts]
- * @returns {Promise<boolean>} 目录是否已经不存在
- */
-export async function removeDirWithRetry(dir, { attempts = 20, delayMs = 100 } = {}) {
-  const target = String(dir ?? '').trim();
-  if (!target) return true;
-  const limit = Math.max(1, Math.floor(Number(attempts) || 1));
-  const wait = Math.max(0, Number(delayMs) || 0);
-  for (let i = 0; i < limit; i += 1) {
-    try {
-      fs.rmSync(target, { recursive: true, force: true });
-    } catch {
-      // 还被占着：下面看 existsSync 决定要不要再等一轮
-    }
-    if (!fs.existsSync(target)) return true;
-    // 最后一轮不用再等（等了也不会再试）
-    if (i < limit - 1 && wait > 0) await new Promise((r) => setTimeout(r, wait));
-  }
-  return !fs.existsSync(target);
-}
-
-/** 清掉 profile 目录里的三个 Chromium 单实例锁（不存在就跳过）。 */
-function clearProfileLocks(profileDir) {
-  if (!profileDir) return;
-  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
-    try {
-      fs.rmSync(path.join(profileDir, name), { force: true });
-    } catch {
-      // 没有 / 被占着都无所谓：下一次启动还会再判一次
-    }
-  }
-}
-
-/** 一个绝不与别人重名的临时 profile 目录（macOS/Linux 上撞锁的根治办法）。 */
-function uniqueProfileDir(dataDir, browser, id) {
-  const key = sanitizeSessionKey(id) || 's';
-  const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  return path.join(dataDir, 'island-login', `${browser}-${key}-${suffix}`);
-}
-
-/**
- * 准备一个可用的 profile 目录（无头与岛共用）。
- *
- * 判定顺序：
- *   1. 要共享登录态且能算出快照 → 用快照目录；
- *   2. 快照目录被**活着**的浏览器占着（inspectAndCleanBrowserLocks = in_use），
- *      或者 forceFresh → 换成唯一子目录（ephemeralProfile = true）；
- *   3. 拿不到快照 → 一份空目录，也放在 island-login 下（ephemeralProfile = true）。
- *
- * ★ ephemeralProfile 决定关闭时删不删目录：临时目录要删干净，
- *   登录态快照要留着复用。没来得及删的，和快照一起按保留期清。
+ * 每次都是新的空目录，不读用户正在用的浏览器资料；关闭时整个删掉。
+ * 没来得及删的（进程被强杀之类），下次服务端启动时一起清。
  */
 export function prepareProfileDir({
   id,
   app = 'chrome.exe',
-  shareLogin = true,
   dataDir,
-  platform = process.platform,
-  forceFresh = false,
-  mode = 'headless',
 } = {}) {
-  let profileDir = null;
-  let login = null;
-  let ephemeralProfile = true;
-  if (shareLogin && dataDir) {
-    const plan = planLoginSnapshot({ app, dataDir, sessionKey: id, platform });
-    if (plan.ok) {
-      let destRoot = forceFresh ? null : plan.destRoot;
-      if (destRoot) {
-        const locks = inspectAndCleanBrowserLocks(destRoot);
-        // 正被活着的浏览器占用 → 绝不能共用，换一份全新的
-        if (locks.state === 'in_use') destRoot = null;
-      }
-      const target = destRoot ?? uniqueProfileDir(dataDir, plan.browser, id);
-      const copied = copyLoginSnapshot({
-        sourceRoot: plan.sourceRoot,
-        destRoot: target,
-        entries: plan.entries,
-      });
-      if (copied.ok) {
-        profileDir = target;
-        ephemeralProfile = destRoot == null;
-        login = {
-          browser: plan.browser,
-          copied: copied.copied,
-          skipped: copied.skipped,
-        };
-      }
-    }
-  }
-  if (!profileDir) {
-    profileDir = uniqueProfileDir(dataDir ?? os.tmpdir(), mode === 'island' ? 'pi-island-browser' : 'pi-headless', id);
-    fs.mkdirSync(profileDir, { recursive: true });
-    ephemeralProfile = true;
-  }
-  return { profileDir, login, ephemeralProfile };
+  const profileDir = browserProfileDir({ dataDir: dataDir ?? os.tmpdir(), app, key: id });
+  fs.mkdirSync(profileDir, { recursive: true });
+  return { profileDir };
 }
 
 /** 挑一个网页。插件、「选择用户」窗口、一闪而过的内部页面都不算。 */
@@ -419,14 +323,10 @@ export function __registerHeadlessSessionForTest(session) {
   return String(session.key);
 }
 
-/** 已经开着的接着用。shareLogin 只有明确给了、又和现在的不一样，才关掉重开；没给就沿用。 */
-async function reuseSession(id, shareLogin) {
+/** 已经开着的接着用。 */
+async function reuseSession(id) {
   const existing = sessions.get(id);
   if (!existing || existing.closed) return null;
-  if (typeof shareLogin === 'boolean' && Boolean(existing.shareLogin) !== shareLogin) {
-    await closeHeadless({ key: id });
-    return null;
-  }
   existing.lastUsed = Date.now();
   touchIsland(existing.island);
   return { ok: true, session: existing, reused: true };
@@ -452,41 +352,25 @@ async function fetchJson(url, { method = 'GET', timeout = 1000 } = {}) {
  * @param {object} p
  * @param {string} p.key 会话键（按 bot 分，避免两个 bot 抢同一个）
  * @param {string} [p.app] `chrome.exe` / `msedge.exe`
- * @param {boolean} [p.shareLogin] 带登录态快照（默认 true）
- * @param {string} p.dataDir 服务器数据目录（快照落这里）
+ * @param {string} p.dataDir 服务器数据目录（资料目录落这里）
  * @returns {Promise<{ok:true, session:object} | {ok:false, code:string, text:string}>}
  */
 export async function openHeadless({
   key,
   app = 'chrome.exe',
-  // ★ 三态：true=带登录态、false=干净隔离、undefined=沿用已有会话（不指定）
-  shareLogin,
   dataDir,
   platform = process.platform,
   attempt = 0,
-  forceFresh = false,
 } = {}) {
   const id = String(key ?? '').trim();
   if (!id) return { ok: false, code: 'no_key', text: '需要一个会话键（按 bot 分）' };
-  const open = await reuseSession(id, shareLogin);
+  const open = await reuseSession(id);
   if (open) return open;
 
   const found = locateBrowser({ app, platform });
   if (!found.ok) return { ok: false, code: 'no_browser', text: found.error };
 
-  // 真正新建时才定默认：不传 = 带登录态（老行为），显式 false 才走干净环境
-  const wantLogin = shareLogin !== false;
-  const prepared = prepareProfileDir({
-    id,
-    app,
-    shareLogin: wantLogin,
-    dataDir,
-    platform,
-    forceFresh,
-    mode: 'headless',
-  });
-  const profileDir = prepared.profileDir;
-  const login = prepared.login;
+  const { profileDir } = prepareProfileDir({ id, app, dataDir });
 
   const port = await freePort();
   const args = headlessArgs({ port, userDataDir: profileDir });
@@ -508,9 +392,6 @@ export async function openHeadless({
     platform,
     port,
     profileDir,
-    login,
-    shareLogin: wantLogin,
-    ephemeralProfile: Boolean(prepared.ephemeralProfile),
     proc: child,
     cdp: null,
     closed: false,
@@ -522,10 +403,9 @@ export async function openHeadless({
   const failed = await attachPage(session);
   if (!failed) return { ok: true, session };
   await closeHeadless({ key: id });
-  // ★ 起不来先重试一次：Chrome 偶尔起不来，换一个端口就好。目录也换全新的，
-  //   上一次没起完的进程可能已经把锁留在原地。
+  // ★ 起不来先重试一次：Chrome 偶尔起不来，换一个端口就好（目录本来每次都是新的）。
   if (failed.code === 'not_ready' && !attempt) {
-    return openHeadless({ key, app, shareLogin: wantLogin, dataDir, platform, attempt: 1, forceFresh: true });
+    return openHeadless({ key, app, dataDir, platform, attempt: 1 });
   }
   return {
     ok: false,
@@ -546,14 +426,13 @@ export async function openHeadless({
  * @param {string} p.key 会话键（按 bot 分）
  * @param {'island'|'headless'} [p.mode]
  * @param {string} [p.app]
- * @param {boolean} [p.shareLogin]
  * @param {string} p.dataDir
  */
-export async function openBrowser({ key, mode = 'island', app = 'chrome.exe', shareLogin, dataDir, platform = process.platform } = {}) {
+export async function openBrowser({ key, mode = 'island', app = 'chrome.exe', dataDir, platform = process.platform } = {}) {
   if (mode === 'headless' || !islandSupported()) {
-    return openHeadless({ key, app, shareLogin, dataDir, platform });
+    return openHeadless({ key, app, dataDir, platform });
   }
-  return openIslandBrowser({ key, app, shareLogin, dataDir, platform });
+  return openIslandBrowser({ key, app, dataDir, platform });
 }
 
 /**
@@ -563,26 +442,16 @@ export async function openBrowser({ key, mode = 'island', app = 'chrome.exe', sh
  * `127.0.0.1:port` 拿 ws 端点 → 之后所有操作走协议。
  * **CDP 走 TCP，跟桌面无关** —— 这就是"窗口在另一张桌子、控制在服务端"能成立的原因。
  */
-async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
+async function openIslandBrowser({ key, app, dataDir, platform }) {
   const id = String(key ?? '').trim();
   if (!id) return { ok: false, code: 'no_key', text: '需要一个会话键（按 bot 分）' };
-  const open = await reuseSession(id, shareLogin);
+  const open = await reuseSession(id);
   if (open) return open;
 
   const found = locateBrowser({ app, platform });
   if (!found.ok) return { ok: false, code: 'no_browser', text: found.error };
 
-  const wantLogin = shareLogin !== false;
-  const prepared = prepareProfileDir({
-    id,
-    app,
-    shareLogin: wantLogin,
-    dataDir,
-    platform,
-    mode: 'island',
-  });
-  const profileDir = prepared.profileDir;
-  const login = prepared.login;
+  const { profileDir } = prepareProfileDir({ id, app, dataDir });
 
   const port = await freePort();
   const args = headlessArgs({ port, userDataDir: profileDir, mode: 'island' });
@@ -590,9 +459,7 @@ async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
   const islandName = `browser-${id}`;
   const launched = await launchOnIsland({ name: islandName, commandLine });
   if (!launched.ok) {
-    if (prepared.ephemeralProfile) {
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
-    }
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* 占着就下次再删 */ }
     return { ok: false, code: 'island_launch_failed', text: `岛上没起来：${launched.text}` };
   }
 
@@ -603,9 +470,6 @@ async function openIslandBrowser({ key, app, shareLogin, dataDir, platform }) {
     platform,
     port,
     profileDir,
-    login,
-    shareLogin: wantLogin,
-    ephemeralProfile: Boolean(prepared.ephemeralProfile),
     island: islandName,
     pid: launched.pid,
     closed: false,
@@ -660,17 +524,13 @@ export async function closeHeadless({ key } = {}) {
       await waitGroupGone(800);
     }
   }
-  // 临时目录（含唯一隔离 profile）删干净；登录态快照留着复用，只清锁文件。
+  // 本次专用的资料目录删干净。
+  // ★ 删不掉 ≠ 删掉了：进程刚退、内核还占着句柄时 rmSync 会失败（Windows 上
+  //   渲染进程是孤儿时更常见），所以要重试，还不行就如实报。
   const profileDir = session.profileDir;
   if (profileDir) {
-    if (session.ephemeralProfile || session.login == null) {
-      // ★ 删不掉 ≠ 删掉了：进程刚退、内核还占着句柄时 rmSync 会失败（Windows 上
-      //   渲染进程是孤儿时更常见），所以要重试，还不行就如实报。
-      const cleared = await removeDirWithRetry(profileDir, platform === 'win32' ? { attempts: 60 } : {});
-      if (!cleared) return { ok: false, text: '调研会话已关闭，但临时目录仍被占用' };
-    } else {
-      clearProfileLocks(profileDir);
-    }
+    const cleared = await removeProfileDir(profileDir, platform === 'win32' ? { attempts: 60 } : {});
+    if (!cleared) return { ok: false, text: '调研会话已关闭，但资料目录仍被占用' };
   }
   return { ok: true };
 }
@@ -694,7 +554,7 @@ export async function sweepHeadless({ now = Date.now(), idleMs = IDLE_CLOSE_MS }
 /** 现有会话（诊断用）。 */
 export function listHeadless() {
   return [...sessions.values()].map((s) => ({
-    key: s.key, app: s.app, port: s.port, login: s.login,
+    key: s.key, app: s.app, port: s.port,
     idleMs: Date.now() - s.lastUsed, browser: s.browserVersion,
   }));
 }

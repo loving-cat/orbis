@@ -46,6 +46,8 @@ if (!env.ok || env.session !== true) {
 }
 
 const { buildIslandTools, defaultIslandName } = await import(src('desktop-island-tools.js'));
+const { locateBrowser } = await import(src('headless-browser.js'));
+const { config } = await import(src('config.js'));
 // 默认岛名按**部门**分（一个部门一张桌子）；没有部门就按 bot 分。
 // 这里故意给一个 roomId，顺便验证"同部门的两个 bot 会落到同一张岛"。
 const BOT_ID = 'b_test_island';
@@ -142,6 +144,34 @@ try {
     const after = await call('desktop_island_observe', {});
     assert.equal(after.isError, true);
     assert.match(textOf(after), /岛上什么都没有/);
+  });
+
+  await test('★ 浏览器参数里自己指定资料目录 → 拒绝', async () => {
+    const r = await call('desktop_island_launch', { app: 'chrome.exe', args: ['--user-data-dir=C:/tmp/mine'] });
+    assert.equal(r.isError, true, textOf(r));
+    assert.match(textOf(r), /不许自己指定资料目录/);
+  });
+
+  await test('★ 浏览器用 island-login 下自己的空资料目录，关了岛就删', async () => {
+    const found = locateBrowser({ app: 'chrome.exe' });
+    if (!found.ok) return;
+    let dir = '';
+    try {
+      const r = await call('desktop_island_launch', { app: found.file });
+      assert.notEqual(r.isError, true, textOf(r));
+      dir = r.details.profileDir;
+      assert.ok(dir, '要报出资料目录');
+      assert.equal(path.dirname(dir), path.join(config.dataDir, 'island-login'));
+      assert.equal(fs.existsSync(dir), true);
+      assert.match(textOf(r), /空资料目录/);
+      const closed = await call('desktop_island_input', { action: 'close' });
+      assert.notEqual(closed.isError, true, textOf(closed));
+      for (let i = 0; i < 40 && fs.existsSync(dir); i += 1) await sleep(100);
+      assert.equal(fs.existsSync(dir), false, '关了岛，资料目录要删掉');
+    } finally {
+      await call('desktop_island_input', { action: 'close' });
+      if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 
   await test('没有岛时点/看都给可执行的提示，不是一句"失败"', async () => {

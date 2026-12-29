@@ -37,6 +37,7 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ISLAND_FAIL, captureVerdict } from './desktop-island.js';
+import { releaseIslandProfiles } from './island-login.js';
 
 /** 普通操作超时（启动/枚举/发消息）。 */
 const OP_TIMEOUT_MS = 20_000;
@@ -574,10 +575,7 @@ export async function closeIsland({ name } = {}) {
   const deskName = String(name ?? '').trim();
   const entry = islands.get(deskName);
   if (!entry) return { ok: true, alreadyClosed: true };
-  await serial(entry, async () => {
-    const r = await request(entry, 'bye', {}, { timeout: 5_000 });
-    return r;
-  });
+  await serial(entry, () => request(entry, 'bye', {}, { timeout: 5_000 }));
   try {
     entry.proc.stdin.end();
   } catch { /* ignore */ }
@@ -590,6 +588,7 @@ export async function closeIsland({ name } = {}) {
     entry.proc.once('exit', () => { clearTimeout(timer); resolve(); });
   });
   islands.delete(deskName);
+  await releaseIslandProfiles(deskName);
   return { ok: true };
 }
 

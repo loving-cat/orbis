@@ -229,30 +229,30 @@ await test('目标就在旧目录里面（或反过来）：拒绝迁移，避�
 
 await test('要搬的清单覆盖服务端读写的所有顶层数据', () => {
   // 服务端代码里直接 join 到 dataDir 下的顶层名字（新增数据文件时这里会提醒你）
+  // island-login：浏览器的临时资料目录 —— 每次都是新的空目录、启动时清空，不该跟着搬家。
+  const NOT_MIGRATED = new Set(['island-login']);
   const src = path.join(process.cwd(), 'src');
   const names = new Set();
   for (const f of fs.readdirSync(src).filter((x) => x.endsWith('.js'))) {
     const text = fs.readFileSync(path.join(src, f), 'utf8');
     for (const m of text.matchAll(/path\.join\((?:config\.)?dataDir,\s*'([^'/]+)'/g)) names.add(m[1]);
   }
-  for (const name of names) assert.ok(ENTRIES.includes(name), `${name} 在数据目录里，但迁移不会搬它`);
+  for (const name of names) {
+    if (NOT_MIGRATED.has(name)) continue;
+    assert.ok(ENTRIES.includes(name), `${name} 在数据目录里，但迁移不会搬它`);
+  }
 });
 
-await test('★ 桌面岛独立登录（island-login）必须在迁移清单里', () => {
-  // 用了「桌面岛独立登录」的用户，登录态在 island-login 目录里。
-  // 不搬的话升级后要重新登一次 —— 那是浏览器 profile + 凭据，用户自己恢复不了。
-  assert.ok(ENTRIES.includes('island-login'), 'island-login 必须被迁移');
+await test('★ 浏览器资料目录（island-login）不跟着搬：旧登录副本直接扔掉', () => {
+  // 那是浏览器登录态的副本，不是服务端数据；新版本每次都用新的空目录，启动时清空。
+  assert.ok(!ENTRIES.includes('island-login'), 'island-login 不该在迁移清单里');
   const { legacy, target } = fresh();
   makeLegacy(legacy);
   fs.mkdirSync(path.join(legacy, 'island-login'), { recursive: true });
   fs.writeFileSync(path.join(legacy, 'island-login', 'profile.json'), '{"token":"x"}');
   const r = migrateLegacyData({ legacy, target, log: quiet });
   assert.equal(r.migrated, true);
-  assert.equal(
-    fs.readFileSync(path.join(target, 'island-login', 'profile.json'), 'utf8'),
-    '{"token":"x"}',
-    '岛登录态要被真的复制过去',
-  );
+  assert.equal(fs.existsSync(path.join(target, 'island-login')), false, '旧登录副本不该被搬到新目录');
 });
 
 // ---------------------------------------------------------------------------

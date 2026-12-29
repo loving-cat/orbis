@@ -14,7 +14,7 @@ import { ACTION } from '../grants.js';
 import { insideRealRoot, insideRoot, realpathish } from '../repo-trust.js';
 import { commandsOff, spaceContext } from './context.js';
 
-/** 一台电脑只有一份：鼠标键盘、浏览器登录态和模型组。两档都不给。 */
+/** 一台电脑只有一份：鼠标键盘和模型组（代填网站登录也算）。两档都不给。 */
 const SHARED_TOOLS = /^(desktop_\w+|browser_login|manage_model_group)$/;
 const SHARED_ACTIONS = new Set([ACTION.desktopObserve, ACTION.desktopInput]);
 /** 会启动程序的动作。git 也算，提交会运行仓库里的钩子。 */

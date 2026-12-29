@@ -1,195 +1,123 @@
 /**
- * 登录态共享（规格 §5.6 T1 的可用性那一半）：纯逻辑测试。
+ * 浏览器资料目录：纯逻辑测试。
  *   node tests/island-login.mjs
  *
  * ## 守什么
  *
- * 这一层会**把用户的浏览器登录凭据复制到另一个目录**。错任何一条都不是小问题：
+ * 后台浏览器和独立桌面里的浏览器都用一份**空的**资料目录 —— 不读用户正在用的
+ * 浏览器资料（那是加密的登录凭据，不该被后台程序复制）。错任何一条都不是小问题：
  *
- *   1. 指错目录 → 复制了个空壳，用户以为共享了、实际没有（最坏：他自己去看
- *      "为什么还要我登录"而不知道是我们搞错了）；
- *   2. 直接指向用户正在用的那份 → 两个进程抢同一份 Chrome 配置，可能把
- *      用户自己的登录态弄坏；
- *   3. 复制整个目录 → 几个 GB，开个浏览器等半分钟；
- *   4. 复制失败当成成功 → 界面上说"已带上登录态"，实际是干净实例；
- *   5. 快照永久留着不清 → 数据目录里长期躺着一份可用的登录凭据。
+ *   1. 认不出浏览器（写成完整路径、不带 .exe）→ 没给它单独的资料目录，用的就是用户的；
+ *   2. 参数里自己指定资料目录 → 盖掉我们给的，用的还是用户的；
+ *   3. 两次打开撞到同一份目录 → 两个进程抢一份资料；
+ *   4. 关掉 / 岛收摊以后目录还留着 → 残留越攒越多；
+ *   5. 服务端启动时不清残留 → 上次没删的永远躺在数据目录里。
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f));
 const {
-  BROWSER_APPS, SNAPSHOT_ENTRIES, MAX_FILE_BYTES,
-  browserProfileRoots, planLoginSnapshot, copyLoginSnapshot, islandBrowserArgs, pruneLoginSnapshots,
-  sanitizeSessionKey, inspectAndCleanBrowserLocks,
+  browserKind, browserProfileDir, sanitizeSessionKey, islandBrowserArgs, planBrowserLaunch,
+  removeProfileDir, registerIslandProfile, releaseIslandProfiles, purgeBrowserProfiles,
 } = await import(src('island-login.js'));
 
 const results = [];
-function test(name, fn) {
+async function test(name, fn) {
   try {
-    fn();
+    await fn();
     results.push({ name, ok: true });
   } catch (err) {
     results.push({ name, ok: false, err: err?.message || String(err) });
   }
 }
 
-const WIN_HOME = 'C:\\Users\\someone';
-const fakeExists = (set) => (p) => set.some((s) => p.replace(/\\/g, '/').endsWith(s.replace(/\\/g, '/')));
-
-// ---------------------------------------------------------------- 目录定位
-test('Windows 上按浏览器找用户配置目录（chrome / edge / firefox）', () => {
-  const env = { LOCALAPPDATA: 'C:\\Users\\someone\\AppData\\Local', APPDATA: 'C:\\Users\\someone\\AppData\\Roaming' };
-  assert.deepEqual(
-    browserProfileRoots({ app: 'chrome.exe', platform: 'win32', env, home: WIN_HOME }),
-    [path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'User Data')],
-  );
-  assert.deepEqual(
-    browserProfileRoots({ app: 'msedge.exe', platform: 'win32', env, home: WIN_HOME }),
-    [path.join(env.LOCALAPPDATA, 'Microsoft', 'Edge', 'User Data')],
-  );
-  assert.deepEqual(
-    browserProfileRoots({ app: 'firefox.exe', platform: 'win32', env, home: WIN_HOME }),
-    [path.join(env.APPDATA, 'Mozilla', 'Firefox')],
-  );
-});
-
-test('macOS 上走 Application Support；不认识的程序返回空（**不猜**）', () => {
-  const roots = browserProfileRoots({ app: 'chrome.exe', platform: 'darwin', home: '/Users/someone' });
-  assert.equal(roots[0], path.join('/Users/someone', 'Library', 'Application Support', 'Google', 'Chrome'));
-  assert.deepEqual(browserProfileRoots({ app: 'myapp.exe', platform: 'win32', home: WIN_HOME }), []);
-});
-
-test('只有三个浏览器算浏览器', () => {
-  assert.deepEqual(Object.keys(BROWSER_APPS).sort(), ['chrome.exe', 'firefox.exe', 'msedge.exe']);
-});
-
-// ---------------------------------------------------------------- 快照计划
-test('★ 非浏览器直接拒（没有可共享的登录态）', () => {
-  const r = planLoginSnapshot({ app: 'notepad.exe', dataDir: 'C:\\data', exists: () => true });
-  assert.equal(r.ok, false);
-  assert.equal(r.code, 'not_a_browser');
-});
-
-test('★ 找不到配置目录 → 说清楚，不假装共享', () => {
-  const r = planLoginSnapshot({ app: 'chrome.exe', dataDir: 'C:\\data', exists: () => false, platform: 'win32' });
-  assert.equal(r.ok, false);
-  assert.equal(r.code, 'no_profile');
-  assert.match(r.text, /没找到/);
-});
-
-test('★ 目录在但里面没登录文件 → 也算没共享（空壳没意义）', () => {
-  // 只让 User Data 这一层存在，具体文件一个都不存在
-  const exists = (p) => /User Data$/.test(p);
-  const r = planLoginSnapshot({ app: 'chrome.exe', dataDir: 'C:\\data', exists, platform: 'win32' });
-  assert.equal(r.ok, false);
-  assert.equal(r.code, 'empty_profile');
-});
-
-test('★ 快照只能落在数据目录（那里不会被当附件发出去）', () => {
-  const exists = fakeExists(['User Data', 'Local State', 'Default/Cookies']);
-  const r = planLoginSnapshot({ app: 'chrome.exe', dataDir: 'C:\\data', exists, platform: 'win32' });
-  assert.equal(r.ok, true);
-  assert.ok(r.destRoot.startsWith(path.join('C:\\data', 'island-login')));
-  // 绝不允许指回用户正在用的那份
-  assert.notEqual(r.destRoot, r.sourceRoot);
-});
-
-test('只挑登录要用的那几个文件，不复制缓存', () => {
-  const exists = fakeExists(['User Data', 'Local State', 'Default/Cookies', 'Default/Login Data', 'Default/Cache']);
-  const r = planLoginSnapshot({ app: 'chrome.exe', dataDir: 'C:\\data', exists, platform: 'win32' });
-  assert.equal(r.ok, true);
-  assert.ok(r.entries.includes('Default/Cookies'));
-  assert.ok(r.entries.includes('Local State'));
-  assert.ok(!r.entries.some((e) => /Cache/.test(e)), '缓存不是登录态，复制它只会让启动变慢');
-  for (const e of r.entries) assert.ok(SNAPSHOT_ENTRIES.includes(e));
-});
-
-// ---------------------------------------------------------------- 复制
-test('复制：统计个数，单个文件失败不算整体失败', () => {
-  const fsImpl = {
-    statSync: (p) => {
-      if (p.endsWith('Cookies')) throw new Error('EBUSY（浏览器正开着）');
-      return { size: 1234 };
-    },
-    mkdirSync: () => {},
-    copyFileSync: () => {},
-  };
-  const r = copyLoginSnapshot({
-    sourceRoot: 'C:\\src',
-    destRoot: 'C:\\dst',
-    entries: ['Default/Cookies', 'Local State'],
-    fsImpl,
-  });
-  assert.equal(r.ok, true, '一个文件被锁不该拖垮整体');
-  assert.equal(r.copied, 1);
-  assert.equal(r.skipped, 1);
-});
-
-test('全部失败 → ok=false（不能说"已共享"）', () => {
-  const fsImpl = { statSync: () => { throw new Error('nope'); }, mkdirSync: () => {}, copyFileSync: () => {} };
-  const r = copyLoginSnapshot({ sourceRoot: 'a', destRoot: 'b', entries: ['x'], fsImpl });
-  assert.equal(r.ok, false);
-});
-
-test('超大文件跳过（多半是缓存，不是登录态）', () => {
-  const fsImpl = {
-    statSync: () => ({ size: MAX_FILE_BYTES + 1 }),
-    mkdirSync: () => {},
-    copyFileSync: () => { throw new Error('不该复制'); },
-  };
-  const r = copyLoginSnapshot({ sourceRoot: 'a', destRoot: 'b', entries: ['big'], fsImpl });
-  assert.equal(r.copied, 0);
-  assert.equal(r.skipped, 1);
+// ---------------------------------------------------------------- 认浏览器
+await test('★ 认浏览器：文件名、完整路径、带不带 .exe 都认', () => {
+  for (const app of [
+    'chrome.exe', 'chrome',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/usr/bin/google-chrome',
+  ]) {
+    assert.equal(browserKind(app), 'chrome', app);
+  }
+  assert.equal(browserKind('msedge.exe'), 'edge');
+  assert.equal(browserKind('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'), 'edge');
+  assert.equal(browserKind('firefox.exe'), 'firefox');
+  assert.equal(browserKind('C:\\Program Files\\Mozilla Firefox\\firefox.exe'), 'firefox');
+  assert.equal(browserKind('notepad.exe'), null);
+  assert.equal(browserKind(''), null);
+  assert.equal(browserKind(undefined), null);
 });
 
 // ---------------------------------------------------------------- 启动参数
-test('Chromium 系：带 --user-data-dir 和 --no-first-run', () => {
-  const args = islandBrowserArgs({ app: 'chrome.exe', userDataDir: 'D:\\snap', extra: ['--start-maximized'] });
-  assert.ok(args.includes('--user-data-dir=D:\\snap'));
-  assert.ok(args.includes('--no-first-run'));
-  assert.ok(args.includes('--start-maximized'), '调用方给的参数要保留');
+await test('★ 浏览器：参数里带自己的资料目录，落在 island-login 下', () => {
+  const r = planBrowserLaunch({ app: 'chrome.exe', args: ['--lang=zh'], dataDir: 'C:\\data', key: 'bot one' });
+  assert.equal(r.ok, true);
+  assert.ok(r.profileDir.startsWith(path.join('C:\\data', 'island-login')));
+  assert.match(path.basename(r.profileDir), /^chrome-bot_one-/);
+  assert.ok(r.args.includes(`--user-data-dir=${r.profileDir}`));
+  assert.ok(r.args.includes('--profile-directory=Default'));
+  assert.ok(r.args.includes('--lang=zh'), '原来的参数要留着');
 });
 
-test('★ 不加 --headless：我们要的是有窗口、能截图', () => {
-  const args = islandBrowserArgs({ app: 'msedge.exe', userDataDir: 'D:\\snap' });
-  assert.ok(!args.some((a) => /headless/i.test(a)));
+await test('Firefox 用它自己的 -profile 机制', () => {
+  const r = planBrowserLaunch({
+    app: 'C:/Program Files/Mozilla Firefox/firefox.exe', dataDir: '/data', key: 'k',
+  });
+  assert.equal(r.ok, true);
+  const i = r.args.indexOf('-profile');
+  assert.ok(i >= 0, '要带 -profile');
+  assert.equal(r.args[i + 1], path.join(r.profileDir, 'Default'));
+  assert.ok(!r.args.some((a) => a.startsWith('--user-data-dir')), 'Firefox 不认 --user-data-dir');
 });
 
-test('Firefox 用自己的 -profile 机制', () => {
-  const args = islandBrowserArgs({ app: 'firefox.exe', userDataDir: 'D:\\snap' });
-  assert.ok(args.includes('-profile'));
-  assert.ok(args.includes(path.join('D:\\snap', 'Default')));
+await test('★ 不是浏览器就原样放行（不硬塞资料目录）', () => {
+  const r = planBrowserLaunch({ app: 'notepad.exe', args: ['a.txt'], dataDir: 'C:\\data', key: 'k' });
+  assert.equal(r.ok, true);
+  assert.equal(r.profileDir, null);
+  assert.deepEqual(r.args, ['a.txt']);
 });
 
-test('没有快照就原样返回（不硬塞 --user-data-dir）', () => {
+await test('★ 参数里自己指定资料目录 → 直接拒绝', () => {
+  const bad = [
+    '--user-data-dir=/tmp/someone/chrome-user-data',
+    '--profile-directory=Profile 1',
+    '-profile',
+    '-P',
+  ];
+  for (const one of bad) {
+    const r = planBrowserLaunch({ app: 'chrome.exe', args: [one], dataDir: 'C:\\data', key: 'k' });
+    assert.equal(r.ok, false, one);
+    assert.equal(r.code, 'own_profile');
+    assert.ok(r.text.includes(one));
+  }
+  const ff = planBrowserLaunch({ app: 'firefox.exe', args: ['-P', 'default'], dataDir: '/data', key: 'k' });
+  assert.equal(ff.ok, false, 'Firefox 的 -P 也要拒');
+});
+
+await test('★ 两次打开各拿一份目录（不会撞同一份）', () => {
+  const a = browserProfileDir({ dataDir: '/data', app: 'chrome.exe', key: 'k' });
+  const b = browserProfileDir({ dataDir: '/data', app: 'chrome.exe', key: 'k' });
+  assert.notEqual(a, b);
+  assert.equal(path.dirname(a), path.join('/data', 'island-login'));
+});
+
+await test('★ 不同 Bot 各一份目录', () => {
+  const a = planBrowserLaunch({ app: 'chrome.exe', dataDir: '/data', key: 'bot-a' }).profileDir;
+  const b = planBrowserLaunch({ app: 'chrome.exe', dataDir: '/data', key: 'bot-b' }).profileDir;
+  assert.notEqual(a, b);
+});
+
+await test('没有资料目录时 islandBrowserArgs 原样返回（不硬塞参数）', () => {
   assert.deepEqual(islandBrowserArgs({ app: 'chrome.exe', userDataDir: '' }), []);
 });
 
-// ---------------------------------------------------------------- 清理
-test('★ 过期快照会被清掉（那是可用的凭据，不能长期躺着）', () => {
-  const now = 1_700_000_000_000;
-  const removed = [];
-  const fsImpl = {
-    existsSync: () => true,
-    readdirSync: () => ['chrome', 'edge'],
-    statSync: (p) => ({ mtimeMs: p.endsWith('chrome') ? now - 30 * 24 * 3600_000 : now - 1000 }),
-    rmSync: (p) => removed.push(p),
-  };
-  const r = pruneLoginSnapshots({ dataDir: 'C:\\data', now, fsImpl });
-  assert.equal(r.removed, 1);
-  assert.ok(removed[0].endsWith('chrome'));
-});
-
-test('没有快照目录时安静返回（housekeeping 不该报错）', () => {
-  const r = pruneLoginSnapshots({ dataDir: 'C:\\data', fsImpl: { existsSync: () => false } });
-  assert.equal(r.ok, true);
-  assert.equal(r.removed, 0);
-});
-
-// ---------------------------------------------------------------- 会话键 / 锁清理
-test('★ sanitizeSessionKey：只留安全字符、截断 32', () => {
+await test('★ sanitizeSessionKey：只留安全字符、截断 32', () => {
   const cleaned = sanitizeSessionKey(' 前端 Bot/一号 ');
   assert.match(cleaned, /^[A-Za-z0-9_-]+$/, '不能留下空格/斜杠/中文');
   assert.ok(cleaned.includes('Bot'));
@@ -200,94 +128,71 @@ test('★ sanitizeSessionKey：只留安全字符、截断 32', () => {
   assert.equal(sanitizeSessionKey(undefined), '');
 });
 
-test('★ planLoginSnapshot：带 sessionKey 各自一份目录，不传保持旧路径', () => {
-  const exists = fakeExists([
-    'Library/Application Support/Google/Chrome',
-    'Local State',
-    'Default/Cookies',
-  ]);
-  const shared = planLoginSnapshot({
-    app: 'chrome.exe',
-    dataDir: '/data',
-    platform: 'darwin',
-    exists,
-    sessionKey: 'Bot 一号',
-  });
-  assert.equal(shared.ok, true);
-  assert.equal(
-    shared.destRoot,
-    path.join('/data', 'island-login', `chrome-${sanitizeSessionKey('Bot 一号')}`),
-  );
-  assert.ok(shared.destRoot.endsWith('chrome-Bot___'), '非法字符各换一个下划线');
-
-  const legacy = planLoginSnapshot({
-    app: 'chrome.exe',
-    dataDir: '/data',
-    platform: 'darwin',
-    exists,
-  });
-  assert.equal(legacy.ok, true, '不传 sessionKey 必须保持老行为');
-  assert.equal(legacy.destRoot, path.join('/data', 'island-login', 'chrome'));
+// ---------------------------------------------------------------- 删目录 / 岛收摊
+await test('★ removeProfileDir：能删就删，不存在的算删掉', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-prof-'));
+  try {
+    const one = path.join(root, 'chrome-k-1');
+    fs.mkdirSync(path.join(one, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(one, 'Default', 'Preferences'), '{}');
+    assert.equal(await removeProfileDir(one), true);
+    assert.equal(fs.existsSync(one), false);
+    assert.equal(await removeProfileDir(one), true, '不存在的目录算删掉（幂等）');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
-test('★ 锁清理：死的 pid 软链 → cleared_stale（三个锁文件都删）', () => {
-  const removed = [];
-  const fsImpl = {
-    lstatSync: () => ({ isSymbolicLink: () => true }),
-    readlinkSync: () => 'mac-host-424242',
-    rmSync: (p) => removed.push(path.basename(p)),
-  };
-  const r = inspectAndCleanBrowserLocks('/profile', {
-    fsImpl,
-    isPidAlive: () => false,
-  });
-  assert.equal(r.state, 'cleared_stale');
-  assert.equal(r.pid, 424242);
-  assert.deepEqual(removed.sort(), ['SingletonCookie', 'SingletonLock', 'SingletonSocket']);
+await test('★ removeProfileDir：一直删不掉时如实报 false（不假装成功）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-prof2-'));
+  const realRm = fs.rmSync;
+  fs.rmSync = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+  try {
+    assert.equal(await removeProfileDir(dir, { attempts: 3, delayMs: 10 }), false);
+  } finally {
+    fs.rmSync = realRm;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('★ 锁清理：活着的 pid → in_use，一个文件都不删', () => {
-  const removed = [];
-  const fsImpl = {
-    lstatSync: () => ({ isSymbolicLink: () => true }),
-    readlinkSync: () => 'mac-host-777',
-    rmSync: (p) => removed.push(p),
-  };
-  const r = inspectAndCleanBrowserLocks('/profile', { fsImpl, isPidAlive: () => true });
-  assert.equal(r.state, 'in_use');
-  assert.equal(r.pid, 777);
-  assert.equal(removed.length, 0);
+await test('★ 岛收摊时它名下的资料目录都删掉', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-prof3-'));
+  try {
+    const a = path.join(root, 'a');
+    const b = path.join(root, 'b');
+    fs.mkdirSync(a);
+    fs.mkdirSync(b);
+    registerIslandProfile('island-x', a);
+    registerIslandProfile('island-x', b);
+    await releaseIslandProfiles('island-x');
+    assert.equal(fs.existsSync(a), false);
+    assert.equal(fs.existsSync(b), false);
+    // 再调一次是空操作（不报错）
+    await releaseIslandProfiles('island-x');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
-test('★ 锁清理：普通残余文件 / 没有锁 都按预期返回', () => {
-  const removed = [];
-  const regular = inspectAndCleanBrowserLocks('/profile', {
-    fsImpl: {
-      lstatSync: () => ({ isSymbolicLink: () => false }),
-      readlinkSync: () => {
-        throw new Error('不该读普通文件');
-      },
-      rmSync: (p) => removed.push(path.basename(p)),
-    },
-    isPidAlive: () => true,
-  });
-  assert.equal(regular.state, 'cleared_stale');
-  assert.equal(regular.pid, null);
-  assert.equal(removed.length, 3);
-
-  const free = inspectAndCleanBrowserLocks('/profile', {
-    fsImpl: {
-      lstatSync: () => {
-        const err = new Error('missing');
-        err.code = 'ENOENT';
-        throw err;
-      },
-      readlinkSync: () => '',
-      rmSync: () => {},
-    },
-  });
-  assert.equal(free.state, 'free');
+// ---------------------------------------------------------------- 启动时清残留
+await test('★ 启动时把 island-login 下的残留全清掉（不管新旧）', async () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-purge-'));
+  try {
+    const root = path.join(data, 'island-login');
+    fs.mkdirSync(path.join(root, 'chrome-old'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'edge-new'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'chrome-old', 'Cookies'), 'x');
+    const r = purgeBrowserProfiles({ dataDir: data });
+    assert.equal(r.ok, true);
+    assert.equal(r.removed, 2);
+    assert.deepEqual(fs.readdirSync(root), []);
+    // 没有这个目录时安静返回（housekeeping 不该报错）
+    assert.deepEqual(purgeBrowserProfiles({ dataDir: path.join(data, 'nope') }), { ok: true, removed: 0 });
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true });
+  }
 });
+
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {
   console.log(`${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : ' —— ' + r.err}`);

@@ -22,7 +22,7 @@ const src = (f) => pathToFileURL(path.join(import.meta.dirname, '..', 'src', f))
 const {
   locateBrowser, headlessArgs, openHeadless, closeHeadless, listHeadless, BROWSER_APPS,
   prepareProfileDir, killBrowserProc, isProcExited,
-  isProcessGroupAlive, removeDirWithRetry, sweepHeadless, __registerHeadlessSessionForTest,
+  isProcessGroupAlive, sweepHeadless, __registerHeadlessSessionForTest,
   openBrowser,
 } = await import(src('headless-browser.js'));
 
@@ -101,21 +101,16 @@ await test('★ darwin：认 ~/Applications，Chromium 回退；Edge 优先 Edge
   assert.match(both('msedge.exe').file, /Microsoft Edge[.]app/);
 });
 
-await test('★ prepareProfileDir：不共享登录态 → 临时目录 + ephemeral', () => {
+await test('★ prepareProfileDir：每次一份空的资料目录（island-login 下，已建好）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-prep-'));
   try {
-    const r = prepareProfileDir({
-      id: 'bot one',
-      shareLogin: false,
-      dataDir: dir,
-      platform: 'linux',
-    });
-    assert.equal(r.login, null);
-    assert.equal(r.ephemeralProfile, true);
-    assert.match(path.basename(r.profileDir), /^pi-headless-bot_one-/);
-    assert.equal(fs.existsSync(r.profileDir), true);
-    // 没来得及删的由登录快照的保留期清掉，所以要放在它管的目录里
-    assert.equal(path.dirname(r.profileDir), path.join(dir, 'island-login'));
+    const a = prepareProfileDir({ id: 'bot one', dataDir: dir });
+    const b = prepareProfileDir({ id: 'bot one', dataDir: dir });
+    assert.match(path.basename(a.profileDir), /^chrome-bot_one-/);
+    assert.equal(fs.existsSync(a.profileDir), true);
+    assert.equal(path.dirname(a.profileDir), path.join(dir, 'island-login'));
+    assert.notEqual(a.profileDir, b.profileDir, '两次打开不能撞到同一份');
+    assert.deepEqual(fs.readdirSync(a.profileDir), [], '资料目录是空的');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -253,27 +248,6 @@ await test('★ POSIX 关闭：父进程已退但进程组还有活口 → 必�
   assert.equal(listHeadless().some((s) => s.key === 'reap-test'), false, '会话要出注册表');
 });
 
-await test('★ removeDirWithRetry：能删就第一次就退（不多等），删不掉才重试', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-rm-'));
-  fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
-  const startedAt = Date.now();
-  assert.equal(await removeDirWithRetry(dir), true);
-  assert.ok(Date.now() - startedAt < 200, '正常目录必须一次删掉、不额外等待');
-  assert.equal(fs.existsSync(dir), false);
-  // 已经不存在：再调一次也必须是 true（幂等）
-  assert.equal(await removeDirWithRetry(dir), true, '不存在的目录算删掉了');
-  // 一直删不掉的场景：耗尽 attempts 后返回 false（不假装成功）
-  const stubborn = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-rm2-'));
-  const realRm = fs.rmSync;
-  fs.rmSync = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
-  try {
-    assert.equal(await removeDirWithRetry(stubborn, { attempts: 3, delayMs: 10 }), false);
-  } finally {
-    fs.rmSync = realRm;
-    fs.rmSync(stubborn, { recursive: true, force: true });
-  }
-});
-
 await test('Windows 会话关闭时等待较慢的文件锁释放，永久失败不能报告已清理', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbis-close-'));
   const original = fs.rmSync;
@@ -390,13 +364,14 @@ try {
     assert.equal(isProcExited(before.proc), true, '进程应该已经退出');
   });
 
-  await test('没有登录态需求时用的是临时 profile（收摊时删掉）', async () => {
-    const r = await openHeadless({ key: `${KEY}-tmp`, shareLogin: false, dataDir: root });
+  await test('每次都是自己的资料目录（收摊时删掉）', async () => {
+    const r = await openHeadless({ key: `${KEY}-tmp`, dataDir: root });
     assert.equal(r.ok, true, r.text);
     const dir = r.session.profileDir;
+    assert.equal(path.dirname(dir), path.join(root, 'island-login'));
     await closeHeadless({ key: `${KEY}-tmp` });
     await new Promise((res) => setTimeout(res, 500));
-    assert.equal(fs.existsSync(dir), false, '临时 profile 应该删掉');
+    assert.equal(fs.existsSync(dir), false, '资料目录应该删掉');
   });
   await test('★ 岛模式：窗口在另一张桌面上，CDP 照样能驱动', async () => {
     // 岛要"真交互桌面"：非 Windows 会合理退回无头，CI（session 0）也没有桌面。
@@ -405,7 +380,7 @@ try {
       console.log(`  （跳过岛模式：platform=${process.platform}${process.env.CI ? ' / CI 无交互桌面' : ''}）`);
       return;
     }
-    const r = await openBrowser({ key: `${KEY}-island`, mode: 'island', shareLogin: false, dataDir: root });
+    const r = await openBrowser({ key: `${KEY}-island`, mode: 'island', dataDir: root });
     if (!r.ok) {
       console.log(`  （跳过岛模式：${r.text}）`);
       return;
@@ -426,29 +401,12 @@ try {
 
     assert.deepEqual((await sweepHeadless({ idleMs: 0 })).closed.filter((key) => key.endsWith('-island')), [`${KEY}-island`]);
     assert.throws(() => process.kill(r.session.pid, 0), { code: 'ESRCH' }, '浏览器要真的退掉');
-    assert.equal(fs.existsSync(r.session.profileDir), false, '临时 profile 要删掉');
-  });
-  await test('★ ephemeralProfile / shareLogin 写进会话记录', async () => {
-    const r = await openHeadless({ key: `${KEY}-meta`, shareLogin: false, dataDir: root });
-    assert.equal(r.ok, true, r.text);
-    assert.equal(r.session.shareLogin, false);
-    assert.equal(r.session.ephemeralProfile, true);
-    await closeHeadless({ key: `${KEY}-meta` });
-  });
-
-  await test('★ 同一个 key 切换 shareLogin：必须重建会话', async () => {
-    // 带登录态的那个用假会话代替，不去复制这台电脑上真的登录文件
-    const key = __registerHeadlessSessionForTest({ key: `${KEY}-switch`, mode: 'headless', shareLogin: true, lastUsed: Date.now() });
-    const r = await openHeadless({ key, shareLogin: false, dataDir: root });
-    assert.equal(r.ok, true, r.text);
-    assert.ok(!r.reused, 'shareLogin 变了就必须重建');
-    assert.equal(r.session.shareLogin, false);
-    await closeHeadless({ key });
+    assert.equal(fs.existsSync(r.session.profileDir), false, '资料目录要删掉');
   });
 
   await test('★ 两个不同 key 并行：profile 不打架，关闭后都干净退出', async () => {
-    const one = await openHeadless({ key: `${KEY}-par-a`, shareLogin: false, dataDir: root });
-    const two = await openHeadless({ key: `${KEY}-par-b`, shareLogin: false, dataDir: root });
+    const one = await openHeadless({ key: `${KEY}-par-a`, dataDir: root });
+    const two = await openHeadless({ key: `${KEY}-par-b`, dataDir: root });
     assert.equal(one.ok, true, one.text);
     assert.equal(two.ok, true, two.text);
     assert.notEqual(one.session.profileDir, two.session.profileDir, 'profile 必须各自一份');
@@ -463,20 +421,8 @@ try {
     }
     assert.equal(isProcExited(procOne), true, '第一个进程要退出');
     assert.equal(isProcExited(procTwo), true, '第二个进程要退出');
-    assert.equal(fs.existsSync(one.session.profileDir), false, '临时 profile 要删干净');
-    assert.equal(fs.existsSync(two.session.profileDir), false, '临时 profile 要删干净');
-  });
-
-  await test('★ 不传 shareLogin 时复用已有会话（不误杀干净会话）', async () => {
-    const key = `${KEY}-omit`;
-    const a = await openHeadless({ key, shareLogin: false, dataDir: root });
-    assert.equal(a.ok, true, a.text);
-    const b = await openHeadless({ key, dataDir: root });
-    assert.equal(b.ok, true, b.text);
-    assert.equal(b.reused, true, '不传 shareLogin = 沿用，不能重建');
-    assert.equal(b.session, a.session);
-    assert.equal(b.session.shareLogin, false, '保持原来的干净环境');
-    await closeHeadless({ key });
+    assert.equal(fs.existsSync(one.session.profileDir), false, '资料目录要删干净');
+    assert.equal(fs.existsSync(two.session.profileDir), false, '资料目录要删干净');
   });
 
 } finally {

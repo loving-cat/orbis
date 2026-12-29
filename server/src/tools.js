@@ -638,7 +638,7 @@ export function buildCommonTools({
     // 为什么不让成员申请：他不知道也不在乎"给谁、多久"，用户更难判断。
     // ---------------- 后台浏览器（调研专用，不占用户屏幕） ----------------
     //
-    // 补的是"要登录态 + 要 JS + 用户不用看"这一档 —— 之前只有 ego（会弹窗）。
+    // 补的是"要 JS 渲染 + 用户不用看"这一档 —— 之前只有 ego（会弹窗）。
     ...buildResearchBrowserTools({ botId, roomId }),
     ...buildGrantRequestTools({
       store,
