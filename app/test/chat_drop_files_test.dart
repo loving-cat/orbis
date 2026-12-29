@@ -1,6 +1,8 @@
 // 拖进窗口的文件只归眼前这个会话：
 //   · 切走后还留着的会话看不见，不能也收一份；
-//   · 上面盖着别的页面或弹窗时，底下的会话不收，也不提示松手。
+//   · 上面盖着别的页面或弹窗时，底下的会话不收，也不提示松手；
+//   · 没发出去之前，离开会话再回来还在。
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,12 +12,17 @@ import 'package:pi_bot/app_state.dart';
 import 'package:pi_bot/l10n/l10n.dart';
 import 'package:pi_bot/models.dart';
 import 'package:pi_bot/scope.dart';
+import 'package:pi_bot/screens/chat_screen.dart';
 import 'package:pi_bot/screens/home_shell.dart';
 import 'package:pi_bot/widgets/blob_avatar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _State extends AppState {
   final uploaded = <String>[];
+  final sent = <String>[];
+
+  /// 给了就等它放行才算传完。
+  Completer<void>? slow;
 
   @override
   Future<void> loadMessages(String roomId, {bool force = false}) async {}
@@ -26,8 +33,19 @@ class _State extends AppState {
   @override
   Future<Attachment?> uploadFile(List<int> bytes, String name) async {
     uploaded.add(name);
+    await slow?.future;
     return Attachment(id: 'f${uploaded.length}', name: name, size: bytes.length);
   }
+
+  @override
+  Future<void> sendMessage(
+    String roomId,
+    String text, {
+    String mode = 'steer',
+    List<Attachment> attachments = const [],
+    bool flushMerge = true,
+    String duplexMode = 'auto',
+  }) async => sent.addAll([for (final file in attachments) '$roomId ${file.name}']);
 }
 
 final _waiting = find.byKey(const ValueKey('composer-pending'));
@@ -39,14 +57,15 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
-Future<_State> _open(WidgetTester tester) async {
-  tester.view.physicalSize = const Size(1600, 900);
+Future<_State> _open(WidgetTester tester, {Size size = const Size(1600, 900)}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   final state = _State()
     ..rooms = [
       Room(id: 'r1', name: '助手私聊', kind: 'dm', botIds: const [], lastMessageAt: 2),
       Room(id: 'r2', name: '装修组', kind: 'dm', botIds: const [], lastMessageAt: 1),
+      for (final i in [3, 4, 5]) Room(id: 'r$i', name: '会话$i', kind: 'dm', botIds: const [], lastMessageAt: 0),
     ]
     ..bots = [Bot(id: 'b1', name: '助手', role: 'main')];
   addTearDown(state.dispose);
@@ -55,7 +74,7 @@ Future<_State> _open(WidgetTester tester) async {
       state: state,
       child: L10n(
         controller: LocaleController(),
-        child: const MaterialApp(home: HomeShell(initialRoomId: 'r2')),
+        child: MaterialApp(home: HomeShell(initialRoomId: size.width > 760 ? 'r2' : null)),
       ),
     ),
   );
@@ -159,5 +178,47 @@ void main() {
     await _drop(tester, at);
     expect(state.uploaded, ['说明.txt']);
     expect(_waiting, findsOneWidget);
+  });
+
+  testWidgets('看过好几个别的会话再回来：没发的附件还在，发出去就清掉', (tester) async {
+    final state = await _open(tester);
+    await _drop(tester, tester.getCenter(find.byType(TextField).last));
+    for (final room in ['装修组', '会话3', '会话4', '会话5']) {
+      await _show(tester, room);
+      expect(_waiting, findsNothing);
+    }
+    await _show(tester, '助手私聊');
+    expect(_waiting, findsOneWidget);
+    await tester.tap(find.byTooltip('发送 (Enter)').last);
+    await _settle(tester);
+    expect(state.sent, ['r1 说明.txt']);
+    expect(_waiting, findsNothing);
+  });
+
+  testWidgets('手机上退出会话再进来：没发的附件还在，传到一半就退出的也在', (tester) async {
+    final state = await _open(tester, size: const Size(390, 844));
+    final at = tester.getCenter(find.byType(TextField).last);
+    Future<void> leave() async {
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ChatScreen), findsNothing);
+    }
+
+    await _drop(tester, at);
+    expect(_waiting, findsOneWidget);
+    await leave();
+    await _show(tester, '助手私聊');
+    expect(_waiting, findsOneWidget);
+
+    state.slow = Completer();
+    await _drop(tester, at);
+    await leave();
+    state.slow!.complete();
+    await _settle(tester);
+    await _show(tester, '助手私聊');
+    expect(state.draftFiles('r1'), hasLength(2));
+    expect(state.draftFiles('r2'), isEmpty);
+    expect(tester.takeException(), isNull);
   });
 }

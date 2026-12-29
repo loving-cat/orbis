@@ -364,11 +364,11 @@ class AppState extends ChangeNotifier {
 
   /// 启动时载入草稿。重复调用无副作用。
   Future<void> loadDrafts() async {
-    final found = await _drafts.load((prefs, id) =>
-        draftAddress(prefs.getString(_kUrl), prefs.getString(_kToken), id));
+    final found = await _drafts.load((prefs, id) => draftAddress(prefs.getString(_kUrl), prefs.getString(_kToken), id));
     if (found && !_disposed) notifyListeners();
   }
   String draftFor(String roomId) => _drafts.read(_draftSlot(roomId));
+  List<Attachment> draftFiles(String roomId) => _drafts.files(_draftSlot(roomId));
   void setDraft(String roomId, String text) =>
       _drafts.write(_draftSlot(roomId), text, masking: desktopSettings['privacyMasking']);
   final AttachmentDeletions _attachmentDeletions = AttachmentDeletions();

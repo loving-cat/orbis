@@ -12,6 +12,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'models.dart' show Attachment;
 import 'pinned_http.dart' show sha256Of;
 import 'platform.dart' show isTestBinding;
 import 'request_outbox.dart' show keepCredentialInMemory;
@@ -32,6 +33,7 @@ class RoomDrafts {
 
   final Map<String, String> _saved = {};
   final _private = <(String, String), String>{};
+  final _files = <(String, String), List<Attachment>>{};
   Timer? _timer;
   bool _disposed = false;
 
@@ -111,7 +113,10 @@ class RoomDrafts {
     _timer = Timer(const Duration(milliseconds: 600), flush);
   }
 
-  /// 换了服务：只放内存的那些不留。
+  /// 选好还没发的附件，界面直接增删这一份。文件已经传到那台服务上，名单只在这次运行里记着。
+  List<Attachment> files(DraftSlot slot) => _files[(slot.identity, slot.roomId)] ??= [];
+
+  /// 换了服务：只放内存的草稿不留。
   void forgetPrivate() => _private.clear();
 
   /// 草稿落盘定时器必须一起取消，否则组件销毁后还挂着一个 Timer

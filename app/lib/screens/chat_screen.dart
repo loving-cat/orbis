@@ -204,7 +204,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// 现在挂着哪些消息
   final _window = ChatWindow();
   String? _shownError;
-  final List<Attachment> _pending = [];
+  late final List<Attachment> _pending;
   bool _uploading = false;
 
   /// 正在把文件拖到窗口上（给一个明确的落点提示）
@@ -288,6 +288,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_state == null) {
       _state = AppScope.read(context);
       _connectionEpoch = _state!.connectionEpoch;
+      _pending = _state!.draftFiles(widget.room.id);
       _state!.openRoom(widget.room.id);
       unawaited(_state!.loadMessages(widget.room.id));
       // 切换会话会销毁当前 ChatScreen；这里先接草稿监听，再恢复上次输入。
@@ -582,10 +583,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _lastInputText = '';
     _lastTriggerSig = '';
     _paletteTick.value++;
-    setState(() {
-      _pending.clear();
-      _replyingTo = null;
-    });
+    _pending.clear();
+    setState(() => _replyingTo = null);
     _backToLatest();
     try {
       await state.sendMessage(
@@ -1148,7 +1147,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final bytes = await read();
         if (state.connectionEpoch != _connectionEpoch) return; // 中途切走了，剩下的不传到新地方
         final att = await state.uploadFile(bytes, name);
-        if (att != null && mounted) setState(() => _pending.add(att));
+        if (att != null) _pending.add(att); // 传着的时候离开了会话，回来也还在
+        if (mounted) setState(() {});
       }
     } finally {
       if (mounted) setState(() => _uploading = false);
