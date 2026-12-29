@@ -311,6 +311,7 @@ try {
 
   await test('★ 能执行 JS（真浏览器，不是 HTTP 抓页面）', async () => {
     const r = await openHeadless({ key: KEY, shareLogin: false, dataDir: root });
+    await r.session.navigate('about:blank'); // 起始页自己还会跳一次，会打断正在跑的 JS
     const v = await r.session.evaluate('1 + 1');
     assert.equal(v, 2);
     const asyncValue = await r.session.evaluate('(async () => { await new Promise(r => setTimeout(r, 50)); return "ok"; })()');
@@ -411,6 +412,7 @@ try {
     assert.equal(two.ok, true, two.text);
     assert.notEqual(one.session.profileDir, two.session.profileDir, 'profile 必须各自一份');
     assert.notEqual(one.session.port, two.session.port, '端口必须不同');
+    await two.session.navigate('about:blank');
     assert.equal(await two.session.evaluate('1 + 2'), 3);
     const procOne = one.session.proc;
     const procTwo = two.session.proc;
