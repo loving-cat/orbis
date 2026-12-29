@@ -1,7 +1,7 @@
 /**
  * 策略与桌面设置领域服务（SDK / HTTP / Jarvis 工具三端共用）。
  *
- * 集中收敛「改 policy → 重签迁移授权 → 通知受影响任务 → 作废空闲会话」的唯一主干，
+ * 集中收敛「改 policy → 重签迁移授权 → 通知受影响任务 → 会话按新规矩重建」的唯一主干，
  * 并修掉原来路由里先更新 store 再拿 `store.policy()` 当旧值比对的 bug。
  */
 import { ensureLegacyGrant } from '../migration-grants.js';

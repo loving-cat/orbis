@@ -205,6 +205,7 @@ const TESTS = [
   'memory-digest',
   'memory-sanitize',
   'policy-version',
+  'policy-change',
   'run-slots',
   'compact-retry',
   'decision-router',

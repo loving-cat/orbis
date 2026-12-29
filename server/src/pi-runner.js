@@ -33,7 +33,7 @@ import { sendImage } from './runner/sent-attachments.js';
 import { RunStats } from './run-stats.js';
 import { log } from './util.js';
 import { readContext } from './context-budget.js';
-import { disposeAll, disposeMatching, evictIdle } from './session-pool.js';
+import { disposeAll, evictIdle } from './session-pool.js';
 import { modelLabel, resolveModel, syncModelGroups } from './model-registry.js';
 import { modelChangeAffectsSession } from './model-dispatch.js';
 import { availableThinkingLevels } from './model-thinking.js';
@@ -734,8 +734,8 @@ export class PiRunner {
   }
 
   applyPolicyChange() {
-    const n = disposeMatching(this.sessions, (_key, entry) => !entry.busy).length;
-    if (n) log(`⚙️ 部门规矩变了 → 作废 ${n} 个空闲会话（下次跑会用新规矩重建）`);
+    const n = invalidateSessions(this.sessions, (_key, entry) => !entry.reloadPending); // 正忙的、还在建的也标上
+    if (n) log(`⚙️ 部门规矩变了 → ${n} 个会话下次用到时按新规矩重建`);
     return n;
   }
 
