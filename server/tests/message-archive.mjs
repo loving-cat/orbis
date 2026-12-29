@@ -19,7 +19,7 @@ const { Pairing } = await import('../src/pairing.js');
 const { config } = await import('../src/config.js');
 const { Store, store } = await import('../src/store.js');
 const { MessageArchive } = await import('../src/message-archive.js');
-const { findMessages } = await import('../src/message-history.js');
+const { findMessages, historyPage } = await import('../src/message-history.js');
 const { buildHistoryTool, timeOf } = await import('../src/history-tool.js');
 const { saveBuffer, deleteAttachments } = await import('../src/attachments.js');
 const { runStorageHousekeeping } = await import('../src/storage-housekeeping.js');
@@ -54,6 +54,15 @@ const say = (room, n, extra = {}, to = store) => to.appendMessage({
   id: `m${n}`, roomId: room.id, authorType: n % 2 ? 'user' : 'bot', authorName: '小助手', text: `第 ${n} 条`, createdAt: START + n * 60_000, ...extra,
 }, { silent: true });
 const fill = (room, count, to = store) => { for (let n = 1; n <= count; n += 1) say(room, n, {}, to); };
+
+/** 跑一遍 fn，返回它从盘上读了多少字节 */
+function bytesRead(fn) {
+  const { readSync } = fs;
+  let bytes = 0;
+  fs.readSync = (...args) => { const got = readSync(...args); bytes += got; return got; };
+  try { fn(); } finally { fs.readSync = readSync; }
+  return bytes;
+}
 
 /** 一直往上翻到头，返回按时间排好的全部 id */
 async function readAll(room, limit = 7) {
@@ -154,6 +163,32 @@ await test('行有长有短、跨着读取的分块，也都读得对', () => {
   assert.equal(archive.locate('r', 'x'), -1, 'id 要整个对上');
 });
 
+await test('按 id 找：行首正好跨在读取分块上也找得到，别的行里引用了它不会认错', () => {
+  const chunk = 256 * 1024;
+  const file = path.join(fs.mkdtempSync(path.join(home, 'raw-')), 'r.archive.jsonl');
+  const archive = new MessageArchive(path.dirname(file));
+  const before = '{"id":"first"}\n';
+  const wanted = '{"id":"wanted","text":"要找的"}\n';
+  for (let shift = -40; shift <= 40; shift += 1) {
+    const head = '{"id":"last","quote":{"id":"wanted"},"text":"';
+    fs.writeFileSync(file, `${before}${wanted}${head}${'a'.repeat(chunk + shift - head.length - 3)}"}\n`);
+    assert.equal(archive.locate('r', 'wanted'), before.length, `错开 ${shift} 字节`);
+  }
+  assert.equal(archive.locate('r', 'first'), 0);
+  assert.equal(archive.locate('r', 'nobody'), -1);
+  assert.equal(archive.locate('没有存档的会话', 'wanted'), -1);
+});
+
+await test('翻到很早以前的一页，存档只找一遍', () => {
+  const room = newRoom();
+  for (let n = 1; n <= 100; n += 1) say(room, n, { text: '字'.repeat(20_000) });
+  const { size } = fs.statSync(archiveOf(room));
+  for (const where of [{ before: 'm5' }, { after: 'm5' }, { around: 'm5' }]) {
+    const bytes = bytesRead(() => assert.ok(historyPage(store, room.id, { limit: 2, ...where })));
+    assert.ok(bytes < size * 1.5, `${Object.keys(where)[0]}：存档 ${size} 字节，读了 ${bytes} 字节`);
+  }
+});
+
 await test('条数数过就记着：重启后只数后来加的，不把整份存档重读一遍', () => {
   const room = newRoom();
   for (let n = 1; n <= 40; n += 1) say(room, n, { text: '字'.repeat(20_000) });
@@ -162,10 +197,7 @@ await test('条数数过就记着：重启后只数后来加的，不把整份�
   store.saveNow();
   const again = reopen();
   say(room, 41, {}, again);
-  const { readSync } = fs;
-  let bytes = 0;
-  fs.readSync = (...args) => { const got = readSync(...args); bytes += got; return got; };
-  try { assert.equal(total(again), 41); } finally { fs.readSync = readSync; }
+  const bytes = bytesRead(() => assert.equal(total(again), 41));
   assert.ok(bytes > 0 && bytes < 100_000, `只该读新加的那条，实际读了 ${bytes} 字节`);
 
   // 换回没有这份记录的旧 state.json：照样数得对
@@ -218,9 +250,11 @@ await test('接口：before / after / around 跨着分界取，older / newer 指
   const last = await call(`${url}?limit=10&after=m25`);
   assert.deepEqual([ids(last.messages), last.newer], [range(26, 30), null]);
   const middle = await call(`${url}?limit=6&around=m20`);
-  assert.deepEqual([ids(middle.messages), middle.older, middle.newer], [range(17, 23), 'm17', 'm23']);
+  assert.deepEqual([ids(middle.messages), middle.older, middle.newer], [range(17, 22), 'm17', 'm22']);
   const edge = await call(`${url}?limit=6&around=m1`);
-  assert.deepEqual([ids(edge.messages), edge.older, edge.newer], [range(1, 4), null, 'm4']);
+  assert.deepEqual([ids(edge.messages), edge.older, edge.newer], [range(1, 6), null, 'm6']);
+  const blank = await call(`${url}?limit=4&before=&after=m17`);
+  assert.deepEqual(ids(blank.messages), range(18, 21), '空的当没给');
   assert.equal((await call(`${url}?before=nope`)).status, 404);
   assert.equal((await call('/api/rooms/nope/messages')).status, 404);
   const short = newRoom();
@@ -311,7 +345,9 @@ await test('清理孤儿附件：存档里引用着的不算孤儿；存档读�
 
 await test('给旧消息点表情：存得住，也取消得掉，存档文件不用重写', async () => {
   const room = newRoom();
-  fill(room, 25);
+  fill(room, 9);
+  assert.ok(store.toggleReaction(room.id, 'm9', { emoji: '👍', actorId: 'user' }).ok);
+  for (let n = 10; n <= 25; n += 1) say(room, n);
   const react = (id) => call(`/api/rooms/${room.id}/messages/${id}/reactions`, { method: 'POST', body: '{"emoji":"👍"}' });
   const file = fs.readFileSync(archiveOf(room));
   assert.equal((await react('m7')).ok, true);
@@ -320,12 +356,16 @@ await test('给旧消息点表情：存得住，也取消得掉，存档文件�
   assert.equal((await react('m99')).status, 404);
   assert.deepEqual(fs.readFileSync(archiveOf(room)), file);
   const page = await call(`/api/rooms/${room.id}/messages?limit=4&before=m10`);
-  assert.deepEqual(page.messages.map((m) => Object.keys(m.reactions ?? {}).join()), ['', '👍', '', '']);
+  assert.deepEqual(page.messages.map((m) => Object.keys(m.reactions ?? {}).join()), ['', '👍', '', '👍']);
+  const found = await findMessages(store, room.id, { query: '条' });
+  assert.deepEqual(found.find((m) => m.id === 'm7').reactions, { '👍': ['user'] }, '搜到的也是现在的样子');
+  assert.equal((await react('m9')).ok, true, '进存档之前点的也能取消');
   const next = await call(`/api/rooms/${room.id}/messages?limit=2&after=m5`);
   assert.deepEqual(next.messages.map((m) => Object.keys(m.reactions ?? {}).join()), ['', '👍']);
   store.saveNow();
   const again = reopen();
   assert.deepEqual(again.archive.find(room.id, 'm7').reactions, { '👍': ['user'] });
+  assert.deepEqual(again.archive.find(room.id, 'm9').reactions, {});
   assert.deepEqual(ids([...again.archive.older(room.id)]).reverse(), range(1, 15));
 });
 

@@ -13,17 +13,8 @@ export const ARCHIVE_SUFFIX = '.archive.jsonl';
 const CHUNK = 256 * 1024;
 const NEWLINE = 10;
 
-/** id 固定写在最前面，按 id 找时只比对行首，不用逐行解析。 */
+/** id 固定写在最前面，按 id 找时只认行首，不用逐行解析。 */
 const lineOf = (msg) => `${JSON.stringify({ id: msg.id, ...msg })}\n`;
-
-/** 写到一半断电留下的半行读不出来，按没有处理。 */
-export function parseLine(raw) {
-  try {
-    return JSON.parse(raw.toString('utf8'));
-  } catch {
-    return null;
-  }
-}
 
 export class MessageArchive {
   #dir;
@@ -43,11 +34,14 @@ export class MessageArchive {
     return this.#notes[roomId] ??= { size: 0, lines: 0, reactions: {} };
   }
 
-  /** 一行变成消息，表情以后来改过的为准。 */
-  #read(roomId, raw) {
-    const msg = parseLine(raw);
-    const later = msg && this.#notes[roomId]?.reactions[msg.id];
-    return later ? { ...msg, ...later } : msg;
+  /** 一行变成消息，表情以后来改过的为准。写到一半断电留下的半行读不出来，按没有处理。 */
+  read(roomId, raw) {
+    try {
+      const msg = JSON.parse(raw.toString('utf8'));
+      return { ...msg, ...this.#notes[roomId]?.reactions?.[msg.id] };
+    } catch {
+      return null;
+    }
   }
 
   #file(roomId) {
@@ -61,7 +55,7 @@ export class MessageArchive {
   #bytes(roomId, from, to) {
     const fd = fs.openSync(this.#file(roomId), 'r');
     try {
-      const buf = Buffer.alloc(to - from);
+      const buf = Buffer.allocUnsafe(to - from);
       return buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from));
     } finally {
       fs.closeSync(fd);
@@ -123,7 +117,7 @@ export class MessageArchive {
   /** 逐条给消息，新的在前；给了 at 就只给那一行之前的。 */
   *older(roomId, at) {
     for (const { raw } of this.backward(roomId, at)) {
-      const msg = this.#read(roomId, raw);
+      const msg = this.read(roomId, raw);
       if (msg) yield msg;
     }
   }
@@ -131,23 +125,27 @@ export class MessageArchive {
   /** at 那一行之后的消息，旧的在前。 */
   *newer(roomId, at) {
     for (const line of this.forward(roomId, at)) {
-      const msg = line.at > at && this.#read(roomId, line.raw);
+      const msg = line.at > at && this.read(roomId, line.raw);
       if (msg) yield msg;
     }
   }
 
-  /** 这条消息那一行的起点，没有就是 -1。 */
+  /** 这条消息那一行的起点，没有就是 -1。从后往前整块地找，不拆成一行行。 */
   locate(roomId, id) {
-    const head = Buffer.from(`{"id":${JSON.stringify(id)}`);
-    for (const { at, raw } of this.backward(roomId)) {
-      if (raw.subarray(0, head.length).equals(head)) return at;
+    const head = Buffer.from(`\n{"id":${JSON.stringify(id)}`);
+    const size = this.#size(roomId);
+    for (let to = size; to > 0; to -= CHUNK) {
+      const from = Math.max(0, to - CHUNK);
+      // 多读一点，行首跨在两块之间的也找得到
+      const at = this.#bytes(roomId, from, Math.min(size, to + head.length)).lastIndexOf(head);
+      if (at >= 0) return from + at + 1;
     }
-    return -1;
+    return size && this.#bytes(roomId, 0, head.length - 1).equals(head.subarray(1)) ? 0 : -1;
   }
 
-  find(roomId, id) {
-    const at = this.locate(roomId, id);
-    return at < 0 ? null : this.#read(roomId, this.forward(roomId, at).next().value.raw);
+  /** 按 id 取一条。已经知道它那一行的起点，就把 at 也给上，不用再找。 */
+  find(roomId, id, at = this.locate(roomId, id)) {
+    return at < 0 ? null : this.read(roomId, this.forward(roomId, at).next().value.raw);
   }
 
   /** 一共多少条。只数上次之后加的；文件比记的短（换回了旧备份）就从头数。 */

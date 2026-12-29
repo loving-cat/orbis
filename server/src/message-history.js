@@ -2,7 +2,6 @@
  * 翻看会话的全部记录：先是日常列表，再接着读存档，调用方看不出分界。
  */
 import { withoutDeletedAttachments } from './attachments.js';
-import { parseLine } from './message-archive.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const EXCERPT = 100;
@@ -44,7 +43,7 @@ function locate(store, roomId, id) {
   }
   const at = archive.locate(roomId, id);
   return at < 0 ? null : {
-    message: archive.find(roomId, id),
+    message: archive.find(roomId, id, at),
     older: () => archive.older(roomId, at),
     newer: () => chain(archive.newer(roomId, at), list),
   };
@@ -61,11 +60,11 @@ function take(source, limit) {
 }
 
 /**
- * 取一页，旧的在前。不给位置就是最近的；before / after / around 给消息 id。
+ * 取一页，旧的在前，最多 limit 条。不给位置就是最近的；before / after / around 给消息 id，around 连它自己一起算。
  * 返回里的 older / newer 是接着往那头翻时要带的 id，null = 到头了。
  */
 export function historyPage(store, roomId, { limit, before = null, after = null, around = null }) {
-  const id = before ?? after ?? around;
+  const id = before || after || around;
   if (!id) {
     // 最近这页连内部消息一起给：App 靠它撤掉手上已经收走的过程
     const messages = store.listMessages(roomId, { limit });
@@ -74,9 +73,8 @@ export function historyPage(store, roomId, { limit, before = null, after = null,
   }
   const spot = locate(store, roomId, id);
   if (!spot) return null;
-  const size = around ? Math.ceil(limit / 2) : limit;
-  const up = after ? null : take(spot.older(), size);
-  const down = before ? null : take(spot.newer(), size);
+  const up = after ? null : take(spot.older(), around ? Math.floor(limit / 2) : limit);
+  const down = before ? null : take(spot.newer(), around ? limit - 1 - (up?.page.length ?? 0) : limit);
   const messages = [...(up?.page.reverse() ?? []), ...(around ? [spot.message] : []), ...(down?.page ?? [])];
   return {
     messages,
@@ -113,7 +111,7 @@ export async function findMessages(store, roomId, { query = '', since = 0, until
     if (found.length >= limit) break;
     if ((lines += 1) % 500 === 0) await pause();
     if (words.length && !hasAll(raw.toString('utf8').toLowerCase(), escaped)) continue;
-    const msg = parseLine(raw);
+    const msg = store.archive.read(roomId, raw);
     // 个别消息会被挪动位置，多看一天再停
     if (msg?.createdAt < since - DAY) break;
     keep(msg);
@@ -164,7 +162,7 @@ export function roomFiles(store, roomId) {
   };
   for (const msg of newestFirst(recent(store, roomId))) collect(msg);
   for (const { raw } of store.archive.backward(roomId)) {
-    if (raw.includes('"attachments":[{')) collect(parseLine(raw));
+    if (raw.includes('"attachments":[{')) collect(store.archive.read(roomId, raw));
   }
   return files;
 }
